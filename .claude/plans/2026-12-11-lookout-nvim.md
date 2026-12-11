@@ -9,6 +9,15 @@ lookout is a Neovim plugin in Lua. It has a passive, line-level overlay of the o
 
 Revision 2 (plan alignment, round 1) closed eight gaps: the `:Review pick` header, the full review key set, the 13th error kind (spec amended by the user), the PR-index lifecycle, the git-write and untrusted-text owned rules, latency judged in the building phase, and acceptance through the production seams. The user's interview answers and the gate pick are unchanged.
 
+Revision 3 (plan alignment, round 2) closed five gaps:
+- **SEAM-1.** CT-2 adds the `nvim_feedkeys` seam, and AS-009 presses the toggle key, the default and a remap.
+- **SEAM-2.** CT-9 adds the `nvim_exec_autocmds` seam. The unsaved-edit cases of the branch review edit the buffer and dispatch TextChanged and BufEnter. Edits reach a branch review only through `Review:buf_changed`, which the debounced callback calls.
+- **OWN-1.** `orchestrator/session.lua` and `orchestrator/checkouts.lua` are named exemptions from the stale-work rule, with the reason: they draw nothing and hold no view port. The catch-all now checks that reason.
+- **JUDGE-1.** A new contract, CT-15, judges the Session's share of the refresh and hunk budgets in Phase 3. It also decides FR-074 and FR-103, which Phase 3 now completes. CT-13 still judges the end-to-end figures in Phase 4.
+- **NFR-023.** The lost-edit check has named triggers: every load, every save, and a re-read of every open review on FocusGained and `R`. CT-8 tests each of them.
+
+Nothing else changed.
+
 Interview answers that shaped this plan:
 - conform to relay, extending where needed
 - correctness and no lost work is the primary axis
@@ -103,7 +112,12 @@ Interview answers that shaped this plan:
   - Only mine changed: take mine.
   - Both changed: mine wins, because this save is the later one. The item records `prev_rev` = the rev it replaced.
   - Deletions are tombstones that merge like edits. Tombstones older than 30 days are dropped on save.
-- **Lost-edit notice.** On every load, `store_merge.lost(my_saved_revs, theirs)` names the items another session replaced over this session's last write. The orchestrator shows one message each (NFR-023).
+- **Lost-edit notice (NFR-023).** `store_merge.lost(my_saved_revs, theirs)` names the items another session replaced over this session's last write. `shell/store.lua` keeps `my_saved_revs` per review key: the rev of every item this session last wrote. It also keeps the set of replacements it has already reported. It runs `lost` at three triggers:
+  1. **Every `load`:** opening a review, and the first load after a restart.
+  2. **Every `save`:** on the file it re-reads under the lock, before merging. A session that keeps working learns of a replacement at its next save of any item in that review.
+  3. **A re-read of every open review's state on `FocusGained` and on `R`:** `Review:reload_state(tab)` runs `store.load`. Returning to the other Neovim window or terminal is the moment a user switches sessions, so a session that saved, was overwritten and did nothing since still gets the message.
+
+  Each replaced item is reported once per session, through the store's `on_lost` callback. `init.lua` binds that callback to one `vim.notify` line per item, built by `store_merge.describe_lost`. Once reported, the item's rev in `my_saved_revs` becomes the winner's rev, so no trigger reports it again. The reload also replaces the review's in-memory drafts and viewed marks with the merged document, so the screen shows the winning text.
 - **Schema version.** `schema = 1`. A file with a newer schema opens read-only, and saving it returns `local_failed`.
 - **Commit to PR cache.** `commit-prs/<repo-key>.json` (FR-104) uses the same primitives. Its merge is a union, because the values are immutable.
 - **Last-look point.** A git ref, `refs/lookout/last-look/<branch>`, moved with a compare-and-swap `update-ref`.
@@ -341,6 +355,7 @@ Interview answers that shaped this plan:
   - stand-ins the world installs for `vim.notify`, `vim.ui.select`, `vim.ui.open`, `vim.lsp.buf.hover` and `os.time`. `init.lua` binds each late (`function(...) return vim.notify(...) end`), so a stand-in replaces the OS or UI boundary, never a lookout port.
   - the stand-in gh's call log (argv, stdin, GraphQL operation name and variables per call)
 - **Restart.** `tests/support/world.lua`'s `restart()` unloads every `lookout.*` module and clears lookout's augroup and commands. The spec then calls `setup` again. The only state that crosses a restart is what is on disk, as in production.
+- **The one contract below `setup`.** CT-15 decides the Session's behavior and its share of the budgets in Phase 3, before `init.lua` exists (AD-16). It still uses no fakes. It builds the Session with `ports.session_ports(config)` from `lua/lookout/shell/ports.lua`, the same constructor `setup` calls in Phase 4. So it runs the real `shell/git.lua` and `shell/gh.lua` over `shell/process.lua`, real processes, the stand-in gh and the event loop. Only the editor triggers are missing, and CT-2 and CT-13 decide those.
 - **Where fakes remain.** Policies that need many combinations (single-flight joins, generation discard, every LC-1 and LC-2 path, merge laws) are covered by fake-port and property specs in `tests/orchestrator/` and `tests/core/`. Those are ordinary unit tests. Contracts decide the observable behavior through production.
 
 **Why:** The autocmd wiring, the debounce, the `vim.schedule` resumption, the argv and GraphQL encoding and the process timeout are where an editor plugin's integration bugs live. A fake-port acceptance world passes with all of them broken. Loom's seam check makes the path checkable: each acceptance file must name `setup` and the dispatchers it goes through (AD-9).
@@ -352,19 +367,29 @@ Interview answers that shaped this plan:
 ### AD-16: Latency budgets are acceptance contracts of the phase that builds the code
 
 **Choice:**
-- **Two contracts.** NFR-002, NFR-005 and SC-009 are decided by CT-13 and CT-14:
-  - CT-13 covers buffer entry (cached and on a hunk-cache miss), the edit remap and the index refresh. Phase 4 builds that code and turns CT-13 green.
-  - CT-14 covers the review panel and the first file diff. Phase 5 builds that code and turns CT-14 green.
+- **Three contracts.** NFR-002, NFR-005 and SC-009 are decided by CT-15, CT-13 and CT-14:
+  - **CT-15 (Phase 3): the Session's share.** The code behind the index refresh and the hunk loads is built in Phase 3: `orchestrator/session.lua`, `shell/gh.lua`, `shell/git.lua`, `shell/process.lua` and `core/gh_parse.lua`. CT-15 measures those calls directly, through the real ports, against a fixed share of each end-to-end budget. Phase 3 turns it green. The shares:
+
+    | End-to-end budget (CT-13) | Session's share (CT-15) | Measured from, to | What the rest of the budget pays for (Phase 4) |
+    |---|---|---|---|
+    | Index refresh, 2 s | 1.8 s | the `session:refresh("manual")` call, to its callback | `:Review` dispatch, LC-2 transition, the `refreshed` fan-out, `LookoutRefreshed` |
+    | Buffer entry on a hunk-cache miss, 300 ms | 250 ms | the `session:hunks` calls for the 5 touching PRs (through `async.all`), to the last answer | snapshot, 5 drifts of about 1 ms each, mapping, `overlay_core.build`, extmarks |
+    | Buffer entry, cached, 50 ms | 5 ms | the same calls on a cache hit, to the last answer | the same drawing work |
+
+  - **CT-13 (Phase 4): the end-to-end figures.** It covers buffer entry (cached and on a hunk-cache miss), the edit remap and the index refresh, from the editor dispatch to the User event. Phase 4 builds the overlay, the views and `init.lua`, and turns CT-13 green.
+  - **CT-14 (Phase 5).** It covers the review panel and the first file diff. Phase 5 builds that code and turns CT-14 green.
 - **The benchmark world.** `tests/support/bench.lua` (a prerequisite) builds the benchmark repository once per run with `git fast-import`: a 2,000-line file, 5 PR heads touching it, and 200 open PRs served by the stand-in gh in two index pages, each answering with no delay (network excluded).
 - **Measurement:**
   - per budget, 3 warm-up runs, then 20 timed runs
   - p95 by nearest rank, the 19th of the 20 sorted samples
-  - each sample runs from `vim.uv.hrtime()` taken just before the dispatch call (`nvim_exec_autocmds` or `nvim_cmd`) to `vim.uv.hrtime()` taken in the callback of the User autocmd lookout fires after drawing
+  - each CT-13 and CT-14 sample runs from `vim.uv.hrtime()` taken just before the dispatch call (`nvim_exec_autocmds` or `nvim_cmd`) to `vim.uv.hrtime()` taken in the callback of the User autocmd lookout fires after drawing
+  - each CT-15 sample runs from `vim.uv.hrtime()` taken just before the Session call to `vim.uv.hrtime()` taken in its callback
 - **No scaling.** The budgets are not scaled on any platform. CI runs the same specs on all four configurations.
 
-**Why:** A budget can be repaired only while the phase that builds the measured code is open. A standalone benchmark judged in Phase 8 would find a Phase 4 or Phase 5 breach after those Waves had closed.
+**Why:** A budget can be repaired only while the phase that builds the measured code is open. A standalone benchmark judged in Phase 8 would find a Phase 4 or Phase 5 breach after those Waves had closed. In the same way, judging the refresh and the hunk loads only end to end in Phase 4 would find a slow GraphQL parse, fetch or diff after Phase 3's Waves had closed. The share split makes each phase answer for the code it builds: Phase 3 for the Session and adapters, Phase 4 for what it adds on top.
 
 **Rejected:**
+- Holding Phase 3 open until CT-13 is green: CT-13 needs `init.lua`, which Phase 4 builds, so Phase 3 could never close.
 - A standalone `tests/bench/run.lua` and a CI benchmark job (the round-1 plan): judged in Phase 8, and "measured, not a contract".
 - A per-platform scale factor: it would weaken NFR-002 and NFR-005 on supported platforms.
 
@@ -456,6 +481,7 @@ tests/acceptance/setup_health_spec.lua        — CT-11
 tests/acceptance/integrations_spec.lua        — CT-12
 tests/acceptance/overlay_latency_spec.lua     — CT-13
 tests/acceptance/review_latency_spec.lua      — CT-14
+tests/acceptance/session_spec.lua             — CT-15 (the Session through ports.session_ports: real processes, the stand-in gh, the bench world; no setup)
 tests/fixtures/graphql/                       — recorded gh responses the acceptance specs use (one dir per contract)
 ```
 
@@ -510,7 +536,7 @@ lua/lookout/core/overlay.lua         — build(per-PR mappings, viewer, buf_len,
 lua/lookout/core/gh_parse.lua        — gh JSON → PrIndex (cap + most recent), PrDetail, Thread[], ReviewSummary[], PrRef[], errors (rate limit, auth)
 lua/lookout/core/target.lua          — parse(:Review args) → TargetRequest; choose_default; classify(PrDetail) → kind; pick_list (order + hidden-count header)
 lua/lookout/core/generated.lua       — check-attr output + lockfile defaults → is_generated
-lua/lookout/core/store_merge.lua     — merge(base, mine, theirs) → MergeOutcome; lost(my_revs, theirs); gc tombstones
+lua/lookout/core/store_merge.lua     — merge(base, mine, theirs) → MergeOutcome; lost(my_revs, theirs); describe_lost; gc tombstones
 tests/core/hunks_spec.lua            — goldens: renames, binary, no-newline-at-EOF, CRLF
 tests/core/drift_spec.lua            — properties (identity, order, bounds, composition)
 tests/core/mapping_spec.lua
@@ -528,12 +554,14 @@ tests/fixtures/gh/                   — recorded gh JSON (index pages, PR detai
 ```
 lua/lookout/shell/git.lua            — GitPort: runs gitcmd ops through process; parses with hunks/path; object_missing classification
 lua/lookout/shell/gh.lua             — GhPort: gh api graphql/REST through process; gh_missing / unauthenticated / rate_limited / fetch_failed classification
-lua/lookout/shell/store.lua          — StorePort: lock, read, merge, tmp+fsync+rename; claim_submission; commit-prs cache
+lua/lookout/shell/store.lua          — StorePort: lock, read, merge, tmp+fsync+rename; claim_submission; commit-prs cache; my_saved_revs, and lost on every load and save, reported once per item through on_lost
+lua/lookout/shell/ports.lua          — session_ports(config): the real SessionPorts (shell/git and shell/gh over shell/process, late-bound notify, os.time, log); the one constructor that CT-15 and setup both use
 lua/lookout/shell/buffers.lua        — BufferSnapshot capture; debounce (150 ms); repo-relative path resolution
-lua/lookout/orchestrator/session.lua — per-repo Session: facts, IndexState via LC-2, single-flight refresh, fetch_pr (the one fetch path), prune refs, hunk cache, refreshed event
+lua/lookout/orchestrator/session.lua — per-repo Session: facts, IndexState via LC-2, single-flight refresh, fetch_pr (the one fetch path), read_objects (FR-074: one refetch), prune refs, hunk cache, refreshed event
 tests/shell/git_spec.lua             — temp repos with bare origin carrying refs/pull/N/head
 tests/shell/gh_spec.lua              — fake gh executable answering from fixtures
-tests/shell/store_spec.lua           — concurrent saves, interrupted writes, newer schema read-only
+tests/shell/store_spec.lua           — concurrent saves, interrupted writes, newer schema read-only; each lost item reported once across load, save and re-read
+tests/shell/ports_spec.lua           — session_ports builds the real adapters; notify and os.time are bound late
 tests/shell/buffers_spec.lua
 tests/orchestrator/session_spec.lua  — fakes: single-flight, LC-2 driven by refresh outcomes (TTL, staleness, rate gate, off), changed-head fetch, fetch_pr, prune, object_missing refetch once
 ```
@@ -739,9 +767,13 @@ process.run(spec: { exe: "git"|"gh", argv: string[], cwd: string, stdin: string?
 ---@alias lookout.ReviewKey string  -- "pr-142" | "commit-<sha>" | "branch-<safe>-<hash8>" | "since-<safe>-<hash8>-<from sha>"
 store_merge.merge(base: ReviewDoc, mine: ReviewDoc, theirs: ReviewDoc) -> { doc: ReviewDoc, conflicts: { id: string, section: string }[] }
 store_merge.lost(my_saved: table<string,string>, theirs: ReviewDoc) -> { id: string, section: string }[]
+store_merge.describe_lost(entry: { id, section }, theirs: ReviewDoc) -> string   -- "lookout: your draft at path:line was replaced by a later save in another session"
+store.new(opts: { root: string, rev_id: fun(): string, now: fun(): integer, on_lost: fun(lines: string[]) }) -> StorePort
 ---@class lookout.StorePort
+-- load and save both run store_merge.lost against this session's my_saved_revs (AD-4 triggers 1 and 2); a reload on
+-- FocusGained or R is a load (trigger 3). New replacements go to on_lost once, and are then recorded as reported.
 ---@field load fun(key: ReviewKey, cb)            -> { doc, readonly: boolean, lost: {id,section}[] }
----@field save fun(key: ReviewKey, base: ReviewDoc, mine: ReviewDoc, cb) -> { doc, conflicts }
+---@field save fun(key: ReviewKey, base: ReviewDoc, mine: ReviewDoc, cb) -> { doc, conflicts, lost: {id,section}[] }
 ---@field claim_submission fun(key, record: SubmissionRecord, cb) -> { claimed: true } | { claimed: false, existing: SubmissionRecord }
 ---@field commit_prs_get fun(sha: string, cb) ; commit_prs_put fun(sha: string, prs: PrRef[], cb)
 ```
@@ -774,7 +806,7 @@ anchor.relocate(a: Anchor, d: Drift) -> Relocation                    -- same �
 ### Session (per repository)
 
 **Responsibility:** Repository facts, the PR index lifecycle (driven by LC-2), single-flight refresh, the one fetch path and the pruning of `refs/lookout/pr|base`, the hunk cache, and the `refreshed` event (AD-1, AD-13, AD-14, AD-18).
-**Files:** `lua/lookout/orchestrator/session.lua`, `lua/lookout/core/index_machine.lua`, `lua/lookout/core/repo.lua`, `lua/lookout/core/notice.lua`, `lua/lookout/core/gh_parse.lua`
+**Files:** `lua/lookout/orchestrator/session.lua`, `lua/lookout/shell/ports.lua`, `lua/lookout/core/index_machine.lua`, `lua/lookout/core/repo.lua`, `lua/lookout/core/notice.lua`, `lua/lookout/core/gh_parse.lua`
 **Interface:**
 
 ```lua
@@ -794,11 +826,14 @@ index_machine.transition(s: IndexState, e: IndexEvent) -> { ok: true, state: Ind
 index_machine.may_refresh(s: IndexState, reason: "focus"|"enter"|"manual", now: integer, ttl_s: integer) -> boolean
 index_machine.age_minutes(s: IndexState, now: integer) -> integer?          -- stale only
 ---@class lookout.SessionPorts { git: GitPort, gh: GhPort, now: fun(): integer, notify: fun(msg: string, level: integer), log: LogPort, config: Config }
+ports.session_ports(config: Config) -> SessionPorts      -- shell/ports.lua: the real adapters; setup (Phase 4) and CT-15 (Phase 3) both build the Session with it
 Session.for_dir(cwd, ports, cb) -> Session                -- one per git common dir (registry in init.lua)
 session:facts() -> RepoFacts ; session:index_state() -> IndexState
 session:refresh(reason: "focus"|"enter"|"manual", cb?)    -- single-flight (joins); asks index_machine.may_refresh; feeds the outcome to transition
 session:fetch_pr(pr: integer, oids: { head: Sha, base: Sha? }, cb)   -- the one fetch path: <oid>:refs/lookout/pr|base/<n>
-session:hunks(pr: integer, path: string, cb) -> { merge_base: Sha, diff: FileDiff, base_lines: string[] }   -- cached by (HEAD, pr head, path)
+session:read_objects(pr: integer, read: fun(cb), cb)   -- FR-074: runs read; on object_missing, one fetch_pr of the PR's recorded OIDs and one re-run;
+                                                          -- a second object_missing answers it, reported once per kind through core/notice
+session:hunks(pr: integer, path: string, cb) -> { merge_base: Sha, diff: FileDiff, base_lines: string[] }   -- cached by (HEAD, pr head, path); reads through read_objects
 session:pin(pr) / unpin(pr)                               -- open reviews keep their refs
 session:on_refreshed(fn) -> unsubscribe
 ```
@@ -882,7 +917,15 @@ Review.new(session, ports) ; :open(req: TargetRequest, at: { path: string?, line
 :open_file(tab, path, line?) ; :toggle_viewed(tab, path) ; :next_unviewed(tab) ; :adjacent_file(tab, dir) ; :narrow(tab, sha) ; :widen(tab)
 :toggle_layout(tab) ; :toggle_expanded(tab, path) ; :goto_worktree(tab) ; :worktree(tab) ; :interdiff(tab) ; :refresh(tab) ; :browse(tab, at)
 :status(tab) -> string ; :handle(tab) -> ReviewHandle
+:buf_changed(bufnr)      -- the debounced TextChanged/TextChangedI callback in init.lua calls it after Overlay:buf_changed; branch reviews whose
+                         -- working file is bufnr re-snapshot it, recompute that file's diff and relocate viewed marks and notes through drift (FR-064)
+:reload_state(tab)       -- init.lua calls it for every open review tab on FocusGained, and R calls it: store.load (runs lost, AD-4 trigger 3),
+                         -- then the merged drafts, viewed marks and notes replace the in-memory ones and the panel re-renders
 -- after every panel render, file render and state change, init.lua fires `User LookoutReviewChanged` (data: { tab, what })
+-- object reads of a PR's base and head go through session:read_objects, so FR-074's one refetch has one home
+---@class lookout.CheckoutsPorts { git: GitPort, notify, config }       -- no view port: checkouts draws nothing (stale-work exemption)
+Checkouts.new(session, ports) ; :create(pr: integer, head: Sha, cb) -> { root: string } ; :cleanup_closed(open: table<integer, true>, cb) ; :kept_dirty() -> string[]
+-- Review:worktree(tab) awaits :create, then checks the tab's Generations token before it reopens the review checked out
 ```
 
 **Depends on:** Session, Review targets, Line mapping core, Store, Review keys and help, Safe display
@@ -985,7 +1028,8 @@ require("lookout").setup(opts)            -- idempotent; parses config (invalid 
 -- User autocmds for statuslines and tablines: LookoutRefreshed, LookoutOverlayChanged { bufnr }, LookoutReviewChanged { tab, what }
 require("lookout").overlay_status() -> string ; require("lookout").review_status() -> string
 :Review [args] ; :Lookout log
--- config: { keys = { next_pr = "]p", ..., all remappable or false }, include_drafts = true, max_prs = 200, ttl_s = 120, debounce_ms = 150,
+-- config: { keys = { next_pr = "]p", prev_pr = "[p", peek = "<leader>rp", picker = "<leader>rP", toggle_virt_text = "<leader>rv",
+--   blame_pr = "<leader>rb", <every ReviewActionId of AD-17>; each remappable or false }, include_drafts = true, max_prs = 200, ttl_s = 120, debounce_ms = 150,
 --   timeouts = { gh_ms = 30000, fetch_ms = 120000, git_ms = 10000, submit_ms = 60000 }, repos = { [key] = "remote" | "owner/name" },
 --   virt_text = true, generated = { lockfiles = { ... } } }
 relay_item.items(ctx: RelayContext, selection: { path, range, lines, on_disk: boolean }) -> relay.Item[]
@@ -1008,6 +1052,7 @@ Overlay:  FocusGained/BufEnter autocmd or :Review refresh (init.lua) → Session
              session:hunks (merge-base, diff -U0, base lines; cached) → drift(base_lines, buffer lines)
              → mapping.map_hunk → overlay_core.build → view.draw (if generation still current) → User LookoutOverlayChanged
           TextChanged/TextChangedI autocmd → shell/buffers debounce (150 ms) → Overlay:buf_changed (drift only)
+             → Review:buf_changed (branch reviews of that file: re-diff against the merge base, relocate viewed marks and notes)
           every process exit → vim.schedule resumption in shell/process.lua → coroutine continues
 
 Review:   :Review args (init.lua) → target.parse → resolve (facts, gh.pr, session:fetch_pr base/head OIDs, pin) → ReviewTarget
@@ -1016,8 +1061,10 @@ Review:   :Review args (init.lua) → target.parse → resolve (facts, gh.pr, se
           → open file → base/head lines → inline.render → file_pane (User LookoutReviewChanged file)
           :Review pick → target.pick_list(index, viewer) → picker (prompt = "showing N of M open PRs" when M > N)
           review-tab key → shell/review_keys (resolved from core/review_keys + config) → registered handler
+          FocusGained autocmd or R → Review:reload_state(tab) per open tab → store.load (lost → on_lost → one notify per replaced item)
+             → merged drafts, viewed marks and notes replace the in-memory ones → panel re-render
 
-Comments: c/S/C → anchor.capture → composer → store.save (merge) ; head change → drifts by path → drafts.relocate_all
+Comments: c/S/C → anchor.capture → composer → store.save (lost check on the re-read, then merge) ; head change → drifts by path → drafts.relocate_all
           s → submit.plan → submit view → confirm → store.claim_submission → LC-1 record/send → gh.submit_review
              → succeed: store.save(clear drafts + record) | reject: clear record, keep drafts | lose: keep record (unknown)
              next submit with a record → retry → gh.my_reviews → submit.match → match (clear) | no_match (post once)
@@ -1108,9 +1155,13 @@ How the states are used:
 
 ## Owned rules (project-suite matrix specs)
 
-These rules are applied at two or more entry points. Each has exactly one implementation, the owner, and every other entry point calls the owner. They are not `## Invariants` entries, and the reason is a limit of Loom's engine, not of the design (AD-9):
-- Loom's owner verification reads only TypeScript and Java. A Lua owner, matrix test or sibling makes sibling coverage and mutation block every Wave Gate as `unsupported-language`, even with a mutation exemption.
-- `**Owner module:** none` would misstate the design, since each rule has one implementing module.
+These rules are applied at two or more entry points. Each has exactly one implementation, the owner, and every other entry point calls the owner.
+
+**Deliberate deviation from the executable-models policy.** Read strictly, the policy declares every rule like these as an owned `## Invariants` entry, with `**Owner module:**`, `**Sibling entry points:**` and `**Matrix test:**`. This plan does not, and the reason is a limit of Loom's engine, not of the design (AD-9):
+- **An owned entry would stop every Wave.** Loom's owner verification reads only TypeScript and Java. A Lua owner, matrix test or sibling makes sibling coverage and mutation block every Wave Gate as `unsupported-language`. A mutation exemption does not lift the block, because the coverage half still cannot read Lua.
+- **An unowned entry would be false.** `**Owner module:** none` would misstate the design, since each rule has one implementing module.
+- **What stands in for the engine.** The table below carries every field an owned invariant carries, and the matrix specs run in the project suite at every Task and Wave Gate. The engine cannot check that a matrix spec reaches every sibling, so each spec checks that itself with its catch-all row.
+- **What changes this.** When Loom's owner verification reads Lua, each row becomes an `## Invariants` entry with these same fields.
 
 This table carries the fields an owned invariant carries: owner, every sibling entry point, and a matrix spec. The matrix specs are ordinary project-suite specs, run at every Task and Wave Gate:
 - **Rows.** Each matrix spec drives the rule through the owner and through every sibling, one row each, and fails if a sibling diverges.
@@ -1124,7 +1175,7 @@ This table carries the fields an owned invariant carries: owner, every sibling e
 | Every line translation through local or head changes uses drift (FR-053, SC-001) | `lua/lookout/core/drift.lua` (also the only caller of `vim.text.diff`/`vim.diff`, word spans included) | `lua/lookout/core/mapping.lua` (overlay), `lua/lookout/core/anchor.lua` (drafts, notes), `lua/lookout/core/drafts.lua` (relocate_all), `lua/lookout/core/inline.lua` (line pairing and word spans through drift), `lua/lookout/orchestrator/review.lua` (gF, branch-review viewed marks) | `tests/matrix/drift_translation_spec.lua` |
 | Approve and Request changes are impossible on one's own, merged or closed PRs (FR-055, NFR-013) | `lua/lookout/core/submit.lua` (`allowed_events`) | `lua/lookout/shell/submit_view.lua` (offered options), `lua/lookout/orchestrator/comments.lua` (refuses a disallowed event at confirm), `lua/lookout/core/gh_mutation.lua` (the mutation builder refuses an event outside the plan's `allowed` list) | `tests/matrix/submit_events_spec.lua` |
 | Persisted writes go through lock, merge, tmp and rename (FR-101, NFR-020, NFR-023) | `lua/lookout/shell/store.lua` | `lua/lookout/orchestrator/review.lua` (viewed, reviewed head), `lua/lookout/orchestrator/comments.lua` (drafts, refused replies, submission), `lua/lookout/orchestrator/history.lua` (notes, commit-prs cache) | `tests/matrix/store_writes_spec.lua` |
-| Work for a left buffer or a closed review is discarded, never drawn (NFR-006, AS-020) | `lua/lookout/async.lua` (`Generations`) | `lua/lookout/orchestrator/overlay.lua` (per bufnr), `lua/lookout/orchestrator/review.lua` (per tab: open after close, inline re-render on edits), `lua/lookout/orchestrator/comments.lua` (per tab: threads load after close), `lua/lookout/orchestrator/history.lua` (blame answer after the peek's buffer is left) | `tests/matrix/stale_work_spec.lua` |
+| Work for a left buffer or a closed review is discarded, never drawn (NFR-006, AS-020) | `lua/lookout/async.lua` (`Generations`) | `lua/lookout/orchestrator/overlay.lua` (per bufnr), `lua/lookout/orchestrator/review.lua` (per tab: open after close, inline re-render on edits, branch-review `buf_changed`, `reload_state`, the reopen after `Checkouts:create`), `lua/lookout/orchestrator/comments.lua` (per tab: threads load after close), `lua/lookout/orchestrator/history.lua` (blame answer after the peek's buffer is left). **Named exemptions, not siblings:** `lua/lookout/orchestrator/session.lua` and `lua/lookout/orchestrator/checkouts.lua` | `tests/matrix/stale_work_spec.lua` |
 | Text lookout puts on screen in buffers it creates is sanitized and shown with modelines off (AD-8) | `lua/lookout/shell/safe_buf.lua` (create, load_named for fugitive names, set_lines, chunks, virt_lines; sanitizing by `core/text.lua`) | `lua/lookout/shell/overlay_view.lua` (labels), `lua/lookout/shell/peek.lua`, `lua/lookout/shell/picker.lua` (entries single-lined and sanitized), `lua/lookout/shell/picker_telescope.lua` (previews), `lua/lookout/shell/log_view.lua`, `lua/lookout/shell/tab.lua` (panel: titles, description, expanded diffs), `lua/lookout/shell/file_pane.lua` (deleted-line virt_lines), `lua/lookout/shell/object_buf.lua`, `lua/lookout/shell/help_view.lua`, `lua/lookout/shell/thread_view.lua`, `lua/lookout/shell/composer.lua` (quoted code), `lua/lookout/shell/submit_view.lua` | `tests/matrix/safe_display_spec.lua` |
 
 How each matrix spec catches a divergent or unlisted site:
@@ -1135,7 +1186,13 @@ How each matrix spec catches a divergent or unlisted site:
 | `drift_translation_spec` | Same edit scripts run through mapping, anchor, drafts, inline and review's `gF`; all agree with `drift.translate_range`. | Scans `lua/lookout/**/*.lua`: `vim.text.diff` and `vim.diff` appear only in `core/drift.lua`. |
 | `submit_events_spec` | Own, merged and closed PR fixtures: submit_view offers Comment only; comments refuses `APPROVE` and `REQUEST_CHANGES` at confirm; gh_mutation refuses to build them. | Scans `lua/lookout/**/*.lua` outside `lua/lookout/types/`: the event literals `APPROVE` and `REQUEST_CHANGES` appear only in `core/submit.lua` and `core/gh_mutation.lua`. |
 | `store_writes_spec` | Each sibling's save path under a concurrent second writer: lock taken, merge applied, tmp and rename used. | Scans `lua/lookout/**/*.lua`: file writes (`io.open` with a write mode, `vim.uv.fs_open`/`fs_write`/`fs_rename`/`fs_unlink`, `vim.fn.writefile`, `os.rename`, `os.remove`) appear only in `shell/store.lua`. |
-| `stale_work_spec` | Each sibling's flow with `LOOKOUT_SLOW_GIT` delaying the awaited step; the buffer is left or the tab closed mid-flight; nothing is drawn, and the User event does not fire for the stale work. | Scans `lua/lookout/orchestrator/*.lua`: every file that calls `async.await` also creates or receives a Generations token and calls `:current(` on it. A new orchestrator that awaits without one fails here. |
+| `stale_work_spec` | Each sibling's flow with `LOOKOUT_SLOW_GIT` delaying the awaited step; the buffer is left or the tab closed mid-flight; nothing is drawn, and the User event does not fire for the stale work. Review's row includes `:Review worktree` with `worktree` delayed and the tab closed mid-flight: no review reopens. | Scans `lua/lookout/orchestrator/*.lua`. (1) Every file that calls `async.await`, except the two named exemptions, also creates or receives a Generations token and calls `:current(` on it. (2) The exemptions hold to their reason: neither file names `view`, `safe_buf`, `nvim_buf_`, `nvim_win_` or `nvim_exec_autocmds`, and neither requires a `lookout.shell.` module. A new orchestrator that awaits without a token fails (1). An exempt file that starts drawing fails (2). |
+
+**Why the Session and checkouts are exempt.** A generation token marks work that belongs to one buffer or one tab, so that the work can be dropped when the buffer or tab goes away. Neither file does such work, and neither draws:
+- **The Session.** It refreshes the repository's index, fetches, prunes and loads hunks, and its results belong to the repository, which outlives every buffer and tab. Its consumers await it and check their own tokens afterwards: Overlay after `session:hunks`, Review after `session:fetch_pr`.
+- **Checkouts.** It adds and removes private worktrees, and its ports have no view (`CheckoutsPorts`). Its only caller with an on-screen result is `Review:worktree`, which checks the tab's token after awaiting `Checkouts:create`.
+
+So the rule binds where drawing happens. Catch-all (2) fails the moment either exemption gains a path to the screen.
 | `safe_display_spec` | Each sibling driven with a hostile fixture: a PR title, body, thread comment and file content holding ESC sequences, CR, NUL, DEL and C1 characters, and `vim: set …:` modelines at the top and bottom. Asserts no buffer line or virtual-text chunk in lookout's namespaces holds a control character other than `\t`, and no option a modeline names was set. | Dynamic: after all rows, every buffer created during the spec that is not a file on disk has `b:lookout_safe == true` and `modeline == false`. Static: `nvim_create_buf`, `nvim_buf_set_lines` and `nvim_buf_set_text` appear only in `shell/safe_buf.lua`; every `virt_text =` and `virt_lines =` in `lua/lookout/shell/` takes a `safe_buf.` call. |
 
 ---
@@ -1151,7 +1208,12 @@ All acceptance specs are Lua specs run by `tests/run.lua`. Every testcase name s
 - `nvim_cmd`: Neovim's Ex-command dispatcher. `:Review …`, `:Lookout log` and `:checkhealth lookout` go through it.
 - `wait`: `vim.wait`, Neovim's event loop. It delivers `vim.system` exits, the `vim.schedule` resumptions in `shell/process.lua`, and the timers (the debounce in `shell/buffers.lua`).
 
-GitHub is reached only through the stand-in `tests/support/bin/gh`, which `setup` resolves from `PATH`. Its call log is the counting point for every GitHub effect.
+CT-15 is the one contract below `setup` (AD-15, AD-16). Its seams are:
+- `session_ports`: `lua/lookout/shell/ports.lua`, the constructor of the real Session ports that `setup` also uses.
+- `for_dir`: `Session.for_dir`, the Session's production constructor.
+- `wait`: the event loop, as above.
+
+GitHub is reached only through the stand-in `tests/support/bin/gh`, which `setup` (or `session_ports`) resolves from `PATH`. Its call log is the counting point for every GitHub effect. The git shim's call log (`LOOKOUT_FAKE_GIT_LOG`) is the counting point for fetches.
 
 Acceptance lines may anchor only FR and AS ids. The NFR and SC criteria each contract also decides are named in its testcases' descriptions next to the FR or AS anchor, never as an anchor. Their coverage is:
 
@@ -1165,6 +1227,7 @@ Acceptance lines may anchor only FR and AS ids. The NFR and SC criteria each con
 | CT-12 | NFR-012 |
 | CT-13 | NFR-002, NFR-005 (index refresh), SC-009 (buffer entry, edit remap, index refresh) |
 | CT-14 | NFR-005 (panel, first file diff), SC-009 (tab panel, first file diff) |
+| CT-15 | NFR-002 (the Session's share of buffer entry, cached and on a hunk-cache miss), NFR-005 (the Session's share of the index refresh) |
 | CI matrix | NFR-024, SC-010 |
 
 ### CT-1: Line mapping laws
@@ -1186,11 +1249,12 @@ The three mapping outcomes are distinct. An edited line inside a hunk's range ne
 
 **Types file:** `lua/lookout/types/overlay.lua`
 **Acceptance tests:**
-- `tests/acceptance/overlay_spec.lua` — AS-001, AS-002, AS-003, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-010, AS-015, AS-016, AS-018, AS-019, AS-020, FR-001, FR-003, FR-004, FR-005, FR-006, FR-007, FR-008, FR-009, FR-010, FR-012, FR-072, FR-074, FR-103
+- `tests/acceptance/overlay_spec.lua` — AS-001, AS-002, AS-003, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-010, AS-015, AS-016, AS-018, AS-019, AS-020, FR-001, FR-003, FR-004, FR-005, FR-006, FR-007, FR-008, FR-009, FR-010, FR-012, FR-072
 **Entry point:** `lua/lookout/init.lua`
 **Runtime seams:**
 - `setup` (lua/lookout/init.lua: real ports, autocmds, keymaps, commands, User events)
 - `nvim_exec_autocmds` (Neovim autocmd dispatch: FocusGained, BufEnter, BufLeave, TextChanged, TextChangedI)
+- `nvim_feedkeys` (Neovim mapping dispatch: the virtual-text toggle, default and remapped)
 - `nvim_cmd` (Neovim Ex-command dispatch: Review refresh)
 - `wait` (vim.wait: event loop delivering process exits, vim.schedule resumptions and the debounce timer)
 **Statement:** The tests run in a temp repository whose bare origin carries the PR heads, with the stand-in gh answering the index from `tests/acceptance/support/overlay_world.lua` scenarios. They call `setup`, trigger through the dispatchers and observe extmarks in lookout's namespaces, `overlay_status()`, the User events, the captured `vim.notify` and the stand-in gh's call log. On screen:
@@ -1199,7 +1263,7 @@ The three mapping outcomes are distinct. An edited line inside a hunk's range ne
 - the current branch's PR excluded
 - drafts dimmer, or absent when excluded
 - renamed files mapped
-- labels toggleable without touching signs
+- labels toggled without touching signs (AS-009, FR-005): the test presses `<leader>rv` through `nvim_feedkeys` in the overlaid buffer, and the virt-text extmarks go while the sign extmarks stay. A second press brings them back. With `keys = { toggle_virt_text = "<leader>xv" }` passed to `setup`, `<leader>xv` toggles and `<leader>rv` is not mapped. With `toggle_virt_text = false`, neither is mapped. No testcase calls a toggle function directly.
 - the status string `⎇ N PRs`, with `· stale Nm` after a failure (the clock is advanced by the world's `os.time` stand-in)
 
 Also decided here:
@@ -1207,9 +1271,8 @@ Also decided here:
 - **TTL.** An entry-triggered refresh is skipped inside the TTL.
 - **Edits.** After `nvim_buf_set_lines` and a dispatched TextChanged or TextChangedI, the marks are recomputed exactly once, after 150 ms without edits (one `LookoutOverlayChanged` per pause, none before it), with no new git or gh call.
 - **Failure.** A failed refresh keeps the last good marks and notifies once per kind.
-- **Missing objects.** `object_missing` refetches once and then reports once, without affecting other PRs.
+- **Missing objects (AS-019).** Entered through BufEnter, a force-pushed PR whose commit is gone refetches once and then reports `object_missing` once, while the other PRs' marks are drawn. FR-074's Session-level rule is decided by CT-15.
 - **Left buffers.** Work for a left buffer is never drawn: `LOOKOUT_SLOW_GIT` delays the diff and the test dispatches BufLeave and BufEnter on another buffer mid-flight.
-- **Fetch and prune.** Only PR heads whose OID changed are fetched, and refs of PRs no longer open are pruned.
 - **Limit.** Above `max_prs`, the most recently updated PRs are kept, without a notification.
 
 ### CT-3: Overlay navigation, peek and picker
@@ -1348,13 +1411,21 @@ The tests decide:
 **Entry point:** `lua/lookout/init.lua`
 **Runtime seams:**
 - `setup` (lua/lookout/init.lua: real ports, autocmds, keymaps, commands, User events)
+- `nvim_exec_autocmds` (Neovim autocmd dispatch: FocusGained re-reads every open review's state)
 - `nvim_cmd` (Neovim Ex-command dispatch: Review, and :w in the composer)
-- `nvim_feedkeys` (Neovim mapping dispatch: c, Space, C-s)
+- `nvim_feedkeys` (Neovim mapping dispatch: c, Space, C-s, R)
 - `wait` (vim.wait: event loop delivering process exits, vim.schedule resumptions and the peer's results)
 **Statement:** Items are created through the UI (composer keys, `<Space>`, a refused reply), and a restart is the world's `restart()` followed by `setup`. The second session is a real second Neovim process, `nvim --headless -l tests/acceptance/support/peer.lua`, which runs `setup` in the same repository or in a second worktree.
 - **Persistence.** Drafts, viewed marks, notes, refused replies, submission records and reviewed heads survive a restart and are visible from a second worktree of the same repository.
 - **Interrupted writes.** The peer saves in a loop and is killed with SIGKILL after a seeded random delay, 30 times. After each kill, the review opens with the old or the new document, never a mix, and the next save succeeds. The disk states a crash can leave are also built directly and opened: a stale lock, an orphan `.tmp`, and a lock younger than 10 s.
-- **Concurrency.** This session and the peer save different items of one review at once, and both are kept. When both edit the same draft, the later save wins and the other session gets exactly one message. Neither session waits longer than the lock window.
+- **Concurrency.** This session and the peer save different items of one review at once, and both are kept. Neither session waits longer than the lock window.
+- **Same draft, later save wins, one message (NFR-023), at each AD-4 trigger.** In every case this session saves draft D, the peer then saves its own edit of D, and the expected result is the same: the peer's text wins, and the captured `vim.notify` holds exactly one lost-edit line naming D. The cases differ only in how this session learns of it:
+  - **Load:** the world's `restart()`, then `setup` and `:Review` through `nvim_cmd`.
+  - **Save:** this session saves a different draft E through the composer keys, with no focus event. E and the peer's D are both on disk.
+  - **Re-read on focus:** this session does nothing, then FocusGained is dispatched through `nvim_exec_autocmds`. The panel and the draft sign show the peer's text.
+  - **Re-read on `R`:** `R` is pressed through `nvim_feedkeys`.
+  - **Once only:** after any of the cases above, a further FocusGained, `R` and save each add no second line for D.
+  - **The other direction:** when this session's save is the later one, this session gets no message, and the peer gets one line through its own FocusGained.
 - **Schema.** A newer schema opens read-only, and a save there reports `local_failed`.
 
 ### CT-9: Merged code, catch-up, interdiff and branch review
@@ -1365,9 +1436,10 @@ The tests decide:
 **Entry point:** `lua/lookout/init.lua`
 **Runtime seams:**
 - `setup` (lua/lookout/init.lua: real ports, autocmds, keymaps, commands, User events)
+- `nvim_exec_autocmds` (Neovim autocmd dispatch: TextChanged and TextChangedI after unsaved edits, BufEnter on the working file)
 - `nvim_cmd` (Neovim Ex-command dispatch: Review with since, done, a SHA or a number)
 - `nvim_feedkeys` (Neovim mapping dispatch: leader-rb, o, D, i, y)
-- `wait` (vim.wait: event loop delivering process exits and vim.schedule resumptions)
+- `wait` (vim.wait: event loop delivering process exits, vim.schedule resumptions and the debounce timer)
 **Statement:** In a temp repo with the stand-in gh, every action goes through `:Review` or a key:
 - **Blame to PR:**
   - `<leader>rb` shows the PR that introduced the line, or the commit for a direct push, and `o` opens the matching review.
@@ -1387,9 +1459,10 @@ The tests decide:
   - It shows `↻ N commits since your last look`.
   - `i` shows only the changes between the last-reviewed head and the current head, limited to the PR's files.
   - A rebase is named in the header.
-- **Branch review:**
-  - It covers merge-base..working state, unsaved edits included.
-  - Its viewed marks and notes relocate under FR-053's rules.
+- **Branch review (AS-067, AS-068, AS-069, FR-064), with unsaved edits through the production path.** Every unsaved edit is made the way Neovim delivers one: `nvim_buf_set_lines` on the working file's buffer, then TextChanged (or TextChangedI) dispatched through `nvim_exec_autocmds`, then `vim.wait` past the 150 ms debounce. No testcase calls a review, buffer or Session function directly.
+  - **Edits before opening.** With uncommitted changes on disk and unsaved edits in a loaded buffer, `:Review` opens a branch review whose diff for that file equals merge-base..the buffer's current lines, not the file on disk.
+  - **Edits while open.** BufEnter is dispatched on the working file, and an edit is made through TextChanged as above. The file's diff in the review updates once after the pause (one `LookoutReviewChanged` with `what = "file"`), with no new git call for other files.
+  - **Relocation.** A viewed mark and a local note on lines the edit moves follow their lines (`↷`). A note whose lines the edit rewrites becomes outdated with its original code quoted (FR-053 rules). A file whose content changed since it was marked viewed shows as changed.
 
 ### CT-10: Safety, errors and timeouts
 
@@ -1495,13 +1568,36 @@ A breach fails the testcase with the measured p95 and every sample in its messag
 
 A breach fails the testcase with the measured p95 and every sample in its message.
 
+### CT-15: Session refresh, object fetching and its budget share
+
+**Types file:** none
+**No types reason:** The slice consumes CT-2's PrIndex, IndexState and SessionPorts types and CT-10's error set; the Session adds no shared ADT.
+**Acceptance tests:**
+- `tests/acceptance/session_spec.lua` — FR-074, FR-103
+**Entry point:** `lua/lookout/orchestrator/session.lua`
+**Runtime seams:**
+- `session_ports` (lua/lookout/shell/ports.lua: the real GitPort and GhPort over shell/process.lua; the constructor setup uses)
+- `for_dir` (lua/lookout/orchestrator/session.lua: Session.for_dir, the Session's production constructor)
+- `wait` (vim.wait: event loop delivering process exits and vim.schedule resumptions)
+**Statement:** Phase 3 has built the Session and every adapter beneath it, and has not built `init.lua`. So each testcase builds the Session the way `setup` will: `Session.for_dir(root, ports.session_ports(config), cb)`. It then calls the Session's own methods and runs the loop with `vim.wait`. git is real, behind the git shim whose call log records every fetch. GitHub is the stand-in gh on `PATH`. `vim.notify` and `os.time` are the world's stand-ins, which `session_ports` binds late. There are no fake ports. The behavior cases run in a temp repository with a bare origin; the budget cases run in the benchmark world of `tests/support/bench.lua`.
+- **Changed heads only (FR-103).** A second refresh after one PR's head moved fetches exactly that PR's new OID, to `refs/lookout/pr/<n>`, and no other. A refresh with no moved head fetches nothing.
+- **Pruning (FR-103).** After a PR closes, the next refresh deletes its `refs/lookout/pr/<n>` and `refs/lookout/base/<n>`, each with a compare-and-swap delete. A PR pinned by `session:pin` keeps its refs until `unpin` and the next refresh.
+- **One refetch (FR-074).** A read through `session:read_objects`, or a `session:hunks` call, whose commit is missing triggers exactly one `fetch_pr` of that PR's recorded OIDs and one retry, which then answers.
+- **Still missing (FR-074).** If the commit is still missing after the refetch, the call answers `object_missing{sha, pr}`. `vim.notify` gets one line the first time, and none for a second missing PR in the same session (one notice per kind). `session:hunks` for the other PRs answers normally.
+- **Budget shares (AD-16).** Each is the p95 of 20 timed samples after 3 warm-ups. A sample runs from just before the Session call to its callback:
+  - `FR-103: NFR-005 the Session's refresh of 200 open PRs (two index pages, parse, changed-head fetch) answers within 1.8 s`
+  - `FR-074: NFR-002 session:hunks for the 5 touching PRs of the 2,000-line file, on a cache miss, answers within 250 ms`
+  - `FR-074: NFR-002 the same calls on a cache hit answer within 5 ms`
+
+The budget testcases carry the FR-074 and FR-103 anchors because those are the Requirements Phase 3 completes. The anchor makes them due in the Phase that builds the measured code. CT-13 judges the end-to-end figures through `setup` in Phase 4. A breach fails the testcase with the measured p95 and every sample in its message.
+
 ---
 
 ## Implementation Phases
 
-Contract Tasks (CT-1 to CT-14) and the LC-1 and LC-2 machine Tasks go in the earliest Wave, as decompose schedules them. Every Task completing a covered Requirement depends on its contract Task.
+Contract Tasks (CT-1 to CT-15) and the LC-1 and LC-2 machine Tasks go in the earliest Wave, as decompose schedules them. Every Task completing a covered Requirement depends on its contract Task.
 
-Each phase ends with a **Completes** line: the FR and AS ids whose last piece that phase builds, so its Tasks claim them (`spec_anchors`). Earlier phases that build parts of them contribute (`spec_contributions`). Every FR and AS of the spec appears in exactly one Completes line. Phases 1 to 3 complete nothing; they contribute to the ids their modules serve.
+Each phase ends with a **Completes** line: the FR and AS ids whose last piece that phase builds, so its Tasks claim them (`spec_anchors`). Earlier phases that build parts of them contribute (`spec_contributions`). Every FR and AS of the spec appears in exactly one Completes line. Phases 1 and 2 complete nothing; they contribute to the ids their modules serve. Phase 3 completes FR-074 and FR-103, the two Requirements the Session decides alone, so CT-15 (with the Session's budget shares) is due when Phase 3 ends.
 
 ### Phase 1: Foundation (no dependencies)
 
@@ -1541,17 +1637,20 @@ Each phase ends with a **Completes** line: the FR and AS ids whose last piece th
 - Build `shell/git.lua`, which implements GitPort over gitcmd and process, with `object_missing` classification. Test it in temp repos with a bare origin carrying `refs/pull/N/head`.
 - Build `shell/gh.lua`, which implements GhPort over gh_query and gh_parse, classifying `gh_missing`, `gh_unauthenticated`, `rate_limited` and `fetch_failed`. Test it against the fake gh.
 - Build `shell/store.lua`: lock, read, merge, tmp+fsync+rename, `claim_submission`, the commit-prs cache, schema handling. Create `tests/matrix/store_writes_spec.lua` with the owner row.
+  - It keeps `my_saved_revs` and the reported set per key. It runs `store_merge.lost` on every `load` and on every `save`'s re-read under the lock, and passes new replacements once to `on_lost` (AD-4 triggers 1 and 2).
 - Build `shell/buffers.lua`: snapshot and debounce.
+- Build `shell/ports.lua`: `session_ports(config)` builds the real GitPort and GhPort over `shell/process.lua`, a late-bound `notify` and `now`, and the log. `init.lua` uses it in Phase 4, and CT-15 uses it now.
 - Build `orchestrator/session.lua`, the per-repo Session:
   - repository facts and choice
   - single-flight refresh, with LC-2 deciding freshness, the TTL and the rate gate (the Session imports `core/index_machine.lua` and branches only on the state it returns)
-  - `fetch_pr`, the one fetch path; changed-head fetch and pruning of unpinned refs
+  - `fetch_pr`, the one fetch path; changed-head fetch and pruning of unpinned refs (FR-103)
+  - `read_objects`: one refetch through `fetch_pr` on `object_missing`, then one retry (FR-074). `hunks` reads through it, and so do Review's base and head reads from Phase 5.
   - the hunk cache and the `refreshed` event
-  - one refetch on `object_missing`
   - one notice per kind
   - Add the `shell/git.lua` and Session rows to `tests/matrix/git_write_confinement_spec.lua`.
-- **Files:** `lua/lookout/shell/git.lua`, `lua/lookout/shell/gh.lua`, `lua/lookout/shell/store.lua`, `lua/lookout/shell/buffers.lua`, `lua/lookout/orchestrator/session.lua`, `tests/shell/git_spec.lua`, `tests/shell/gh_spec.lua`, `tests/shell/store_spec.lua`, `tests/shell/buffers_spec.lua`, `tests/orchestrator/session_spec.lua`, `tests/matrix/store_writes_spec.lua`, `tests/matrix/git_write_confinement_spec.lua`
-- **Completes:** none.
+- Performance work answers CT-15 here: at most two index pages of 100, `gh_parse` in a single pass, changed-head fetches batched into one `git fetch`, and hunk loads for a buffer's PRs through `async.all`. Phase 3 turns CT-15 green, the Session's share of NFR-002 and NFR-005 included (AD-16).
+- **Files:** `lua/lookout/shell/git.lua`, `lua/lookout/shell/gh.lua`, `lua/lookout/shell/store.lua`, `lua/lookout/shell/buffers.lua`, `lua/lookout/shell/ports.lua`, `lua/lookout/orchestrator/session.lua`, `tests/shell/git_spec.lua`, `tests/shell/gh_spec.lua`, `tests/shell/store_spec.lua`, `tests/shell/buffers_spec.lua`, `tests/shell/ports_spec.lua`, `tests/orchestrator/session_spec.lua`, `tests/matrix/store_writes_spec.lua`, `tests/matrix/git_write_confinement_spec.lua`
+- **Completes:** FR-074, FR-103.
 
 ### Phase 4: Overlay end to end (P1) (depends on Phase 3)
 
@@ -1562,23 +1661,23 @@ Each phase ends with a **Completes** line: the FR and AS ids whose last piece th
   - renamed paths
   - peek and picker models
   - status
-  - Create `tests/matrix/stale_work_spec.lua` with the owner and overlay rows.
+  - Create `tests/matrix/stale_work_spec.lua` with the owner and overlay rows and both catch-alls. Catch-all (2) checks each named exemption that exists, which is `session.lua` from here on.
 - Build `shell/overlay_view.lua` (signs, virt text through `safe_buf.chunks`, `]p`/`[p`, toggle) and `shell/peek.lua` (float through `safe_buf`, keys, `y` through `core/urls.lua`).
 - Build `shell/picker.lua` and `shell/picker_telescope.lua`. Entries are single-lined and sanitized. Previews go through `safe_buf`. The prompt carries an optional header.
 - Build `shell/log_view.lua` through `safe_buf`.
 - Add the overlay_view, peek, picker, picker_telescope and log_view rows to `tests/matrix/safe_display_spec.lua`.
 - Build `health.lua` with the P1 checks: gh and auth, the repository in use, Neovim and git versions, relay and fugitive detected or not, the hidden PR count through `target.hidden_line`, and the last failure of each kind.
 - Build `init.lua`:
-  - `setup` with the real ports and no overrides, and the Session registry by common dir
+  - `setup` with the real ports (the Session's through `ports.session_ports`) and no overrides, and the Session registry by common dir
   - autocmds (FocusGained, BufEnter, TextChanged/TextChangedI debounced, BufLeave)
   - overlay keymaps
   - `:Review refresh`, `:Lookout log`
   - `overlay_status`
   - the `LookoutRefreshed` and `LookoutOverlayChanged` User events
   - late-bound `vim.notify`, `vim.ui.*` and `os.time` (AD-15)
-- Performance work answers CT-13 here: hunk and base-line caches, `async.all` hunk loads, drift-only remap on edit. Phase 4 turns CT-13 green, plus the CT-1, CT-2, CT-3 and CT-11 testcases whose ids complete here.
+- Performance work answers CT-13 here, within what CT-15 left of each budget (AD-16): the base-line cache, drift-only remap on edit, and drawing only changed extmarks. Phase 4 turns CT-13 green, plus the CT-1, CT-2, CT-3 and CT-11 testcases whose ids complete here.
 - **Files:** `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/shell/overlay_view.lua`, `lua/lookout/shell/peek.lua`, `lua/lookout/shell/picker.lua`, `lua/lookout/shell/picker_telescope.lua`, `lua/lookout/shell/log_view.lua`, `lua/lookout/health.lua`, `lua/lookout/init.lua`, `tests/orchestrator/overlay_spec.lua`, `tests/shell/overlay_view_spec.lua`, `tests/shell/peek_spec.lua`, `tests/shell/picker_spec.lua`, `tests/health_spec.lua`, `tests/init_spec.lua`, `tests/matrix/stale_work_spec.lua`, `tests/matrix/safe_display_spec.lua`
-- **Completes:** FR-001, FR-002, FR-003, FR-004, FR-005, FR-006, FR-007, FR-008, FR-009, FR-011, FR-012, FR-072, FR-073, FR-074, FR-103, AS-001, AS-002, AS-003, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-010, AS-011, AS-012, AS-014, AS-015, AS-016, AS-017, AS-018, AS-019, AS-020, AS-077, AS-078.
+- **Completes:** FR-001, FR-002, FR-003, FR-004, FR-005, FR-006, FR-007, FR-008, FR-009, FR-011, FR-012, FR-072, FR-073, AS-001, AS-002, AS-003, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-010, AS-011, AS-012, AS-014, AS-015, AS-016, AS-017, AS-018, AS-019, AS-020, AS-077, AS-078.
 
 ### Phase 5: Review tab, read-only (P1) (depends on Phase 4)
 
@@ -1594,15 +1693,18 @@ Each phase ends with a **Completes** line: the FR and AS ids whose last piece th
   - layout toggle, `=` expanded diffs, `]c`/`[c`, `]f`/`[f`, `]u`, `gx` through `core/urls.lua`, `R` refresh
   - `gF` through drift
   - checked out vs snapshot, divergence counts
+  - base and head object reads through `session:read_objects` (FR-074)
+  - `reload_state(tab)`: re-reads the review file through `store.load`, which runs the lost-edit check (AD-4 trigger 3), and replaces the in-memory state. `R` calls it, and `init.lua`'s FocusGained callback calls it for every open review tab.
+  - `:Review worktree` checks the tab's Generations token after awaiting `Checkouts:create`, before reopening
   - status, and the `LookoutReviewChanged` User event
   - Register its key handlers with `shell/review_keys.lua`.
   - Add the review rows to the git-write-confinement, drift, store-writes and stale-work matrix specs.
-- Build `orchestrator/checkouts.lua`:
-  - `:Review worktree` (create, reopen as checked out, failure leaves the snapshot usable)
+- Build `orchestrator/checkouts.lua` over `CheckoutsPorts` (git, notify, config; no view port):
+  - `create` for `:Review worktree` (Review reopens as checked out; a failure leaves the snapshot usable)
   - removing clean checkouts of closed PRs on refresh, keeping dirty ones
-  - Add its row to the git-write-confinement matrix spec.
+  - Add its row to the git-write-confinement matrix spec. From here, the stale-work matrix spec's catch-all (2) also covers `checkouts.lua`: no view port, nothing drawn.
 - Build `shell/tab.lua` (panel buffer through `safe_buf`), `shell/file_pane.lua` (inline extmarks, and virt_lines through `safe_buf.virt_lines`; split with cursor and fold carry) and `shell/object_buf.lua` (`lookout://` names through `safe_buf`). Add the tab, file_pane, object_buf and help_view rows to the safe-display matrix spec.
-- Wire `:Review` and the review keys in `init.lua`. Add the kept dirty checkouts to `health.lua`.
+- Wire `:Review`, the review keys and the FocusGained call to `Review:reload_state` in `init.lua`. Add the kept dirty checkouts to `health.lua`.
 - Performance work answers CT-14 here: the panel renders before any file diff is computed, and the first file's base and head load in parallel. Phase 5 turns CT-14 green, plus the CT-2, CT-3, CT-4, CT-5 and CT-11 testcases whose ids complete here.
 - **Files:** `lua/lookout/core/inline.lua`, `lua/lookout/core/review.lua`, `lua/lookout/core/panel.lua`, `lua/lookout/core/review_keys.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/shell/tab.lua`, `lua/lookout/shell/file_pane.lua`, `lua/lookout/shell/object_buf.lua`, `lua/lookout/shell/review_keys.lua`, `lua/lookout/shell/help_view.lua`, `lua/lookout/init.lua`, `lua/lookout/health.lua`, `tests/core/inline_spec.lua`, `tests/core/review_spec.lua`, `tests/core/panel_spec.lua`, `tests/core/review_keys_spec.lua`, `tests/orchestrator/review_spec.lua`, `tests/orchestrator/checkouts_spec.lua`, `tests/shell/tab_spec.lua`, `tests/shell/file_pane_spec.lua`, `tests/shell/object_buf_spec.lua`, `tests/shell/review_keys_spec.lua`, `tests/shell/help_view_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `tests/matrix/store_writes_spec.lua`, `tests/matrix/stale_work_spec.lua`, `tests/matrix/git_write_confinement_spec.lua`, `tests/matrix/safe_display_spec.lua`
 - **Completes:** FR-010, FR-024, FR-030, FR-032, FR-033, FR-034, FR-035, FR-036, FR-040, FR-076, FR-106, FR-155, AS-013, AS-021, AS-022, AS-023, AS-025, AS-026, AS-027, AS-028, AS-029, AS-030, AS-032, AS-033, AS-034, AS-036, AS-037.
@@ -1641,10 +1743,10 @@ Each phase ends with a **Completes** line: the FR and AS ids whose last piece th
   - Register the `i` `D` `y` handlers with `shell/review_keys.lua`. This completes FR-037's key set.
   - Add its rows to the git-write-confinement, store-writes and stale-work matrix specs.
 - Extend `orchestrator/review.lua` with the MergedPR, ClosedPR, Commit, SinceLastLook and Branch targets:
-  - Branch covers the working state, unsaved buffers included, with viewed and note relocation on edits.
+  - Branch covers the working state, unsaved buffers included, with viewed and note relocation on edits. Edits arrive only through `Review:buf_changed(bufnr)`. The debounced TextChanged/TextChangedI callback in `init.lua` calls it after `Overlay:buf_changed`, and it checks the tab's Generations token after each await. Add its row to the stale-work matrix spec.
   - Add the interdiff view, the `↻` line and notes keyed by target.
 - Extend `core/panel.lua` (merged and closed headers, commit header, catch-up sections, rebased header) and `shell/peek.lua` (the blame answer).
-- Wire `:Review since/done` and `<leader>rb` in `init.lua`, and the history handlers.
+- Wire `:Review since/done` and `<leader>rb` in `init.lua`, the history handlers, and the debounced buffer-change call to `Review:buf_changed`.
 - **Files:** `lua/lookout/core/history.lua`, `lua/lookout/core/notes.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/core/panel.lua`, `lua/lookout/shell/peek.lua`, `lua/lookout/init.lua`, `tests/core/history_spec.lua`, `tests/core/notes_spec.lua`, `tests/orchestrator/history_spec.lua`, `tests/orchestrator/review_spec.lua`, `tests/core/panel_spec.lua`, `tests/matrix/git_write_confinement_spec.lua`, `tests/matrix/store_writes_spec.lua`, `tests/matrix/stale_work_spec.lua`
 - **Completes:** FR-020, FR-021, FR-022, FR-023, FR-037, FR-055, FR-058, FR-060, FR-061, FR-062, FR-063, FR-064, FR-070, FR-071, FR-075, FR-100, FR-104, FR-107, FR-150, AS-048, AS-053, AS-054, AS-055, AS-056, AS-057, AS-058, AS-059, AS-060, AS-061, AS-062, AS-063, AS-064, AS-065, AS-066, AS-067, AS-068, AS-069.
 
@@ -1679,8 +1781,8 @@ Policy for every component:
 | hunks, drift, mapping, anchor | goldens (renames, binary, no-EOL, CRLF); clamp cases | — | SC-001 laws: identity → exact, bounds and order, untouched → exact, composition of relocation |
 | overlay core, notice, log | label per region, `+N`, styles, status strings, staleness minutes; once per kind; ring eviction | — | marks never outside the buffer; one label per PR region |
 | gh_parse, target, generated | recorded fixtures: index pages, cap, PR states, threads, reviews, rate limit, auth errors; every `:Review` form and `invalid`; default target; pick order; lockfile defaults | — | parse never throws on fuzzed JSON shapes |
-| store_merge, store | merge cases; lost detection; tombstone GC | temp dirs: concurrent sessions (two coroutines plus a second Neovim process), kill between steps, newer schema read-only, lock staleness | disjoint edits commute; no item lost; same item: later save wins |
-| Session | fakes: single-flight joins, TTL, rate gate, stale keeps index, changed-head fetch only, prune unpinned, object_missing refetch once, off for gh_missing/no remote | temp repo with a bare origin and refs/pull/N/head, fake gh | — |
+| store_merge, store | merge cases; lost detection; `describe_lost` lines; tombstone GC | temp dirs: concurrent sessions (two coroutines plus a second Neovim process), kill between steps, newer schema read-only, lock staleness; a replaced item reported once through `on_lost` whether load, save or a re-read sees it first | disjoint edits commute; no item lost; same item: later save wins |
+| Session, ports | fakes: single-flight joins, TTL, rate gate, stale keeps index, changed-head fetch only, prune unpinned, `read_objects` refetch once, off for gh_missing/no remote | temp repo with a bare origin and refs/pull/N/head, fake gh; `session_ports` builds the real adapters (CT-15 repeats the FR-074 and FR-103 cases through it) | — |
 | Overlay orchestrator and views | fakes: exclusion, drafts, renames, generation discard | real buffers: extmarks, `]p`/`[p`, peek keys, picker native and telescope (pinned in tests/deps) | — |
 | Review core, panel, inline | viewed status by blob, next unviewed, adjacent file, expanded files, narrow; panel and inline goldens | — | inline never changes the head line count; every panel line has an action; `hunks` ascending and inside the head |
 | Review keys and help | resolve with remaps and `false`; help lines list only registered actions | every action bound only in its buffer kinds; unregistered actions unmapped | no two actions share an lhs in one buffer kind, for any remap table |
@@ -1690,7 +1792,8 @@ Policy for every component:
 | relay_item, relay, fugitive | item goldens, attribution | pinned relay with a capturing transport; pinned fugitive buffers | quoted text never breaks out of its fence |
 | Owned rules | — | `tests/matrix/*_spec.lua` drive the owner and every sibling, plus a catch-all row per rule | — |
 | Acceptance (CT-2 to CT-14) | — | through `setup`, Neovim's dispatchers, `vim.wait` and real processes with the stand-in gh (AD-15) | — |
-| Performance | — | CT-13 (Phase 4) and CT-14 (Phase 5): SC-009 p95 budgets as acceptance contracts, in every CI configuration (AD-16) | — |
+| Acceptance (CT-15) | — | through `ports.session_ports`, `Session.for_dir`, `vim.wait` and real processes with the stand-in gh; no `setup`, because Phase 3 precedes `init.lua` (AD-15) | — |
+| Performance | — | CT-15 (Phase 3: the Session's share), CT-13 (Phase 4: overlay and refresh end to end) and CT-14 (Phase 5): SC-009 p95 budgets as acceptance contracts, in every CI configuration (AD-16) | — |
 
 ---
 
@@ -1711,7 +1814,10 @@ Policy for every component:
   - **Parallelism.** Hunk loads for the touching PRs run in parallel through `async.all`.
   - **Refresh.** It parses 200 PRs from at most 2 pages, and file lists are capped per PR by GraphQL `first: 100`. A PR with more files is marked `files_truncated` and its overlay uses `git diff --name-only` after fetch.
   - **Review tab.** The panel renders before any file diff is computed.
-  - **Judged where built.** CT-13 holds the overlay and refresh budgets and is turned green by Phase 4. CT-14 holds the panel and first-diff budgets and is turned green by Phase 5 (AD-16). Both run through the production seams (AD-15) in the benchmark world of `tests/support/bench.lua`.
+  - **Judged where built (AD-16).** All three contracts run through the production seams (AD-15) in the benchmark world of `tests/support/bench.lua`:
+    - CT-15 holds the Session's share (refresh 1.8 s, hunk-cache miss 250 ms, hit 5 ms) and is turned green by Phase 3.
+    - CT-13 holds the overlay and refresh budgets end to end and is turned green by Phase 4.
+    - CT-14 holds the panel and first-diff budgets and is turned green by Phase 5.
 - **Reliability:** AD-4 (atomic, merged writes), AD-5 and LC-1 (exactly-once submission), AD-13 (no blind retries), NFR-022 timeouts in `shell/process.lua`.
 - **Neovim 0.10:**
   - `vim.text.diff` falls back to `vim.diff`.
@@ -1746,8 +1852,10 @@ tests/support/bin/gh          — stand-in gh, found by lookout through PATH: ex
                                 and a later response may answer from that list (`stdout_state`), so timed-out and lost
                                 submissions are visible to a later my_reviews query. `auth status` and `repo view --json
                                 parent` answer from the scenario like any other call
-tests/support/bin/git         — git shim, found through PATH: sleeps LOOKOUT_SLOW_GIT's delay for the named subcommands
-                                (`diff:200,show:200`), then execs the real git recorded in LOOKOUT_REAL_GIT
+tests/support/bin/git         — git shim, found through PATH: when LOOKOUT_FAKE_GIT_LOG is set, appends the call's argv as a
+                                JSON line to it (the counting point for fetches, CT-2 and CT-15); sleeps LOOKOUT_SLOW_GIT's
+                                delay for the named subcommands (`diff:200,show:200,worktree:200`), then execs the real git
+                                recorded in LOOKOUT_REAL_GIT
 tests/support/gh.lua          — helpers: write a scenario, read the call log, count calls by operationName, read server state
 tests/support/world.lua       — acceptance world: temp HOME and XDG dirs; PATH with tests/support/bin first; stand-ins for
                                 vim.notify, vim.ui.select, vim.ui.open, vim.lsp.buf.hover and os.time (captured, restorable);
@@ -1807,7 +1915,7 @@ Install the manifest by writing it to a temp file and passing it through `bun "$
 
 1. Run the harness smoke test: `bun scripts/loom-test.ts --junit /tmp/x.xml tests/core/result_spec.lua` exits 0 and writes JUnit with per-file testcases.
 2. Run the full suite: `nvim -l tests/run.lua` reports `N passed, 0 failed`. Run it again with `LOOKOUT_SEED=<other>`.
-3. Run the latency contracts: `nvim -l tests/run.lua tests/acceptance/overlay_latency_spec.lua tests/acceptance/review_latency_spec.lua` passes, which meets SC-009 (50/300 ms buffer entry, 30 ms remap, 500 ms panel, 1 s first diff, 2 s index refresh).
+3. Run the latency contracts: `nvim -l tests/run.lua tests/acceptance/session_spec.lua tests/acceptance/overlay_latency_spec.lua tests/acceptance/review_latency_spec.lua` passes. That covers the Session's shares (1.8 s, 250 ms, 5 ms) and SC-009 end to end (50/300 ms buffer entry, 30 ms remap, 500 ms panel, 1 s first diff, 2 s index refresh).
 4. Check CI: the 4-configuration matrix passes (SC-010).
 5. Manual checks, where only a person can judge (SC-011):
    - the overlay colors for open, draft and mine
