@@ -1,0 +1,7 @@
+# Optional plugins the specs load through world.use_deps (AD-21), pinned by commit.
+# scripts/fetch-test-deps.sh clones each into tests/deps/<name> at its pin.
+# name          url                                              commit
+plenary.nvim    https://github.com/nvim-lua/plenary.nvim         74b06c6c75e4eeb3108ec01852001636d85a932b
+telescope.nvim  https://github.com/nvim-telescope/telescope.nvim 1e1bab730218eaf97fce743be3f56e51075928ac
+vim-fugitive    https://github.com/tpope/vim-fugitive            3b753cf8c6a4dcde6edee8827d464ba9b8c4a6f0
+relay.nvim      https://github.com/peterstorm/relay.nvim         b7c1acbdbd16bddbf9d034e7618b989c26c44a49

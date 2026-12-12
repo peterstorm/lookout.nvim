@@ -1,0 +1,110 @@
+#!/usr/bin/env -S nvim -l
+-- Stand-in gh, first on PATH in the specs (AD-15): answers from the scenario in LOOKOUT_FAKE_GH, logs
+-- every call to LOOKOUT_FAKE_GH_LOG, keeps server state in LOOKOUT_FAKE_GH_STATE. The scenario model is
+-- tests/support/gh.lua (pure); this file only reads and writes files, sleeps and prints.
+
+local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h:h")
+local core = dofile(root .. "/tests/support/gh.lua")
+
+local function die(msg)
+  io.stderr:write("stand-in gh: " .. msg .. "\n")
+  os.exit(1)
+end
+
+local function read(path)
+  local fd = io.open(path, "rb")
+  if not fd then
+    return nil
+  end
+  local s = fd:read("*a")
+  fd:close()
+  return s
+end
+
+local function write(path, text)
+  local tmp = path .. ".tmp." .. vim.uv.os_getpid()
+  local fd = assert(io.open(tmp, "wb"))
+  fd:write(text)
+  fd:close()
+  assert(os.rename(tmp, path))
+end
+
+local function now_ms()
+  local sec, usec = vim.uv.gettimeofday()
+  return sec * 1000 + math.floor(usec / 1000)
+end
+
+-- Calls run in parallel (async.all, a peer Neovim): server state changes under a lock directory.
+local function with_lock(path, fn)
+  local lock = path .. ".lock"
+  local waited = 0
+  while not vim.uv.fs_mkdir(lock, 448) do
+    if waited >= 2000 then -- a holder killed inside its few-millisecond critical section
+      vim.uv.fs_rmdir(lock)
+      waited = 0
+    end
+    vim.uv.sleep(1)
+    waited = waited + 1
+  end
+  local ok, e = pcall(fn)
+  vim.uv.fs_rmdir(lock)
+  if not ok then
+    error(e, 0)
+  end
+end
+
+local argv = {}
+for i = 1, #_G.arg do
+  argv[i] = _G.arg[i]
+end
+local stdin = core.reads_stdin(argv) and io.stdin:read("*a") or nil
+local req = core.request(argv, stdin)
+
+local scenario_path = vim.env.LOOKOUT_FAKE_GH
+if not scenario_path or scenario_path == "" then
+  die("LOOKOUT_FAKE_GH is not set (write one with tests/support/gh.lua's scenario())")
+end
+local scenario_text = read(scenario_path) or die("cannot read scenario " .. scenario_path)
+local scenario = vim.json.decode(scenario_text)
+local state_path = (vim.env.LOOKOUT_FAKE_GH_STATE ~= nil and vim.env.LOOKOUT_FAKE_GH_STATE ~= "") and vim.env.LOOKOUT_FAKE_GH_STATE
+  or (scenario_path .. ".state")
+
+local outcome
+with_lock(state_path, function()
+  local text = read(state_path)
+  local state = core.parse_state(text and text ~= "" and vim.json.decode(text) or nil)
+  outcome = core.respond(scenario, state, req, { now = os.date("!%Y-%m-%dT%H:%M:%SZ"), argv = argv })
+  write(state_path, vim.json.encode(outcome.state))
+  local log = vim.env.LOOKOUT_FAKE_GH_LOG
+  if log and log ~= "" then
+    local fd = assert(io.open(log, "ab"))
+    fd:write(vim.json.encode({
+      argv = argv,
+      stdin = stdin,
+      key = req.key,
+      operationName = req.operationName,
+      variables = req.variables,
+      response = outcome.index,
+      at_ms = now_ms(),
+    }) .. "\n")
+    fd:close()
+  end
+end)
+
+local answer = outcome.answer
+local stdout = answer.stdout
+if answer.stdout_file then
+  local path = answer.stdout_file:sub(1, 1) == "/" and answer.stdout_file or (root .. "/" .. answer.stdout_file)
+  stdout = read(path) or die("cannot read stdout_file " .. path)
+end
+if answer.delay_ms > 0 then
+  vim.wait(answer.delay_ms, function()
+    return false
+  end, 5) -- runs the loop, so a SIGTERM (vim.system's timeout) ends the process at once
+end
+if stdout then
+  io.stdout:write(stdout)
+end
+io.stderr:write(answer.stderr)
+io.stdout:flush()
+os.exit(answer.exit)

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Git shim, first on PATH in the specs (AD-15, AS-020). Runs the real git in LOOKOUT_REAL_GIT.
+#
+#   LOOKOUT_FAKE_GIT_LOG  when set, one JSON line per call, written when it ends:
+#                         {"argv":[...],"sub":"fetch","cwd":"...","start_ms":..,"end_ms":..,"exit":0}
+#                         plus "signal":"TERM" when the call was stopped (SIGTERM/INT/HUP reach git too).
+#                         Times are wall-clock milliseconds; start_ms is taken before any delay.
+#   LOOKOUT_SLOW_GIT      "diff:200,show:200,fetch:1500": sleep that many ms before the named subcommand.
+#
+# With neither set the shim execs git directly. A SIGKILLed shim writes no line.
+
+real=${LOOKOUT_REAL_GIT:-}
+if [ -z "$real" ]; then
+  echo "git shim: LOOKOUT_REAL_GIT is not set (tests/support/world.lua sets it)" >&2
+  exit 127
+fi
+if [ -z "${LOOKOUT_FAKE_GIT_LOG:-}" ] && [ -z "${LOOKOUT_SLOW_GIT:-}" ]; then
+  exec "$real" "$@"
+fi
+
+now_ms() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    local t=${EPOCHREALTIME/[.,]/}
+    _now=$((10#$t / 1000))
+  else
+    _now=$(perl -MTime::HiRes=time -e 'printf "%d", time() * 1000')
+  fi
+}
+now_ms
+start=$_now
+
+# The subcommand: the first argument that is not a global option (or a global option's value).
+sub=
+skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then
+    skip=0
+    continue
+  fi
+  case "$a" in
+    -C | -c | --git-dir | --work-tree | --namespace | --config-env | --super-prefix) skip=1 ;;
+    -*) ;;
+    *)
+      sub=$a
+      break
+      ;;
+  esac
+done
+
+delay=0
+if [ -n "${LOOKOUT_SLOW_GIT:-}" ] && [ -n "$sub" ]; then
+  IFS=, read -r -a pairs <<<"$LOOKOUT_SLOW_GIT"
+  for pair in "${pairs[@]}"; do
+    name=${pair%%:*}
+    ms=${pair#*:}
+    case "$ms" in
+      '' | *[!0-9]*)
+        echo "git shim: bad LOOKOUT_SLOW_GIT entry '$pair' (want name:ms)" >&2
+        exit 2
+        ;;
+    esac
+    if [ "$name" = "$sub" ]; then delay=$ms; fi
+  done
+fi
+
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\t'/\\t}
+  s=${s//$'\r'/\\r}
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    local out='' c i
+    for ((i = 0; i < ${#s}; i++)); do
+      c=${s:i:1}
+      if [[ $c == [[:cntrl:]] ]]; then printf -v c '\\u%04x' "'$c"; fi
+      out+=$c
+    done
+    s=$out
+  fi
+  _json="\"$s\""
+}
+
+argv_json=
+for a in "$@"; do
+  json_str "$a"
+  argv_json+="${argv_json:+,}$_json"
+done
+if [ -n "$sub" ]; then
+  json_str "$sub"
+  sub_json=$_json
+else
+  sub_json=null
+fi
+json_str "$PWD"
+cwd_json=$_json
+
+log_line() { # exit [signal]
+  [ -n "${LOOKOUT_FAKE_GIT_LOG:-}" ] || return 0
+  now_ms
+  local extra=
+  if [ -n "${2:-}" ]; then extra=",\"signal\":\"$2\""; fi
+  printf '%s\n' "{\"argv\":[$argv_json],\"sub\":$sub_json,\"cwd\":$cwd_json,\"start_ms\":$start,\"end_ms\":$_now,\"exit\":$1$extra}" >>"$LOOKOUT_FAKE_GIT_LOG"
+}
+
+child=
+on_signal() { # name number
+  if [ -n "$child" ]; then
+    kill -"$1" "$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+  fi
+  log_line $((128 + $2)) "$1"
+  trap - "$1" # die by the same signal, as git would, so the caller sees a signal, not an exit code
+  kill -"$1" $$
+  exit $((128 + $2))
+}
+trap 'on_signal TERM 15' TERM
+trap 'on_signal INT 2' INT
+trap 'on_signal HUP 1' HUP
+
+# Children run in the background so a signal is handled at once; fd 3 carries the caller's stdin past
+# the /dev/null a background job would otherwise get.
+exec 3<&0
+if [ "$delay" -gt 0 ]; then
+  printf -v secs '%d.%03d' $((delay / 1000)) $((delay % 1000))
+  sleep "$secs" <&- &
+  child=$!
+  wait "$child"
+  child=
+fi
+"$real" "$@" <&3 3<&- &
+child=$!
+wait "$child"
+code=$?
+child=
+log_line "$code"
+exit "$code"

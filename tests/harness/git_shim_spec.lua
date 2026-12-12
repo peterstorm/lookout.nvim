@@ -1,0 +1,91 @@
+-- The git shim (tests/support/bin/git): logging, delays, passthrough.
+local world = require("support.world")
+local repo = require("support.repo")
+
+local function run_git(args, opts)
+  opts = opts or {}
+  local t0 = vim.uv.hrtime()
+  local r = vim.system(vim.list_extend({ "git" }, args), { cwd = opts.cwd, stdin = opts.stdin, text = true, timeout = opts.timeout }):wait()
+  return r, (vim.uv.hrtime() - t0) / 1e6
+end
+
+describe("git shim", function()
+  it("is the git on PATH, with the real git in LOOKOUT_REAL_GIT", function()
+    eq(world.BIN .. "/git", vim.fn.exepath("git"))
+    truthy(vim.env.LOOKOUT_REAL_GIT ~= "" and vim.env.LOOKOUT_REAL_GIT ~= world.BIN .. "/git")
+    eq(1, vim.fn.executable(vim.env.LOOKOUT_REAL_GIT))
+  end)
+
+  it("logs each call's argv, subcommand, cwd, start and end times and exit code", function()
+    local r = repo.new()
+    world.git_log()
+    local ok = run_git({ "-C", r.dir, "-c", "core.quotePath=false", "rev-parse", "HEAD" })
+    eq(r:rev("HEAD") .. "\n", ok.stdout)
+    local bad = run_git({ "rev-parse", "--verify", "nope" }, { cwd = r.dir })
+    eq(128, bad.code)
+    local calls = world.git_calls()
+    eq(2, #calls)
+    eq({ "-C", r.dir, "-c", "core.quotePath=false", "rev-parse", "HEAD" }, calls[1].argv)
+    eq({ "rev-parse", 0 }, { calls[1].sub, calls[1].exit })
+    eq({ "rev-parse", "--verify", "nope" }, calls[2].argv)
+    eq(128, calls[2].exit)
+    eq(r.dir, calls[2].cwd)
+    for _, c in ipairs(calls) do
+      truthy(c.end_ms >= c.start_ms and math.abs(c.start_ms - os.time() * 1000) < 60000, vim.inspect(c))
+    end
+    eq(2, #world.git_calls("rev-parse"))
+    eq(0, #world.git_calls("fetch"))
+  end)
+
+  it("escapes argv into valid JSON", function()
+    world.git_log()
+    run_git({ "version", 'quo"te', "back\\slash", "new\nline", "tab\tand\1ctl", "ünïcode" })
+    eq({ "version", 'quo"te', "back\\slash", "new\nline", "tab\tand\1ctl", "ünïcode" }, world.git_calls()[1].argv)
+  end)
+
+  it("passes stdin, stdout and exit codes through", function()
+    local r = repo.new()
+    world.git_log()
+    local hashed = run_git({ "hash-object", "--stdin" }, { cwd = r.dir, stdin = "hello\n" })
+    eq("ce013625030ba8dba906f756967f9e9ca394464a\n", hashed.stdout)
+    world.slow_git({ ["hash-object"] = 50 })
+    eq(hashed.stdout, run_git({ "hash-object", "--stdin" }, { cwd = r.dir, stdin = "hello\n" }).stdout, "stdin survives a delay")
+  end)
+
+  it("delays only the named subcommands (LOOKOUT_SLOW_GIT)", function()
+    local r = repo.new()
+    world.git_log()
+    world.slow_git({ status = 300, fetch = 1500 })
+    eq("fetch:1500,status:300", vim.env.LOOKOUT_SLOW_GIT)
+    local _, slow = run_git({ "-C", r.dir, "status", "--porcelain" })
+    local _, fast = run_git({ "-C", r.dir, "rev-parse", "HEAD" })
+    truthy(slow >= 300, ("status took %.0f ms"):format(slow))
+    truthy(fast < 250, ("rev-parse took %.0f ms"):format(fast))
+    local status = world.git_calls("status")[1]
+    truthy(status.end_ms - status.start_ms >= 300, vim.inspect(status))
+  end)
+
+  it("ends at once when stopped during a delay, logging the signal", function()
+    local r = repo.new()
+    world.git_log()
+    world.slow_git({ fetch = 1500 })
+    local res, ms = run_git({ "fetch", "origin" }, { cwd = r.dir, timeout = 200 })
+    eq(124, res.code)
+    truthy(ms < 1000, ("stopped after %.0f ms"):format(ms))
+    local fetch = world.git_calls("fetch")[1]
+    eq({ 143, "TERM" }, { fetch.exit, fetch.signal })
+  end)
+
+  it("execs git directly with neither a log nor delays", function()
+    local r = repo.new()
+    eq(nil, vim.env.LOOKOUT_FAKE_GIT_LOG)
+    eq(nil, vim.env.LOOKOUT_SLOW_GIT)
+    eq(r:rev("HEAD") .. "\n", run_git({ "rev-parse", "HEAD" }, { cwd = r.dir }).stdout)
+  end)
+
+  it("refuses to run without LOOKOUT_REAL_GIT", function()
+    local res = vim.system({ world.BIN .. "/git", "version" }, { env = { LOOKOUT_REAL_GIT = "" }, text = true }):wait()
+    eq(127, res.code)
+    truthy(res.stderr:find("LOOKOUT_REAL_GIT is not set", 1, true))
+  end)
+end)
