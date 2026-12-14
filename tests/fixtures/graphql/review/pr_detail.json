@@ -1,0 +1,38 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_kwDO142",
+        "number": 142,
+        "title": "Refactor auth",
+        "body": "Moves session handling into auth.\nAdds a token module.",
+        "url": "https://github.com/lookout/demo/pull/142",
+        "isDraft": false,
+        "state": "OPEN",
+        "merged": false,
+        "mergedAt": null,
+        "mergedBy": null,
+        "closed": false,
+        "closedAt": null,
+        "author": { "login": "alice" },
+        "viewerDidAuthor": false,
+        "baseRefName": "main",
+        "baseRefOid": "0000000000000000000000000000000000000000",
+        "headRefName": "feature/auth",
+        "headRefOid": "0000000000000000000000000000000000000000",
+        "updatedAt": "2025-12-11T00:30:00Z",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "0000000000000000000000000000000000000000",
+                "statusCheckRollup": { "state": "SUCCESS" }
+              }
+            }
+          ]
+        },
+        "timelineItems": { "nodes": [] }
+      }
+    }
+  }
+}

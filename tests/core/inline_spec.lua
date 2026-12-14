@@ -1,0 +1,379 @@
+-- core/inline: a head file drawn over itself (FR-033, AS-025). Pure: base and head lines in, an
+-- InlineRender out: deleted base lines as virtual lines, added head lines, changed words, folds of
+-- unchanged runs beyond 3 context lines, and the hunk starts ]c / [c visit.
+
+local function R(first, last)
+  return { first = first, last = last }
+end
+
+---`prefix .. i` for i in from..to.
+local function numbered(prefix, from, to)
+  local out = {}
+  for i = from, to do
+    out[#out + 1] = prefix .. i
+  end
+  return out
+end
+
+---The line lists joined in order.
+local function cat(...)
+  local out = {}
+  for _, list in ipairs({ ... }) do
+    vim.list_extend(out, list)
+  end
+  return out
+end
+
+local NOTHING = { virt_lines = {}, added = {}, words = {}, folds = {}, hunks = {} }
+
+---Lines over a small alphabet, so duplicates are common and the diff has real choices to make.
+local function random_lines(rand, max_len)
+  local lines = {}
+  for i = 1, rand(0, max_len) do
+    lines[i] = ({ "a", "b", "local x = 1", "local x = 2", "end", "" })[rand(1, 6)]
+  end
+  return lines
+end
+
+---A random edit of `old`: lines kept, replaced, deleted, inserted, and lines edited word by word.
+local function edited(rand, old)
+  local new = {}
+  for _, line in ipairs(old) do
+    local roll = rand(1, 10)
+    if roll <= 6 then
+      new[#new + 1] = line
+    elseif roll == 7 then
+      new[#new + 1] = line .. " -- edited"
+    elseif roll == 8 then
+      new[#new + 1] = "fresh " .. rand(1, 1000)
+      new[#new + 1] = line
+    end -- 9, 10: deleted
+  end
+  return new
+end
+
+local function random_case(rand)
+  if rand(1, 2) == 1 then
+    return { base = random_lines(rand, 30), head = random_lines(rand, 30) }
+  end
+  local base = random_lines(rand, 40)
+  return { base = base, head = edited(rand, base) }
+end
+
+---The base rebuilt from the render alone: before head line i its virtual lines, then head line i
+---unless it was added; the virtual lines after the last line close it.
+local function rebuild_base(head, r)
+  local virt_above = {}
+  for _, v in ipairs(r.virt_lines) do
+    virt_above[v.above] = v.lines
+  end
+  local added = {}
+  for _, n in ipairs(r.added) do
+    added[n] = true
+  end
+  local out = {}
+  for i = 1, #head + 1 do
+    vim.list_extend(out, virt_above[i] or {})
+    if i <= #head and not added[i] then
+      out[#out + 1] = head[i]
+    end
+  end
+  return out
+end
+
+---The head lines within 3 lines of a change: an added line, or the boundary a deletion sits on.
+local function near_change(head, r)
+  local near = {}
+  local function mark(first, last)
+    for i = math.max(1, first), math.min(#head, last) do
+      near[i] = true
+    end
+  end
+  for _, n in ipairs(r.added) do
+    mark(n - 3, n + 3)
+  end
+  for _, v in ipairs(r.virt_lines) do
+    mark(v.above - 3, v.above + 2)
+  end
+  return near
+end
+
+local function ascending(list, key, what)
+  for i = 2, #list do
+    truthy(key(list[i - 1]) < key(list[i]), what .. " not strictly ascending at " .. i)
+  end
+end
+
+local function id(x)
+  return x
+end
+
+describe("inline.render", function()
+  -- AS-025's file: head lines 1-2 added, 2 base lines replaced by head line 32 (one word changed),
+  -- head line 47 added, 62 head lines in all.
+  local BASE = cat(numbered("c", 1, 29), { "local secure = false", "local legacy = 1" }, numbered("c", 30, 58))
+  local HEAD = cat(
+    { "new 1", "new 2" },
+    numbered("c", 1, 29),
+    { "local secure = true" },
+    numbered("c", 30, 43),
+    { "added 47" },
+    numbered("c", 44, 58)
+  )
+
+  it("AS-025: draws AS-025's file: virtual deletions, added lines, the changed word, folds and hunks", function()
+    local inline = require("lookout.core.inline")
+    eq(62, #HEAD)
+    eq({
+      virt_lines = { { above = 32, lines = { "local secure = false", "local legacy = 1" } } },
+      added = { 1, 2, 32, 47 },
+      words = { { line = 32, col = 15, end_col = 19 } },
+      folds = { R(6, 28), R(36, 43), R(51, 62) },
+      hunks = { 1, 32, 47 },
+    }, inline.render(BASE, HEAD))
+  end)
+
+  it("puts a deletion's lines above the line that follows it and starts its hunk there", function()
+    local inline = require("lookout.core.inline")
+    eq({
+      virt_lines = { { above = 3, lines = { "c", "d" } } },
+      added = {},
+      words = {},
+      folds = {},
+      hunks = { 3 },
+    }, inline.render({ "a", "b", "c", "d", "e", "f" }, { "a", "b", "e", "f" }))
+  end)
+
+  it("puts a deletion at the end below the last line (above = line count + 1), its hunk on the last line", function()
+    local inline = require("lookout.core.inline")
+    eq({
+      virt_lines = { { above = 3, lines = { "d" } } },
+      added = {},
+      words = {},
+      folds = {},
+      hunks = { 2 },
+    }, inline.render({ "a", "b", "d" }, { "a", "b" }))
+  end)
+
+  it("draws a new file as all added and a deleted file as all virtual, one hunk at line 1", function()
+    local inline = require("lookout.core.inline")
+    eq({ virt_lines = {}, added = { 1, 2 }, words = {}, folds = {}, hunks = { 1 } }, inline.render({}, { "a", "b" }))
+    eq(
+      { virt_lines = { { above = 1, lines = { "a", "b" } } }, added = {}, words = {}, folds = {}, hunks = { 1 } },
+      inline.render({ "a", "b" }, {})
+    )
+    eq(NOTHING, inline.render({}, {}))
+  end)
+
+  it("folds the whole of an unchanged file and has no hunk to visit", function()
+    local inline = require("lookout.core.inline")
+    eq({ virt_lines = {}, added = {}, words = {}, folds = { R(1, 3) }, hunks = {} }, inline.render({ "a", "b", "c" }, { "a", "b", "c" }))
+  end)
+
+  it("keeps 3 context lines on each side: 6 unchanged lines between two changes stay open, 7 fold their middle line", function()
+    local inline = require("lookout.core.inline")
+    local six = inline.render(cat({ "x" }, numbered("u", 1, 6), { "y" }), cat({ "X" }, numbered("u", 1, 6), { "Y" }))
+    eq({}, six.folds)
+    eq({ 1, 8 }, six.hunks)
+    local seven = inline.render(cat({ "x" }, numbered("u", 1, 7), { "y" }), cat({ "X" }, numbered("u", 1, 7), { "Y" }))
+    eq({ R(5, 5) }, seven.folds)
+    eq({ 1, 9 }, seven.hunks)
+  end)
+
+  it("keeps 3 context lines on each side of a deletion", function()
+    local inline = require("lookout.core.inline")
+    local base = cat(numbered("u", 1, 10), { "gone" }, numbered("v", 1, 10))
+    local r = inline.render(base, cat(numbered("u", 1, 10), numbered("v", 1, 10)))
+    eq({ { above = 11, lines = { "gone" } } }, r.virt_lines)
+    eq({ R(1, 7), R(14, 20) }, r.folds)
+    eq({ 11 }, r.hunks)
+  end)
+
+  it("keeps the base lines the drift reports as moved: a swapped block draws as a deletion and an insertion", function()
+    local inline = require("lookout.core.inline")
+    local drift = require("lookout.core.drift")
+    ---The base lines the drift reports moved, as base line -> head line.
+    local function moved(base, head)
+      local d, out = drift.compute(base, head), {}
+      for n = 1, #base do
+        local t = drift.translate_line(d, n)
+        if t.kind == "moved" then
+          out[n] = t.line
+        end
+      end
+      return out
+    end
+    ---The laws every render keeps, checked on this example.
+    local function lawful(base, head, r)
+      ascending(r.hunks, id, "hunks")
+      ascending(r.folds, function(f)
+        return f.first
+      end, "folds")
+      for k, f in ipairs(r.folds) do
+        truthy(f.first <= f.last, "empty fold " .. k)
+        if k > 1 then
+          truthy(r.folds[k - 1].last < f.first, "folds overlap at " .. k)
+        end
+      end
+      eq(base, rebuild_base(head, r))
+    end
+
+    -- base {a,b,c,d} against head {c,d,a,b}: c and d move up two lines, a and b are deleted then added.
+    local base, head = { "a", "b", "c", "d" }, { "c", "d", "a", "b" }
+    eq({ [3] = 1, [4] = 2 }, moved(base, head))
+    local r = inline.render(base, head)
+    eq({
+      virt_lines = { { above = 1, lines = { "a", "b" } } },
+      added = { 3, 4 },
+      words = {},
+      folds = {},
+      hunks = { 1, 3 },
+    }, r)
+    lawful(base, head, r)
+
+    -- the same swap between unchanged runs: the moved lines stay open as context, the runs beyond fold
+    local wide_base = cat(numbered("u", 1, 10), base, numbered("v", 1, 10))
+    local wide_head = cat(numbered("u", 1, 10), head, numbered("v", 1, 10))
+    eq({ [13] = 11, [14] = 12 }, moved(wide_base, wide_head))
+    local wide = inline.render(wide_base, wide_head)
+    eq({
+      virt_lines = { { above = 11, lines = { "a", "b" } } },
+      added = { 13, 14 },
+      words = {},
+      folds = { R(1, 7), R(18, 24) },
+      hunks = { 11, 13 },
+    }, wide)
+    lawful(wide_base, wide_head, wide)
+  end)
+
+  it("pairs a change's lines in order: word spans on the paired head lines, the rest only added", function()
+    local inline = require("lookout.core.inline")
+    local r = inline.render(
+      { "keep", "local a = 1", "return a", "keep" },
+      { "keep", "local a = 2", "return a + b", "print(a)", "keep" }
+    )
+    eq({ { above = 2, lines = { "local a = 1", "return a" } } }, r.virt_lines)
+    eq({ 2, 3, 4 }, r.added)
+    eq({ { line = 2, col = 10, end_col = 11 }, { line = 3, col = 8, end_col = 12 } }, r.words)
+    eq({ 2 }, r.hunks)
+  end)
+
+  it("gives a line several changed words in order, and none to a pure insertion", function()
+    local inline = require("lookout.core.inline")
+    local r = inline.render({ "foo(a, b)" }, { "bar(a, c)", "inserted" })
+    eq({ { line = 1, col = 0, end_col = 3 }, { line = 1, col = 7, end_col = 8 } }, r.words)
+    eq({ 1, 2 }, r.added)
+    local inserted = inline.render({ "a", "b" }, { "a", "new", "b" })
+    eq({}, inserted.words)
+    eq({}, inserted.virt_lines)
+    eq({ 2 }, inserted.added)
+  end)
+
+  it("keeps the head's line count: rebuilding the base from the head and the render gives it back", function()
+    local inline = require("lookout.core.inline")
+    property(random_case, function(case)
+      local r = inline.render(case.base, case.head)
+      eq(case.base, rebuild_base(case.head, r))
+      local deleted = 0
+      for _, v in ipairs(r.virt_lines) do
+        truthy(1 <= v.above and v.above <= #case.head + 1, "virtual lines outside the head: " .. v.above)
+        truthy(#v.lines > 0, "empty virtual lines at " .. v.above)
+        deleted = deleted + #v.lines
+      end
+      eq(#case.base - (#case.head - #r.added), deleted, "virtual lines are the deleted base lines")
+      for _, n in ipairs(r.added) do
+        truthy(1 <= n and n <= #case.head, "added line outside the head: " .. n)
+      end
+      ascending(r.virt_lines, function(v)
+        return v.above
+      end, "virtual lines")
+      ascending(r.added, id, "added")
+    end)
+  end)
+
+  it("gives a deletion above the last line and one ending the file the last line as one hunk", function()
+    local inline = require("lookout.core.inline")
+    eq({
+      virt_lines = { { above = 2, lines = { "x" } }, { above = 3, lines = { "y" } } },
+      added = {},
+      words = {},
+      folds = {},
+      hunks = { 2 },
+    }, inline.render({ "a", "x", "b", "y" }, { "a", "b" }))
+  end)
+
+  it("hunks ascend: the distinct lines changes start on, each its first added line or where its deletion shows", function()
+    local inline = require("lookout.core.inline")
+    property(random_case, function(case)
+      local r = inline.render(case.base, case.head)
+      ascending(r.hunks, id, "hunks")
+      local added, starts = {}, {}
+      for _, n in ipairs(r.added) do
+        added[n] = true
+        if not added[n - 1] then
+          starts[n] = true -- an added run begins a change
+        end
+      end
+      for _, v in ipairs(r.virt_lines) do
+        -- a deletion shows on the line after it, or on the last line when it ends the file
+        starts[math.max(1, math.min(v.above, #case.head))] = true
+      end
+      local want = vim.tbl_keys(starts)
+      table.sort(want)
+      eq(want, r.hunks)
+      for _, n in ipairs(r.hunks) do
+        truthy(1 <= n and n <= math.max(1, #case.head), "hunk outside the buffer: " .. n)
+      end
+    end)
+  end)
+
+  it("folds exactly the head lines farther than 3 lines from every change, as maximal runs", function()
+    local inline = require("lookout.core.inline")
+    property(random_case, function(case)
+      local r = inline.render(case.base, case.head)
+      local near = near_change(case.head, r)
+      local folded = {}
+      for k, f in ipairs(r.folds) do
+        truthy(1 <= f.first and f.first <= f.last and f.last <= #case.head, "fold outside the head")
+        if k > 1 then
+          truthy(r.folds[k - 1].last + 1 < f.first, "folds overlap or touch")
+        end
+        for i = f.first, f.last do
+          folded[i] = true
+        end
+      end
+      for i = 1, #case.head do
+        eq(not near[i], folded[i] == true, "line " .. i)
+      end
+    end)
+  end)
+
+  it("puts word spans on added lines only, inside the line, in order", function()
+    local inline = require("lookout.core.inline")
+    property(random_case, function(case)
+      local r = inline.render(case.base, case.head)
+      local added = {}
+      for _, n in ipairs(r.added) do
+        added[n] = true
+      end
+      for k, w in ipairs(r.words) do
+        truthy(added[w.line], "word span on an unchanged line " .. w.line)
+        truthy(0 <= w.col and w.col < w.end_col and w.end_col <= #case.head[w.line], "span outside its line")
+        local prev = r.words[k - 1]
+        if prev then
+          truthy(prev.line < w.line or (prev.line == w.line and prev.end_col < w.col), "spans out of order")
+        end
+      end
+    end)
+  end)
+
+  it("draws nothing but folds for a file against itself", function()
+    local inline = require("lookout.core.inline")
+    property(function(rand)
+      return random_lines(rand, 30)
+    end, function(lines)
+      local folds = #lines > 0 and { R(1, #lines) } or {}
+      eq({ virt_lines = {}, added = {}, words = {}, folds = folds, hunks = {} }, inline.render(lines, lines))
+    end)
+  end)
+end)

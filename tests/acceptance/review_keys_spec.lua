@@ -1,0 +1,562 @@
+-- CT-5 acceptance: every FR-037 key in the review tab, in the buffer kinds AD-17 gives it, plus remapping
+-- and disabling through `keys`, and the worktree-buffer lhs that keep Vim's c, S, C and t. Production path
+-- only (AD-15): the real `setup`, `:Review` through Neovim's command dispatcher, keys through Neovim's
+-- input with mappings applied (never a lookout function), the real event loop and the stand-in gh;
+-- observed on windows, buffers, the panel's lines, lookout's buffer-local maps (desc "lookout: …"), the
+-- vim.ui.open and LSP-hover stand-ins, the stand-in gh's call log and the repository's refs.
+--
+-- The g? help this file fixes: a float listing each active key on its own line, the lhs first (after
+-- optional indentation, in key notation: `<CR>`, `<Space>`, `]c`), then whitespace and its description.
+
+local world = require("support.world")
+local gh = require("support.gh")
+local rw = require("acceptance.support.review_world")
+
+local WAIT = world.WAIT_MS
+local HEAD = rw.lines("head", "src/auth.lua")
+
+---The real setup (lua/lookout/init.lua).
+local function setup(w, extra)
+  require("lookout").setup(w:setup_opts(extra))
+end
+
+---`:Review <args>` through Neovim's command dispatcher.
+local function review(...)
+  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
+end
+
+---Keys through Neovim's input queue, mappings applied.
+local function press(keys)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+end
+
+local function wait_for(what, pred, ms)
+  if not vim.wait(ms or WAIT, pred, 10) then
+    error("timed out waiting for " .. what, 2)
+  end
+end
+
+local function wait_eq(what, expected, get, ms)
+  vim.wait(ms or WAIT, function()
+    return vim.deep_equal(expected, get())
+  end, 10)
+  eq(expected, get(), what)
+end
+
+local function settle(ms)
+  vim.wait(ms or 200, function()
+    return false
+  end, 10)
+end
+
+---@param opts { checkout: table?, threads: boolean?, serve: table?, setup: table? }?
+---@return review_world.World
+local function start(opts)
+  opts = opts or {}
+  local w = rw.new()
+  if opts.checkout then
+    w:checkout(opts.checkout)
+  end
+  if opts.threads then
+    w:with_threads()
+  end
+  w:serve(opts.serve)
+  w:enter()
+  setup(w, opts.setup)
+  return w
+end
+
+---Polled from right after `:Review`, before the tab exists: no panel yet is "not ready".
+local function panel_ready()
+  if rw.panel() == nil then
+    return false
+  end
+  local lines = rw.panel_lines()
+  return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
+end
+
+local function open_review(...)
+  review(...)
+  wait_for("the review panel of #142", panel_ready)
+end
+
+local function pane_shows(path)
+  local _, buf = rw.pane()
+  return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
+end
+
+---<CR> on a file's panel line; waits until the pane shows it (with `lines`, when given).
+local function open_file(path, lines)
+  rw.focus_file(path)
+  press("<CR>")
+  wait_for("the pane to show " .. path, function()
+    local _, buf = rw.pane()
+    return pane_shows(path) and (lines == nil or vim.deep_equal(lines, rw.buf_lines(assert(buf))))
+  end)
+  local win, buf = rw.pane()
+  return assert(win), assert(buf)
+end
+
+local function compose(text)
+  wait_for("the composer float", rw.in_float)
+  press("<Esc>ggcG" .. text .. "<Esc>")
+  vim.api.nvim_cmd({ cmd = "write" }, {})
+  if rw.in_float() then
+    vim.api.nvim_cmd({ cmd = "close" }, {})
+  end
+end
+
+local function cursor_line()
+  return vim.api.nvim_win_get_cursor(0)[1]
+end
+
+---A window of the current tab other than the panel whose lookout buffer contains `needle`.
+local function shown_elsewhere(needle)
+  local _, panel_buf = rw.panel()
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local buf = vim.api.nvim_win_get_buf(win)
+    if buf ~= panel_buf and rw.is_safe(buf) and table.concat(rw.buf_lines(buf), "\n"):find(needle, 1, true) then
+      return win
+    end
+  end
+  return nil
+end
+
+---The lines of the g? help float, once one shows.
+local function help_float()
+  wait_for("the g? help float", function()
+    for _, f in ipairs(rw.floats()) do
+      if f.safe and rw.find(f.lines, "^%s*g%?%s") then
+        return true
+      end
+    end
+    return false
+  end)
+  for _, f in ipairs(rw.floats()) do
+    if f.safe and rw.find(f.lines, "^%s*g%?%s") then
+      return f.lines
+    end
+  end
+  return {}
+end
+
+---True when the help lists `lhs` at the start of a line.
+local function lists(lines, lhs)
+  return rw.find(lines, "^%s*" .. vim.pesc(lhs) .. "%s") ~= nil
+end
+
+local function opened_last()
+  local opened = world.opened()
+  return opened[#opened]
+end
+
+describe("hunk, file and thread motions", function()
+  it("FR-037: ]c and [c jump between the hunks of the inline pane", function()
+    start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 10)
+    press("]c")
+    eq(32, cursor_line(), "]c from line 10")
+    press("]c")
+    eq(47, cursor_line(), "]c from line 32")
+    press("[c")
+    eq(32, cursor_line(), "[c from line 47")
+  end)
+
+  it("FR-037: ]c and [c jump between hunks in the side-by-side mode", function()
+    start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 10)
+    press("t")
+    wait_for("the side-by-side diff", function()
+      return rw.split() ~= nil
+    end)
+    local s = assert(rw.split())
+    rw.focus(s.head, 10)
+    press("]c")
+    eq(32, cursor_line(), "]c from line 10")
+    press("]c")
+    eq(47, cursor_line(), "]c from line 32")
+    press("[c")
+    eq(32, cursor_line(), "[c from line 47")
+  end)
+
+  it("FR-037: ]f and [f open the next and previous file in panel order", function()
+    start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    vim.api.nvim_set_current_win(win)
+    press("]f")
+    wait_for("src/old.lua in the pane", function()
+      return pane_shows("src/old.lua")
+    end)
+    vim.api.nvim_set_current_win((assert(rw.pane())))
+    press("]f")
+    wait_for("src/token.lua in the pane", function()
+      return pane_shows("src/token.lua")
+    end)
+    vim.api.nvim_set_current_win((assert(rw.pane())))
+    press("[f")
+    wait_for("src/old.lua in the pane again", function()
+      return pane_shows("src/old.lua")
+    end)
+  end)
+
+  it("FR-037: ]u opens the next unviewed file", function()
+    start()
+    open_review("142")
+    rw.focus_file("src/old.lua")
+    press("<Space>")
+    wait_for("src/old.lua viewed", function()
+      local f = rw.file(rw.panel_lines(), "src/old.lua")
+      return f ~= nil and f.status == "viewed"
+    end)
+    local win = open_file("src/auth.lua", HEAD)
+    vim.api.nvim_set_current_win(win)
+    press("]u")
+    wait_for("src/token.lua in the pane, past the viewed src/old.lua", function()
+      return pane_shows("src/token.lua")
+    end)
+  end)
+
+  it("FR-037: ]t and [t jump between threads and drafts in the file", function()
+    start({ threads = true })
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 45)
+    press("c")
+    compose("a draft at 45")
+    wait_for("the draft listed", function()
+      return rw.find(rw.panel_lines(), "^Pending  1 draft") ~= nil
+    end)
+    rw.focus(assert(rw.pane()), 1)
+    press("]t")
+    eq(40, cursor_line(), "]t to the open thread")
+    press("]t")
+    eq(45, cursor_line(), "]t to the draft")
+    press("[t")
+    eq(40, cursor_line(), "[t back to the thread")
+  end)
+end)
+
+describe("peek, working tree, layout and browser", function()
+  it("FR-037: K on a thread line shows the thread", function()
+    start({ threads = true })
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 40)
+    press("K")
+    wait_for("the thread shown", function()
+      return shown_elsewhere("should this be httpOnly?") ~= nil
+    end)
+    eq(0, #world.hovers(), "not the LSP hover")
+  end)
+
+  it("FR-037: K on a line without a thread falls back to the LSP hover", function()
+    start({ threads = true })
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 10)
+    press("K")
+    wait_for("the hover stand-in", function()
+      return #world.hovers() > 0
+    end)
+    eq(1, #world.hovers(), "one hover")
+    eq(nil, shown_elsewhere("should this be httpOnly?"), "no thread shown")
+  end)
+
+  it("FR-037: gF opens the working tree's file at the matching line", function()
+    local w = start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 50)
+    press("gF")
+    wait_for("the working tree's src/auth.lua", function()
+      return rw.buf_path(vim.api.nvim_get_current_buf()) == w:path("src/auth.lua")
+    end)
+    -- head lines 48-62 are base lines 46-60, and main (the working tree) is the base
+    eq(48, vim.api.nvim_win_get_cursor(0)[1], "head line 50 is the working tree's line 48")
+    eq("local v48 = 48", vim.api.nvim_get_current_line())
+  end)
+
+  it("FR-037: t toggles the side-by-side mode", function()
+    start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 32)
+    press("t")
+    wait_for("the side-by-side diff", function()
+      return rw.split() ~= nil
+    end)
+    vim.api.nvim_set_current_win(assert(rw.split()).head)
+    press("t")
+    wait_for("the inline pane", function()
+      return rw.split() == nil and rw.pane() ~= nil
+    end)
+  end)
+
+  it("FR-037: gx in the panel opens the PR, a commit or a thread in the browser", function()
+    local w = start({ threads = true })
+    open_review("142")
+    rw.focus(assert(rw.panel()), 1)
+    press("gx")
+    wait_eq("the PR URL", rw.URL .. "/pull/142", opened_last)
+
+    rw.focus_panel("should this be httpOnly%?")
+    press("gx")
+    wait_eq("the thread URL", rw.THREADS[1].url, opened_last)
+
+    rw.focus_panel("^▸ Commits")
+    press("<CR>")
+    wait_for("the commit list", function()
+      return rw.find(rw.panel_lines(), "Harden session cookie", 1) ~= nil
+    end)
+    rw.focus_panel("Harden session cookie")
+    press("gx")
+    wait_eq("the commit URL", rw.URL .. "/commit/" .. w:pr().commits[1], opened_last)
+  end)
+
+  it("FR-037: gx in a file opens the blob at the cursor line", function()
+    local w = start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 40)
+    press("gx")
+    wait_eq("the blob URL", ("%s/blob/%s/src/auth.lua#L40"):format(rw.URL, w:pr().head), opened_last)
+  end)
+end)
+
+describe("panel actions", function()
+  local PR_KEYS = {
+    "]c", "[c", "]f", "[f", "]u", "]t", "[t", "K", "gF", "t", "gx", "g?", "s", "R", "i", "=",
+    "<Space>", "<CR>", "<BS>", "q", "c", "S", "C",
+  }
+
+  it("FR-037: g? lists every active key with its lhs", function()
+    start()
+    open_review("142")
+    rw.focus(assert(rw.panel()), 1)
+    press("g?")
+    local lines = help_float()
+    for _, lhs in ipairs(PR_KEYS) do
+      truthy(lists(lines, lhs), ("g? lists %s:\n%s"):format(lhs, table.concat(lines, "\n")))
+    end
+  end)
+
+  it("FR-037: s opens the submit view", function()
+    start()
+    open_review("142")
+    rw.focus(assert(rw.panel()), 1)
+    press("s")
+    wait_for("the submit view", function()
+      local f = rw.float_with("Comment")
+      return f ~= nil and f.safe
+    end)
+  end)
+
+  it("FR-037: R re-queries the PR index and the PR once each, then redraws the panel", function()
+    start()
+    open_review("142")
+    settle(300)
+    local index, detail = gh.count(rw.OPS.index), gh.count(rw.OPS.detail)
+    local events = rw.record_events()
+    rw.focus(assert(rw.panel()), 1)
+    press("R")
+    wait_for("the refresh", function()
+      local panel_drawn = vim.iter(events.changes):any(function(c)
+        return c.what == "panel"
+      end)
+      return gh.count(rw.OPS.detail) > detail and panel_drawn
+    end)
+    settle(300)
+    eq(index + 1, gh.count(rw.OPS.index), "one index query")
+    eq(detail + 1, gh.count(rw.OPS.detail), "one PR-detail query")
+  end)
+
+  it("FR-037: i shows only what changed since my last look", function()
+    local w = start()
+    open_review("142")
+    rw.focus_file("src/auth.lua")
+    press("<Space>") -- review work records the reviewed head
+    wait_for("src/auth.lua viewed", function()
+      local f = rw.file(rw.panel_lines(), "src/auth.lua")
+      return f ~= nil and f.status == "viewed"
+    end)
+    rw.focus(assert(rw.panel()), 1)
+    press("q")
+    wait_for("the review tab closed", function()
+      return #vim.api.nvim_list_tabpages() == 1
+    end)
+    local util = rw.lines("head", "src/util.lua")
+    util[3] = "local t3 = 33"
+    w:push({ ["src/util.lua"] = util }, "Tune util")
+    w:serve()
+    open_review("142")
+    wait_for("the since-your-last-look line", function()
+      return rw.find(rw.panel_lines(), "^↻ 1 commits? since your last look %[i%]$") ~= nil
+    end)
+    rw.focus(assert(rw.panel()), 1)
+    press("i")
+    wait_eq("the interdiff's files", { "src/util.lua" }, function()
+      return rw.paths(rw.panel_lines())
+    end)
+  end)
+
+  it("FR-037: D marks the catch-up done and moves the last-look point", function()
+    local w = start()
+    local tip = w.repo:rev("main")
+    review("since", w.initial)
+    wait_for("the catch-up panel", function()
+      return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
+    end)
+    rw.focus(assert(rw.panel()), 1)
+    press("D")
+    wait_eq("refs/lookout/last-look/main", tip, function()
+      return vim.trim(w.repo:query({ "rev-parse", "--verify", "-q", "refs/lookout/last-look/main" }, { allow_failure = true }))
+    end)
+  end)
+
+  it("FR-037: = expands a file's diff in the panel and collapses it again", function()
+    start()
+    open_review("142")
+    rw.focus_file("src/user.lua")
+    press("=")
+    wait_for("the diff of src/user.lua in the panel", function()
+      return rw.find(rw.panel_lines(), 'local u5 = "five"', 1) ~= nil
+    end)
+    rw.focus_file("src/user.lua")
+    press("=")
+    wait_for("the diff collapsed", function()
+      return rw.find(rw.panel_lines(), 'local u5 = "five"', 1) == nil
+    end)
+  end)
+
+  it("FR-037: = on a file and <CR> on the generated line expand independently of each other", function()
+    start()
+    open_review("142")
+    rw.focus_file("src/user.lua")
+    press("=")
+    wait_for("the diff of src/user.lua in the panel", function()
+      return rw.find(rw.panel_lines(), 'local u5 = "five"', 1) ~= nil
+    end)
+    rw.focus_panel("2 generated")
+    press("<CR>")
+    wait_for("the generated files listed", function()
+      return rw.file(rw.panel_lines(), "gen/schema.lua") ~= nil
+    end)
+    truthy(rw.find(rw.panel_lines(), 'local u5 = "five"', 1) ~= nil, "src/user.lua's diff stays expanded")
+    rw.focus_panel("generated")
+    press("<CR>")
+    wait_for("the generated files hidden", function()
+      return rw.file(rw.panel_lines(), "gen/schema.lua") == nil
+    end)
+    truthy(rw.find(rw.panel_lines(), 'local u5 = "five"', 1) ~= nil, "src/user.lua's diff still expanded")
+  end)
+
+  it("FR-037: i without a last-reviewed head behind the PR's head leaves the whole PR in view", function()
+    start()
+    open_review("142")
+    local lines = rw.panel_lines()
+    eq(nil, rw.find(lines, "^↻"), "no since-your-last-look line on a PR never reviewed here")
+    local files = rw.paths(lines)
+    rw.focus(assert(rw.panel()), 1)
+    press("i")
+    settle(300)
+    eq(2, #vim.api.nvim_list_tabpages(), "my tab and the review tab")
+    eq(files, rw.paths(rw.panel_lines()), "the whole PR's files")
+  end)
+end)
+
+describe("key configuration and buffer kinds", function()
+  it("FR-037: keys remaps an action and false disables one: ]h moves, ]c and g? are unmapped", function()
+    start({ setup = { keys = { next_hunk = "]h", help = false } } })
+    open_review("142")
+    local win, buf = open_file("src/auth.lua", HEAD)
+    local _, panel_buf = rw.panel()
+    eq(nil, rw.lookout_map(buf, "]c"), "]c unmapped in the pane")
+    eq(nil, rw.lookout_map(assert(panel_buf), "]c"), "]c unmapped in the panel")
+    eq(nil, rw.lookout_map(panel_buf, "g?"), "g? unmapped")
+    truthy(rw.lookout_map(buf, "]h") ~= nil, "]h mapped")
+    rw.focus(win, 10)
+    press("]h")
+    eq(32, cursor_line(), "]h moves to the next hunk")
+  end)
+
+  it("FR-037: g? shows a remapped key under its new lhs", function()
+    start({ setup = { keys = { next_hunk = "]h" } } })
+    open_review("142")
+    rw.focus(assert(rw.panel()), 1)
+    press("g?")
+    local lines = help_float()
+    truthy(lists(lines, "]h"), "]h listed:\n" .. table.concat(lines, "\n"))
+    eq(false, lists(lines, "]c"), "]c not listed:\n" .. table.concat(lines, "\n"))
+  end)
+
+  it("FR-037: panel-only keys are mapped in the panel and not in file buffers; tab-wide keys in both", function()
+    start()
+    open_review("142")
+    local _, buf = open_file("src/auth.lua", HEAD)
+    local _, panel_buf = rw.panel()
+    for _, lhs in ipairs({ "<CR>", "<BS>", "=", "<Space>", "i", "s", "R", "g?", "q" }) do
+      truthy(rw.lookout_map(assert(panel_buf), lhs) ~= nil, lhs .. " mapped in the panel")
+      eq(nil, rw.lookout_map(buf, lhs), lhs .. " not mapped in the file")
+    end
+    for _, lhs in ipairs({ "]c", "[c", "]f", "[f", "]u", "]t", "[t", "K", "gF", "gx", "t", "c", "S", "C" }) do
+      truthy(rw.lookout_map(panel_buf, lhs) ~= nil, lhs .. " mapped in the panel")
+      truthy(rw.lookout_map(buf, lhs) ~= nil, lhs .. " mapped in the file")
+    end
+  end)
+
+  it("FR-037: in a checked-out file <leader>rc, <leader>rS, <leader>rC and <leader>rt act while c, S, C and t keep Vim's meaning", function()
+    start({ checkout = {} })
+    open_review()
+    local win, buf = open_file("src/auth.lua", HEAD)
+    for _, lhs in ipairs({ "<leader>rc", "<leader>rS", "<leader>rC", "<leader>rt" }) do
+      truthy(rw.lookout_map(buf, lhs) ~= nil, lhs .. " mapped")
+    end
+    for _, lhs in ipairs({ "c", "S", "C", "t" }) do
+      eq(nil, rw.lookout_map(buf, lhs), lhs .. " left to Vim")
+    end
+
+    rw.focus(win, 32)
+    press("cwfoo<Esc>")
+    eq("foo secure = true", vim.api.nvim_buf_get_lines(buf, 31, 32, false)[1], "cw changes a word")
+    press("u")
+
+    rw.focus(win, 32)
+    press("<leader>rt")
+    wait_for("the side-by-side diff", function()
+      return rw.split() ~= nil
+    end)
+    vim.api.nvim_set_current_win(assert(rw.split()).head)
+    press("<leader>rt")
+    wait_for("the inline pane", function()
+      return rw.split() == nil and rw.pane() ~= nil
+    end)
+
+    rw.focus(assert(rw.pane()), 40)
+    press("<leader>rc")
+    wait_for("the composer", rw.in_float)
+  end)
+
+  it("FR-037: in a snapshot's object buffer the bare c and t act", function()
+    start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    rw.focus(win, 32)
+    press("t")
+    wait_for("the side-by-side diff", function()
+      return rw.split() ~= nil
+    end)
+    vim.api.nvim_set_current_win(assert(rw.split()).head)
+    press("t")
+    wait_for("the inline pane", function()
+      return rw.split() == nil and rw.pane() ~= nil
+    end)
+    rw.focus(assert(rw.pane()), 40)
+    press("c")
+    wait_for("the composer", rw.in_float)
+  end)
+end)

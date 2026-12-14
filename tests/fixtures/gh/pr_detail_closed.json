@@ -1,0 +1,52 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 137,
+        "title": "Switch config format to YAML",
+        "body": "Replaces `widgets.toml` with `widgets.yaml`.\n\nSuperseded by #142.",
+        "author": {
+          "login": "erin"
+        },
+        "url": "https://github.com/acme/widgets/pull/137",
+        "state": "CLOSED",
+        "isDraft": false,
+        "isCrossRepository": true,
+        "baseRefName": "main",
+        "baseRefOid": "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841",
+        "headRefName": "erin/yaml-config",
+        "headRefOid": "9b1e4f0c2d7a3e5b8c6f1a2d4e7b9c0f3a5d8e1b",
+        "viewerDidAuthor": false,
+        "updatedAt": "2026-12-11T10:03:20Z",
+        "merged": false,
+        "mergedAt": null,
+        "mergedBy": null,
+        "closed": true,
+        "closedAt": "2026-12-11T10:03:20Z",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "9b1e4f0c2d7a3e5b8c6f1a2d4e7b9c0f3a5d8e1b",
+                "statusCheckRollup": {
+                  "state": "FAILURE"
+                }
+              }
+            }
+          ]
+        },
+        "timelineItems": {
+          "nodes": [
+            {
+              "__typename": "ClosedEvent",
+              "actor": {
+                "login": "bob"
+              },
+              "createdAt": "2026-12-11T10:02:31Z"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

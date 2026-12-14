@@ -1,0 +1,66 @@
+name: test
+
+# The Lua suite on every supported platform (NFR-024, SC-010): Linux on Neovim 0.10.4, stable and
+# nightly; macOS on stable. Each configuration runs the whole suite twice: once on the runner's default
+# property seed, once on a per-run seed with 300 cases per property (Testing Strategy).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} · nvim ${{ matrix.nvim }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45 # two suite runs, each budgeted at 15 minutes
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, nvim: v0.10.4 }
+          - { os: ubuntu-latest, nvim: stable }
+          - { os: ubuntu-latest, nvim: nightly }
+          - { os: macos-latest, nvim: stable }
+    env:
+      # Bounded waits get CI headroom; specs read it through world.WAIT_MS.
+      LOOKOUT_WAIT_MS: "5000"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.nvim }}
+
+      - name: Neovim and git versions
+        run: |
+          nvim --version
+          git --version
+
+      # The suite's only network step: the optional plugins in tests/deps.lock, at their pins (AD-21).
+      - name: Fetch pinned test dependencies
+        run: scripts/fetch-test-deps.sh
+
+      - name: Suite (default seed)
+        run: nvim -l tests/run.lua --all
+
+      # A seed that changes on every run and on every re-run attempt (run_id * 100 + run_attempt, an
+      # integer as tests/run.lua requires), logged here and printed by the runner on failure, so a
+      # failing case reproduces with LOOKOUT_SEED=<seed> LOOKOUT_PROPERTY_RUNS=300 nvim -l tests/run.lua --all.
+      - name: Suite (second seed, 300 cases per property)
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          LOOKOUT_PROPERTY_RUNS: "300"
+        run: |
+          export LOOKOUT_SEED=$(( RUN_ID * 100 + RUN_ATTEMPT ))
+          echo "LOOKOUT_SEED=$LOOKOUT_SEED LOOKOUT_PROPERTY_RUNS=$LOOKOUT_PROPERTY_RUNS"
+          nvim -l tests/run.lua --all

@@ -1,6 +1,7 @@
 -- tests/support/bench.lua: nearest-rank p95, the capped sampler with early stop, the benchmark world.
 local bench = require("support.bench")
 local gh = require("support.gh")
+local world = require("support.world")
 
 describe("bench.p95", function()
   it("is the 19th of 20 sorted samples (nearest rank)", function()
@@ -151,10 +152,8 @@ describe("bench.measure", function()
 end)
 
 describe("bench world", function()
-  it("builds the AD-16 world once with fast-import and hands out fresh copies", function()
-    local t0 = vim.uv.hrtime()
+  it("builds the AD-16 world with fast-import: 200 PR heads on origin, a main-only working clone", function()
     local w = bench.world()
-    local first_ms = (vim.uv.hrtime() - t0) / 1e6
     local r, model = w.repo, w.model
     eq(2000, #vim.fn.readfile(r:path(bench.BIG)))
     eq(200, #model.prs)
@@ -175,13 +174,16 @@ describe("bench world", function()
     local _, code = r:query({ "cat-file", "-e", model.prs[1].head_oid }, { allow_failure = true })
     truthy(code ~= 0)
     eq("", r:query({ "status", "--porcelain" }))
-    -- a second world is a copy, not a rebuild
-    local t1 = vim.uv.hrtime()
-    local w2 = bench.world()
-    local copy_ms = (vim.uv.hrtime() - t1) / 1e6
-    truthy(w2.repo.dir ~= r.dir)
-    eq(model.prs[200].head_oid, w2.model.prs[200].head_oid)
-    truthy(copy_ms < first_ms, ("copy %.0f ms, build %.0f ms"):format(copy_ms, first_ms))
+  end)
+
+  it("builds once per run and hands out distinct copies with the same model, whichever spec asked first", function()
+    local w1, w2 = bench.world(), bench.world()
+    eq(1, world.builds("bench"), "bench template builds this run")
+    truthy(w1.repo.dir ~= w2.repo.dir and w1.repo.origin ~= w2.repo.origin, "distinct copies")
+    eq(w1.model, w2.model)
+    eq(w1.model.prs[200].head_oid, vim.trim(w2.repo:origin_git({ "rev-parse", "refs/pull/200/head" })))
+    eq(w1.repo:rev("HEAD"), w2.repo:rev("HEAD"))
+    eq(0, world.builds("bench-never-asked"))
   end)
 
   it("serves the 200-PR index as two undelayed pages and each PR's detail", function()

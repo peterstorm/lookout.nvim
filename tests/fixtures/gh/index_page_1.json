@@ -1,0 +1,746 @@
+{
+  "data": {
+    "repository": {
+      "pullRequests": {
+        "totalCount": 5,
+        "pageInfo": {
+          "hasNextPage": true,
+          "endCursor": "Y3Vyc29yOnYyOpK5MjAyNi0xMi0xMVQyMTowMzo0N1rOAAAAgw=="
+        },
+        "nodes": [
+          {
+            "number": 142,
+            "title": "Parse nested tables in config loader",
+            "author": {
+              "login": "alice"
+            },
+            "isDraft": false,
+            "isCrossRepository": false,
+            "headRefName": "feat/nested-tables",
+            "headRefOid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae",
+            "baseRefName": "main",
+            "updatedAt": "2026-12-12T16:40:11Z",
+            "viewerDidAuthor": false,
+            "viewerLatestReviewRequest": {
+              "requestedReviewer": {
+                "__typename": "User",
+                "login": "dana"
+              }
+            },
+            "files": {
+              "totalCount": 7,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": [
+                {
+                  "path": "lua/widgets/config.lua",
+                  "additions": 64,
+                  "deletions": 12,
+                  "changeType": "MODIFIED"
+                },
+                {
+                  "path": "lua/widgets/parser.lua",
+                  "additions": 120,
+                  "deletions": 31,
+                  "changeType": "MODIFIED"
+                },
+                {
+                  "path": "lua/widgets/render.lua",
+                  "additions": 18,
+                  "deletions": 9,
+                  "changeType": "MODIFIED"
+                },
+                {
+                  "path": "lua/widgets/legacy.lua",
+                  "additions": 0,
+                  "deletions": 42,
+                  "changeType": "MODIFIED"
+                },
+                {
+                  "path": "lua/widgets/tables.lua",
+                  "additions": 88,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "lua/widgets/util/strings.lua",
+                  "additions": 3,
+                  "deletions": 1,
+                  "changeType": "RENAMED"
+                },
+                {
+                  "path": "README.md",
+                  "additions": 11,
+                  "deletions": 2,
+                  "changeType": "MODIFIED"
+                }
+              ]
+            }
+          },
+          {
+            "number": 145,
+            "title": "WIP: streaming renderer",
+            "author": {
+              "login": "dana"
+            },
+            "isDraft": true,
+            "isCrossRepository": false,
+            "headRefName": "dana/streaming-render",
+            "headRefOid": "3fa5da49f327d20305083dff6e01b51f0b9013b0",
+            "baseRefName": "main",
+            "updatedAt": "2026-12-12T09:15:00Z",
+            "viewerDidAuthor": true,
+            "viewerLatestReviewRequest": null,
+            "files": {
+              "totalCount": 2,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": [
+                {
+                  "path": "lua/widgets/render.lua",
+                  "additions": 40,
+                  "deletions": 22,
+                  "changeType": "MODIFIED"
+                },
+                {
+                  "path": "lua/widgets/stream.lua",
+                  "additions": 97,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                }
+              ]
+            }
+          },
+          {
+            "number": 131,
+            "title": "Vendor icon set",
+            "author": {
+              "login": "bob"
+            },
+            "isDraft": false,
+            "isCrossRepository": false,
+            "headRefName": "bob/vendor-icons",
+            "headRefOid": "fe7d136fb84aef8af30a977c501f8fbdbe60a660",
+            "baseRefName": "release/1.x",
+            "updatedAt": "2026-12-11T21:03:47Z",
+            "viewerDidAuthor": false,
+            "viewerLatestReviewRequest": null,
+            "files": {
+              "totalCount": 137,
+              "pageInfo": {
+                "hasNextPage": true,
+                "endCursor": "Y3Vyc29yOjEwMA=="
+              },
+              "nodes": [
+                {
+                  "path": "assets/icons/icon_000.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_001.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_002.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_003.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_004.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_005.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_006.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_007.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_008.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_009.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_010.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_011.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_012.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_013.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_014.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_015.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_016.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_017.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_018.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_019.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_020.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_021.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_022.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_023.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_024.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_025.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_026.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_027.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_028.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_029.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_030.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_031.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_032.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_033.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_034.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_035.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_036.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_037.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_038.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_039.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_040.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_041.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_042.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_043.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_044.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_045.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_046.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_047.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_048.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_049.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_050.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_051.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_052.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_053.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_054.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_055.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_056.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_057.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_058.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_059.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_060.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_061.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_062.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_063.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_064.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_065.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_066.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_067.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_068.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_069.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_070.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_071.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_072.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_073.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_074.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_075.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_076.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_077.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_078.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_079.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_080.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_081.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_082.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_083.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_084.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_085.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_086.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_087.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_088.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_089.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_090.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_091.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_092.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_093.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_094.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_095.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_096.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_097.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_098.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                },
+                {
+                  "path": "assets/icons/icon_099.svg",
+                  "additions": 14,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

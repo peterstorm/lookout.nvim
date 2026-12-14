@@ -1,0 +1,33 @@
+{
+  "data": {
+    "repository": {
+      "object": {
+        "__typename": "Commit",
+        "associatedPullRequests": {
+          "nodes": [
+            {
+              "number": 125,
+              "title": "Backport login form",
+              "url": "https://github.com/lookout/demo/pull/125",
+              "state": "MERGED",
+              "merged": true,
+              "mergedAt": "2025-12-11T05:00:00Z",
+              "baseRefName": "release/1.x",
+              "author": { "login": "frank" }
+            },
+            {
+              "number": 120,
+              "title": "Add login form",
+              "url": "https://github.com/lookout/demo/pull/120",
+              "state": "MERGED",
+              "merged": true,
+              "mergedAt": "2025-12-11T02:00:00Z",
+              "baseRefName": "main",
+              "author": { "login": "carol" }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

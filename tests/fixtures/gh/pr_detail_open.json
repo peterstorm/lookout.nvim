@@ -1,0 +1,44 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 142,
+        "title": "Parse nested tables in config loader",
+        "body": "Nested tables in `widgets.toml` were flattened on load.\n\n- parse `[a.b.c]` headers into nested tables\n- keep the legacy flat form behind `compat = true`\n\nCloses #98.",
+        "author": {
+          "login": "alice"
+        },
+        "url": "https://github.com/acme/widgets/pull/142",
+        "state": "OPEN",
+        "isDraft": false,
+        "isCrossRepository": false,
+        "baseRefName": "main",
+        "baseRefOid": "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841",
+        "headRefName": "feat/nested-tables",
+        "headRefOid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae",
+        "viewerDidAuthor": false,
+        "updatedAt": "2026-12-12T16:40:11Z",
+        "merged": false,
+        "mergedAt": null,
+        "mergedBy": null,
+        "closed": false,
+        "closedAt": null,
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae",
+                "statusCheckRollup": {
+                  "state": "SUCCESS"
+                }
+              }
+            }
+          ]
+        },
+        "timelineItems": {
+          "nodes": []
+        }
+      }
+    }
+  }
+}

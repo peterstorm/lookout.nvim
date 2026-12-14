@@ -58,11 +58,37 @@ describe("world stand-ins", function()
   end)
 
   it("restore puts the real functions back and install brings fresh stand-ins", function()
-    local stand_in = vim.notify
+    local WORLD_SOURCE = "@" .. world.ROOT .. "/tests/support/world.lua"
+    local function installed()
+      return {
+        notify = vim.notify,
+        select = vim.ui.select,
+        open = vim.ui.open,
+        hover = vim.lsp.buf.hover,
+        time = os.time,
+        system = vim.system,
+        new_timer = vim.uv.new_timer,
+        schedule = vim.schedule,
+        schedule_wrap = vim.schedule_wrap,
+        defer_fn = vim.defer_fn,
+      }
+    end
+    local function from_world(fns)
+      return vim.tbl_map(function(f)
+        return debug.getinfo(f, "S").source == WORLD_SOURCE
+      end, fns)
+    end
+    local stand_ins = installed()
+    local every = vim.tbl_map(function()
+      return true
+    end, stand_ins)
+    eq(every, from_world(stand_ins), "the world's stand-ins are installed")
     world.restore()
-    truthy(vim.notify ~= stand_in)
+    eq(vim.tbl_map(function()
+      return false
+    end, every), from_world(installed()), "the real functions are back")
     world.install()
-    eq(stand_in, vim.notify)
+    eq(stand_ins, installed())
     eq({}, world.notifications())
   end)
 
@@ -131,12 +157,294 @@ describe("world restart and reset", function()
     eq({ "" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
   end)
 
+  it("reset ends on a brand-new tabpage: no tab-local variable or extra tab survives", function()
+    local first = vim.api.nvim_get_current_tabpage()
+    vim.t.lookout_panel = { review = "left behind" }
+    vim.cmd("tabnew")
+    local second = vim.api.nvim_get_current_tabpage()
+    vim.t.lookout_panel = { review = "the review tab" }
+    world.reset()
+    local tabs = vim.api.nvim_list_tabpages()
+    eq(1, #tabs)
+    truthy(tabs[1] ~= first and tabs[1] ~= second, "a tabpage the testcase never saw")
+    eq(tabs[1], vim.api.nvim_get_current_tabpage())
+    eq(nil, vim.t.lookout_panel)
+    eq({}, vim.fn.gettabvar(1, ""), "no tab-local variable at all")
+  end)
+
+  it("reset replaces the tabpage even when the testcase left a single tab", function()
+    local only = vim.api.nvim_get_current_tabpage()
+    vim.t.lookout_panel = { review = "the only tab" }
+    world.reset()
+    eq({}, vim.fn.gettabvar(1, ""))
+    truthy(vim.api.nvim_get_current_tabpage() ~= only)
+    eq(1, #vim.api.nvim_list_tabpages())
+  end)
+
   it("reset clears the per-testcase env (gh scenario, git log, git delays)", function()
     require("support.gh").scenario({ responses = {} })
     world.git_log()
     world.slow_git({ diff = 1 })
     world.reset()
     eq({ nil, nil, nil, nil, nil }, { vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE, vim.env.LOOKOUT_FAKE_GIT_LOG, vim.env.LOOKOUT_SLOW_GIT })
+  end)
+end)
+
+---Runs `f(...)` with a lua/lookout/ file on the call stack (never as a tail call), so the world's stand-ins
+---count whatever `f` starts as lookout's.
+local as_lookout = assert(load(
+  "return function(f, ...) local r = vim.F.pack_len(f(...)) return vim.F.unpack_len(r) end",
+  "@" .. world.ROOT .. "/lua/lookout/world_spec_probe.lua"
+))()
+
+---Wall-clock milliseconds, the git shim log's clock.
+local function wall_ms()
+  local s, us = vim.uv.gettimeofday()
+  return s * 1000 + math.floor(us / 1000)
+end
+
+---Starts `git version` through lookout's process.run, the shim sleeping 1500 ms first; `answers` collects
+---what run calls back.
+---@param answers table[]
+---@param timeout_ms integer
+local function run_slow_git(answers, timeout_ms)
+  world.slow_git({ version = 1500 })
+  require("lookout.shell.process").run(
+    { exe = "git", argv = { "version" }, cwd = world.TMP, timeout_ms = timeout_ms, op = "world_spec" },
+    function(r)
+      answers[#answers + 1] = r
+    end
+  )
+end
+
+describe("world.restart ends lookout's in-flight work", function()
+  it("restart drops a git process lookout's process.run started: it runs to its end, unstopped by its old timeout, and its answer never comes", function()
+    world.git_log()
+    local answers = {}
+    run_slow_git(answers, 400)
+    vim.wait(50)
+    local restarted = wall_ms()
+    world.restart()
+    truthy(vim.wait(1500 + 1000, function()
+      return #world.git_calls("version") == 1
+    end), "the shim logged the call")
+    local call = world.git_calls("version")[1]
+    eq({ exit = 0, signal = nil }, { exit = call.exit, signal = call.signal }, "ended by itself, never stopped")
+    truthy(call.end_ms - restarted >= 1000, ("ended %d ms after the restart"):format(call.end_ms - restarted))
+    vim.wait(200) -- what its end would schedule
+    eq({}, answers)
+  end)
+
+  it("restart drops the callbacks lookout scheduled and stops its timers; a spec's own still run", function()
+    local ran = {}
+    local function note(what)
+      return function()
+        ran[#ran + 1] = what
+      end
+    end
+    as_lookout(vim.schedule, note("lookout schedule"))
+    local timer = as_lookout(vim.uv.new_timer)
+    timer:start(20, 0, note("lookout timer"))
+    as_lookout(vim.defer_fn, note("lookout defer_fn"), 20)
+    vim.schedule(note("spec schedule"))
+    local own = assert(vim.uv.new_timer())
+    own:start(20, 0, note("spec timer"))
+    world.restart()
+    vim.wait(200)
+    table.sort(ran)
+    eq({ "spec schedule", "spec timer" }, ran)
+    truthy(timer:is_closing(), "lookout's timer was closed")
+    own:close()
+  end)
+
+  it("restart drops the stdout and stderr callbacks of a process lookout started; until then they run", function()
+    local function start_echo(got)
+      local function collect(stream)
+        return function(_, data)
+          got[stream] = (got[stream] or "") .. (data or "")
+        end
+      end
+      return as_lookout(vim.system, { "sh", "-c", "sleep 0.2; echo out; echo err >&2" }, {
+        text = true,
+        stdout = collect("stdout"),
+        stderr = collect("stderr"),
+      })
+    end
+    local alive = {}
+    eq(0, start_echo(alive):wait().code)
+    eq({ stdout = "out\n", stderr = "err\n" }, alive, "a living lookout gets its output")
+    local ended = {}
+    local obj = start_echo(ended)
+    world.restart()
+    eq(0, obj:wait().code, "the process ran to its end")
+    vim.wait(200) -- what its end would deliver
+    eq({}, ended)
+  end)
+
+  it("vim.system(cmd, on_exit) from lookout: answered while lookout lives, dropped once a restart ends it", function()
+    local exits = {}
+    local function note_exit(out)
+      exits[#exits + 1] = out.code
+    end
+    as_lookout(vim.system, { "true" }, note_exit):wait()
+    truthy(vim.wait(1000, function()
+      return #exits == 1
+    end), "answered")
+    local obj = as_lookout(vim.system, { "sleep", "0.1" }, note_exit)
+    world.restart()
+    eq(0, obj:wait().code, "the process ran to its end")
+    vim.wait(200)
+    eq({ 0 }, exits)
+  end)
+
+  it("restart drops what lookout's vim.defer_fn and vim.schedule_wrap queued when their timers fired before it", function()
+    local ran = {}
+    local function note(what)
+      return function()
+        ran[#ran + 1] = what
+      end
+    end
+    local deferred = as_lookout(vim.defer_fn, note("lookout defer_fn"), 10)
+    local timer = as_lookout(vim.uv.new_timer)
+    timer:start(10, 0, as_lookout(vim.schedule_wrap, note("lookout schedule_wrap")))
+    truthy(vim.wait(1000, function()
+      return not deferred:is_active() and not timer:is_active()
+    end), "both timers fired")
+    eq({}, ran, "their callbacks are queued, not yet run")
+    world.restart()
+    vim.wait(200)
+    eq({}, ran)
+  end)
+
+  it("restart leaves a spec's own processes running, and vim.system(...):wait() works for lookout and the harness", function()
+    local exits = {}
+    vim.system({ "sleep", "0.2" }, {}, function(out)
+      exits[#exits + 1] = out.code
+    end)
+    local function git_version()
+      return vim.system({ "git", "--version" }, { text = true }):wait()
+    end
+    eq(0, as_lookout(git_version).code)
+    world.restart()
+    truthy(vim.wait(1000, function()
+      return #exits == 1
+    end), "the spec's own process ran to its end")
+    eq({ 0 }, exits)
+    eq(0, git_version().code)
+    eq(0, as_lookout(git_version).code)
+  end)
+
+  local leaked = {} -- answers lookout's work gave after its testcase ended
+  local leaked_log ---@type string  the git shim log of the testcase that left it running
+
+  it("(1 of 2) a testcase may end while lookout's git process is still running", function()
+    leaked_log = world.git_log()
+    run_slow_git(leaked, 300)
+  end)
+
+  it("(2 of 2) the after-each cleanup dropped it: its answer never reaches the next testcase", function()
+    vim.env.LOOKOUT_FAKE_GIT_LOG = leaked_log -- the cleanup cleared it; the process still writes there
+    truthy(vim.wait(1500 + 1000, function()
+      return #world.git_calls("version") == 1
+    end), "the process ran to its end")
+    vim.wait(200) -- what its end would schedule
+    eq({}, leaked)
+  end)
+
+  it("reset drains typeahead without executing it: a queued key does not eat the next keys", function()
+    vim.api.nvim_feedkeys("A", "ni", false) -- as telescope's Picker:find queues it
+    truthy(vim.fn.getchar(1) ~= 0, "queued")
+    world.reset()
+    eq(0, vim.fn.getchar(1), "drained")
+    eq("n", vim.api.nvim_get_mode().mode, "not executed")
+    vim.api.nvim_feedkeys("iok\27", "nx", false)
+    eq({ "ok" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  end)
+end)
+
+---The window state a plain, fresh testcase starts from.
+local function assert_one_plain_window()
+  eq(1, #vim.api.nvim_list_tabpages())
+  eq({}, vim.fn.gettabvar(1, ""), "no tab-local variable")
+  eq(1, #vim.api.nvim_list_wins())
+  eq(1, #vim.api.nvim_list_bufs())
+  eq({ "" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  local win = vim.api.nvim_get_current_win()
+  eq("", vim.api.nvim_win_get_config(win).relative, "not a floating window")
+  eq({ winfixbuf = false, previewwindow = false, scrollbind = false, cursorbind = false }, {
+    winfixbuf = vim.wo[win].winfixbuf,
+    previewwindow = vim.wo[win].previewwindow,
+    scrollbind = vim.wo[win].scrollbind,
+    cursorbind = vim.wo[win].cursorbind,
+  })
+end
+
+---Opens vim-fugitive's :Git blame on a fresh repository's README, leaving the pinned blame split focused.
+local function leave_blame_split()
+  local r = require("support.repo").new()
+  world.use_deps({ "vim-fugitive" })
+  vim.cmd.edit(vim.fn.fnameescape(r:path("README.md")))
+  vim.cmd("Git blame")
+  eq(2, #vim.api.nvim_list_wins(), "the blame split opened")
+  truthy(vim.wo.winfixbuf, "fugitive pins the focused blame window")
+end
+
+describe("world.reset from whatever windows a testcase left", function()
+  it("reset reaches one plain window when the current window is winfixbuf and a preview window", function()
+    vim.cmd("vsplit")
+    vim.wo.winfixbuf = true
+    vim.wo.previewwindow = true
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "pinned" })
+    local ok, e = pcall(world.reset)
+    eq(true, ok, tostring(e))
+    assert_one_plain_window()
+  end)
+
+  it("reset reaches one plain window when the current window is a float", function()
+    vim.cmd("vsplit")
+    vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, { relative = "editor", row = 1, col = 1, width = 5, height = 2 })
+    vim.wo.winfixbuf = true
+    vim.t.lookout_panel = { review = "focused float" }
+    local ok, e = pcall(world.reset)
+    eq(true, ok, tostring(e))
+    assert_one_plain_window()
+  end)
+
+  it("reset recovers from a vim-fugitive :Git blame split left focused", function()
+    leave_blame_split()
+    local ok, e = pcall(world.reset)
+    eq(true, ok, tostring(e))
+    assert_one_plain_window()
+    eq(nil, vim.g.loaded_fugitive, "optional plugins removed")
+  end)
+
+  it("reset raises, naming what remains and why, when a window close is blocked", function()
+    -- reset's own tab gets a second window, and closing it fails: the end state is not one window.
+    local group = vim.api.nvim_create_augroup("world_spec_blocked_close", {})
+    vim.api.nvim_create_autocmd("TabNewEntered", { group = group, once = true, command = "vsplit" })
+    local real_close = vim.api.nvim_win_close
+    vim.api.nvim_win_close = function()
+      error("blocked by the testcase")
+    end
+    local ok, e = pcall(world.reset)
+    vim.api.nvim_win_close = real_close
+    vim.api.nvim_del_augroup_by_id(group)
+    eq(false, ok, "a reset that leaves two windows does not pass")
+    truthy(tostring(e):find("world.reset: 1 tabpage and 2 windows remain, not one of each", 1, true), e)
+    truthy(tostring(e):find("blocked by the testcase", 1, true), e)
+  end)
+
+  it("the after-each cleanup leaves the next testcase clean after a vim-fugitive :Git blame split", function()
+    leave_blame_split()
+    vim.notify("left behind")
+    package.loaded["lookout"] = {}
+    local ok, e = pcall(world.cleanup)
+    eq(true, ok, tostring(e))
+    assert_one_plain_window()
+    eq(nil, vim.g.loaded_fugitive, "optional plugins removed")
+    eq(0, vim.fn.exists(":Git"))
+    eq(nil, package.loaded["lookout"], "lookout restarted")
+    eq({}, world.notifications(), "fresh stand-ins")
   end)
 end)
 

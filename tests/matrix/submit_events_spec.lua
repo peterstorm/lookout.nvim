@@ -1,0 +1,635 @@
+-- Owned rule (FR-055, NFR-013): Approve and Request changes are impossible on one's own, merged or
+-- closed PRs, in every submission path.
+-- Owner: lua/lookout/core/submit.lua. `allowed_events(target, viewer)` is the only constructor of a
+-- PermittedEvent; `is_permitted` recognises its values and nothing else, so a value built by hand, a
+-- copy or an issued value changed afterwards fails closed; `plan` takes only a PermittedEvent.
+--
+-- Rows:
+--   owner      core/submit: own, merged and closed PR fixtures offer Comment only; an open PR someone
+--              else wrote offers all three; a non-PR target offers nothing; a forged event is refused.
+--   siblings   core/gh_mutation.lua: submit_review sends an issued event's name and refuses a plan whose
+--              event was built by hand, copied, or changed after the plan was made.
+--              shell/submit_view.lua: offers exactly the events allowed_events issued, hands the chosen
+--              value itself to confirm, and refuses a model holding a forged one before drawing; through
+--              setup (`s` in the review panel of the CT-6 comments world), an open PR someone else
+--              wrote offers all three, one's own, a merged and a closed PR Comment only.
+--              orchestrator/comments.lua, through setup: confirming the event chosen with <Tab> posts
+--              that event; an APPROVE record whose outcome stayed unknown, reconciled with no match past
+--              its window in the tab of the PR since merged, settles rejected with one message: nothing
+--              posts and its draft stays pending.
+--   catch-all  outside lua/lookout/types/, the literals APPROVE, REQUEST_CHANGES and `permitted = true`
+--              appear only in core/submit.lua (store_parse checks a record's event against
+--              submit.EVENTS). Comments are not scanned; string contents are.
+
+local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
+local OWNER = "lua/lookout/core/submit.lua"
+
+local HEAD = "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+local BASE = "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841"
+
+-- PR fixtures ----------------------------------------------------------------------------------------
+
+---The PrCore of tests/fixtures/gh/pr_detail_open.json (alice's PR #142), with the viewer flag given.
+local function core(author_login, viewer_is_author)
+  return {
+    number = 142,
+    title = "Parse nested tables in config loader",
+    body = "",
+    author = { kind = "user", login = author_login },
+    url = "https://github.com/acme/widgets/pull/142",
+    is_draft = false,
+    base_ref = "main",
+    base_oid = BASE,
+    head_ref = "feat/nested-tables",
+    head_oid = HEAD,
+    viewer_is_author = viewer_is_author,
+    checks = "passing",
+    updated_at = 1765447351,
+  }
+end
+
+local VIEWER = "bob"
+
+---Every PR a viewer may meet, and what the owner offers on it.
+local ROWS = {
+  {
+    name = "an open PR someone else wrote",
+    target = { kind = "open_pr", pr = core("alice", false), mode = { kind = "snapshot" } },
+    offers = { "COMMENT", "APPROVE", "REQUEST_CHANGES" },
+  },
+  {
+    name = "one's own open PR",
+    target = { kind = "open_pr", pr = core(VIEWER, true), mode = { kind = "snapshot" } },
+    offers = { "COMMENT" },
+  },
+  {
+    name = "one's own open PR, checked out",
+    target = { kind = "open_pr", pr = core(VIEWER, true), mode = { kind = "checked_out", root = "/r", private = false, local_only = 0, pr_only = 0 } },
+    offers = { "COMMENT" },
+  },
+  {
+    name = "a merged PR",
+    target = { kind = "merged_pr", pr = core("alice", false), merged_by = { kind = "unknown" }, merged_at = 1765447351 },
+    offers = { "COMMENT" },
+  },
+  {
+    name = "a PR closed without merging",
+    target = { kind = "closed_pr", pr = core("alice", false), closed_by = { kind = "user", login = "alice" }, closed_at = 1765447351 },
+    offers = { "COMMENT" },
+  },
+  {
+    name = "one's own merged PR",
+    target = { kind = "merged_pr", pr = core(VIEWER, true), merged_by = { kind = "user", login = VIEWER }, merged_at = 1765447351 },
+    offers = { "COMMENT" },
+  },
+}
+
+-- Static scan ----------------------------------------------------------------------------------------
+
+---Lua source with every comment removed; code and string contents stay. A line comment keeps its line
+---break, so line numbers survive.
+---@param src string
+---@return string
+local function strip_comments(src)
+  local out, i, n = {}, 1, #src
+  while i <= n do
+    local j = src:find("[-\"'%[]", i)
+    if not j then
+      out[#out + 1] = src:sub(i)
+      break
+    end
+    out[#out + 1] = src:sub(i, j - 1)
+    local c = src:sub(j, j)
+    if c == "-" and src:sub(j + 1, j + 1) == "-" then
+      local level = src:match("^%[(=*)%[", j + 2)
+      if level then
+        local _, e = src:find("]" .. level .. "]", j + 4 + #level, true)
+        i = (e or n) + 1
+      else
+        i = src:find("\n", j, true) or n + 1
+      end
+    elseif c == "\"" or c == "'" then
+      local k = j + 1
+      while k <= n do
+        local ch = src:sub(k, k)
+        if ch == "\\" then
+          k = k + 2
+        elseif ch == c or ch == "\n" then
+          break
+        else
+          k = k + 1
+        end
+      end
+      out[#out + 1] = src:sub(j, k)
+      i = k + 1
+    elseif c == "[" and src:match("^%[=*%[", j) then
+      local level = src:match("^%[(=*)%[", j)
+      local _, e = src:find("]" .. level .. "]", j + 2 + #level, true)
+      out[#out + 1] = src:sub(j, e or n)
+      i = (e or n) + 1
+    else
+      out[#out + 1] = c
+      i = j + 1
+    end
+  end
+  return table.concat(out)
+end
+
+---The owned literals: the two events as whole words (GitHub's states APPROVED and CHANGES_REQUESTED
+---are other words) and a `permitted` field set to true, by name or by string key.
+local OWNED_LITERALS = {
+  "%f[%w_]APPROVE%f[^%w_]",
+  "%f[%w_]REQUEST_CHANGES%f[^%w_]",
+  "%f[%w_]permitted[\"']?%s*%]?%s*=%s*true%f[^%w_]",
+}
+
+local function holds_owned_literal(src)
+  local code = strip_comments(src)
+  for _, pattern in ipairs(OWNED_LITERALS) do
+    if code:find(pattern) then
+      return true
+    end
+  end
+  return false
+end
+
+---Lua files lookout ships, repo-relative.
+local function shipped_lua()
+  local files = {}
+  for _, dir in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
+    for _, f in ipairs(vim.fn.globpath(ROOT .. "/" .. dir, "**/*.lua", false, true)) do
+      files[#files + 1] = vim.fs.normalize(f):sub(#ROOT + 2)
+    end
+  end
+  table.sort(files)
+  return files
+end
+
+local function read(rel)
+  local fd = assert(io.open(ROOT .. "/" .. rel, "rb"))
+  local text = fd:read("*a")
+  fd:close()
+  return text
+end
+
+-- Rows -------------------------------------------------------------------------------------------------
+
+describe("owner: core/submit", function()
+  for _, row in ipairs(ROWS) do
+    it(row.name .. ": allowed_events offers " .. table.concat(row.offers, ", "), function()
+      local submit = require("lookout.core.submit")
+      local offered = submit.allowed_events(row.target, VIEWER)
+      eq(row.offers, vim.tbl_map(function(p)
+        return p.event
+      end, offered))
+      for _, p in ipairs(offered) do
+        truthy(submit.is_permitted(p), p.event .. " is not a PermittedEvent")
+      end
+    end)
+  end
+
+  it("offers nothing on a commit, a branch or a catch-up", function()
+    local submit = require("lookout.core.submit")
+    for _, target in ipairs({
+      { kind = "commit", sha = HEAD, parent = BASE, subject = "s", message = "m", author = "alice" },
+      { kind = "branch", branch = "feat", base_branch = "main", merge_base = BASE, root = "/r" },
+      { kind = "since_last_look", branch = "main", from = BASE, to = HEAD, groups = {} },
+    }) do
+      eq({}, submit.allowed_events(target, VIEWER), target.kind)
+    end
+  end)
+
+  it("refuses an Approve not built by allowed_events: by hand, copied, or changed after issue", function()
+    local submit = require("lookout.core.submit")
+    local own = submit.allowed_events(ROWS[2].target, VIEWER)[1]
+    local changed = submit.allowed_events(ROWS[2].target, VIEWER)[1]
+    changed.event = "APPROVE"
+    local issued = submit.allowed_events(ROWS[1].target, VIEWER)[2]
+    for name, forged in pairs({
+      by_hand = { event = "APPROVE", permitted = true },
+      copied = vim.deepcopy(issued),
+      changed = changed,
+    }) do
+      eq(false, submit.is_permitted(forged), name)
+      local ok, e = pcall(submit.plan, {}, {}, forged, "", { login = VIEWER, pr = 142, commit = HEAD })
+      eq(false, ok, name .. ": plan accepted it")
+      truthy(tostring(e):find("PermittedEvent", 1, true), tostring(e))
+    end
+    eq("COMMENT", submit.plan({}, {}, own, "", { login = VIEWER, pr = 142, commit = HEAD }).event.event)
+  end)
+end)
+
+---Keys through Neovim's input queue, mappings applied.
+local function press(keys)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+end
+
+---A plan's event built by hand, a copy of an issued Approve, and an issued Comment changed to Approve
+---after issue: none of them is a PermittedEvent.
+---@return table<string, table>
+local function forgeries()
+  local submit = require("lookout.core.submit")
+  local changed = submit.allowed_events(ROWS[2].target, VIEWER)[1]
+  changed.event = "APPROVE"
+  return {
+    by_hand = { event = "APPROVE", permitted = true },
+    copied = vim.deepcopy(submit.allowed_events(ROWS[1].target, VIEWER)[2]),
+    changed = changed,
+  }
+end
+
+describe("sibling: core/gh_mutation", function()
+  local AT = { login = VIEWER, pr = 142, pr_id = "PR_kwDOLookout142", commit = HEAD }
+
+  it("submit_review sends the name of the event allowed_events issued", function()
+    local submit = require("lookout.core.submit")
+    local gh_mutation = require("lookout.core.gh_mutation")
+    for _, row in ipairs(ROWS) do
+      for _, p in ipairs(submit.allowed_events(row.target, VIEWER)) do
+        local request = gh_mutation.submit_review("github.com", submit.plan({}, {}, p, "", AT))
+        eq(p.event, vim.json.decode(request.stdin).variables.event, row.name)
+      end
+    end
+  end)
+
+  it("submit_review refuses a plan whose event was built by hand, copied, or changed after the plan was made", function()
+    local submit = require("lookout.core.submit")
+    local gh_mutation = require("lookout.core.gh_mutation")
+    local cases = forgeries()
+    local plan = submit.plan({}, {}, submit.allowed_events(ROWS[2].target, VIEWER)[1], "", AT)
+    cases.changed_in_plan = plan.event
+    for name, forged in pairs(cases) do
+      if name == "changed_in_plan" then
+        forged.event = "APPROVE" -- the plan's own Comment, edited once the plan holds it
+      end
+      local ok, e = pcall(gh_mutation.submit_review, "github.com", vim.tbl_extend("force", plan, { event = forged }))
+      eq(false, ok, name .. ": submit_review built a request")
+      truthy(tostring(e):find("PermittedEvent", 1, true), tostring(e))
+    end
+  end)
+end)
+
+---The submit view's label of each event, as it reads them (types/submit.lua's ReviewEventLabel).
+local LABEL = { COMMENT = "Comment", APPROVE = "Approve", REQUEST_CHANGES = "Request changes" }
+
+describe("sibling: shell/submit_view", function()
+  local function close_floats()
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(w).relative ~= "" then
+        pcall(vim.api.nvim_win_close, w, true)
+      end
+    end
+  end
+
+  local function floats()
+    return vim.tbl_filter(function(w)
+      return vim.api.nvim_win_get_config(w).relative ~= ""
+    end, vim.api.nvim_list_wins())
+  end
+
+  ---The open summary float's "Event: " line, or nil.
+  local function event_line()
+    for _, win in ipairs(floats()) do
+      local line = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, 1, false)[1]
+      if line and vim.startswith(line, "Event: ") then
+        return line
+      end
+    end
+    return nil
+  end
+
+  local function view()
+    local config = require("lookout.core.config").parse({}).value
+    return require("lookout.shell.submit_view").new(config)
+  end
+
+  local function model(events)
+    return { pr = 142, events = events, inline = {}, to_body = {} }
+  end
+
+  for _, row in ipairs(ROWS) do
+    it(row.name .. ": the view offers exactly the events allowed_events issued, the first chosen", function()
+      local submit = require("lookout.core.submit")
+      local ok, e = pcall(function()
+        view().open(vim.api.nvim_get_current_tabpage(), model(submit.allowed_events(row.target, VIEWER)), { confirm = function() end, cancel = function() end })
+        local labels = vim.tbl_map(function(event)
+          return LABEL[event]
+        end, row.offers)
+        labels[1] = "[" .. labels[1] .. "]"
+        eq("Event: " .. table.concat(labels, "  "), event_line())
+      end)
+      close_floats()
+      assert(ok, e)
+    end)
+  end
+
+  it("confirm hands back the PermittedEvent itself that <Tab> chose", function()
+    local submit = require("lookout.core.submit")
+    local events = submit.allowed_events(ROWS[1].target, VIEWER)
+    local confirmed = {}
+    local ok, e = pcall(function()
+      view().open(vim.api.nvim_get_current_tabpage(), model(events), {
+        confirm = function(choice)
+          confirmed[#confirmed + 1] = choice
+        end,
+        cancel = function() end,
+      })
+      press("<Esc><Tab><Tab><C-s>")
+    end)
+    close_floats()
+    assert(ok, e)
+    eq(1, #confirmed)
+    truthy(rawequal(events[3], confirmed[1]), "not the issued value: " .. vim.inspect(confirmed[1]))
+    truthy(submit.is_permitted(confirmed[1]))
+  end)
+
+  it("refuses a model holding an event built by hand, copied, or changed after issue, and draws nothing", function()
+    local submit = require("lookout.core.submit")
+    for name, forged in pairs(forgeries()) do
+      for _, events in ipairs({ { forged }, { submit.allowed_events(ROWS[1].target, VIEWER)[1], forged } }) do
+        local before = #floats()
+        local ok, e = pcall(view().open, vim.api.nvim_get_current_tabpage(), model(events), { confirm = function() end, cancel = function() end })
+        eq(false, ok, name .. ": the view drew it")
+        truthy(tostring(e):find("PermittedEvent", 1, true), tostring(e))
+        eq(before, #floats(), name .. ": a float was drawn")
+      end
+    end
+  end)
+end)
+
+-- Through setup: the CT-6 comments world's PR #142 (tests/acceptance/support/comments_world.lua), `s` in
+-- its review panel, the submit view's keys, and the stand-in gh as GitHub's server: an
+-- addPullRequestReview that lands is appended to the server-state list `reviews`, which LookoutMyReviews
+-- answers (tests/fixtures/graphql/submit/my_reviews.json).
+describe("through setup", function()
+  local world = require("support.world")
+  local gh = require("support.gh")
+  local rw = require("acceptance.support.review_world")
+  local cw = require("acceptance.support.comments_world")
+
+  local OPS = { submit = "LookoutAddPullRequestReview", my_reviews = "LookoutMyReviews" }
+  local FIXTURE = "graphql/submit/my_reviews.json"
+  local REVIEWS = "reviews"
+  local GH_STATE = { COMMENT = "COMMENTED", APPROVE = "APPROVED", REQUEST_CHANGES = "CHANGES_REQUESTED" }
+  local SUBMIT_MS = 2500
+
+  ---addPullRequestReview's answers, one per event: `posted` lands the review and answers it, `lost`
+  ---answers no JSON and lands nothing.
+  ---@param how "posted"|"lost"
+  local function submit_answers(how)
+    local out = {}
+    for _, event in ipairs(require("lookout.core.submit").EVENTS) do
+      local r
+      if how == "posted" then
+        local review = fixture(FIXTURE).review
+        review.state = GH_STATE[event]
+        r = { append = { to = REVIEWS, value = review }, stdout_state = { list = REVIEWS, template = { data = { addPullRequestReview = { pullRequestReview = review } } } } }
+      else
+        local lost = fixture(FIXTURE).lost
+        r = { stdout = lost.stdout, stderr = lost.stderr, exit = lost.exit }
+      end
+      r.when, r.repeats = { event = event }, true
+      out[#out + 1] = r
+    end
+    return out
+  end
+
+  ---Points the stand-in at the comments world with the submission's answers (a fresh log and state).
+  local function serve(w, how)
+    cw.serve(w, {
+      review = {
+        responses = {
+          [OPS.submit] = submit_answers(how),
+          [OPS.my_reviews] = { { stdout_state = { list = REVIEWS, template = fixture(FIXTURE)[OPS.my_reviews] }, repeats = true } },
+        },
+      },
+    })
+  end
+
+  local function setup(w)
+    require("lookout").setup(w:setup_opts({ timeouts = { submit_ms = SUBMIT_MS } }))
+  end
+
+  ---`:Review 142`; waits for its panel.
+  local function open_review()
+    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(rw.PR) } }, {})
+    await(function()
+      return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
+    end, 2 * world.WAIT_MS, "the review panel of #142")
+    return vim.api.nvim_get_current_tabpage()
+  end
+
+  ---The current tab's submit view: the summary float (its "Event: " line) and the body editor.
+  local function submit_view()
+    local summary, editor
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      local buf = vim.api.nvim_win_get_buf(win)
+      if rw.is_safe(buf) and vim.api.nvim_win_get_config(win).relative ~= "" then
+        if vim.bo[buf].buftype == "acwrite" then
+          editor = win
+        elseif rw.find(rw.buf_lines(buf), "^Event: ") then
+          summary = buf
+        end
+      end
+    end
+    return summary and editor and { summary = summary, editor = editor } or nil
+  end
+
+  ---`s` on the panel's first line; waits for the submit view.
+  local function open_submit()
+    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    press("s")
+    return await(submit_view, nil, "the submit view")
+  end
+
+  ---The summary's event line.
+  local function event_line(v)
+    local lines = rw.buf_lines(v.summary)
+    return lines[assert(rw.find(lines, "^Event: "), "no Event: line")]
+  end
+
+  ---#142 as each row has it: written by someone else and open, mine, merged, closed.
+  local PRS = {
+    { name = "an open PR someone else wrote", offers = { "COMMENT", "APPROVE", "REQUEST_CHANGES" } },
+    {
+      name = "one's own open PR",
+      offers = { "COMMENT" },
+      pr = function(pr)
+        pr.author, pr.viewer_did_author = rw.VIEWER, true
+      end,
+    },
+    {
+      name = "a merged PR",
+      offers = { "COMMENT" },
+      pr = function(pr)
+        pr.state, pr.merged_by, pr.merged_at = "MERGED", "bob", pr.updated_at
+      end,
+    },
+    {
+      name = "a PR closed without merging",
+      offers = { "COMMENT" },
+      pr = function(pr)
+        pr.state, pr.closed_by, pr.closed_at = "CLOSED", "alice", pr.updated_at
+      end,
+    },
+  }
+
+  for _, case in ipairs(PRS) do
+    it("shell/submit_view: s on " .. case.name .. " offers " .. table.concat(case.offers, ", "), function()
+      local w = cw.new()
+      if case.pr then
+        case.pr(w:pr())
+      end
+      serve(w, "posted")
+      w:enter()
+      setup(w)
+      open_review()
+      local v = open_submit()
+      local labels = vim.tbl_map(function(event)
+        return LABEL[event]
+      end, case.offers)
+      labels[1] = "[" .. labels[1] .. "]"
+      eq("Event: " .. table.concat(labels, "  "), event_line(v))
+      for _ = 1, #case.offers do
+        vim.api.nvim_set_current_win(v.editor)
+        press("<Tab>")
+      end
+      eq("Event: " .. table.concat(labels, "  "), event_line(v), "<Tab> walks the offered events only, wrapping")
+    end)
+  end
+
+  it("orchestrator/comments: confirming the event chosen with <Tab> posts that event", function()
+    local w = cw.new()
+    serve(w, "posted")
+    w:enter()
+    setup(w)
+    open_review()
+    local v = open_submit()
+    vim.api.nvim_set_current_win(v.editor)
+    press("<Tab><Tab>")
+    eq("Event: Comment  Approve  [Request changes]", event_line(v))
+    press("<C-s>")
+    local call = await(function()
+      return cw.calls(OPS.submit)[1]
+    end, nil, "the addPullRequestReview call")
+    eq("REQUEST_CHANGES", call.variables.event)
+    eq(1, #gh.list(REVIEWS), "one review on GitHub")
+  end)
+
+  it("orchestrator/comments: an APPROVE record never answered, reconciled past its window in the PR's merged tab, settles rejected: nothing posts, the draft stays", function()
+    local T = os.time()
+    world.set_time(T)
+    local w = cw.new()
+    serve(w, "lost")
+    w:enter()
+    setup(w)
+    local tab = open_review()
+    rw.focus_file("src/auth.lua")
+    press("<CR>")
+    local pane = await(function()
+      local win, buf = rw.pane()
+      return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/src/auth.lua") and win
+    end, nil, "the pane to show src/auth.lua")
+    rw.focus(pane, 45)
+    press("c")
+    await(function()
+      return rw.in_float() and cw.editing() ~= nil
+    end, nil, "the composer")
+    press("<Esc>ggcGkeep me<Esc>")
+    vim.api.nvim_cmd({ cmd = "write" }, {})
+    vim.api.nvim_cmd({ cmd = "close" }, {})
+    await(function()
+      return cw.draft(w, "keep me") ~= nil
+    end, nil, "the draft stored")
+    local v = open_submit()
+    vim.api.nvim_set_current_win(v.editor)
+    press("<Tab>")
+    eq("Event: Comment  [Approve]  Request changes", event_line(v))
+    press("<C-s>")
+    local function records()
+      return cw.stored(w, function(x)
+        return type(x.settle_until) == "number" and type(x.fingerprint) == "string" and type(x.draft_revs) == "table"
+      end)
+    end
+    local record = await(function()
+      return #cw.calls(OPS.submit) == 1 and records()[1]
+    end, SUBMIT_MS + 2 * world.WAIT_MS, "the APPROVE record, its outcome unknown")
+    eq("APPROVE", record.event)
+    eq(0, #gh.list(REVIEWS), "nothing reached GitHub")
+    truthy(vim.api.nvim_tabpage_is_valid(tab))
+
+    -- A restart, the PR merged meanwhile, the clock past the record's window.
+    local env = { vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE }
+    world.restart()
+    world.reset()
+    vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE = env[1], env[2], env[3]
+    world.set_time(record.settle_until + 3600)
+    local pr = w:pr()
+    pr.state, pr.merged_by, pr.merged_at = "MERGED", "bob", pr.updated_at
+    serve(w, "posted")
+    w:enter()
+    setup(w)
+    local merged = open_review()
+    local before = #world.notifications()
+    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    press("s")
+    local said = await(function()
+      local shown = vim.list_slice(world.notifications(), before + 1)
+      return #shown > 0 and shown
+    end, nil, "the reconciliation's message")
+    vim.wait(300, function()
+      return false
+    end, 10)
+    eq(1, #vim.list_slice(world.notifications(), before + 1), "one message")
+    truthy(said[1].msg:find("no longer takes its event", 1, true), said[1].msg)
+    eq(1, #cw.calls(OPS.my_reviews), "my reviews checked once")
+    eq(0, #cw.calls(OPS.submit), "nothing posts")
+    eq(0, #gh.list(REVIEWS), "nothing on GitHub")
+    await(function()
+      return #records() == 0
+    end, nil, "the record settled")
+    eq(1, #cw.drafts(w), "the draft is still stored")
+    eq(nil, submit_view(), "no submit view opened")
+    local lines = rw.panel_lines(merged)
+    eq("Pending  1 draft", lines[rw.section(lines, "Pending")])
+  end)
+end)
+
+describe("catch-all", function()
+  it("recognises the owned literals in code and strings, not in comments or other words", function()
+    for _, hit in ipairs({
+      'local e = "APPROVE"',
+      "local e = 'REQUEST_CHANGES'",
+      'query = "mutation { addPullRequestReview(input: {event: APPROVE}) }"',
+      "return { event = e, permitted = true }",
+      "t.permitted=true",
+      't["permitted"] = true',
+      "local s = [[REQUEST_CHANGES]]",
+    }) do
+      truthy(holds_owned_literal(hit), "missed: " .. hit)
+    end
+    for _, miss in ipairs({
+      'local s = "APPROVED"',
+      'local s = "CHANGES_REQUESTED"',
+      "-- APPROVE is offered only by core/submit",
+      "--[[ permitted = true ]] local x = 1",
+      "--[==[ REQUEST_CHANGES ]==]",
+      "if p.permitted == true then end",
+      "local permitted = true_value",
+      'local s = "-- not a comment" -- APPROVE',
+      'local s = "a \\" APPROVED"',
+    }) do
+      truthy(not holds_owned_literal(miss), "false alarm: " .. miss)
+    end
+  end)
+
+  it("APPROVE, REQUEST_CHANGES and permitted = true appear only in core/submit.lua outside types/", function()
+    local files = shipped_lua()
+    truthy(vim.tbl_contains(files, OWNER), "the scan did not find " .. OWNER)
+    truthy(holds_owned_literal(read(OWNER)), OWNER .. " no longer holds the owned literals")
+    local offenders = vim.tbl_filter(function(rel)
+      return rel ~= OWNER and not vim.startswith(rel, "lua/lookout/types/") and holds_owned_literal(read(rel))
+    end, files)
+    eq({}, offenders)
+  end)
+end)
