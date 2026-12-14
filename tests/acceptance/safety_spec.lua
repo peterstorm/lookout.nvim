@@ -74,9 +74,11 @@ local OPS = {
 local TIMEOUTS = { gh_ms = 300, fetch_ms = 400, git_ms = 200, submit_ms = 500 } -- CT-10's short timeouts
 local DELAY_MS = 1000 -- a delayed process in the non-blocking cases
 local LATE_MS = 1500 -- a delayed process past its kind's timeout
-local RETURN_MS = 50 -- a dispatch returns to the editor within this (NFR-001)
-local TICK_MS = 10 -- the repeating timer's period
-local GAP_MS = 100 -- the longest that timer may go without firing while lookout works
+-- NFR-001: a dispatch returns within RETURN_MS, and the repeating TICK_MS timer never goes GAP_MS
+-- without firing while lookout works (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua)
+local LIMITS = require("support.budget").nfr001(DELAY_MS)
+local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
+local TICK_MS = 10
 local SETTLE_MS = 300 -- after an outcome: long enough for a further line or call to show up
 local QUIET_MS = 500 -- a quiet error has no outcome to wait for: the time it gets to break silence
 

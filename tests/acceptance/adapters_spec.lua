@@ -37,9 +37,11 @@ local GITHUB_URL = ("https://github.com/%s.git"):format(SLUG)
 local INDEX_OP = "LookoutOpenPrs"
 
 local DELAY_MS = 1000 -- the stand-in's or the shim's delay in the non-blocking cases
-local RETURN_MS = 50 -- a call returns to the editor within this (NFR-001)
-local TICK_MS = 10 -- the repeating timer's period
-local GAP_MS = 100 -- the longest the timer may go without firing while a call is in flight
+-- NFR-001: a call returns within RETURN_MS, and the repeating TICK_MS timer never goes GAP_MS without
+-- firing while it is in flight (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua)
+local LIMITS = require("support.budget").nfr001(DELAY_MS)
+local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
+local TICK_MS = 10
 local SETTLE_MS = 250 -- after the first answer: long enough for a second one to arrive
 
 -- The world -------------------------------------------------------------------------------------------

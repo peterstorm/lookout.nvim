@@ -25,7 +25,7 @@ local M = {}
 
 M.ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
 M.BIN = M.ROOT .. "/tests/support/bin"
-M.WAIT_MS = tonumber(vim.env.LOOKOUT_WAIT_MS) or 1500
+M.WAIT_MS = require("support.budget").WAIT_MS
 
 -- Environment -----------------------------------------------------------------------------------------
 

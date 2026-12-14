@@ -5,7 +5,10 @@
 local MODULE = "lookout.shell.process"
 local CAP = 64 * 1024 * 1024 -- the output cap AD-8 names
 local SETTLE_MS = 150 -- after the first answer: long enough for a second one to arrive
-local RETURN_MS = 50 -- run returns to the editor within this (NFR-001)
+local SLOW_S = 0.3 -- the fake's sleep in the non-blocking case
+-- NFR-001: run returns to the editor within this (scaled for a loaded host, capped below the sleep:
+-- support/budget.lua)
+local RETURN_MS = require("support.budget").nfr001(SLOW_S * 1000).return_ms
 
 local FAKE = [[#!/usr/bin/env bash
 mode=$1
@@ -397,7 +400,7 @@ describe("process.run", function()
 
   it("returns before the process exits and answers outside a fast event", function()
     with_process(function(process)
-      local o = start(process, spec("gh", { "sleep", "0.3" }))
+      local o = start(process, spec("gh", { "sleep", tostring(SLOW_S) }))
       truthy(o.returned_ms <= RETURN_MS, ("run took %.1f ms to return"):format(o.returned_ms))
       local a = only_answer(o, 2000)
       truthy(a.ms >= 250, ("answered after %.1f ms: it never waited on the process"):format(a.ms))

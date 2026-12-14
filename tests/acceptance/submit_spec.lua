@@ -73,15 +73,9 @@ local LATE_MS = 3500 -- an answer past submit_ms
 local DELAY_MS = 1000 -- a slow answer inside it
 local SLOW_MS = 1500 -- a slower answer inside it, long enough to edit a draft during the send
 local BODY = "Overall this reads well."
--- NFR-001's limits, 50 ms for a dispatch to return and 100 ms for the longest wait of a 10 ms timer, hold
--- on an idle editor; a loaded host stretches every dispatch and tick without any lookout regression. The
--- slack scales with the wait budget the environment declares (world.WAIT_MS against its 1500 ms default:
--- CI's LOOKOUT_WAIT_MS=5000 gives 167 and 333 ms) and is capped at a quarter and a half of DELAY_MS, the
--- stand-in's answer time. A dispatch that waits for gh synchronously takes at least DELAY_MS, so it fails
--- under any budget: the cases still tell blocking from non-blocking.
-local LOAD = math.max(1, world.WAIT_MS / 1500)
-local RETURN_MS = math.min(50 * LOAD, DELAY_MS / 4)
-local GAP_MS = math.min(100 * LOAD, DELAY_MS / 2)
+-- NFR-001's limits, scaled for a loaded host and capped below DELAY_MS (support/budget.lua says how)
+local LIMITS = require("support.budget").nfr001(DELAY_MS)
+local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
 
 ---The three drafts most cases start from: 32 and 45 go inline, 10 into the body.
 local DRAFTS = {
