@@ -215,13 +215,14 @@ function M.build(per_pr, viewer, buf_len)
 end
 
 ---The statusline text (FR-012): "⎇ 3 PRs", "⎇ 3 PRs · stale 9m" while the shown index is stale, and ""
----when no PR touches the file or no index is shown.
+---when no PR touches the file or no index is shown. Which states show an index is index_machine's
+---rule (good_index), asked here rather than read off the state's fields.
 ---@param state lookout.IndexState
 ---@param touching integer  open PRs touching the current file
 ---@param now integer       epoch seconds
 ---@return string
 function M.status(state, touching, now)
-  if touching < 1 or not state.index then
+  if touching < 1 or not index_machine.good_index(state) then
     return ""
   end
   local text = ("⎇ %d %s"):format(touching, touching == 1 and "PR" or "PRs")

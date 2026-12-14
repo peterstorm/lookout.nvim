@@ -28,7 +28,7 @@ The user asked for strict rules plus a security-expert pass at design time. This
 
 3. **One owner module per trust boundary, typed values that are parsed once, and a matrix spec per owned rule (chosen)**
    - Pros: Each rule lives in exactly one place and can be tested there. A value that reaches argv, a URL, the store or the screen has already been parsed. Siblings are listed in matrix specs, so a new entry point can be checked against the rule.
-   - Cons: More modules and types. Ownership of "only this module runs processes" rests on convention for shell code (see Consequences).
+   - Cons: More modules and types. Ownership rules such as "only this module runs processes" need a static scan of their own (see Consequences).
 
 ## Decision
 **Every trust boundary has one owner module, and untrusted text crosses it once and leaves as a typed value or a `local_failed` error (ADR-0007).**
@@ -55,11 +55,12 @@ The user asked for strict rules plus a security-expert pass at design time. This
   - `tests/core/gh_query_spec.lua` sends `@/etc/hostname`, `true`, `123` and `null`, checks they arrive byte-equal, and fails if any lookout file holds a `-F`/`-f` literal.
   - `tests/matrix/safe_display_spec.lua` and `tests/matrix/notify_text_spec.lua` cover every view and notifier.
   - `tests/shell/process_spec.lua` covers the environment, the cap, timeouts and the stdin-free log.
+  - `tests/architecture/owners_spec.lua` checks that no module but `shell/process.lua` starts a process and no module but `shell/notify.lua` notifies.
 - The relevant parts of argument injection, path traversal, untrusted deserialization, modelines in lookout buffers, prompt injection and leaks through the log are each closed at one module.
 - A new entry point gets a typed value to call with, not a rule to remember.
 
 **Negative:**
-- Nothing tests "only `shell/process.lua` runs processes" for shell modules. The INV-1 purity scan (`tests/core/purity_spec.lua`) covers only `core/`. Today no other lookout module refers to `vim.system`, but nothing stops a new shell module from doing so.
+- "Only `shell/process.lua` runs processes" is held by `tests/architecture/owners_spec.lua` over all of `lua/lookout/**`. It also covers `vim.fn.system`, `jobstart`, `termopen`, `uv.spawn`, `io.popen` and `os.execute`, and it does the same for `vim.notify` with `shell/notify.lua`. An Ex command that runs a shell (`vim.cmd("!…")`) is a string, so that scan cannot see it.
 - Real files in private worktrees are loaded as files, not `safe_buf` scratch buffers. They follow the user's `modeline` setting, as `doc/lookout.txt` notes.
 - Strict parsers refuse some legitimate input: a revision with characters outside `[A-Za-z0-9._/-]` or holding `..`, and a path segment that starts with `-`. Each gets `local_failed` naming the value.
 - An executable is resolved once per Neovim session, so a `git` or `gh` replaced on PATH afterwards is not picked up.

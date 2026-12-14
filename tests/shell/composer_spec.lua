@@ -118,22 +118,7 @@ local function virt_text_lines(buf)
 end
 
 ---The buffer-local lookout map for `lhs` in `mode`, or nil.
----@param buf integer
----@param mode string
----@param lhs string
----@return table?
-local function lookout_map(buf, mode, lhs)
-  local want = vim.api.nvim_replace_termcodes(lhs, true, true, true)
-  for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
-    local raw = m.lhsraw or vim.api.nvim_replace_termcodes(m.lhs, true, true, true)
-    -- `<C-s>` is stored in its modifier form, its plain control byte as lhsrawalt.
-    local hit = raw == want or m.lhsrawalt == want
-    if hit and type(m.desc) == "string" and m.desc:find("^lookout") then
-      return m
-    end
-  end
-  return nil
-end
+local lookout_map = require("support.keymap").lookout_map
 
 ---@param keys string
 local function press(keys)
@@ -166,9 +151,7 @@ describe("composer.open", function()
     local cfg = vim.api.nvim_win_get_config(view.win)
     eq("win", cfg.relative)
     eq(src, cfg.win)
-    local top = vim.fn.win_screenpos(view.win)[1]
-    local line_row = vim.fn.win_screenpos(src)[1] + 9
-    truthy(top > line_row, ("the composer (row %d) opens below line 10 (row %d)"):format(top, line_row))
+    require("support.float_pos").expect_below(view.win, src, 10, "the composer")
     eq("acwrite", vim.bo[view.bufnr].buftype)
     eq(true, vim.b[view.bufnr].lookout_safe)
     eq(false, vim.bo[view.bufnr].modeline)

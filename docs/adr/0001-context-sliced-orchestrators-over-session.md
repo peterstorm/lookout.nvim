@@ -20,7 +20,7 @@ Counted together, the features need about 30 ports: git, gh, the store, views, p
 
 3. **Context-sliced orchestrators over a per-repository Session (chosen)**
    - Pros: each orchestrator has a narrow Ports table, so its fakes stay small; the slices match the acceptance contracts (CT-2 overlay, CT-5 review, CT-6/CT-7 comments, CT-9 history); parallel Waves rarely share a file.
-   - Cons: shared state goes through explicit references and injected functions; a composition root has to wire them; module boundaries are kept by convention plus partial tests (see Consequences).
+   - Cons: shared state goes through explicit references and injected functions; a composition root has to wire them; module boundaries need a static test of their own (see Consequences).
 
 ## Decision
 **Four orchestrators (overlay, review, comments, history), each over its own Ports table, share by reference one Session per git common directory and that Session's ObjectStore. No orchestrator requires another. The composition root wires them through per-context wiring modules.**
@@ -28,7 +28,7 @@ Counted together, the features need about 30 ports: git, gh, the store, views, p
 - **Session** (`lua/lookout/orchestrator/session.lua`, `Session.for_dir(cwd, ports, cb)`) holds the repository choice and facts, the PR index under LC-2 (`core/index_machine.lua`, ADR-0018), single-flight refresh, the TTL and rate gate, and the `refreshed` event. It builds the **ObjectStore** (`orchestrator/object_store.lua`, `session:objects()`), which is the only holder of the full `GitPort` and handles every object read and fetch (ADR-0022, ADR-0023). From `ports.git` the Session keeps only the `facts` reader. **HunkCache** (`orchestrator/hunk_cache.lua`, one per Session) serves the overlay its PR hunks through `objects:reads`.
 - **Orchestrators and their ports** (`lua/lookout/types/*.lua`): `Overlay.new(session, hunks, OverlayPorts)` (5 fields), `Review.new(ReviewDeps, ReviewPorts)` (8), `Comments.new(objects, CommentsPorts)` (7), `History.new(objects, HistoryPorts)` (8). Ports other than the ObjectStore's carry `LocalGitPort`: no object content and no fetch.
 - **Review's collaborators** are passed in through `ReviewDeps`, draw nothing, and are called only by Review: `targets.lua` (`TargetsPorts`, 5 fields), `reviewed.lua`, `review_state.lua`, `checkouts.lua`, `branch_review.lua`, `interdiff.lua` (ADR-0020, ADR-0024, ADR-0025).
-- **Module graph.** Orchestrators require only `lookout.core.*`, `lookout.types`, `lookout.async` and their own parts. The only orchestrator-to-orchestrator requires are `session → object_store` and `review → branch_review`. None requires `lookout.shell.*`.
+- **Module graph.** Orchestrators require only `lookout.core.*`, `lookout.types`, `lookout.async` and their own parts. The only orchestrator-to-orchestrator requires are `session → object_store` and `review → branch_review`. None requires `lookout.shell.*`. `tests/architecture/dependency_spec.lua` holds this rule over the static require graph.
 - **Three published functions, injected:**
   - `review:open(request, at?)` reaches the peek's `o` as `WiringDeps.open_review`.
   - `review:on_open(fn)` delivers each tab's `ReviewHandle` to Comments.
@@ -53,7 +53,7 @@ Counted together, the features need about 30 ports: git, gh, the store, views, p
 
 **Negative:**
 - Narrow ports bound how many dependencies each orchestrator has, not how big it is. `orchestrator/review.lua` (about 1900 lines) and `orchestrator/comments.lua` (about 1350) are large, and `init.lua` (about 700) and `wiring/review.lua` (about 600) carry real wiring logic. Option 1's size problem partly moved into these modules.
-- No static test asserts "no orchestrator requires another or the shell". The acyclic graph holds today by convention and review, and a regression would show up only as a test that becomes hard to fake.
+- "No orchestrator requires another or the shell" is held by `tests/architecture/dependency_spec.lua`. It reads every require in `lua/lookout/**` from the tokens and allows an orchestrator only the core, the types, `async` and the two edges above. The same spec keeps shell adapters from requiring orchestrators or wiring modules, and keeps wiring modules from requiring each other (`wiring/shared` aside).
 - **Departures from the plan:**
   - The plan had `comments.attach(handle)` and one-line wiring. The build added the `ReviewSeam` in `init.lua` (`provide`, `on_parts`, `parts`, `provide_catch_up`, `catch_up`) so wiring/comments and wiring/history reach Review's parts and supply the catch-up without requiring wiring/review.
   - Comments and History take the ObjectStore rather than the Session.

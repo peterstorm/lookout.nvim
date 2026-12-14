@@ -447,3 +447,22 @@ describe("tab.panel and tab.pane", function()
     eq(1, #windows(page), "the panel alone, as it was")
   end)
 end)
+
+describe("tab.is_open", function()
+  it("answers an open tab true and a closed one false, inside the closed tab's own TabClosed too (where 0.10's nvim_tabpage_is_valid still answers true)", function()
+    local first = vim.api.nvim_get_current_tabpage()
+    vim.cmd("tabnew")
+    local closing = vim.api.nvim_get_current_tabpage()
+    eq({ true, true }, { tab.is_open(first), tab.is_open(closing) })
+    local seen
+    local id = vim.api.nvim_create_autocmd("TabClosed", {
+      callback = function()
+        seen = { tab.is_open(closing), tab.is_open(first) }
+      end,
+    })
+    vim.cmd("tabclose")
+    vim.api.nvim_del_autocmd(id)
+    eq({ false, true }, seen, "inside TabClosed")
+    eq(false, tab.is_open(closing))
+  end)
+end)

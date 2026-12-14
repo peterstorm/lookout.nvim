@@ -14,20 +14,11 @@ local PR_KINDS = { "open_pr", "merged_pr", "closed_pr" }
 local NO_PR_KINDS = { "commit", "branch", "since_last_look" }
 local TARGET_KINDS = vim.list_extend(vim.deepcopy(PR_KINDS), NO_PR_KINDS)
 
--- AD-17's table, written out independently of the module.
-local DEFAULTS = {
-  next_hunk = "]c", prev_hunk = "[c", next_file = "]f", prev_file = "[f", next_unviewed = "]u",
-  next_thread = "]t", prev_thread = "[t", thread_peek = "K", goto_worktree = "gF", toggle_layout = "t",
-  browse = "gx", help = "g?", submit = "s", refresh = "R", interdiff = "i", caught_up = "D",
-  expand_diff = "=", toggle_viewed = "<Space>", open = "<CR>", widen = "<BS>", close = "q", comment = "c",
-  suggest = "S", file_comment = "C", copy_notes = "y",
-}
-local WORKTREE_DEFAULTS = { comment = "<leader>rc", suggest = "<leader>rS", file_comment = "<leader>rC", toggle_layout = "<leader>rt" }
-local PANEL_ONLY = { "open", "widen", "expand_diff", "toggle_viewed", "interdiff", "submit", "refresh", "help", "close", "caught_up", "copy_notes" }
-local TAB_WIDE = {
-  "next_hunk", "prev_hunk", "next_file", "prev_file", "next_unviewed", "next_thread", "prev_thread",
-  "thread_peek", "goto_worktree", "browse", "toggle_layout", "comment", "suggest", "file_comment",
-}
+-- AD-17's table, written out independently of the module (tests/support/clash_oracle.lua), with the
+-- clash oracle over it.
+local oracle = require("support.clash_oracle")
+local DEFAULTS, WORKTREE_DEFAULTS = oracle.DEFAULTS, oracle.WORKTREE_DEFAULTS
+local PANEL_ONLY, TAB_WIDE = oracle.PANEL_ONLY, oracle.TAB_WIDE
 
 ---Every action id to true.
 local function all_registered()
@@ -362,38 +353,12 @@ describe("review_keys.conflicts", function()
   end)
 end)
 
--- Remap tables drawn from a small pool so that clashes, notation variants, swaps and false are common.
-local POOL = {
-  "]c", "[c", "]f", "[f", "]u", "]t", "K", "gF", "t", "gx", "g?", "s", "R", "i", "D", "=", "<Space>", "<space>",
-  "<CR>", "<cr>", "<BS>", "q", "c", "S", "C", "y", "<leader>rc", "<Leader>rc", "<leader>rS", "<leader>rt",
-  "]h", "<leader>h", "x", "<C-x>", "<c-X>",
-}
-local WORKTREE_IDS = { "comment", "suggest", "file_comment", "toggle_layout" }
+local POOL, pick = oracle.WIDE_POOL, oracle.pick
 
-local function pick(rand, list)
-  return list[rand(#list)]
-end
-
----false or an lhs from the pool.
-local function gen_lhs(rand)
-  return rand(5) == 1 and false or pick(rand, POOL)
-end
-
----A remap table setting a few actions (0 to 4) and, half the time, a few worktree keys (0 to 2): few
----enough that many tables are clean, so the properties guarded on a clean table are not vacuous.
-local function gen_keys(rand)
-  local keys = {}
-  for _ = 1, rand(5) - 1 do
-    keys[pick(rand, rk().ACTIONS)] = gen_lhs(rand)
-  end
-  if rand(2) == 1 then
-    keys.worktree = {}
-    for _ = 1, rand(3) - 1 do
-      keys.worktree[pick(rand, WORKTREE_IDS)] = gen_lhs(rand)
-    end
-  end
-  return keys
-end
+---A remap table drawn from the wide pool, so clashes, notation variants, swaps and false are common,
+---setting a few actions (0 to 4) and, half the time, a few worktree keys (0 to 2): few enough that many
+---tables are clean, so the properties guarded on a clean table are not vacuous.
+local gen_keys = oracle.gen_keys({ pool = POOL, false_one_in = 5, max_actions = 4, max_worktree = 2 })
 
 ---True when two entries of one buffer kind map one key sequence.
 local function shares_lhs(resolved)
@@ -408,59 +373,8 @@ local function shares_lhs(resolved)
   return false
 end
 
--- An independent clash oracle, worked out from AD-17's tables above rather than from the module: every
--- binding of every action in every buffer kind, compared pairwise.
-
----The spellings in POOL that Vim reads as another one, to that one.
-local SAME_KEY = { ["<space>"] = "<Space>", ["<cr>"] = "<CR>", ["<Leader>rc"] = "<leader>rc", ["<c-X>"] = "<C-x>" }
-
----A POOL or default lhs as the one spelling of its key.
-local function same_key(lhs)
-  return SAME_KEY[lhs] or lhs
-end
-
----Every enabled binding under the raw remap table `keys`: the setting that rules each action in each
----buffer kind it binds in (keys.worktree.<id> in worktree buffers for an action with a worktree default),
----whether the user set it, and its key.
-local function oracle_bindings(keys)
-  local out = {}
-  for id, default in pairs(DEFAULTS) do
-    for _, kind in ipairs(vim.list_contains(TAB_WIDE, id) and { "panel", "object", "worktree" } or { "panel" }) do
-      local scope, value, lhs = "keys", keys[id], default
-      if kind == "worktree" and WORKTREE_DEFAULTS[id] then
-        scope, value, lhs = "worktree", (keys.worktree or {})[id], WORKTREE_DEFAULTS[id]
-      end
-      if value ~= nil then
-        lhs = value
-      end
-      if lhs then
-        local setting = scope == "worktree" and "keys.worktree." .. id or "keys." .. id
-        out[#out + 1] = { kind = kind, setting = setting, scope = scope, user = value ~= nil, key = same_key(lhs) }
-      end
-    end
-  end
-  return out
-end
-
----Every two bindings that share a key in one buffer kind. `reportable` unless both are user keys of one
----scope, which config.parse refuses itself and conflicts leaves to it.
-local function oracle_clashes(keys)
-  local binds, out = oracle_bindings(keys), {}
-  for i, a in ipairs(binds) do
-    for j = i + 1, #binds do
-      local b = binds[j]
-      if a.kind == b.kind and a.key == b.key then
-        out[#out + 1] = { a = a, b = b, kind = a.kind, key = a.key, reportable = not (a.user and b.user and a.scope == b.scope) }
-      end
-    end
-  end
-  return out
-end
-
----A binding's setting as a problem names it: "keys.<id>" set by the user, or "keys.<id> (default)".
-local function named(binding)
-  return binding.user and binding.setting or binding.setting .. " (default)"
-end
+-- The clash oracle (tests/support/clash_oracle.lua) compared with problems as config.parse words them:
+-- each clash as a spot, a buffer kind, a key and the two settings meeting there.
 
 ---Two named settings meeting on a key in a buffer kind, as one string: the settings sorted.
 local function spot(kind, key, x, y)
@@ -474,7 +388,7 @@ local function oracle_spots(clashes, reportable_only)
   local out = {}
   for _, c in ipairs(clashes) do
     if c.reportable or not reportable_only then
-      out[spot(c.kind, c.key, named(c.a), named(c.b))] = true
+      out[spot(c.kind, c.key, oracle.named(c.a), oracle.named(c.b))] = true
     end
   end
   return out
@@ -492,7 +406,7 @@ local function named_spots(problems)
     eq(nil, named_pairs[pair], "pair named twice: " .. line)
     named_pairs[pair] = true
     for _, kind in ipairs(vim.split((kinds:gsub(" and ", ", ")), ", ", { plain = true })) do
-      out[spot(kind, same_key(quoted), first, second)] = true
+      out[spot(kind, oracle.same_key(quoted), first, second)] = true
     end
   end
   return out
@@ -513,7 +427,7 @@ describe("review_keys properties", function()
     local seen = { clashing = 0, clean = 0 }
     property(gen_keys, function(keys)
       local reported = named_spots(rk().conflicts(rk().SPECS, keys))
-      eq(oracle_spots(oracle_clashes(keys), true), reported, "exactly the clashes config.parse leaves to conflicts, each pair of settings where it meets")
+      eq(oracle_spots(oracle.clashes(keys), true), reported, "exactly the clashes config.parse leaves to conflicts, each pair of settings where it meets")
       local key = next(reported) and "clashing" or "clean"
       seen[key] = seen[key] + 1
     end)
@@ -523,7 +437,7 @@ describe("review_keys properties", function()
   it("property: on a raw remap table, resolve raises exactly when conflicts is non-empty or two user keys of one scope clash, naming every clash", function()
     local seen = { raised = 0, resolved = 0 }
     property(gen_keys, function(keys)
-      local clashes = oracle_clashes(keys)
+      local clashes = oracle.clashes(keys)
       local scope_clash = vim.iter(clashes):any(function(c)
         return not c.reportable
       end)
@@ -545,12 +459,14 @@ describe("review_keys properties", function()
   end)
 
   it("property: every action binds in exactly its own buffer kinds, under the setting that rules there", function()
+    local seen = { checked = 0, refused = 0 }
     property(gen_keys, function(keys)
-      local ok = pcall(rk().resolve, rk().SPECS, keys)
+      local ok, resolved = pcall(rk().resolve, rk().SPECS, keys)
       if not ok then
+        seen.refused = seen.refused + 1
         return
       end
-      local resolved = rk().resolve(rk().SPECS, keys)
+      seen.checked = seen.checked + 1
       for _, kind in ipairs({ "panel", "object", "worktree", "thread" }) do
         local got = bound(resolved, kind)
         for _, s in ipairs(rk().SPECS) do
@@ -571,6 +487,7 @@ describe("review_keys properties", function()
         end
       end
     end)
+    truthy(seen.checked > 0 and seen.refused > 0, "the property checked resolved tables and saw refused ones: " .. vim.inspect(seen))
   end)
 
   it("property: key_sequence agrees with config.parse on which two lhs are one key", function()
@@ -670,19 +587,22 @@ describe("review_keys.help_lines", function()
   end)
 
   it("property: every line is a resolved, registered, applicable key, and every such key has its line", function()
+    local seen = { checked = 0, refused = 0 }
     property(function(rand)
       local registered = {}
-      for id in pairs(DEFAULTS) do
+      for _, a in ipairs(oracle.ACTIONS) do -- in g? order, so a seed replays the same draws
         if rand(3) > 1 then
-          registered[id] = true
+          registered[a.id] = true
         end
       end
       return { keys = gen_keys(rand), registered = registered, kind = pick(rand, TARGET_KINDS) }
     end, function(case)
       local ok, resolved = pcall(rk().resolve, rk().SPECS, case.keys)
       if not ok then
+        seen.refused = seen.refused + 1
         return
       end
+      seen.checked = seen.checked + 1
       local lines = rk().help_lines(resolved, case.registered, case.kind)
       local want = {}
       for _, r in ipairs(resolved) do
@@ -700,5 +620,6 @@ describe("review_keys.help_lines", function()
       end
       eq(want, got)
     end)
+    truthy(seen.checked > 0 and seen.refused > 0, "the property checked resolved tables and saw refused ones: " .. vim.inspect(seen))
   end)
 end)

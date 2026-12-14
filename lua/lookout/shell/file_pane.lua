@@ -91,7 +91,7 @@ end
 ---@param shown lookout.file_pane.Shown
 ---@return integer?
 local function head_window(page, shown)
-  if not vim.api.nvim_tabpage_is_valid(page) then
+  if not tab.is_open(page) then
     return nil
   end
   local base = shown.layout == "split" and shown.base.win or nil
@@ -370,7 +370,7 @@ end
 function FilePane:forget_closed()
   for _, kept in ipairs({ self.shown, self.signs }) do
     for page in pairs(kept) do
-      if not vim.api.nvim_tabpage_is_valid(page) then
+      if not tab.is_open(page) then
         kept[page] = nil
       end
     end
@@ -457,7 +457,7 @@ end
 ---@param signs lookout.ThreadSign[]
 function FilePane:set_signs(page, path, signs)
   self:forget_closed()
-  if not vim.api.nvim_tabpage_is_valid(page) then
+  if not tab.is_open(page) then
     return
   end
   self.signs[page] = self.signs[page] or {}

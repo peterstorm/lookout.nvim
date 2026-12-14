@@ -38,22 +38,14 @@ local fugitive = require("lookout.shell.fugitive")
 local peek = require("lookout.shell.peek")
 local ports_mod = require("lookout.shell.ports")
 local start_picker = require("lookout.shell.start_picker")
+local shared = require("lookout.wiring.shared")
 
 local M = {}
 
----Every keymap of this module carries a desc starting with this, so a later attach finds them.
-local DESC = "lookout: history "
+---This module's global keys: every desc starts with "lookout: history ", so a later attach finds them.
+local KEYS = shared.global_keys("lookout: history ")
 
 local SHORT = 7
-
----Unmaps every global normal-mode key an earlier attach mapped.
-local function unmap_earlier()
-  for _, m in ipairs(vim.api.nvim_get_keymap("n")) do
-    if type(m.desc) == "string" and vim.startswith(m.desc, DESC) then
-      vim.keymap.del("n", m.lhs)
-    end
-  end
-end
 
 ---Whether fugitive's `git_dir` is a git directory of the repository whose common directory is
 ---`common_dir` (a real path): that directory itself, or a linked worktree's directory inside it.
@@ -192,19 +184,17 @@ function M.attach(deps)
     end)
   end
 
-  unmap_earlier()
-  if cfg.keys.blame_pr then
-    vim.keymap.set("n", cfg.keys.blame_pr, function()
-      local bufnr, line = vim.api.nvim_get_current_buf(), vim.api.nvim_win_get_cursor(0)[1]
-      show_blame(bufnr, function(history, facts, cb)
-        local snapshot = buffers.snapshot(facts.toplevel, bufnr)
-        if not snapshot then
-          return cb(result.err({ kind = "local_failed", op = "blame", detail = ("buffer %d is no longer loaded"):format(bufnr) }))
-        end
-        history:blame(snapshot, line, cb)
-      end)
-    end, { desc = DESC .. "which PR changed the line" })
-  end
+  KEYS.unmap_earlier()
+  KEYS.map(cfg.keys.blame_pr, function()
+    local bufnr, line = vim.api.nvim_get_current_buf(), vim.api.nvim_win_get_cursor(0)[1]
+    show_blame(bufnr, function(history, facts, cb)
+      local snapshot = buffers.snapshot(facts.toplevel, bufnr)
+      if not snapshot then
+        return cb(result.err({ kind = "local_failed", op = "blame", detail = ("buffer %d is no longer loaded"):format(bufnr) }))
+      end
+      history:blame(snapshot, line, cb)
+    end)
+  end, "which PR changed the line")
 
   fugitive.attach_blame({
     lhs = cfg.keys.blame_pr,

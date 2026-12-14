@@ -18,11 +18,14 @@
 --              its window in the tab of the PR since merged, settles rejected with one message: nothing
 --              posts and its draft stays pending.
 --   catch-all  outside lua/lookout/types/, the literals APPROVE, REQUEST_CHANGES and `permitted = true`
---              appear only in core/submit.lua (store_parse checks a record's event against
---              submit.EVENTS). Comments are not scanned; string contents are.
+--              appear only in core/submit.lua, and the two event names also in core/review_event.lua,
+--              the leaf vocabulary core/submit offers from and store_parse checks a record's event
+--              against; `permitted = true` never appears there. Comments are not scanned; string
+--              contents are.
 
 local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
 local OWNER = "lua/lookout/core/submit.lua"
+local VOCABULARY = "lua/lookout/core/review_event.lua"
 
 local HEAD = "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
 local BASE = "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841"
@@ -137,10 +140,11 @@ end
 
 ---The owned literals: the two events as whole words (GitHub's states APPROVED and CHANGES_REQUESTED
 ---are other words) and a `permitted` field set to true, by name or by string key.
+local PERMITTED_TRUE = "%f[%w_]permitted[\"']?%s*%]?%s*=%s*true%f[^%w_]"
 local OWNED_LITERALS = {
   "%f[%w_]APPROVE%f[^%w_]",
   "%f[%w_]REQUEST_CHANGES%f[^%w_]",
-  "%f[%w_]permitted[\"']?%s*%]?%s*=%s*true%f[^%w_]",
+  PERMITTED_TRUE,
 }
 
 local function holds_owned_literal(src)
@@ -172,6 +176,20 @@ local function read(rel)
   return text
 end
 
+---A plan's event built by hand, a copy of an issued Approve, and an issued Comment changed to Approve
+---after issue: none of them is a PermittedEvent.
+---@return table<string, table>
+local function forgeries()
+  local submit = require("lookout.core.submit")
+  local changed = submit.allowed_events(ROWS[2].target, VIEWER)[1]
+  changed.event = "APPROVE"
+  return {
+    by_hand = { event = "APPROVE", permitted = true },
+    copied = vim.deepcopy(submit.allowed_events(ROWS[1].target, VIEWER)[2]),
+    changed = changed,
+  }
+end
+
 -- Rows -------------------------------------------------------------------------------------------------
 
 describe("owner: core/submit", function()
@@ -201,41 +219,21 @@ describe("owner: core/submit", function()
 
   it("refuses an Approve not built by allowed_events: by hand, copied, or changed after issue", function()
     local submit = require("lookout.core.submit")
+    local at = { login = VIEWER, pr = 142, pr_id = "PR_kwDOLookout142", commit = HEAD }
     local own = submit.allowed_events(ROWS[2].target, VIEWER)[1]
-    local changed = submit.allowed_events(ROWS[2].target, VIEWER)[1]
-    changed.event = "APPROVE"
-    local issued = submit.allowed_events(ROWS[1].target, VIEWER)[2]
-    for name, forged in pairs({
-      by_hand = { event = "APPROVE", permitted = true },
-      copied = vim.deepcopy(issued),
-      changed = changed,
-    }) do
+    for name, forged in pairs(forgeries()) do
       eq(false, submit.is_permitted(forged), name)
-      local ok, e = pcall(submit.plan, {}, {}, forged, "", { login = VIEWER, pr = 142, commit = HEAD })
+      local ok, e = pcall(submit.plan, {}, {}, forged, "", at)
       eq(false, ok, name .. ": plan accepted it")
       truthy(tostring(e):find("PermittedEvent", 1, true), tostring(e))
     end
-    eq("COMMENT", submit.plan({}, {}, own, "", { login = VIEWER, pr = 142, commit = HEAD }).event.event)
+    eq("COMMENT", submit.plan({}, {}, own, "", at).event.event)
   end)
 end)
 
 ---Keys through Neovim's input queue, mappings applied.
 local function press(keys)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----A plan's event built by hand, a copy of an issued Approve, and an issued Comment changed to Approve
----after issue: none of them is a PermittedEvent.
----@return table<string, table>
-local function forgeries()
-  local submit = require("lookout.core.submit")
-  local changed = submit.allowed_events(ROWS[2].target, VIEWER)[1]
-  changed.event = "APPROVE"
-  return {
-    by_hand = { event = "APPROVE", permitted = true },
-    copied = vim.deepcopy(submit.allowed_events(ROWS[1].target, VIEWER)[2]),
-    changed = changed,
-  }
 end
 
 describe("sibling: core/gh_mutation", function()
@@ -271,6 +269,17 @@ end)
 
 ---The submit view's label of each event, as it reads them (types/submit.lua's ReviewEventLabel).
 local LABEL = { COMMENT = "Comment", APPROVE = "Approve", REQUEST_CHANGES = "Request changes" }
+
+---The summary's "Event: " line offering `offers`, the first chosen (bracketed).
+---@param offers lookout.ReviewEvent[]
+---@return string
+local function expected_event_line(offers)
+  local labels = vim.tbl_map(function(event)
+    return LABEL[event]
+  end, offers)
+  labels[1] = "[" .. labels[1] .. "]"
+  return "Event: " .. table.concat(labels, "  ")
+end
 
 describe("sibling: shell/submit_view", function()
   local function close_floats()
@@ -312,11 +321,7 @@ describe("sibling: shell/submit_view", function()
       local submit = require("lookout.core.submit")
       local ok, e = pcall(function()
         view().open(vim.api.nvim_get_current_tabpage(), model(submit.allowed_events(row.target, VIEWER)), { confirm = function() end, cancel = function() end })
-        local labels = vim.tbl_map(function(event)
-          return LABEL[event]
-        end, row.offers)
-        labels[1] = "[" .. labels[1] .. "]"
-        eq("Event: " .. table.concat(labels, "  "), event_line())
+        eq(expected_event_line(row.offers), event_line())
       end)
       close_floats()
       assert(ok, e)
@@ -485,16 +490,13 @@ describe("through setup", function()
       setup(w)
       open_review()
       local v = open_submit()
-      local labels = vim.tbl_map(function(event)
-        return LABEL[event]
-      end, case.offers)
-      labels[1] = "[" .. labels[1] .. "]"
-      eq("Event: " .. table.concat(labels, "  "), event_line(v))
+      local want = expected_event_line(case.offers)
+      eq(want, event_line(v))
       for _ = 1, #case.offers do
         vim.api.nvim_set_current_win(v.editor)
         press("<Tab>")
       end
-      eq("Event: " .. table.concat(labels, "  "), event_line(v), "<Tab> walks the offered events only, wrapping")
+      eq(want, event_line(v), "<Tab> walks the offered events only, wrapping")
     end)
   end
 
@@ -623,12 +625,15 @@ describe("catch-all", function()
     end
   end)
 
-  it("APPROVE, REQUEST_CHANGES and permitted = true appear only in core/submit.lua outside types/", function()
+  it("APPROVE, REQUEST_CHANGES and permitted = true appear only in core/submit.lua outside types/, the event names also in core/review_event.lua", function()
     local files = shipped_lua()
-    truthy(vim.tbl_contains(files, OWNER), "the scan did not find " .. OWNER)
-    truthy(holds_owned_literal(read(OWNER)), OWNER .. " no longer holds the owned literals")
+    for _, rel in ipairs({ OWNER, VOCABULARY }) do
+      truthy(vim.tbl_contains(files, rel), "the scan did not find " .. rel)
+      truthy(holds_owned_literal(read(rel)), rel .. " no longer holds the owned literals")
+    end
+    eq(nil, strip_comments(read(VOCABULARY)):find(PERMITTED_TRUE), VOCABULARY .. " builds a PermittedEvent")
     local offenders = vim.tbl_filter(function(rel)
-      return rel ~= OWNER and not vim.startswith(rel, "lua/lookout/types/") and holds_owned_literal(read(rel))
+      return rel ~= OWNER and rel ~= VOCABULARY and not vim.startswith(rel, "lua/lookout/types/") and holds_owned_literal(read(rel))
     end, files)
     eq({}, offenders)
   end)

@@ -56,6 +56,7 @@ local Targets = require("lookout.orchestrator.targets")
 local index_machine = require("lookout.core.index_machine")
 local keys_core = require("lookout.core.review_keys")
 local repo = require("lookout.core.repo")
+local store_parse = require("lookout.core.store_parse")
 local review_state = require("lookout.orchestrator.review_state")
 local buffers = require("lookout.shell.buffers")
 local file_pane = require("lookout.shell.file_pane")
@@ -64,6 +65,7 @@ local ports_mod = require("lookout.shell.ports")
 local review_keys = require("lookout.shell.review_keys")
 local store = require("lookout.shell.store")
 local tab_view = require("lookout.shell.tab")
+local shared = require("lookout.wiring.shared")
 
 local M = {}
 
@@ -121,14 +123,6 @@ local function define_highlights()
   end
 end
 
----A fresh revision id for the review document's stamps: 96 random bits in hex.
----@return string
-local function rev_id()
-  return (vim.uv.random(12):gsub(".", function(c)
-    return ("%02x"):format(c:byte())
-  end))
-end
-
 ---A review tab's claim on a file buffer, as the keys port was handed it.
 ---@class lookout.wiring.review.Claim
 ---@field tab integer
@@ -183,7 +177,8 @@ local function with_twins(keys, cfg, target_kind)
     local c = vim.iter(claims):find(function(x)
       return x.tab == here
     end) or claims[#claims]
-    local a, b = vim.fn.line("v"), vim.fn.line(".")    vim.cmd("normal! \27")
+    local a, b = vim.fn.line("v"), vim.fn.line(".") -- read while Visual mode still marks the selection
+    vim.cmd("normal! \27")
     local range = { first = math.min(a, b), last = math.max(a, b) }
     handlers[id]({ tab = c.tab, buf_kind = c.buf_kind, line = range.first }, range)
   end
@@ -395,12 +390,12 @@ function M.attach(deps)
       common_dir = facts.common_dir,
       repo = facts.github.repo,
       writer = facts.toplevel,
-      rev_id = rev_id,
+      rev_id = shared.random_id,
       now = deps.now,
       on_lost = deps.on_lost,
       on_dropped = function(path, dropped)
         for _, d in ipairs(dropped) do
-          ports.log(("store %s dropped %s %s: %s"):format(path, d.section, d.id or "(no id)", d.reason))
+          ports.log(store_parse.describe_dropped(path, d))
         end
       end,
     })
@@ -449,7 +444,7 @@ function M.attach(deps)
       }),
       reviewed = Reviewed.new(objects, { git = git, background = deps.background }),
       states = function(key, token)
-        return review_state.new(key, { store = saved, rev_id = rev_id, now = deps.now }, token)
+        return review_state.new(key, { store = saved, rev_id = shared.random_id, now = deps.now }, token)
       end,
       checkouts = checkouts,
       branch = BranchReview.new(objects),
@@ -516,7 +511,7 @@ function M.attach(deps)
     callback = function()
       for _, tab in ipairs(vim.tbl_keys(tabs)) do
         local t = tabs[tab] -- a close earlier in this loop leaves the others' records
-        if t and not vim.api.nvim_tabpage_is_valid(tab) then
+        if t and not tab_view.is_open(tab) then
           t.review:close(tab) -- its close_tab drops the record
         end
       end
@@ -560,10 +555,7 @@ function M.attach(deps)
   end)
 
   deps.review_command("pick", function(_, session, ports)
-    local review = review_of(session, ports)
-    with_index(session, function()
-      review:pick()
-    end)
+    review_of(session, ports):pick() -- Review refreshes a Session that holds no good index
   end)
 
   deps.review_command("worktree", function(_, session, ports)

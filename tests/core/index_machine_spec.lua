@@ -244,17 +244,56 @@ describe("index_machine.transition", function()
     eq({ ok = false, illegal = { from = "loading", event = "reset" } }, m.transition({ kind = "loading" }, { kind = "reset" }))
   end)
 
-  it("a fail or switch_off without an error, or with an unknown error kind, is illegal", function()
-    eq({ ok = false, illegal = { from = "empty", event = "fail" } }, m.transition({ kind = "empty" }, { kind = "fail", at = 1 }))
-    eq({ ok = false, illegal = { from = "empty", event = "switch_off" } }, m.transition({ kind = "empty" }, { kind = "switch_off" }))
+  it("a fail or switch_off without an error, or with an unknown error kind, is illegal and names why", function()
+    local none, outside = "the event carries no error", "error kind outside the closed set: oops"
+    eq({ ok = false, illegal = { from = "empty", event = "fail", cause = none } }, m.transition({ kind = "empty" }, { kind = "fail", at = 1 }))
+    eq({ ok = false, illegal = { from = "empty", event = "switch_off", cause = none } }, m.transition({ kind = "empty" }, { kind = "switch_off" }))
     eq(
-      { ok = false, illegal = { from = "empty", event = "fail" } },
+      { ok = false, illegal = { from = "empty", event = "fail", cause = outside } },
       m.transition({ kind = "empty" }, { kind = "fail", error = { kind = "oops" }, at = 1 })
     )
     eq(
-      { ok = false, illegal = { from = "empty", event = "switch_off" } },
+      { ok = false, illegal = { from = "empty", event = "switch_off", cause = outside } },
       m.transition({ kind = "empty" }, { kind = "switch_off", reason = { kind = "oops" } })
     )
+  end)
+
+  it("an undeclared step with an unknown error kind still names the error as its cause", function()
+    local off = { kind = "off", reason = error_of("gh_missing") }
+    eq(
+      { ok = false, illegal = { from = "off", event = "fail", cause = "error kind outside the closed set: oops" } },
+      m.transition(off, { kind = "fail", error = { kind = "oops" }, at = 1 })
+    )
+  end)
+
+  it("failure_event switches the overlay off for a quiet error and fails the index for a loud one", function()
+    for _, kind in ipairs(QUIET_KINDS) do
+      eq({ kind = "switch_off", reason = error_of(kind) }, m.failure_event(error_of(kind), 9))
+    end
+    for _, kind in ipairs(LOUD_KINDS) do
+      eq({ kind = "fail", error = error_of(kind), at = 9 }, m.failure_event(error_of(kind), 9))
+    end
+  end)
+
+  it("failure_event: an error outside the closed set drives a fail LC-2 refuses with that cause", function()
+    local e = m.failure_event({ kind = "oops" }, 9)
+    eq({ kind = "fail", error = { kind = "oops" }, at = 9 }, e)
+    eq(
+      { ok = false, illegal = { from = "fresh", event = "fail", cause = "error kind outside the closed set: oops" } },
+      m.transition({ kind = "fresh", index = index_of(1), at = 1, tried_at = 1 }, e)
+    )
+  end)
+
+  it("property: failure_event of any error in the closed set is a legal step from every state but off", function()
+    property(300, function(rand)
+      local kind = pick(rand, { "empty", "fresh", "stale", "failing" })
+      local e = rand(2) == 1 and gen_loud(rand) or gen_quiet(rand)
+      return { s = gen_state(rand, kind), e = e, at = rand(0, 3000) }
+    end, function(c)
+      local got = m.transition(c.s, m.failure_event(c.e, c.at))
+      eq(true, got.ok, vim.inspect(got))
+      eq(is_quiet(c.e) and "off" or (c.s.index and "stale" or "failing"), got.state.kind)
+    end)
   end)
 
   it("property: accepts exactly the declared transitions and lands on the declared target", function()

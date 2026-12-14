@@ -246,15 +246,38 @@ local function answer_of(start)
   return r.value
 end
 
-local function live_drafts(doc)
-  local ids = {}
-  for id, item in pairs(doc.drafts) do
+---The keys of `section`'s live (not tombstoned) items, sorted.
+---@param doc lookout.ReviewDoc
+---@param section lookout.StoreSection
+---@return string[]
+local function live_keys(doc, section)
+  local keys = {}
+  for k, item in pairs(doc[section]) do
     if not item.deleted then
-      ids[#ids + 1] = id
+      keys[#keys + 1] = k
     end
   end
-  table.sort(ids)
-  return ids
+  table.sort(keys)
+  return keys
+end
+
+---The .tmp files left beside `file`.
+---@param file string
+---@return string[]
+local function no_tmp(file)
+  return vim.fn.glob(vim.fs.dirname(file) .. "/*.tmp", false, true)
+end
+
+---Snapshots `file` as a reader sees it now: whole when its bytes decode as a JSON object, else the bytes
+---join `failures`.
+---@param file string
+---@param failures string[]
+local function snapshot_whole(file, failures)
+  local bytes = read_bytes(file)
+  local ok, parsed = pcall(vim.json.decode, bytes)
+  if not ok or type(parsed) ~= "table" then
+    failures[#failures + 1] = bytes
+  end
 end
 
 describe("persisted writes: owner", function()
@@ -300,12 +323,8 @@ describe("persisted writes: owner", function()
       if i == 1 then
         truthy((vim.uv.hrtime() - t0) / 1e6 >= 300, "the first save did not wait for the second writer's lock")
       end
-      local bytes = read_bytes(file)
+      snapshot_whole(file, parse_failures)
       snapshots = snapshots + 1
-      local ok, parsed = pcall(vim.json.decode, bytes)
-      if not ok or type(parsed) ~= "table" then
-        parse_failures[#parse_failures + 1] = bytes
-      end
       vim.wait(PAUSE_MS, function()
         return false
       end, 5)
@@ -326,8 +345,8 @@ describe("persisted writes: owner", function()
       expected[#expected + 1] = "here" .. i
     end
     table.sort(expected)
-    eq(expected, live_drafts(final), "every draft of both writers merged")
-    eq({}, vim.fn.glob(vim.fs.dirname(file) .. "/*.tmp", false, true), "no .tmp left")
+    eq(expected, live_keys(final, "drafts"), "every draft of both writers merged")
+    eq({}, no_tmp(file), "no .tmp left")
     truthy(vim.uv.fs_stat(file .. ".lock"), "the lock file is kept")
   end)
 end)
@@ -392,7 +411,7 @@ end
 
 ---A claim of `kind` ("new", or "replace" of `expected`) of record `id` sending `drafts`, answered `outcome`.
 ---@return store_writes.StateOp
-local function claim(kind, id, drafts, outcome, expected)
+local function claim_op(kind, id, drafts, outcome, expected)
   return {
     what = ("claim %s %s (%s)"):format(kind, id, outcome),
     run = function(state, cb)
@@ -407,7 +426,7 @@ local function claim(kind, id, drafts, outcome, expected)
 end
 
 ---@return store_writes.StateOp
-local function settle(kind, id)
+local function settle_op(kind, id)
   return {
     what = ("settle %s %s"):format(kind, id),
     run = function(state, cb)
@@ -435,13 +454,13 @@ local STATE_OPS = {
   apply({ kind = "put_refused", refused = refused("keep") }),
   apply({ kind = "put_refused", refused = refused("gone") }),
   apply({ kind = "delete_refused", id = "PRRT_gone" }),
-  claim("new", "s1", { "keep" }, "claimed"),
-  claim("new", "s2", { "keep" }, "record_exists"),
-  claim("replace", "s3", { "keep" }, "claimed", "s1"),
-  claim("replace", "s4", { "keep" }, "record_changed", "s1"),
-  settle("rejected", "s3"),
-  claim("new", "s5", { "sent" }, "claimed"),
-  settle("posted", "s5"),
+  claim_op("new", "s1", { "keep" }, "claimed"),
+  claim_op("new", "s2", { "keep" }, "record_exists"),
+  claim_op("replace", "s3", { "keep" }, "claimed", "s1"),
+  claim_op("replace", "s4", { "keep" }, "record_changed", "s1"),
+  settle_op("rejected", "s3"),
+  claim_op("new", "s5", { "sent" }, "claimed"),
+  settle_op("posted", "s5"),
 }
 
 ---What the review holds once the draft "seed" (saved first, so the file exists before the first
@@ -454,20 +473,6 @@ local STATE_LIVE = {
   refused = { "PRRT_keep" },
   submissions = {},
 }
-
----@param doc lookout.ReviewDoc
----@param section lookout.StoreSection
----@return string[]
-local function live_keys(doc, section)
-  local keys = {}
-  for k, item in pairs(doc[section]) do
-    if not item.deleted then
-      keys[#keys + 1] = k
-    end
-  end
-  table.sort(keys)
-  return keys
-end
 
 ---A ReviewState over `store` as Review builds it, its tab open, loaded, with the draft "seed" saved.
 ---@param store lookout.StorePort
@@ -534,7 +539,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
       else
         eq(inode, assert(vim.uv.fs_stat(file)).ino, op.what .. ": nothing written")
       end
-      eq({}, vim.fn.glob(vim.fs.dirname(file) .. "/*.tmp", false, true), op.what .. ": no .tmp left")
+      eq({}, no_tmp(file), op.what .. ": no .tmp left")
     end
     local final = answer_of(function(cb)
       session(common, {}).load(KEY, cb)
@@ -561,11 +566,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
       if i == 1 then
         truthy((vim.uv.hrtime() - t0) / 1e6 >= 300, "the first operation did not wait for the second writer's lock")
       end
-      local bytes = read_bytes(file)
-      local ok, parsed = pcall(vim.json.decode, bytes)
-      if not ok or type(parsed) ~= "table" then
-        parse_failures[#parse_failures + 1] = bytes
-      end
+      snapshot_whole(file, parse_failures)
       vim.wait(PAUSE_MS, function()
         return false
       end, 5)
@@ -589,7 +590,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
       end
     end
     truthy(final.drafts.sent.deleted and final.submissions.s5.deleted, "the posted settle tombstoned its record and the draft it sent")
-    eq({}, vim.fn.glob(vim.fs.dirname(file) .. "/*.tmp", false, true), "no .tmp left")
+    eq({}, no_tmp(file), "no .tmp left")
   end)
 end)
 
@@ -640,10 +641,6 @@ local function dropped_count(w, file, section, id)
   return #vim.tbl_filter(function(n)
     return n.line:find(needle, 1, true) ~= nil
   end, assert(ports, "the current directory's Session").log.notes())
-end
-
-local function no_tmp(file)
-  return vim.fn.glob(vim.fs.dirname(file) .. "/*.tmp", false, true)
 end
 
 ---Holds `file` open, so its inode cannot be handed to a later file (an action writing twice, such as a
@@ -937,6 +934,33 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
     end
     truthy(note("seed note"), "the seed note kept")
   end)
+
+  it("sibling: a whole section store_parse drops is one line of the Session's log, naming the section and no item", function()
+    local w = cw.new()
+    cw.serve(w, {})
+    w:enter()
+    require("lookout").setup(w:setup_opts())
+    open_review(tostring(rw.PR))
+    open_file(AUTH)
+    comment_at(45, "seed draft")
+    wait_for("the review file holding the seed draft", function()
+      return #cw.review_files(w) == 1 and cw.draft(w, "seed draft") ~= nil
+    end)
+    local file = cw.review_file(w)
+    settle(150)
+    local raw = vim.json.decode(read_bytes(file))
+    raw.notes = "not an object"
+    write_bytes(file, vim.json.encode(raw))
+    comment_at(32, "next draft")
+    local _, ports = require("lookout").health_deps().session_for(w.root)
+    local line = ("store %s dropped the whole notes section: is not an object"):format(file)
+    wait_for("the log line naming the dropped section", function()
+      return vim.iter(assert(ports, "the current directory's Session").log.notes()):any(function(n)
+        return n.line == line
+      end)
+    end)
+    truthy(cw.draft(w, "next draft"), "the rest of the file was used and written")
+  end)
 end)
 
 -- History (orchestrator/history.lua): the commit-prs cache -----------------------------------------------------
@@ -1082,11 +1106,7 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     local parse_failures = {}
     for i = 2, M do
       blame(w, i)
-      local bytes = read_bytes(file)
-      local ok, parsed = pcall(vim.json.decode, bytes)
-      if not ok or type(parsed) ~= "table" then
-        parse_failures[#parse_failures + 1] = bytes
-      end
+      snapshot_whole(file, parse_failures)
       settle(PAUSE_MS)
     end
     local exit = saver.proc:wait(30000)

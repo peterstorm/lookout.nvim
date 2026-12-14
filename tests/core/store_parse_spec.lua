@@ -145,8 +145,7 @@ local function only_drop(decoded, section, id)
   local parsed = parse_ok(decoded)
   eq(1, #parsed.dropped, "exactly one item dropped: " .. vim.inspect(parsed.dropped))
   local d = parsed.dropped[1]
-  eq(section, d.section)
-  eq(id, d.id)
+  eq({ "item", section, id }, { d.kind, d.section, d.id })
   truthy(type(d.reason) == "string" and d.reason ~= "", "the drop names a reason")
   eq(nil, parsed.doc[section][id], "the dropped item is left out")
   return parsed, d
@@ -237,7 +236,7 @@ describe("parse_review_doc on a well-formed file", function()
     eq("newer", parsed.kind)
     eq(2, parsed.schema)
     eq(full_file(), parsed.doc)
-    eq({ { section = "drafts", id = "bad", reason = "commit is not a SHA" } }, parsed.dropped)
+    eq({ { kind = "item", section = "drafts", id = "bad", reason = "commit is not a SHA" } }, parsed.dropped)
   end)
 
   it("never changes the value it is given", function()
@@ -408,10 +407,17 @@ describe("parse_review_doc drops a bad item and keeps the rest", function()
     only_drop(with(full_file(), { "drafts", "" }, tomb()), "drafts", "")
   end)
 
-  it("drops a section that is not an object, with no id", function()
+  it("drops a section that is not an object as a section drop, naming no item", function()
     local parsed = parse_ok(with(full_file(), { "notes" }, "notes"))
-    eq({ { section = "notes", id = nil, reason = "is not an object" } }, parsed.dropped)
+    eq({ { kind = "section", section = "notes", reason = "is not an object" } }, parsed.dropped)
     eq({}, parsed.doc.notes)
+  end)
+
+  it("describes an item drop by its id and a section drop as the whole section, in one line each", function()
+    local item = { kind = "item", section = "drafts", id = "d1", reason = "commit is not a SHA" }
+    local section = { kind = "section", section = "notes", reason = "is not an object" }
+    eq("store /r.json dropped drafts d1: commit is not a SHA", store_parse.describe_dropped("/r.json", item))
+    eq("store /r.json dropped the whole notes section: is not an object", store_parse.describe_dropped("/r.json", section))
   end)
 
   it("drops the items of a list-shaped section, naming each index", function()
@@ -484,15 +490,14 @@ describe("parse_review_doc on submission records", function()
     end
   end)
 
-  it("checks a record's event against its own copy, not the mutable submit.EVENTS", function()
-    local saved = vim.deepcopy(submit.EVENTS)
-    table.insert(submit.EVENTS, "DISMISS")
-    local ok, r = pcall(store_parse.parse_review_doc, with(full_file(), { "submissions", "s1", "value", "event" }, "DISMISS"))
-    for i = #submit.EVENTS, 1, -1 do
-      submit.EVENTS[i] = nil
-    end
-    vim.list_extend(submit.EVENTS, saved)
-    truthy(ok, "parse raised")
+  it("checks a record's event against core/review_event, which no caller's edit widens", function()
+    local patch = require("support.patch")
+    local widened = vim.list_extend(vim.deepcopy(submit.EVENTS), { "DISMISS" })
+    local r = patch.with_patched(patch.list_contents(submit.EVENTS, widened), function()
+      local listed = require("lookout.core.review_event").list()
+      listed[#listed + 1] = "DISMISS"
+      return store_parse.parse_review_doc(with(full_file(), { "submissions", "s1", "value", "event" }, "DISMISS"))
+    end)
     eq(false, r.ok)
   end)
 
@@ -681,8 +686,7 @@ describe("parse_commit_prs", function()
       eq(nil, r.value.entries[SHA])
       eq(cache().entries[SHA2], r.value.entries[SHA2])
       eq(1, #r.value.dropped)
-      eq("entries", r.value.dropped[1].section)
-      eq(SHA, r.value.dropped[1].id)
+      eq({ "item", "entries", SHA }, { r.value.dropped[1].kind, r.value.dropped[1].section, r.value.dropped[1].id })
     end
   end)
 
@@ -713,7 +717,7 @@ describe("parse_commit_prs", function()
 
   it("drops entries that are not an object", function()
     local r = store_parse.parse_commit_prs({ schema = 1, entries = "x" })
-    eq({ entries = {}, dropped = { { section = "entries", id = nil, reason = "is not an object" } } }, r.value)
+    eq({ entries = {}, dropped = { { kind = "section", section = "entries", reason = "is not an object" } } }, r.value)
   end)
 
   it("never raises on any input", function()

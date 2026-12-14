@@ -172,8 +172,9 @@
 ---@field number integer
 ---@field id string?               GitHub's node id for the PR (`PR_...`), which addPullRequestReview takes as
 ---                                pullRequestId. LookoutOpenPrs and LookoutPrDetail request it; it is nil only
----                                in an answer that omits it, and a submission without it is GitHub's to refuse
----                                (submit_rejected), never lookout's to invent
+---                                in an answer that omits it. A submission of a PR without it is refused
+---                                locally by submit.review_at (local_failed naming the missing id) before any
+---                                GitHub call: the id is GitHub's to give, never lookout's to invent
 ---@field title string
 ---@field body string
 ---@field author lookout.Actor

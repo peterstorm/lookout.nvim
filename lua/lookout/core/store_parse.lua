@@ -8,7 +8,8 @@
 --   * Every item is parsed into its section's value (Draft and Note per kind with Sha, RepoPath and
 --     LineRange from core/path.lua; Viewed; RefusedReply; SubmissionRecord). A live item carries a value
 --     keyed by review_doc.key_of; a tombstone carries none. A bad item is dropped and reported as
---     {section, id, reason}, never partly trusted; the rest of the file is used.
+--     {kind = "item", section, id, reason} ({kind = "section", section, reason} when the whole section
+--     is malformed), never partly trusted; the rest of the file is used.
 --   * A submission record is never dropped alone: a malformed one, or two live ones, make the whole
 --     file unparseable, so no claim passes over a record it could not read (AD-5).
 --   * Re-parsing what it answered drops nothing and answers the same document.
@@ -16,19 +17,11 @@
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local review_doc = require("lookout.core.review_doc")
+local review_event = require("lookout.core.review_event")
 local sha256 = require("lookout.core.sha256")
-local submit = require("lookout.core.submit")
 local text = require("lookout.core.text")
 
 local M = {}
-
----GitHub's three review events, copied from submit.EVENTS when this module loads: a caller editing
----that exported list later widens nothing a stored record may hold.
----@type table<string, true>
-local EVENTS = {}
-for _, event in ipairs(submit.EVENTS) do
-  EVENTS[event] = true
-end
 
 ---The sections whose bad items are dropped alone, in the order their drops are reported. A bad
 ---submission record makes the whole file unparseable instead (AD-5).
@@ -161,9 +154,7 @@ P.side = check(function(v)
   return v == "LEFT" or v == "RIGHT"
 end, "is not LEFT or RIGHT")
 
-P.event = check(function(v)
-  return type(v) == "string" and EVENTS[v] == true
-end, "is not a review event")
+P.event = check(review_event.is_event, "is not a review event")
 
 -- GitHub's logins, bots ("dependabot[bot]") included: core/gh_parse.lua accepts the same.
 P.login = check(function(v)
@@ -426,7 +417,7 @@ local function section_of(section, node, parse, dropped)
   if node == nil then
     return out
   elseif type(node) ~= "table" then
-    dropped[#dropped + 1] = { section = section, id = nil, reason = "is not an object" }
+    dropped[#dropped + 1] = { kind = "section", section = section, reason = "is not an object" }
     return out
   end
   for _, key in ipairs(sorted_keys(node)) do
@@ -434,10 +425,21 @@ local function section_of(section, node, parse, dropped)
     if ok then
       out[key] = parsed
     else
-      dropped[#dropped + 1] = { section = section, id = shown(key), reason = parsed }
+      dropped[#dropped + 1] = { kind = "item", section = section, id = shown(key), reason = parsed }
     end
   end
   return out
+end
+
+---The log line for what a parse of the file at `path` dropped: the item by its id, or the whole section.
+---@param path string
+---@param d lookout.Dropped
+---@return string
+function M.describe_dropped(path, d)
+  if d.kind == "section" then
+    return ("store %s dropped the whole %s section: %s"):format(path, d.section, d.reason)
+  end
+  return ("store %s dropped %s %s: %s"):format(path, d.section, d.id, d.reason)
 end
 
 ---The parsed items of a review document's section, each bad one reported in `dropped`.

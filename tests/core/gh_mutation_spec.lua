@@ -10,10 +10,10 @@
 --   LookoutResolveReviewThread              { threadId }
 --   LookoutUnresolveReviewThread            { threadId }
 -- submit_review(host, plan) takes only the plan's PermittedEvent (the owned rule of core/submit.lua): a
--- value built by hand, copied or edited after issue raises. It sends the plan's `pr_id` as pullRequestId
--- and omits that variable when the plan has none, so GitHub refuses the review (submit_rejected) rather
--- than lookout inventing an id (CT-7 revision); a pr_id that is neither absent nor a non-empty string
--- raises, as submit.plan refuses one. The plan's commit, final body and inline threads are trusted as
+-- value built by hand, copied or edited after issue raises. It sends the plan's `pr_id` as pullRequestId;
+-- a PR without a node id is refused locally by submit.review_at before any plan or request exists, so a
+-- pr_id that is not a non-empty string raises here, as submit.plan refuses one. The plan's commit, final
+-- body and inline threads are trusted as
 -- submit.plan built them. INV-2: the module reaches nothing but gh_query and submit, so no relay or
 -- agent input can reach it.
 
@@ -131,7 +131,8 @@ local function placeable_all()
   return { [FILE] = sides }
 end
 
----`plan` with its PR node id set to `pr_id` (nil: none), as a new table holding the same PermittedEvent.
+---`plan` with its PR node id set to `pr_id` (nil: none, which only a defect can give), as a new table
+---holding the same PermittedEvent.
 local function with_pr_id(plan, pr_id)
   local copy = vim.tbl_extend("force", {}, plan)
   copy.pr_id = pr_id
@@ -141,7 +142,7 @@ end
 ---The plan of `drafts` on PR 142 at HEAD, whose node id is PR_ID.
 local function plan_of(drafts, event, body)
   local at = { login = VIEWER, pr = 142, commit = HEAD, pr_id = PR_ID }
-  return with_pr_id(submit().plan(drafts, placeable_all(), event or permitted("COMMENT"), body or "", at), PR_ID)
+  return submit().plan(drafts, placeable_all(), event or permitted("COMMENT"), body or "", at)
 end
 
 -- Random inputs ------------------------------------------------------------------------------------------
@@ -158,11 +159,8 @@ local function any_string(rand)
   return table.concat(out)
 end
 
----Any PR node id a plan can carry: nil (none), or a non-empty byte string (submit.plan refuses "").
+---Any PR node id a plan can carry: a non-empty byte string (submit.review_at refuses a PR without one).
 local function any_pr_id(rand)
-  if rand(1, 4) == 1 then
-    return nil
-  end
   local id = any_string(rand)
   return id ~= "" and id or "@"
 end
@@ -347,19 +345,14 @@ describe("gh_mutation.submit_review", function()
     eq({ "body", "commitOID", "event", "pullRequestId", "threads" }, sorted_keys(vars))
   end)
 
-  it("a plan without a pr_id omits pullRequestId, which the document still requires (GitHub refuses it)", function()
+  it("raises on a plan without a pr_id, never sending a review that omits the required pullRequestId", function()
     local plan = with_pr_id(plan_of({ line_draft("d1", 3, "RIGHT", "x") }), nil)
-    local req = m().submit_review(HOST, plan)
-    eq(ARGV, req.argv)
-    local body = body_of(req)
-    eq("LookoutAddPullRequestReview", body.operationName)
-    eq({ "body", "commitOID", "event", "threads" }, sorted_keys(body.variables))
-    eq(nil, vim.json.decode(req.stdin).variables.pullRequestId, "not even a JSON null: " .. req.stdin)
-    truthy(body.query:find("%$pullRequestId:%s*ID!"), "the document still declares $pullRequestId: ID!: " .. body.query)
-    eq({ { path = FILE, body = "x", line = 3, side = "RIGHT" } }, body.variables.threads)
+    raises(function(mod)
+      mod.submit_review(HOST, plan)
+    end, "pull request id")
   end)
 
-  it("raises on a pr_id that is neither absent nor a non-empty string (caller defect)", function()
+  it("raises on a pr_id that is not a non-empty string (caller defect)", function()
     for _, bad in ipairs({ 142, true, vim.NIL, {}, "" }) do
       local plan = with_pr_id(plan_of({}), bad)
       raises(function(mod)
@@ -439,7 +432,7 @@ describe("gh_mutation: every mutation through gh_query's one encoding", function
       }
       local placeable = { [c.path] = { LEFT = {}, RIGHT = { [5] = true } } }
       local at = { login = VIEWER, pr = 1, commit = HEAD, pr_id = c.pr_id }
-      local plan = with_pr_id(submit().plan(drafts, placeable, permitted("COMMENT"), c.review, at), c.pr_id)
+      local plan = submit().plan(drafts, placeable, permitted("COMMENT"), c.review, at)
       local review = mod.submit_review(c.host, plan)
       for _, req in ipairs({ reply, toggle, review }) do
         local body = body_of(req)

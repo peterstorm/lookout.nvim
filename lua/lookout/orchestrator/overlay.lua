@@ -13,8 +13,10 @@
 --               HunkCache for each one's hunks in the file at once; maps them onto the buffer's lines as
 --               they are when the hunks answer, unsaved edits included; draws. A PR whose hunks fail
 --               keeps the hunks the buffer's last load of the same path drew for it (SC-007), and is left
---               out when there is none: object_missing is the ObjectStore's to show (FR-074), and the
---               ports hold no notifier for any other failure. A buffer that became another file while
+--               out when there is none: object_missing is the ObjectStore's to show (FR-074), and any
+--               other failure is written to ports.log with its reason, the PR, the path and whether its
+--               marks stay or are left out, so an incomplete overlay can be traced (:Lookout log); the
+--               ports hold no notifier, as a load runs on every refresh. A buffer that became another file while
 --               its hunks loaded is loaded again under its new path; one that is no repository file any
 --               more is cleared.
 --   buf_changed remaps the loaded hunks onto the buffer's new lines by drift alone: no git, no gh (FR-009).
@@ -43,6 +45,7 @@ local async = require("lookout.async")
 local drift = require("lookout.core.drift")
 local mapping = require("lookout.core.mapping")
 local overlay_core = require("lookout.core.overlay")
+local result = require("lookout.core.result")
 local target = require("lookout.core.target")
 local urls = require("lookout.core.urls")
 
@@ -151,6 +154,24 @@ local function sources(cands, answers, kept)
     end
     if s then
       out[#out + 1] = s
+    end
+  end
+  return out
+end
+
+---A log line for each failed answer other than object_missing (the ObjectStore's to show, FR-074):
+---which PR's hunks in which path could not be read, why, and what the buffer draws for it instead.
+---@param cands lookout.overlay_orch.Candidate[]
+---@param answers lookout.Result<lookout.PrHunks>[]  in the order of `cands`
+---@param kept table<integer, lookout.overlay_orch.Source>  by PR number (kept_sources)
+---@return string[]
+local function failures(cands, answers, kept)
+  local out = {}
+  for i, c in ipairs(cands) do
+    local a = answers[i]
+    if not a.ok and a.error.kind ~= "object_missing" then
+      local instead = kept[c.pr.number] and "the marks its last load drew stay" or "it is left out of the overlay"
+      out[#out + 1] = ("overlay: PR #%d's hunks in %s could not be read, so %s: %s"):format(c.pr.number, asked_path(c), instead, result.describe(a.error))
     end
   end
   return out
@@ -395,7 +416,7 @@ end
 ---@param ports lookout.OverlayPorts
 ---@return lookout.OverlayOrchestrator
 function M.new(session, hunks, ports)
-  local view, snapshot, config, now, labels = ports.view, ports.snapshot, ports.config, ports.now, ports.labels
+  local view, snapshot, config, now, labels, log = ports.view, ports.snapshot, ports.config, ports.now, ports.labels, ports.log
   local gens = async.Generations.new()
   local entered = {} ---@type table<integer, true>
   local loaded = {} ---@type table<integer, lookout.overlay_orch.Loaded>
@@ -444,7 +465,11 @@ function M.new(session, hunks, ports)
       end
       local current = snapshot(bufnr)
       if current and current.path == path then
-        draw(bufnr, load_onto(path, sources(cands, answers, kept_sources(loaded[bufnr], path)), current.lines))
+        local kept = kept_sources(loaded[bufnr], path)
+        for _, line in ipairs(failures(cands, answers, kept)) do
+          log(line)
+        end
+        draw(bufnr, load_onto(path, sources(cands, answers, kept), current.lines))
       else
         load(bufnr) -- it became another file, or none, while its hunks loaded
       end

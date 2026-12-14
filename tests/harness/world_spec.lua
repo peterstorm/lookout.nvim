@@ -1,5 +1,6 @@
 -- tests/support/world.lua: environment, stand-ins, restart, reset, use_deps.
 local world = require("support.world")
+local repo = require("support.repo")
 
 describe("world environment", function()
   it("points HOME and XDG at a temp tree and puts the stand-ins first on PATH", function()
@@ -8,7 +9,7 @@ describe("world environment", function()
     truthy(vim.startswith(vim.env.XDG_STATE_HOME, world.HOME))
     truthy(vim.startswith(vim.env.PATH, world.BIN .. ":"))
     eq(world.BIN .. "/gh", vim.fn.exepath("gh"))
-    eq("Lookout Test", vim.trim(vim.system({ "git", "config", "--global", "user.name" }, { text = true }):wait().stdout))
+    eq("Lookout Test", vim.trim(require("support.system").run({ "git", "config", "--global", "user.name" }):wait().stdout))
   end)
 
   it("WAIT_MS is 1500 unless LOOKOUT_WAIT_MS says otherwise", function()
@@ -67,6 +68,7 @@ describe("world stand-ins", function()
         hover = vim.lsp.buf.hover,
         time = os.time,
         system = vim.system,
+        spawn = vim.uv.spawn,
         new_timer = vim.uv.new_timer,
         schedule = vim.schedule,
         schedule_wrap = vim.schedule_wrap,
@@ -434,6 +436,56 @@ describe("world.reset from whatever windows a testcase left", function()
     truthy(tostring(e):find("blocked by the testcase", 1, true), e)
   end)
 
+  it("reset raises, naming the buffer and why, when a buffer delete fails", function()
+    local left = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_lines(left, 0, -1, false, { "carried into the next testcase" })
+    local real_delete = vim.api.nvim_buf_delete
+    vim.api.nvim_buf_delete = function(b, opts)
+      if b == left then
+        error("delete blocked by the testcase")
+      end
+      return real_delete(b, opts)
+    end
+    local ok, e = pcall(world.reset)
+    vim.api.nvim_buf_delete = real_delete
+    real_delete(left, { force = true })
+    eq(false, ok, "a reset that leaves a buffer behind does not pass")
+    truthy(tostring(e):find(("world.reset: buffer %d remains besides the fresh one"):format(left), 1, true), e)
+    truthy(tostring(e):find(("nvim_buf_delete(%d): "):format(left), 1, true), e)
+    truthy(tostring(e):find("delete blocked by the testcase", 1, true), e)
+  end)
+
+  it("refuses to load outside tests/run.lua, where no after-each check would run SC-002 or the cleanup", function()
+    local script = world.tmpdir("outside") .. "/load_world.lua"
+    local fd = assert(io.open(script, "wb"))
+    fd:write(("package.path = %q .. package.path\nrequire('support.world')\n"):format(world.ROOT .. "/tests/?.lua;"))
+    fd:close()
+    local res = require("support.system").run({ vim.v.progpath, "--headless", "--clean", "-l", script }):wait(60000)
+    truthy(res.code ~= 0, "loaded without the runner's hook")
+    truthy(res.stderr:find("support.world: run specs through tests/run.lua", 1, true), res.stderr)
+  end)
+
+  it("the after-each cleanup checks SC-002 after restart() ends lookout's lifetime, and still resets on a failed check", function()
+    local r = repo.new()
+    local order = {}
+    local real_restart = world.restart
+    world.restart = function()
+      order[#order + 1] = "restart"
+      real_restart()
+      -- a git mutation landing as lookout's lifetime ends: the check after the restart must see it
+      r:query({ "update-ref", "refs/heads/late", "HEAD" })
+      order[#order + 1] = "mutated"
+    end
+    vim.cmd("vsplit")
+    local ok, e = pcall(world.cleanup)
+    world.restart = real_restart
+    eq({ "restart", "mutated" }, order)
+    eq(false, ok, "the late mutation fails SC-002")
+    truthy(tostring(e):find("SC-002: repository " .. r.dir .. " changed", 1, true), e)
+    eq(1, #vim.api.nvim_list_wins(), "reset ran after the failed check")
+    eq({}, repo.registered(), "the check cleared the list")
+  end)
+
   it("the after-each cleanup leaves the next testcase clean after a vim-fugitive :Git blame split", function()
     leave_blame_split()
     vim.notify("left behind")
@@ -470,6 +522,26 @@ describe("world.use_deps (AD-21)", function()
     eq(false, pcall(require, "relay"))
     eq(0, vim.fn.exists(":Telescope"))
     eq(0, vim.fn.exists(":Gdiffsplit"))
+    eq(nil, vim.g.loaded_fugitive)
+    for _, p in ipairs(vim.opt.rtp:get()) do
+      truthy(not p:find("/tests/deps/", 1, true), p)
+    end
+  end)
+
+  it("a plugin file that raises (one refusing this Neovim) fails use_deps, and reset still removes the checkout", function()
+    -- vim-fugitive's plugin file defines :Git, then raises as a version check would
+    local real_source = vim.cmd.source
+    rawset(vim.cmd, "source", function(f)
+      real_source(f)
+      error("fugitive.vim refuses this Neovim")
+    end)
+    local ok, e = pcall(world.use_deps, { "vim-fugitive" })
+    rawset(vim.cmd, "source", nil)
+    eq(false, ok)
+    truthy(tostring(e):find("fugitive.vim refuses this Neovim", 1, true), e)
+    eq(2, vim.fn.exists(":Git"), "what the file did before raising")
+    world.reset()
+    eq(0, vim.fn.exists(":Git"))
     eq(nil, vim.g.loaded_fugitive)
     for _, p in ipairs(vim.opt.rtp:get()) do
       truthy(not p:find("/tests/deps/", 1, true), p)

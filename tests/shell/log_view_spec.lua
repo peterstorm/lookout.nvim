@@ -71,14 +71,7 @@ end
 ---@param lhs string
 ---@return table?
 local function lookout_map(buf, lhs)
-  local want = vim.api.nvim_replace_termcodes(lhs, true, true, true)
-  for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
-    local raw = m.lhsraw or vim.api.nvim_replace_termcodes(m.lhs, true, true, true)
-    if raw == want and type(m.desc) == "string" and m.desc:find("^lookout") then
-      return m
-    end
-  end
-  return nil
+  return require("support.keymap").lookout_map(buf, "n", lhs)
 end
 
 ---@param lhs string

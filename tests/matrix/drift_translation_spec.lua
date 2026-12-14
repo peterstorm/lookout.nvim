@@ -184,17 +184,23 @@ describe("sibling: core/mapping", function()
   end
 end)
 
+---What anchor relocation makes of a translation (AD-6): same → anchored, moved → drifted, both on the
+---range drift gives; any changed or gone line → outdated.
+---@param t lookout.Translation
+---@return lookout.Relocation
+local function relocated(t)
+  local kind = ({ same = "anchored", moved = "drifted" })[t.kind]
+  return kind and { kind = kind, range = t.range } or { kind = "outdated" }
+end
+
 describe("sibling: core/anchor", function()
-  local RELOCATED = { same = "anchored", moved = "drifted" }
   for _, script in ipairs(SCRIPTS) do
     it(script.name .. ": relocate agrees with drift.translate_range", function()
       local drift = require("lookout.core.drift")
       local anchor = require("lookout.core.anchor")
       local d = drift.compute(script.old, script.new)
       for _, case in ipairs(script.cases) do
-        local w = case.want
-        local want = RELOCATED[w.kind] and { kind = RELOCATED[w.kind], range = w.range } or { kind = "outdated" }
-        eq(want, anchor.relocate(anchor.capture(script.old, case.range), d), vim.inspect(case.range))
+        eq(relocated(case.want), anchor.relocate(anchor.capture(script.old, case.range), d), vim.inspect(case.range))
       end
     end)
   end
@@ -203,15 +209,6 @@ end)
 ---Keys through Neovim's input queue, mappings applied.
 local function press(keys)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----What anchor relocation makes of a translation (AD-6): same → anchored, moved → drifted, both on the
----range drift gives; any changed or gone line → outdated.
----@param t lookout.Translation
----@return lookout.Relocation
-local function relocated(t)
-  local kind = ({ same = "anchored", moved = "drifted" })[t.kind]
-  return kind and { kind = kind, range = t.range } or { kind = "outdated" }
 end
 
 local SHA = ("c"):rep(40)
@@ -311,30 +308,34 @@ local WORD_SCRIPTS = {
   },
 }
 
-describe("sibling: core/inline", function()
-  ---What drift answers for base -> head: the head lines no kept base line lands on (added), and the base
-  ---lines drift does not keep (deleted), in order.
-  local function from_drift(old, new)
-    local drift = require("lookout.core.drift")
-    local d = drift.compute(old, new)
-    local kept, deleted = {}, {}
-    for n = 1, #old do
-      local t = drift.translate_line(d, n)
-      if t.kind == "same" or t.kind == "moved" then
-        kept[t.line] = true
-      else
-        deleted[#deleted + 1] = old[n]
-      end
+---What drift answers for base -> head: the numbers of the head lines no kept base line lands on (added),
+---and the base lines drift does not keep (deleted), in order.
+---@param old string[]
+---@param new string[]
+---@return integer[] added
+---@return string[] deleted
+local function from_drift(old, new)
+  local drift = require("lookout.core.drift")
+  local d = drift.compute(old, new)
+  local kept, deleted = {}, {}
+  for n = 1, #old do
+    local t = drift.translate_line(d, n)
+    if t.kind == "same" or t.kind == "moved" then
+      kept[t.line] = true
+    else
+      deleted[#deleted + 1] = old[n]
     end
-    local added = {}
-    for k = 1, #new do
-      if not kept[k] then
-        added[#added + 1] = k
-      end
-    end
-    return added, deleted
   end
+  local added = {}
+  for k = 1, #new do
+    if not kept[k] then
+      added[#added + 1] = k
+    end
+  end
+  return added, deleted
+end
 
+describe("sibling: core/inline", function()
   local scripts = vim.list_extend(vim.list_slice(SCRIPTS), WORD_SCRIPTS)
   for _, script in ipairs(scripts) do
     it(script.name .. ": render's added lines, deleted lines and changed words agree with drift", function()
@@ -414,24 +415,11 @@ describe("sibling: orchestrator/branch_review", function()
 
   for _, script in ipairs(SCRIPTS) do
     it(script.name .. ": diff's hunks remove exactly the lines drift does not keep, and add the ones it brings in", function()
-      local drift = require("lookout.core.drift")
       local branch_review = require("lookout.orchestrator.branch_review")
-      local d = drift.compute(script.old, script.new)
-      local kept, removed = {}, {}
-      for n = 1, #script.old do
-        local t = drift.translate_line(d, n)
-        if t.kind == "same" or t.kind == "moved" then
-          kept[t.line] = true
-        else
-          removed[#removed + 1] = script.old[n]
-        end
-      end
-      local brought = {}
-      for k = 1, #script.new do
-        if not kept[k] then
-          brought[#brought + 1] = script.new[k]
-        end
-      end
+      local added, removed = from_drift(script.old, script.new)
+      local brought = vim.tbl_map(function(k)
+        return script.new[k]
+      end, added)
       local diff = branch_review.diff(PATH, script.old, script.new)
       local old_lines, new_lines = {}, {}
       for _, h in ipairs(diff.hunks) do

@@ -54,6 +54,14 @@ M.OPS = {
   commit_prs = "LookoutCommitPrs", -- data.repository.object.associatedPullRequests
 }
 M.NUMBER_VAR = "number"
+---The GraphQL mutations lookout posts to GitHub (core/gh_mutation.lua's operation names): a call naming
+---one of them is review work reaching GitHub.
+M.MUTATIONS = {
+  "LookoutAddPullRequestReview",
+  "LookoutAddPullRequestReviewThreadReply",
+  "LookoutResolveReviewThread",
+  "LookoutUnresolveReviewThread",
+}
 
 -- Content (pure) -----------------------------------------------------------------------------------------
 
@@ -167,7 +175,7 @@ local BASE_TIME = 1765411200 -- 2025-12-11T00:00:00Z, repo.lua's commit dates st
 ---File lines (or false: deleted) as the file contents repo.lua writes.
 ---@param files table<string, string[]|false>
 ---@return table<string, string|false>
-local function texts(files)
+function M.texts(files)
   local out = {}
   for path, lines in pairs(files) do
     out[path] = lines and M.text(lines) or false
@@ -203,13 +211,13 @@ local built ---@type { initial: string, base: string, commits: string[], files: 
 
 ---@param r lookout.test.Repo
 local function build(r)
-  r:commit(texts(BASE), "base")
+  r:commit(M.texts(BASE), "base")
   r:push("main")
   r:git({ "remote", "set-url", "origin", M.REMOTE_URL })
   r:git({ "config", ("url.%s.insteadOf"):format(r.origin), M.REMOTE_URL })
   local commits = {}
   for i, c in ipairs(M.COMMITS) do
-    commits[i] = { files = texts(c.files), message = c.message }
+    commits[i] = { files = M.texts(c.files), message = c.message }
   end
   local head = r:pr_head(M.PR, { commits = commits, branch = M.HEAD_REF })
   local shas = {}
@@ -340,7 +348,7 @@ function World:checkout(opts)
   r:git({ "checkout", "-q", "-b", pr.head_ref, opts.at or pr.head })
   r:git({ "branch", "-q", "--set-upstream-to=origin/" .. pr.head_ref })
   for i, c in ipairs(opts.local_commits or {}) do
-    r:commit(texts(c.files), c.message or ("local commit %d"):format(i))
+    r:commit(M.texts(c.files), c.message or ("local commit %d"):format(i))
   end
 end
 
@@ -354,7 +362,7 @@ function World:push(files, message, n)
   local pr = self:pr(n)
   local head = self.repo:pr_head(pr.number, {
     base = pr.head,
-    commits = { { files = texts(files), message = message or "push" } },
+    commits = { { files = M.texts(files), message = message or "push" } },
     branch = pr.head_ref,
   })
   pr.head = head
@@ -373,17 +381,70 @@ function World:block_worktrees()
   fd:close()
 end
 
+-- The testcase's lifetime ------------------------------------------------------------------------------------
+
+---Runs `restore` once, after the current testcase: the runner's after-each checks are process-wide, so
+---the check unregisters itself before restoring.
+---@param restore fun()
+function M.after_this_testcase(restore)
+  local unregister
+  unregister = after_each_check(function()
+    unregister()
+    restore()
+  end)
+end
+
 -- The stand-in gh's answers (pure over the model) ---------------------------------------------------------
 
-local function iso(t)
-  return os.date("!%Y-%m-%dT%H:%M:%SZ", t)
+---A time as GitHub writes it: ISO-8601 UTC, whole seconds.
+---@param t integer  seconds since the epoch
+---@return string
+function M.iso(t)
+  return os.date("!%Y-%m-%dT%H:%M:%SZ", t) --[[@as string]]
 end
+
+local iso = M.iso
 
 local function actor(login)
   if login == nil or login == vim.NIL then
     return vim.NIL
   end
   return { login = login }
+end
+
+---A PR as GitHub's commit → PRs answer lists it (the fields LookoutCommitPrs asks for). A
+---review_world.Pr is one; `merged_at` is read only for a MERGED PR, `base_ref` defaults to main.
+---@class review_world.CommitPr
+---@field number integer
+---@field title string
+---@field author string
+---@field state "OPEN"|"MERGED"|"CLOSED"
+---@field merged_at integer?
+---@field base_ref string?
+
+---One associatedPullRequests node, in tests/fixtures/graphql/history/commit_prs.json's shape.
+---@param pr review_world.CommitPr
+---@return table
+function M.commit_pr_node(pr)
+  local merged = pr.state == "MERGED"
+  return {
+    number = pr.number,
+    title = pr.title,
+    url = ("%s/pull/%d"):format(M.URL, pr.number),
+    state = pr.state,
+    merged = merged,
+    mergedAt = merged and iso(assert(pr.merged_at, "a merged PR needs merged_at")) or vim.NIL,
+    baseRefName = pr.base_ref or "main",
+    author = { login = pr.author },
+  }
+end
+
+---GitHub's LookoutCommitPrs answer for a commit associated with `nodes` (commit_pr_node values). The
+---object carries __typename, as the query asks for it (core/gh_query.lua).
+---@param nodes table[]
+---@return table
+function M.commit_prs_body(nodes)
+  return { data = { repository = { object = { __typename = "Commit", associatedPullRequests = { nodes = nodes } } } } }
 end
 
 ---The PR's GraphQL node id (PrCore.id, addPullRequestReview's pullRequestId): distinct per PR number.
@@ -560,9 +621,7 @@ function World:serve(opts)
     [M.OPS.threads] = threads,
     [M.OPS.viewer] = { { stdout = { data = { viewer = { login = M.VIEWER } } }, repeats = true } },
     ["user"] = { { stdout = { login = M.VIEWER }, repeats = true } },
-    [M.OPS.commit_prs] = {
-      { stdout = { data = { repository = { object = { associatedPullRequests = { nodes = {} } } } } }, repeats = true },
-    },
+    [M.OPS.commit_prs] = { { stdout = M.commit_prs_body({}), repeats = true } },
   }
   return gh.scenario({ responses = vim.tbl_extend("force", responses, opts.responses or {}) })
 end

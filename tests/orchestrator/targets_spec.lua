@@ -253,6 +253,17 @@ local function world()
     return w.prs[n]
   end
 
+  ---A topic branch's commits: head sha(60) on root sha(1), the tip of w.default_branch (as set when
+  ---called) at sha(1), and their merge base sha(1). `opts.remote_only` leaves the head on origin only.
+  ---@param opts { remote_only: boolean? }?
+  function w.topic_branch(opts)
+    opts = opts or {}
+    w.git.commit(sha(60), { parents = { sha(1) }, subject = "Start topic", author = "Ada", at = 2 }, { remote_only = opts.remote_only })
+    w.git.commit(sha(1), { parents = {}, subject = "Init", author = "Ada", at = 1 })
+    w.git.revs["refs/heads/" .. w.default_branch] = sha(1)
+    w.git.bases[sha(60) .. ".." .. sha(1)] = sha(1)
+  end
+
   ---targets:resolve's one answer.
   function w.resolve(request)
     local got = {}
@@ -568,10 +579,7 @@ describe("resolve the default", function()
     local w = world()
     local head = { kind = "branch", name = "topic", oid = sha(60) }
     w.git.head = head
-    w.git.commit(sha(60), { parents = { sha(1) }, subject = "Start topic", author = "Ada", at = 2 })
-    w.git.commit(sha(1), { parents = {}, subject = "Init", author = "Ada", at = 1 })
-    w.git.revs["refs/heads/main"] = sha(1)
-    w.git.bases[sha(60) .. ".." .. sha(1)] = sha(1)
+    w.topic_branch()
     local r = w.resolve({ kind = "default" })
     eq(ok({ kind = "branch", head = head, base_branch = "main", merge_base = sha(1), root = "/repo" }), r)
     eq({ "refs/heads/main" }, w.git.resolved, "the default branch's tip, by its full ref name")
@@ -596,10 +604,7 @@ describe("resolve the default", function()
     local w = world()
     local head = { kind = "branch", name = "topic", oid = sha(60) }
     w.git.head = head
-    w.git.commit(sha(60), { parents = { sha(1) }, subject = "Start topic", author = "Ada", at = 2 }, { remote_only = true })
-    w.git.commit(sha(1), { parents = {}, subject = "Init", author = "Ada", at = 1 })
-    w.git.revs["refs/heads/main"] = sha(1)
-    w.git.bases[sha(60) .. ".." .. sha(1)] = sha(1)
+    w.topic_branch({ remote_only = true })
     eq(ok({ kind = "branch", head = head, base_branch = "main", merge_base = sha(1), root = "/repo" }), w.resolve({ kind = "default" }))
     eq(1, #w.git.fetches, "one refetch (FR-074)")
   end)
@@ -662,10 +667,7 @@ describe("resolve the default", function()
       for _, p in ipairs(case.prs) do
         w.pr(p.number, OPEN)
       end
-      w.git.commit(sha(60), { parents = { sha(1) }, subject = "Head", author = "Ada", at = 2 })
-      w.git.commit(sha(1), { parents = {}, subject = "Init", author = "Ada", at = 1 })
-      w.git.revs["refs/heads/" .. case.default_branch] = sha(1)
-      w.git.bases[sha(60) .. ".." .. sha(1)] = sha(1)
+      w.topic_branch()
       local want = target.choose_default(case.head, case.default_branch, case.prs)
       local r = w.resolve({ kind = "default" })
       if want.kind == "open_pr" then

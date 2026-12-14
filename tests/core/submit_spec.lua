@@ -118,7 +118,28 @@ local function file_draft(id, path, body)
   return { kind = "file", id = id, path = path, side = "RIGHT", commit = HEAD, body = body or ("file comment " .. id) }
 end
 
-local AT = { login = "bob", pr = 142, commit = HEAD }
+---Who reviews which PR at which head, as submit.review_at builds it from PR #142.
+local AT = { login = "bob", pr = 142, pr_id = "PR_kwDO142", commit = HEAD }
+
+---`at` for PR `pr` by `login` at `commit`, with PR #142's node id unless `pr_id` is given.
+local function at_of(login, pr, commit, pr_id)
+  return { login = login, pr = pr, pr_id = pr_id or "PR_kwDO142", commit = commit }
+end
+
+---Asserts that `call` raises an error holding `needle` and blaming the line `call` is written on, the
+---caller of the function under test. `call` must be written on one line, and must not end in a tail
+---call (`local v = f(...) return v`), so the blamed frame is its own.
+---@param call fun()
+---@param needle string
+local function raises_blaming_caller(call, needle)
+  local info = debug.getinfo(call, "S")
+  eq(info.linedefined, info.lastlinedefined, "raises_blaming_caller needs a one-line call")
+  local ok, e = pcall(call)
+  eq(false, ok, "did not raise")
+  truthy(tostring(e):find(needle, 1, true), tostring(e))
+  local blamed = "submit_spec.lua:" .. info.linedefined .. ":"
+  truthy(tostring(e):find(blamed, 1, true), "expected the caller at line " .. info.linedefined .. ": " .. tostring(e))
+end
 
 ---A -U3 diff: src/a.lua changes lines in two hunks (new 1-7 and 20-27, old 1-6 and 19-25); docs/new.md
 ---is added (new 1-2); old.txt is deleted (old 1-3); img.png is binary.
@@ -212,8 +233,11 @@ local function epoch(iso)
   return (era * 146097 + doe - 719468) * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(s)
 end
 
----The my_reviews fixture's nodes as the ReviewSummary values core/submit.match reads (the translation
----core/gh_parse owns; written out here so this golden runs before gh_parse exists).
+---The my_reviews fixture's nodes as the ReviewSummary values core/submit.match reads. This is the
+---translation core/gh_parse.my_reviews owns, written out by hand on purpose: the match goldens below
+---then pin submit.match alone, independent of the parser, which has its own goldens over the same
+---fixture (tests/core/gh_parse_spec.lua). A change to how gh_parse maps a null commit, a null
+---submittedAt or an unknown author is caught there, not here.
 local function summaries_of(response)
   return vim.tbl_map(function(node)
     return {
@@ -342,16 +366,12 @@ describe("submit.allowed_events", function()
   end)
 
   it("issues only GitHub's three events, whatever a caller does to submit.EVENTS", function()
+    local patch = require("support.patch")
     local submit = require("lookout.core.submit")
-    local saved = vim.deepcopy(submit.EVENTS)
-    submit.EVENTS[1] = "DISMISS"
-    submit.EVENTS[#submit.EVENTS + 1] = "MERGE"
-    local ok, got = pcall(submit.allowed_events, open_pr(user("alice"), false), "bob")
-    for i = #submit.EVENTS, 1, -1 do -- restore in place: every spec shares the module's table
-      submit.EVENTS[i] = nil
-    end
-    vim.list_extend(submit.EVENTS, saved)
-    truthy(ok, tostring(got))
+    local widened = { "DISMISS", "APPROVE", "REQUEST_CHANGES", "MERGE" }
+    local got = patch.with_patched(patch.list_contents(submit.EVENTS, widened), function()
+      return submit.allowed_events(open_pr(user("alice"), false), "bob")
+    end)
     eq({ "COMMENT", "APPROVE", "REQUEST_CHANGES" }, events_of(got))
   end)
 
@@ -443,6 +463,30 @@ describe("submit.placeable", function()
   end)
 end)
 
+-- review_at ----------------------------------------------------------------------------------------
+
+describe("submit.review_at", function()
+  it("CT-7: is who reviews which PR, by number and node id, at its head", function()
+    local submit = require("lookout.core.submit")
+    local pr = vim.tbl_extend("force", pr_core(user("alice"), false), { id = "PR_kwDO142" })
+    eq({ ok = true, value = AT }, submit.review_at(pr, "bob"))
+  end)
+
+  it("CT-7: refuses a PR without a node id as local_failed naming the missing id and the PR", function()
+    local submit = require("lookout.core.submit")
+    local result = require("lookout.core.result")
+    for _, id in ipairs({ vim.NIL, "", 142 }) do
+      local pr = pr_core(user("alice"), false)
+      pr.id = id ~= vim.NIL and id or nil
+      local r = submit.review_at(pr, "bob")
+      eq(false, r.ok, vim.inspect(id))
+      eq({ "local_failed", "submit" }, { r.error.kind, r.error.op })
+      local line = result.describe(r.error)
+      truthy(line:find("node id", 1, true) and line:find("PR #142", 1, true), line)
+    end
+  end)
+end)
+
 -- plan ---------------------------------------------------------------------------------------------
 
 describe("submit.plan", function()
@@ -464,45 +508,25 @@ describe("submit.plan", function()
     eq("bob", p.login)
     eq(142, p.pr)
     eq(HEAD, p.commit)
-    truthy(p.event == choice("COMMENT") or submit.is_permitted(p.event))
+    truthy(submit.is_permitted(p.event))
     eq("COMMENT", p.event.event)
   end)
 
-  it("CT-7: carries at.pr_id, the PR's node id, as the plan's pr_id; none without one", function()
+  it("CT-7: carries at.pr_id, the PR's node id, as the plan's pr_id", function()
     local submit = require("lookout.core.submit")
-    local with_id = vim.tbl_extend("force", AT, { pr_id = "PR_kwDO142" })
-    eq("PR_kwDO142", submit.plan({}, placeable(), choice("COMMENT"), "", with_id).pr_id)
-    eq(nil, submit.plan({}, placeable(), choice("COMMENT"), "", AT).pr_id)
+    eq("PR_kwDO142", submit.plan({}, placeable(), choice("COMMENT"), "", AT).pr_id)
+    eq("PR_other", submit.plan({}, placeable(), choice("COMMENT"), "", at_of("bob", 142, HEAD, "PR_other")).pr_id)
   end)
 
-  it("CT-7: raises on an at.pr_id that is neither nil nor a string, blaming plan's caller", function()
+  it("CT-7: raises on an at.pr_id that is not a non-empty string, blaming plan's caller", function()
     local submit = require("lookout.core.submit")
-    -- PrCore.id is string?, so only a defect can pass another type: the plan never carries one
-    for _, bad in ipairs({ 142, true, false, { "PR_kwDO142" } }) do
-      local line
-      local ok, e = pcall(function()
-        line = debug.getinfo(1, "l").currentline + 1
-        local p = submit.plan({}, placeable(), choice("COMMENT"), "", vim.tbl_extend("force", AT, { pr_id = bad }))
-        return p
-      end)
-      eq(false, ok, vim.inspect(bad))
-      truthy(tostring(e):find("pr_id", 1, true), tostring(e))
-      truthy(tostring(e):find("submit_spec.lua:" .. line .. ":", 1, true), "expected plan's caller at line " .. line .. ": " .. tostring(e))
+    -- review_at is the one way to an `at` and refuses a PR without a node id, so only a defect reaches here
+    for _, bad in ipairs({ 142, true, false, { "PR_kwDO142" }, "" }) do
+      local at = vim.tbl_extend("force", AT, { pr_id = bad })
+      raises_blaming_caller(function() local p = submit.plan({}, placeable(), choice("COMMENT"), "", at) return p end, "pr_id")
     end
-  end)
-
-  it("CT-7: raises on an empty at.pr_id, the non-empty id gh_parse holds for PrCore.id, blaming plan's caller", function()
-    local submit = require("lookout.core.submit")
-    -- gh_parse reads PrCore.id through F.name, which rejects "": an empty node id is a defect, never a pullRequestId
-    local line
-    local ok, e = pcall(function()
-      line = debug.getinfo(1, "l").currentline + 1
-      local p = submit.plan({}, placeable(), choice("COMMENT"), "", vim.tbl_extend("force", AT, { pr_id = "" }))
-      return p
-    end)
-    eq(false, ok)
-    truthy(tostring(e):find("pr_id", 1, true), tostring(e))
-    truthy(tostring(e):find("submit_spec.lua:" .. line .. ":", 1, true), "expected plan's caller at line " .. line .. ": " .. tostring(e))
+    local no_id = { login = "bob", pr = 142, commit = HEAD }
+    raises_blaming_caller(function() local p = submit.plan({}, placeable(), choice("COMMENT"), "", no_id) return p end, "pr_id")
   end)
 
   it("CT-4, CT-7: the id round trip: GitHub's PR id parsed into PrCore.id reaches the plan unchanged", function()
@@ -512,8 +536,9 @@ describe("submit.plan", function()
     truthy(parsed.ok, vim.inspect(parsed.error))
     local core = parsed.value.value.core
     eq(answer.data.repository.pullRequest.id, core.id)
-    local at = { login = "bob", pr = core.number, commit = core.head_oid, pr_id = core.id }
-    eq("PR_kwDO142", submit.plan({}, placeable(), choice("COMMENT"), "", at).pr_id)
+    local at = submit.review_at(core, "bob")
+    truthy(at.ok, vim.inspect(at.error))
+    eq("PR_kwDO142", submit.plan({}, placeable(), choice("COMMENT"), "", at.value).pr_id)
   end)
 
   it("keeps the PermittedEvent it was given", function()
@@ -624,15 +649,7 @@ describe("submit.plan", function()
     local unknown = { kind = "note", id = "d9", path = "src/a.lua", side = "RIGHT", commit = HEAD, line = 4, body = "x" }
     -- placeable and not: the unknown draft fails alike whether it would have gone inline or to the body
     for _, drafts in ipairs({ { unknown }, { line_draft("d1", "src/b.lua", 3), unknown, file_draft("d2", "src/b.lua") } }) do
-      local line
-      local ok, e = pcall(function()
-        line = debug.getinfo(1, "l").currentline + 1
-        local p = submit.plan(drafts, placeable(), choice("COMMENT"), "", AT)
-        return p
-      end)
-      eq(false, ok)
-      truthy(tostring(e):find("note", 1, true), tostring(e))
-      truthy(tostring(e):find("submit_spec.lua:" .. line .. ":", 1, true), "expected plan's caller at line " .. line .. ": " .. tostring(e))
+      raises_blaming_caller(function() local p = submit.plan(drafts, placeable(), choice("COMMENT"), "", AT) return p end, "note")
     end
   end)
 
@@ -701,9 +718,9 @@ describe("submit.plan fingerprint", function()
   it("changes with the login, PR, commit, event, body and every inline thread", function()
     local base = fingerprint(DRAFTS)
     local variants = {
-      login = fingerprint(DRAFTS, nil, nil, { login = "carol", pr = 142, commit = HEAD }),
-      pr = fingerprint(DRAFTS, nil, nil, { login = "bob", pr = 143, commit = HEAD }),
-      commit = fingerprint(DRAFTS, nil, nil, { login = "bob", pr = 142, commit = OLDER }),
+      login = fingerprint(DRAFTS, nil, nil, at_of("carol", 142, HEAD)),
+      pr = fingerprint(DRAFTS, nil, nil, at_of("bob", 143, HEAD)),
+      commit = fingerprint(DRAFTS, nil, nil, at_of("bob", 142, OLDER)),
       event = fingerprint(DRAFTS, "APPROVE"),
       body = fingerprint(DRAFTS, nil, "b "),
       thread_body = fingerprint({ DRAFTS[1], line_draft("d2", "src/a.lua", 23, { body = "other" }), DRAFTS[3] }),
@@ -743,7 +760,7 @@ describe("submit.plan fingerprint", function()
         drafts[i] = draft(rand)
       end
       local event = ({ "COMMENT", "APPROVE" })[rand(1, 2)]
-      local at = { login = ({ "bob", "carol" })[rand(1, 2)], pr = rand(1, 2), commit = HEAD }
+      local at = at_of(({ "bob", "carol" })[rand(1, 2)], rand(1, 2), HEAD)
       return { drafts = drafts, event = event, body = ({ "b", "c" })[rand(1, 2)], at = at }
     end
     property(function(rand)
@@ -760,17 +777,13 @@ describe("submit.plan fingerprint", function()
   end)
 
   it("CT-7: leaves pr_id out: it names the same PR as pr", function()
-    local function at(pr_id)
-      return { login = "bob", pr = 142, commit = HEAD, pr_id = pr_id }
-    end
-    local base = fingerprint(DRAFTS, nil, nil, at(nil))
-    eq(base, fingerprint(DRAFTS, nil, nil, at("PR_kwDO142")))
-    eq(base, fingerprint(DRAFTS, nil, nil, at("PR_kwDO999")))
+    local base = fingerprint(DRAFTS, nil, nil, at_of("bob", 142, HEAD, "PR_kwDO142"))
+    eq(base, fingerprint(DRAFTS, nil, nil, at_of("bob", 142, HEAD, "PR_kwDO999")))
   end)
 
   it("tells field boundaries apart", function()
-    local a = fingerprint({}, nil, "x", { login = "ab", pr = 1, commit = HEAD })
-    local b = fingerprint({}, nil, "x", { login = "a", pr = 1, commit = HEAD })
+    local a = fingerprint({}, nil, "x", at_of("ab", 1, HEAD))
+    local b = fingerprint({}, nil, "x", at_of("a", 1, HEAD))
     truthy(a ~= b)
     eq(fingerprint({ file_draft("d1", "src/a.lua", "ab") }), fingerprint({ file_draft("d1", "src/a.lua", "ab") }))
     truthy(fingerprint({ file_draft("d1", "src/a.lua", "ab") }) ~= fingerprint({ file_draft("d1", "src/a.lu", "aab") }))

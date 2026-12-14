@@ -191,9 +191,11 @@ end
 -- The review file on disk (reads only) ----------------------------------------------------------------------
 --
 -- lookout keeps each review in <git common dir>/lookout/reviews/<repo key>/<target key>.json (AD-4); its
--- item layout is CT-8's (types/store.lua). These readers find the values types/comments.lua declares
--- (Draft, RefusedReply) wherever the document nests them, so they hold whatever the item wrapping is: a
--- tombstone carries no value, so only live items are found.
+-- layout is CT-8's (lookout.ReviewDoc, types/store.lua): five sections, each a table of items keyed by
+-- id, an item live (`deleted` false, its value in `value`) or a tombstone. `live` is the one reader of
+-- that layout; drafts, refused and records are its sections' live values (lookout.Draft, RefusedReply,
+-- SubmissionRecord), so a spec states no value's shape to find it. `stored` walks the whole document
+-- for a value a predicate names, for what no section reader covers.
 
 ---Every review file of the repository (not its .lock or .tmp companions).
 ---@param w review_world.World
@@ -260,15 +262,45 @@ function M.stored(w, pred)
   return found
 end
 
-local DRAFT_KINDS = { file = true, line = true, range = true, suggestion = true }
+---The sections of a review document (lookout.StoreSection).
+---@alias comments_world.Section "drafts"|"viewed"|"notes"|"refused"|"submissions"
+
+local SECTIONS = { drafts = true, viewed = true, notes = true, refused = true, submissions = true }
+
+---The values of a section's live items across the repository's review files. A document whose section
+---is not a table of items, or whose item is neither live with a value nor a tombstone, is a defect in
+---the file, raised, never read as holding none.
+---@param w review_world.World
+---@param section comments_world.Section
+---@return table[]
+function M.live(w, section)
+  assert(SECTIONS[section], "no review-document section " .. tostring(section))
+  local found = {}
+  for _, path in ipairs(M.review_files(w)) do
+    local doc = decode_file(path)
+    if doc then
+      local items = doc[section] or {}
+      if type(items) ~= "table" then
+        error(("review file %s: section %s is not a table of items"):format(path, section), 2)
+      end
+      for key, item in pairs(items) do
+        if type(item) ~= "table" or (item.deleted ~= true and (item.deleted ~= false or type(item.value) ~= "table")) then
+          error(("review file %s: %s item %s is neither live nor a tombstone: %s"):format(path, section, tostring(key), vim.inspect(item)), 2)
+        end
+        if item.deleted == false then
+          found[#found + 1] = item.value
+        end
+      end
+    end
+  end
+  return found
+end
 
 ---The live drafts stored for the repository (lookout.Draft values).
 ---@param w review_world.World
 ---@return table[]
 function M.drafts(w)
-  return M.stored(w, function(v)
-    return DRAFT_KINDS[v.kind] == true and type(v.id) == "string" and type(v.path) == "string" and type(v.body) == "string"
-  end)
+  return M.live(w, "drafts")
 end
 
 ---The live draft whose body is `body`, or nil.
@@ -288,9 +320,15 @@ end
 ---@param w review_world.World
 ---@return table[]
 function M.refused(w)
-  return M.stored(w, function(v)
-    return type(v.id) == "string" and type(v.text) == "string" and type(v.reason) == "string"
-  end)
+  return M.live(w, "refused")
+end
+
+---The live submission records stored for the repository (lookout.SubmissionRecord values; at most one is
+---live per review, AD-5).
+---@param w review_world.World
+---@return table[]
+function M.records(w)
+  return M.live(w, "submissions")
 end
 
 -- What the comments UI shows (reads only) ----------------------------------------------------------------------

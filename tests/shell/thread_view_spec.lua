@@ -2,8 +2,10 @@
 -- shows a thread's conversation (ThreadViewModel.markdown) in a read-only markdown buffer and a reply area
 -- (an acwrite buffer) holding the cursor, both through safe_buf; its keys are keys.views.thread: send
 -- (<C-s>), toggle_resolved (<C-r>), close (q). `peek` shows threads in a float under a line, or falls back
--- to the LSP hover (vim.lsp.buf.hover, looked up at call time) when there are none. world's after-each
--- cleanup unloads lookout and closes every window, so each testcase requires the module afresh.
+-- to the LSP hover (vim.lsp.buf.hover, looked up at call time) when there are none. The peek's close on a
+-- cursor move and on insert mode is driven in a child Neovim (`with_child_peek`), whose main loop takes
+-- real input as a user's keys arrive; its close on a hidden buffer is a real buffer switch here. world's
+-- after-each cleanup unloads lookout and closes every window, so each testcase requires the module afresh.
 
 local world = require("support.world")
 
@@ -157,26 +159,60 @@ local function lines(buf)
 end
 
 ---The buffer-local lookout map for `lhs` in `mode`, or nil.
----@param buf integer
----@param mode string
----@param lhs string
----@return table?
-local function lookout_map(buf, mode, lhs)
-  local want = vim.api.nvim_replace_termcodes(lhs, true, true, true)
-  for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
-    local raw = m.lhsraw or vim.api.nvim_replace_termcodes(m.lhs, true, true, true)
-    -- `<C-s>` is stored in its modifier form, its plain control byte as lhsrawalt.
-    local hit = raw == want or m.lhsrawalt == want
-    if hit and type(m.desc) == "string" and m.desc:find("^lookout") then
-      return m
-    end
-  end
-  return nil
-end
+local lookout_map = require("support.keymap").lookout_map
 
 ---@param keys string
 local function press(keys)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+end
+
+---Runs `body` against a child Neovim (embedded, over RPC) with this checkout's lookout on its path, whose
+---source window holds lines a..d and shows a peek of thread() at line 1. Input sent to the child goes
+---through Neovim's own main loop, so a cursor move or insert mode there fires what a user's would: a
+---script in this Neovim cannot make CursorMoved happen. The child is stopped however `body` ends.
+---@param body fun(input: fun(keys: string), floats: fun(): integer, eval: fun(code: string): any)
+local function with_child_peek(body)
+  local chan = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "--clean", "-n" }, { rpc = true })
+  truthy(chan > 0, "the child Neovim started")
+  local function eval(code)
+    return vim.rpcrequest(chan, "nvim_exec_lua", code, {})
+  end
+  local ok, e = xpcall(function()
+    vim.rpcrequest(chan, "nvim_exec_lua", [[
+      local root = ...
+      vim.opt.rtp:prepend(root)
+      package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b", "c", "d" })
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    ]], { world.ROOT })
+    -- between requests the child's main loop takes note of where the cursor is (and fires its own
+    -- CursorMoved for the setup), so the peek below opens on a cursor that has not moved since
+    eval("return true")
+    vim.rpcrequest(chan, "nvim_exec_lua", [[
+      local t = ...
+      local view = require("lookout.shell.thread_view").new({
+        config = require("lookout.core.config").parse(nil).value,
+        markdown = function(th)
+          return vim.tbl_map(function(c)
+            return c.author.login .. ": " .. c.body
+          end, th.comments)
+        end,
+        notify = function() end,
+      })
+      view.peek({ t }, { win = vim.api.nvim_get_current_win(), line = 1 })
+    ]], { thread() })
+    body(function(keys)
+      vim.rpcrequest(chan, "nvim_input", keys)
+    end, function()
+      return eval([[return #vim.tbl_filter(function(w)
+        return vim.api.nvim_win_get_config(w).relative ~= ""
+      end, vim.api.nvim_list_wins())]])
+    end, eval)
+  end, debug.traceback)
+  vim.fn.jobstop(chan)
+  if not ok then
+    error(e, 0)
+  end
 end
 
 ---Runs the event loop until no float is left in the current tab: a float closed another way closes
@@ -471,7 +507,7 @@ describe("thread_view.peek", function()
     eq(false, vim.bo[f.buf].modifiable)
     local cfg = vim.api.nvim_win_get_config(f.win)
     eq(src, cfg.win)
-    truthy(vim.fn.win_screenpos(f.win)[1] > vim.fn.win_screenpos(src)[1] + 1, "under line 2")
+    require("support.float_pos").expect_below(f.win, src, 2, "the peek")
     eq(0, #world.hovers(), "no LSP hover")
   end)
 
@@ -482,9 +518,29 @@ describe("thread_view.peek", function()
     view.peek({ thread() }, { win = src, line = 1 })
     view.peek({ thread() }, { win = src, line = 1 })
     eq(1, #floats(), "one peek at a time")
-    vim.api.nvim_win_set_cursor(src, { 3, 0 })
-    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = vim.api.nvim_get_current_buf() })
-    eq({}, floats(), "closed by the move")
+  end)
+
+  case("closes when the user moves the cursor in the source window", function()
+    with_child_peek(function(input, floats_in_child, eval)
+      eq(1, floats_in_child(), "open")
+      input("2j")
+      await(function()
+        return eval("return vim.api.nvim_win_get_cursor(0)[1]") == 3
+      end, nil, "the cursor to move")
+      await(function()
+        return floats_in_child() == 0
+      end, nil, "the peek to close on the move")
+    end)
+  end)
+
+  case("stays open while the cursor has not moved", function()
+    with_child_peek(function(input, floats_in_child, eval)
+      input("<C-l>") -- a key that moves nothing goes through the same loop
+      await(function()
+        return eval("return vim.api.nvim_get_mode().blocking") == false
+      end, nil, "the child to take the key")
+      eq(1, floats_in_child(), "still open")
+    end)
   end)
 
   case("titles one thread by its place and state, several by the first and their count", function()
@@ -513,17 +569,30 @@ describe("thread_view.peek", function()
     eq(2, vim.api.nvim_win_get_config(floats()[1].win).height, "as tall as a short thread")
   end)
 
-  case("closes when insert mode starts in the source buffer or that buffer is hidden", function()
+  case("closes when the user starts insert mode in the source buffer", function()
+    with_child_peek(function(input, floats_in_child, eval)
+      eq(1, floats_in_child(), "open")
+      input("i")
+      await(function()
+        return eval("return vim.api.nvim_get_mode().mode") == "i"
+      end, nil, "insert mode")
+      await(function()
+        return floats_in_child() == 0
+      end, nil, "the peek to close on insert mode")
+    end)
+  end)
+
+  case("closes when the source buffer is hidden: the window shows another buffer", function()
     local src = vim.api.nvim_get_current_win()
     local buf = vim.api.nvim_get_current_buf()
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "a", "b" })
-    local view = thread_view()
-    for _, event in ipairs({ "InsertEnter", "BufHidden" }) do
-      view.peek({ thread() }, { win = src, line = 1 })
-      eq(1, #floats(), event .. ": open")
-      vim.api.nvim_exec_autocmds(event, { buffer = buf })
-      eq({}, floats(), event .. ": closed")
-    end
+    thread_view().peek({ thread() }, { win = src, line = 1 })
+    eq(1, #floats(), "open")
+    vim.bo[buf].bufhidden = "hide"
+    vim.cmd("enew") -- the source window moves on; the source buffer stays loaded but hidden
+    eq(true, vim.api.nvim_buf_is_loaded(buf), "hidden, not unloaded")
+    eq({}, vim.fn.win_findbuf(buf), "shown in no window")
+    eq({}, floats(), "closed when its buffer was hidden")
   end)
 
   case("measures the lines it shows: a comment holding NUL and other controls still opens, sized by its clean text", function()

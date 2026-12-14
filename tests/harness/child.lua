@@ -42,6 +42,7 @@ end
 ---@field name string
 ---@field failure string?  the <failure> text
 ---@field error string?    the <error> text
+---@field skipped string?  the <skipped/> message: a pending testcase's reason
 
 ---@class lookout.test.JUnit
 ---@field xml string
@@ -69,8 +70,11 @@ function M.parse_junit(xml)
       local close = assert(xml:find("</testcase>", pos, true))
       local body = xml:sub(pos, close - 1)
       local kind, text = body:match("<(%a+)%s[^>]*>(.-)</%a+>")
+      local skipped = body:match("<skipped%s([^>]-)/>")
       if kind then
         case[kind] = unescape(text)
+      elseif skipped then
+        case.skipped = attrs(skipped).message
       end
       pos = close + 1
     end
@@ -92,9 +96,11 @@ end
 ---@return lookout.test.ChildRun
 function M.run(args, env)
   local report = vim.fn.tempname() .. "/report.xml"
-  local cmd = vim.list_extend({ "nvim", "--headless", "-l", M.ROOT .. "/tests/run.lua", "--junit", report }, args)
+  -- the Neovim running this spec, not whichever one PATH finds first
+  local cmd = vim.list_extend({ vim.v.progpath, "--headless", "-l", M.ROOT .. "/tests/run.lua", "--junit", report }, args)
   env = vim.tbl_extend("force", { LOOKOUT_SEED = "", LOOKOUT_PROPERTY_RUNS = "", LOOKOUT_WAIT_MS = "" }, env or {})
-  local r = vim.system(cmd, { cwd = M.ROOT, env = env, text = true }):wait(60000)
+  -- support.system: the child's whole stdout and stderr, on every Neovim (0.10's vim.system can drop them)
+  local r = require("support.system").run(cmd, { cwd = M.ROOT, env = env }):wait(60000)
   local fd = io.open(report, "rb")
   local xml = fd and fd:read("*a")
   if fd then

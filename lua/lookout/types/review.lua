@@ -364,7 +364,7 @@
 ---@class lookout.ReviewOrchestrator
 ---@field open fun(self: lookout.ReviewOrchestrator, request: lookout.TargetRequest, at: { path: lookout.RepoPath, line: integer }?)   -- returns at once
 ---@field close fun(self: lookout.ReviewOrchestrator, tab: integer)
----@field pick fun(self: lookout.ReviewOrchestrator)
+---@field pick fun(self: lookout.ReviewOrchestrator)   -- returns at once; without a good index, after a manual refresh
 ---@field worktree fun(self: lookout.ReviewOrchestrator, tab: integer)
 ---@field status fun(self: lookout.ReviewOrchestrator, tab: integer): string     -- review_core.summary
 ---@field handle fun(self: lookout.ReviewOrchestrator, tab: integer): lookout.ReviewHandle?

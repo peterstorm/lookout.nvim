@@ -221,6 +221,52 @@ describe("hunk, file and thread motions", function()
     end)
   end)
 
+  -- The ends of the order: ]f and [f stop at the last and first file (no wrap), and ]u finds nothing
+  -- once every file is viewed. Each leaves the pane where it is, raising nothing and saying nothing.
+
+  ---Presses `lhs` in the pane and lets the loop run: the pane must still show `path` in the same buffer.
+  local function press_stays(lhs, path)
+    local _, buf = rw.pane()
+    vim.api.nvim_set_current_win((assert(rw.pane())))
+    press(lhs)
+    settle(300)
+    truthy(pane_shows(path), ("%s on %s leaves the pane on it"):format(lhs, path))
+    eq(buf, select(2, rw.pane()), lhs .. " keeps the pane's buffer")
+  end
+
+  it("FR-037: ]f on the last panel file and [f on the first leave the pane on that file, with no error or message", function()
+    start()
+    open_review("142")
+    local paths = rw.paths(rw.panel_lines())
+    truthy(#paths > 1, "the panel lists several files")
+    vim.v.errmsg = ""
+    open_file(paths[#paths])
+    press_stays("]f", paths[#paths])
+    open_file(paths[1])
+    press_stays("[f", paths[1])
+    eq("", vim.v.errmsg, "no error")
+    eq({}, world.notifications(), "no message")
+  end)
+
+  it("FR-037: ]u with every file viewed leaves the pane on its file, with no error or message", function()
+    start()
+    open_review("142")
+    local paths = rw.paths(rw.panel_lines())
+    for _, path in ipairs(paths) do
+      rw.focus_file(path)
+      press("<Space>")
+      wait_for(path .. " viewed", function()
+        local f = rw.file(rw.panel_lines(), path)
+        return f ~= nil and f.status == "viewed"
+      end)
+    end
+    vim.v.errmsg = ""
+    open_file(paths[2])
+    press_stays("]u", paths[2])
+    eq("", vim.v.errmsg, "no error")
+    eq({}, world.notifications(), "no message")
+  end)
+
   it("FR-037: ]t and [t jump between threads and drafts in the file", function()
     start({ threads = true })
     open_review("142")
@@ -343,6 +389,22 @@ describe("panel actions", function()
     for _, lhs in ipairs(PR_KEYS) do
       truthy(lists(lines, lhs), ("g? lists %s:\n%s"):format(lhs, table.concat(lines, "\n")))
     end
+    eq(false, lists(lines, "D"), "a PR review has no catch-up to mark done:\n" .. table.concat(lines, "\n"))
+  end)
+
+  -- g? is a panel key (AD-17: not mapped in file buffers, see "panel-only keys" below), so the help is
+  -- checked per review kind from the panel: a catch-up's lists D.
+  it("FR-037: g? in a catch-up's panel lists D, the key that marks it done", function()
+    local w = start()
+    review("since", w.initial)
+    wait_for("the catch-up panel", function()
+      return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
+    end)
+    rw.focus(assert(rw.panel()), 1)
+    press("g?")
+    local lines = help_float()
+    truthy(lists(lines, "D"), "g? lists D:\n" .. table.concat(lines, "\n"))
+    truthy(lists(lines, "g?"), "and itself:\n" .. table.concat(lines, "\n"))
   end)
 
   it("FR-037: s opens the submit view", function()

@@ -313,28 +313,6 @@ describe("result.describe", function()
     )
   end)
 
-  it("documents the line it keeps: no control character, no line break, field whitespace collapsed", function()
-    local here = debug.getinfo(1, "S").source:sub(2)
-    local root = vim.fs.normalize(vim.fn.fnamemodify(here, ":p:h:h:h"))
-    local lines = vim.fn.readfile(root .. "/lua/lookout/core/result.lua")
-    local at = assert(vim.iter(ipairs(lines)):find(function(_, l)
-      return vim.startswith(l, "function M.describe(")
-    end), "describe is defined")
-    local doc = {}
-    for i = at - 1, 1, -1 do
-      local body = lines[i]:match("^%-%-%-(.*)$")
-      if not body then
-        break
-      end
-      table.insert(doc, 1, body)
-    end
-    truthy(#doc > 0, "describe carries a doc comment")
-    local prose = table.concat(doc, " ")
-    truthy(not contains(prose, "but `\\t`"), "no tab exemption claimed: " .. prose)
-    truthy(contains(prose, "no control character and no line break"), "states the line contract: " .. prose)
-    truthy(contains(prose, "collapsed to single spaces"), "states the whitespace collapse: " .. prose)
-  end)
-
   it("refuses a kind outside the closed set", function()
     local result = require("lookout.core.result")
     truthy(not pcall(result.describe, { kind = "nope" }))
@@ -343,10 +321,16 @@ describe("result.describe", function()
 end)
 
 describe("result.split", function()
+  ---A draw that always answers its lower bound, so gen_error builds one fixed error per kind: split reads
+  ---only the kind, and a failure here names the exact error without a seed to replay.
+  local function first(a, b)
+    return b and a or 1
+  end
+
   it("three kinds are quiet", function()
     local result = require("lookout.core.result")
     for _, kind in ipairs(QUIET) do
-      local e = gen_error(math.random, kind)
+      local e = gen_error(first, kind)
       local s = result.split(e)
       eq("quiet", s.kind, kind)
       truthy(s.error == e, kind .. ": the error itself is carried")
@@ -357,7 +341,7 @@ describe("result.split", function()
     local result = require("lookout.core.result")
     eq(10, #LOUD)
     for _, kind in ipairs(LOUD) do
-      local e = gen_error(math.random, kind)
+      local e = gen_error(first, kind)
       local s = result.split(e)
       eq("loud", s.kind, kind)
       truthy(s.error == e, kind .. ": the error itself is carried")

@@ -13,6 +13,7 @@
 --
 -- This module runs no git and starts no process: fugitive reads the object, Review read it first.
 
+local paths = require("lookout.shell.paths")
 local result = require("lookout.core.result")
 local safe_buf = require("lookout.shell.safe_buf")
 
@@ -59,7 +60,7 @@ end
 ---@return string?
 local function absolute_dir(common_dir)
   local dir = common_dir:gsub("/+$", "")
-  if vim.fn.isabsolutepath(dir) == 0 then
+  if not paths.is_absolute(dir) then
     return nil
   end
   return dir

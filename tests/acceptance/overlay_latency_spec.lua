@@ -162,14 +162,16 @@ local function on_screen(bufnr, rs, offset)
   return true
 end
 
----The sampler's `match`: a LookoutOverlayChanged for `bufnr` after which the regions are on screen.
+---The sampler's `match`: a LookoutOverlayChanged for `bufnr` after which the regions are on screen,
+---`offset` lines down (a constant, or read at each event when the case's edits move the regions).
 ---@param bufnr integer
 ---@param rs BenchRegion[]
----@param offset fun(): integer
+---@param offset integer|fun(): integer
 ---@return fun(ev: table): boolean
 local function drawn(bufnr, rs, offset)
   return function(ev)
-    return type(ev.data) == "table" and ev.data.bufnr == bufnr and on_screen(bufnr, rs, offset())
+    local at = type(offset) == "function" and offset() or offset --[[@as integer]]
+    return type(ev.data) == "table" and ev.data.bufnr == bufnr and on_screen(bufnr, rs, at)
   end
 end
 
@@ -277,9 +279,7 @@ describe("CT-13 overlay latency (AD-16)", function()
       label = "BufEnter, PR data and hunks cached",
       budget_ms = 50,
       event = "LookoutOverlayChanged",
-      match = drawn(t.buf, t.regions, function()
-        return 0
-      end),
+      match = drawn(t.buf, t.regions, 0),
       before = function()
         autocmd("BufLeave", t.buf)
         show(scratch)
@@ -305,9 +305,7 @@ describe("CT-13 overlay latency (AD-16)", function()
       label = "BufEnter, hunk-cache miss",
       budget_ms = 300,
       event = "LookoutOverlayChanged",
-      match = drawn(t.buf, t.regions, function()
-        return 0
-      end),
+      match = drawn(t.buf, t.regions, 0),
       before = function(i, warmup)
         local events = restart()
         show(other)

@@ -15,26 +15,29 @@
 --                     state is GitHub's PullRequestReviewState; nil submitted_at: not submitted (PENDING)
 --   InlineThread    { kind: "lines", draft_id, path, side: Side, range: LineRange, body }
 --                 | { kind: "file", draft_id, path, body }
---   SubmitPlan      { login, pr, pr_id: string? (PrCore.id, never ""; not fingerprinted), commit,
+--   SubmitAt        { login, pr, pr_id: string (PrCore.id, never ""), commit }   -- review_at's answer;
+--                     a PR without a node id is refused there as local_failed, before any GitHub call
+--   SubmitPlan      { login, pr, pr_id: string (from SubmitAt; not fingerprinted), commit,
 --                     event: PermittedEvent, inline: InlineThread[] (by draft id),
 --                     to_body: Draft[] (in body order), body_final: string, fingerprint: string }
 
+local result = require("lookout.core.result")
+local review_event = require("lookout.core.review_event")
 local sha256 = require("lookout.core.sha256")
 local text = require("lookout.core.text")
 
 local M = {}
 
----GitHub's review events, in the order the submit view offers them. allowed_events reads only this
----private list, so a caller editing the exported copy below widens nothing it issues.
+---GitHub's review events, in the order the submit view offers them (core/review_event). allowed_events
+---reads only this private copy, so a caller editing the exported copy below widens nothing it issues.
 ---@type lookout.ReviewEvent[]
-local ALL_EVENTS = { "COMMENT", "APPROVE", "REQUEST_CHANGES" }
+local ALL_EVENTS = review_event.list()
 
 local COMMENT_ONLY = { "COMMENT" }
 
----A copy of GitHub's review events, in the submit view's order. store_parse checks a stored record's
----event against this list.
+---A copy of GitHub's review events, in the submit view's order, for the submit view's labels.
 ---@type lookout.ReviewEvent[]
-M.EVENTS = vim.list_extend({}, ALL_EVENTS)
+M.EVENTS = review_event.list()
 
 ---The PermittedEvents allowed_events built, each with the event it was built for. Weak keys: a value
 ---no caller holds any more is collected.
@@ -292,23 +295,41 @@ local function fingerprint(plan)
   return sha256.hex(encode(fields))
 end
 
+---Who reviews which PR at which head, parsed from the PR as GitHub reported it: the one way to a
+---SubmitAt. addPullRequestReview names the PR by its node id, so a PR whose answer carried none
+---(PrCore.id nil, or not a non-empty string) is refused here as local_failed{op = "submit"} naming the
+---missing id and the PR, before any GitHub call: the id is GitHub's to give, never lookout's to invent.
+---@param pr lookout.PrCore
+---@param login string  the gh account's login
+---@return lookout.Result<lookout.SubmitAt>
+function M.review_at(pr, login)
+  local id = pr.id
+  if type(id) ~= "string" or id == "" then
+    return result.err({
+      kind = "local_failed",
+      op = "submit",
+      detail = ("PR #%d has no GitHub node id (PrCore.id), which addPullRequestReview needs as pullRequestId, so nothing was sent; reload the PR and submit again"):format(pr.number),
+    })
+  end
+  return result.ok({ login = login, pr = pr.number, pr_id = id, commit = pr.head_oid })
+end
+
 ---The review to send (FR-054, FR-056): each draft GitHub can place goes inline, every other one into
 ---the body after the reviewer's text, so no draft is lost. A `choice` that is not a PermittedEvent, a
----draft kind outside the closed set, or an `at.pr_id` that is neither nil nor a non-empty string (the
----PrCore.id gh_parse produces), is a defect (no submission path can produce one), raised at the caller.
+---draft kind outside the closed set, or an `at.pr_id` that is not a non-empty string (M.review_at
+---refuses a PR without one), is a defect (no submission path can produce one), raised at the caller.
 ---@param drafts lookout.Draft[]
 ---@param placeable lookout.submit.Placeable  M.placeable of the reviewed diff
 ---@param choice lookout.PermittedEvent
 ---@param body string  the review body the reviewer typed
----@param at { login: string, pr: integer, pr_id: string?, commit: lookout.Sha }  who reviews which PR
----                                                    (number and PrCore.id) at which head
+---@param at lookout.SubmitAt  M.review_at's answer: who reviews which PR at which head
 ---@return lookout.SubmitPlan
 function M.plan(drafts, placeable, choice, body, at)
   if not M.is_permitted(choice) then
     error("submit.plan needs a PermittedEvent from submit.allowed_events", 2)
   end
-  if at.pr_id ~= nil and (type(at.pr_id) ~= "string" or at.pr_id == "") then
-    error(("submit.plan needs at.pr_id nil or a non-empty string, got %s"):format(vim.inspect(at.pr_id)), 2)
+  if type(at.pr_id) ~= "string" or at.pr_id == "" then
+    error(("submit.plan needs at.pr_id, the PR's node id, as a non-empty string (submit.review_at), got %s"):format(vim.inspect(at.pr_id)), 2)
   end
   local inline, to_body = {}, {}
   for _, d in ipairs(drafts) do

@@ -11,6 +11,7 @@
 --             fenced (a real file's lines go as text, cleaned like every other line: AD-10's limit).
 -- relay notifies its own failures (no session, a dismissed target picker); this module adds none.
 
+local optional_plugin = require("lookout.shell.optional_plugin")
 local relay_item = require("lookout.core.relay_item")
 local text = require("lookout.core.text")
 
@@ -35,14 +36,11 @@ local TYPED_QUESTION = "Type a question…"
 ---relay's module, or nil when relay is not installed. relay failing to load is relay's error, raised.
 ---@return table?
 local function load_relay()
-  local ok, relay = pcall(require, "relay")
-  if ok then
-    return relay
+  local loaded = optional_plugin.load("relay")
+  if loaded.kind == "broken" then
+    error(loaded.error, 0)
   end
-  if tostring(relay):find("^module 'relay' not found") then
-    return nil
-  end
-  error(relay, 0)
+  return loaded.kind == "loaded" and loaded.module or nil
 end
 
 ---The lines a key press acts on: the live Visual selection (left at once, as relay's own keys leave

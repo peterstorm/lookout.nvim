@@ -247,6 +247,33 @@ describe("start picker with a telescope that fails to load", function()
       truthy(notes[1].msg:find("lookout_test_no_such_dependency", 1, true), "names the missing module: " .. notes[1].msg)
     end)
   end)
+
+  it("falls back to vim.ui.select, warning once, when a telescope module the choice requires fails", function()
+    with_preload({
+      telescope = function()
+        return {}
+      end,
+      ["telescope.actions"] = function()
+        error("telescope.actions:\27[31m broken\ninstall", 0)
+      end,
+    }, function()
+      local sp, notes = start_picker()
+      local first, second = recorder(), recorder()
+      local ms = merges()
+      sp.choose(ms, first.on_choice)
+      truthy(world.selects()[1], "the choice fell back to vim.ui.select instead of raising")
+      eq(SHOWN, select_texts(world.selects()[1]))
+      world.selects()[1].choose(2)
+      sp.choose(merges(), second.on_choice)
+      world.selects()[2].cancel()
+      eq(1, #first.answers, "answered once")
+      truthy(first.answers[1].merge == ms[2], "the merge chosen in vim.ui.select")
+      eq({ { merge = nil } }, second.answers)
+      eq(1, #notes, "warned once for both choices")
+      eq(vim.log.levels.WARN, notes[1].level)
+      eq("lookout: telescope failed, choosing with vim.ui.select: telescope.actions:[31m broken install", notes[1].msg)
+    end)
+  end)
 end)
 
 -- Telescope ------------------------------------------------------------------------------------------------------

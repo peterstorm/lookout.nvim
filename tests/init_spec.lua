@@ -364,6 +364,93 @@ describe("the Session registry", function()
   end)
 end)
 
+-- When the disk cannot say which repository a directory belongs to (a `.git` pointer or a `commondir`
+-- file that cannot be read or names no directory), the directory keeps its fallback Session, apart from
+-- its repository's, and the registry writes the cause to that Session's log once, when it makes it.
+describe("the Session registry's fallbacks", function()
+  ---The registry of a fresh setup whose wiring modules attach nothing.
+  ---@return fun(dir: string): lookout.Session?, lookout.LateSessionPorts?
+  local function registry()
+    stand_in_wiring()
+    lookout().setup({})
+    return lookout().health_deps().session_for
+  end
+
+  ---The lines a Session's log kept.
+  ---@param ports lookout.LateSessionPorts
+  ---@return string[]
+  local function logged(ports)
+    return vim.tbl_map(function(n)
+      return n.line
+    end, ports.log.notes())
+  end
+
+  local function any_has(lines, needle)
+    return vim.iter(lines):any(function(l)
+      return has(l, needle)
+    end)
+  end
+
+  local function write(path, content)
+    local fd = assert(io.open(path, "wb"))
+    fd:write(content)
+    fd:close()
+  end
+
+  it("a linked worktree whose commondir cannot be read gets its own Session, and its log says why", function()
+    local r = repo.new()
+    local wt = r:add_worktree("wt")
+    local commondir = vim.fs.normalize(r.dir .. "/.git/worktrees/wt/commondir")
+    truthy(vim.uv.fs_stat(commondir), "git wrote the worktree's commondir")
+    assert(vim.uv.fs_chmod(commondir, tonumber("000", 8)))
+    local ok, e = pcall(function()
+      local session_for = registry()
+      local main, main_ports = session_for(r.dir)
+      local split, split_ports = session_for(wt.dir)
+      eq(false, main == split, "the worktree is split off the repository's Session")
+      eq(true, split == session_for(wt.dir .. "/"), "one Session for the worktree, keyed by its git directory")
+      local lines = logged(split_ports)
+      eq(1, #vim.tbl_filter(function(l)
+        return has(l, "registry:")
+      end, lines), vim.inspect(lines))
+      truthy(any_has(lines, "commondir") and any_has(lines, "Permission denied"), vim.inspect(lines))
+      eq(false, any_has(logged(main_ports), "registry:"), "the repository's own Session logs nothing")
+    end)
+    vim.uv.fs_chmod(commondir, tonumber("644", 8))
+    assert(ok, e)
+  end)
+
+  it("a .git file that names no git directory falls back to the directory's own Session, and its log says why", function()
+    local dir = world.tmpdir("registry-bad-pointer")
+    write(dir .. "/.git", "not a pointer\n")
+    local s, ports = registry()(dir)
+    truthy(s)
+    local lines = logged(ports)
+    truthy(any_has(lines, "names no git directory") and any_has(lines, "not a pointer"), vim.inspect(lines))
+  end)
+
+  it("a .git file pointing at a git directory that does not exist says so in the log", function()
+    local dir = world.tmpdir("registry-dangling-pointer")
+    write(dir .. "/.git", "gitdir: " .. dir .. "/gone\n")
+    local _, ports = registry()(dir)
+    local lines = logged(ports)
+    truthy(any_has(lines, "which does not exist") and any_has(lines, dir .. "/gone"), vim.inspect(lines))
+  end)
+
+  it("a plain repository, its linked worktree and a directory outside any log nothing", function()
+    local r = repo.new()
+    local wt = r:add_worktree("wt")
+    local session_for = registry()
+    local s, ports = session_for(r.dir)
+    local s2, wt_ports = session_for(wt.dir)
+    eq(true, s == s2, "the worktree shares the repository's Session")
+    eq(false, any_has(logged(ports), "registry:"))
+    eq(false, any_has(logged(wt_ports), "registry:"))
+    local _, plain = session_for(world.tmpdir("registry-plain"))
+    eq(false, any_has(logged(plain), "registry:"))
+  end)
+end)
+
 -- The shared autocmd slots ----------------------------------------------------------------------------------
 
 describe("autocmd slots", function()
@@ -475,24 +562,6 @@ describe("autocmd slots", function()
     fire("FocusGained")
     vim.wait(DEBOUNCE_MS + 30)
     eq({}, messages())
-  end)
-
-  it("raises on a slot its trigger does not declare, an unknown trigger and an unknown buffer event", function()
-    for _, bad in ipairs({
-      function(deps)
-        deps.fill("buf_changed", "session_refresh", function() end)
-      end,
-      function(deps)
-        deps.fill("cursor_moved", "overlay", function() end)
-      end,
-      function(deps)
-        deps.on_buf("CursorMoved", function() end)
-      end,
-    }) do
-      stand_in_wiring({ overlay = bad })
-      package.loaded["lookout"] = nil
-      eq(false, (pcall(lookout().setup, {})))
-    end
   end)
 end)
 

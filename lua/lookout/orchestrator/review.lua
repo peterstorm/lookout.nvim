@@ -38,12 +38,15 @@
 --                        same tab reopened `checked out · private`; a failure is one message and the
 --                        snapshot review stays.
 --   pick()               core/target's pick list over the Session's index, `:Review` of the choice.
+--                        Without a good index it refreshes manually first: a failed read is the
+--                        Session's one line (a quiet one is named here), never "no open PRs".
 --   note_review_work     records the loaded head once per head (review_core.should_record).
 --   buf_changed(bufnr)   a branch review's edited file: BranchReview's diff and relocations, applied
 --                        through the state, the notes placed on the new content, the panel and pane
 --                        redrawn (FR-064): a note BranchReview moved is listed moved (↷), one whose code
 --                        the edit rewrote outdated.
---   reload_state(tab)    state:reload (FocusGained, AD-4); the state's subscriber redraws.
+--   reload_state(tab)    state:reload (FocusGained, AD-4); the state's subscriber redraws. It and R
+--                        forget the unreadable drifts first, so each is read again once.
 --
 -- The lease (AD-22): Targets pins a PR it resolves; the tab holds that one pin until close, and every
 -- open that ends before its tab exists releases it. `R` resolves the PR again (one more pin) and
@@ -53,7 +56,9 @@
 -- base of its base and head), need.oids for a commit (from its parent), a catch-up (from `from`) and a
 -- branch (from its merge base, to the working tree); a narrowed view reads its commit's own diff, the
 -- interdiff the reviewed head's. Failures are shown once: an object_missing was already shown by the
--- ObjectStore (FR-074), any other through `notify` at ERROR.
+-- ObjectStore (FR-074), any other through `notify` at ERROR. A note written at another commit whose drift
+-- cannot be read is placed outdated and said once per drift key at WARN, naming its path, commit and why;
+-- the next reload (R, FocusGained) reads it again. A draft's is Comments' to say.
 
 local async = require("lookout.async")
 local branch_review = require("lookout.orchestrator.branch_review")
@@ -152,7 +157,10 @@ local AT_HEAD, UNREADABLE = { kind = "head" }, { kind = "unreadable" }
 ---@field shown lookout.review.Shown?
 ---@field first_ranges table<string, lookout.LineRange>  by note id: the range each working-tree lines note
 ---                                                       had when the tab first saw it (FR-064's ↷)
----@field drifts table<string, lookout.DraftDrift>          by drift_key: a read drift, or unreadable
+---@field drifts table<string, lookout.DraftDrift>          by drift_key: a read drift for the span's life; an
+---                                                       unreadable one until the next reload reads it again
+---@field reading table<string, lookout.review.Reading>    by drift_key: the reads out for the span, each
+---                                                       joined by every placement that needs it meanwhile
 ---@field placed { drafts: lookout.PlacedDraft[], notes: lookout.PlacedNote[] }
 ---@field items { fn: fun(action: lookout.PanelAction) }[]
 ---@field seq { view: integer, show: integer }
@@ -873,25 +881,45 @@ function M.new(deps, ports)
 
   -- Placement (AD-6) ------------------------------------------------------------------------------------------
 
-  ---The drift reads the document's drafts and notes written at another commit still need: a start each,
-  ---answering the Drift from the content they were written on to the loaded one.
+  ---A drift read the tab still needs: the item's side, commit and path, whether a note wants it, and the
+  ---start answering the Drift from the content the items were written on to the loaded one.
+  ---@class lookout.review.DriftRead
+  ---@field key string
+  ---@field commit lookout.Sha
+  ---@field path lookout.RepoPath
+  ---@field of_note boolean
+  ---@field start fun(cb: lookout.Callback<lookout.Drift>)
+
+  ---A drift read out: whether a note waits on it (its failure is said then), and the placements waiting.
+  ---@class lookout.review.Reading
+  ---@field of_note boolean
+  ---@field waiting fun()[]
+
+  ---The drift reads the document's drafts and notes written at another commit still need, one per key.
+  ---A need that cannot be built is a read that fails at once, so it is said like any other failure.
   ---@param t lookout.review.Tab
-  ---@return { key: string, start: fun(cb: lookout.Callback<lookout.Drift>) }[]
+  ---@return lookout.review.DriftRead[]
   local function missing_drifts(t)
     local span, doc, pr = t.full, doc_of(t), t.review.target.pr
     if not (span and span.head) then
       return {}
     end
-    local out, seen = {}, {}
-    local function want(side, commit, path)
+    local out, by_key = {}, {} ---@type lookout.review.DriftRead[], table<string, lookout.review.DriftRead>
+    local function want(side, commit, path, of_note)
       local k = drift_key(side, commit, path)
-      if commit == span.head or t.drifts[k] or seen[k] then
+      if commit == span.head or t.drifts[k] then
+        return
+      elseif by_key[k] then
+        by_key[k].of_note = by_key[k].of_note or of_note
         return
       end
-      seen[k] = true
+      local read = { key = k, commit = commit, path = path, of_note = of_note } ---@type lookout.review.DriftRead
+      by_key[k], out[#out + 1] = read, read
       local wanted = pr and need.pr_oids(pr.number, { commit }) or need.oids({ commit, span.head })
       if not wanted.ok then
-        t.drifts[k] = UNREADABLE
+        read.start = function(cb)
+          cb(wanted)
+        end
         return
       end
       local reads = objects:reads(wanted.value)
@@ -908,36 +936,57 @@ function M.new(deps, ports)
           end)
         end)
       end
-      out[#out + 1] = {
-        key = k,
-        start = function(cb)
-          if side == "RIGHT" then
-            return between(commit, span.head, cb)
+      read.start = function(cb)
+        if side == "RIGHT" then
+          return between(commit, span.head, cb)
+        end
+        -- LEFT: the base GitHub diffed `commit` against, to the base the tab loaded; only a PR has one
+        if not pr then
+          return cb(result.err(local_failed("review.drift", ("a LEFT-side line at %s has no PR base"):format(commit))))
+        end
+        reads.merge_base(pr.base_oid, commit, function(base)
+          if not base.ok then
+            return cb(base)
           end
-          -- LEFT: the base GitHub diffed `commit` against, to the base the tab loaded; only a PR has one
-          if not pr then
-            return cb(result.err(local_failed("review.drift", ("a LEFT-side line at %s has no PR base"):format(commit))))
-          end
-          reads.merge_base(pr.base_oid, commit, function(base)
-            if not base.ok then
-              return cb(base)
-            end
-            between(base.value, span.base, cb)
-          end)
-        end,
-      }
+          between(base.value, span.base, cb)
+        end)
+      end
     end
     for _, d in ipairs(live_values(doc.drafts)) do
       if d.kind ~= "file" then
-        want(d.side, d.commit, d.path)
+        want(d.side, d.commit, d.path, false)
       end
     end
     for _, n in ipairs(live_values(doc.notes)) do
       if n.kind ~= "file" and n.rev.kind == "commit" then
-        want("RIGHT", n.rev.sha, n.path)
+        want("RIGHT", n.rev.sha, n.path, true)
       end
     end
     return out
+  end
+
+  ---Forgets the tab's unreadable drifts, so the next placement reads them again: at the start of an R or
+  ---a FocusGained reload, never at the state's "reloaded" that ends one, as R's own reload of the PR
+  ---(a new span) has read them afresh by then, and forgetting there would read each a second time.
+  ---@param t lookout.review.Tab
+  local function forget_unreadable(t)
+    for k, at in pairs(t.drifts) do
+      if at.kind == "unreadable" then
+        t.drifts[k] = nil
+      end
+    end
+  end
+
+  ---Says once per drift key that the notes on `read`'s path written at its commit are outdated because
+  ---how that file changed since could not be read, and why, as Comments says it for drafts (Comments
+  ---reads a draft's drift for the file pane's signs and warns there, so a draft's failure is not said
+  ---twice). The key stays unreadable until the next reload (R, FocusGained) forgets it.
+  ---@param read lookout.review.DriftRead
+  ---@param e lookout.Error
+  local function say_unreadable(read, e)
+    local why = result.describe(e):gsub("^lookout: ", "")
+    local where = text.single_line(text.sanitize(read.path))
+    notify(("lookout: notes on %s written at %s are outdated, as how that file changed since could not be read (%s); R reads it again"):format(where, read.commit:sub(1, 7), why), WARN)
   end
 
   ---Keeps the range each working-tree lines note has the first time the tab sees it, before any
@@ -1013,20 +1062,54 @@ function M.new(deps, ports)
     return relocate(t, changes)
   end
 
+  ---Reads `read`'s drift into the tab's drifts, then calls `done`; while that key's read is out, a later
+  ---placement needing it joins it instead of reading again, so one R (or a document change during it)
+  ---reads each drift once. The read answers into the drifts and reads of the span it started in (a new
+  ---span starts both afresh), and its failure is said once, when a note waits on it and the tab is live.
+  ---@param t lookout.review.Tab
+  ---@param read lookout.review.DriftRead
+  ---@param done fun()
+  local function read_drift(t, read, done)
+    local drifts, reading = t.drifts, t.reading
+    local out = reading[read.key]
+    if out then
+      out.of_note = out.of_note or read.of_note
+      out.waiting[#out.waiting + 1] = done
+      return
+    end
+    out = { of_note = read.of_note, waiting = { done } }
+    reading[read.key] = out
+    read.start(function(r)
+      reading[read.key] = nil
+      if r.ok then
+        drifts[read.key] = { kind = "drift", drift = r.value }
+      else
+        drifts[read.key] = UNREADABLE
+        if out.of_note and t.live() then
+          say_unreadable(read, r.error)
+        end
+      end
+      for _, waiter in ipairs(out.waiting) do
+        waiter()
+      end
+    end)
+  end
+
   ---Places the document's drafts and notes, reading first the drifts still missing. False when stale.
   ---@param t lookout.review.Tab
   ---@return boolean
   local function place(t)
     local pending = missing_drifts(t)
     if #pending > 0 then
-      local got = async.all(vim.tbl_map(function(p)
-        return p.start
+      async.all(vim.tbl_map(function(p)
+        return function(cb)
+          read_drift(t, p, function()
+            cb(true)
+          end)
+        end
       end, pending))
       if not t.live() then
         return false
-      end
-      for i, p in ipairs(pending) do
-        t.drifts[p.key] = got[i].ok and { kind = "drift", drift = got[i].value } or UNREADABLE
       end
     end
     t.placed = placements(t)
@@ -1235,7 +1318,7 @@ function M.new(deps, ports)
     t.seq.view = t.seq.view + 1
     t.full, t.span, t.full_files, t.diffs, t.commits = span.value, span.value, got.value, got.value.diffs, got.value.commits
     take_files(t, got.value.files)
-    t.drifts = {}
+    t.drifts, t.reading = {}, {} -- a read still out for the earlier span answers into its own tables
     if not (follow_notes(t) and place(t)) then
       return false
     end
@@ -1393,6 +1476,7 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@return boolean
   local function refresh(t)
+    forget_unreadable(t)
     local refreshed = async.await(function(cb)
       session:refresh("manual", cb)
     end)
@@ -1529,6 +1613,7 @@ function M.new(deps, ports)
       attached = {},
       first_ranges = {},
       drifts = {},
+      reading = {},
       placed = { drafts = {}, notes = {} },
       listing = "reading",
       items = {},
@@ -1647,9 +1732,10 @@ function M.new(deps, ports)
     view.close_tab(tab)
   end
 
-  function self:pick()
-    local index = index_machine.good_index(session:index_state())
-    local list = index and target_core.pick_list(index, viewer_of(index.prs)) or { kind = "none" }
+  ---The picker over a good index's PRs, `:Review` of the choice; one line when it lists none.
+  ---@param index lookout.PrIndex
+  local function offer(index)
+    local list = target_core.pick_list(index, viewer_of(index.prs))
     if list.kind == "none" then
       notify("lookout: no open PRs", INFO)
       return
@@ -1661,6 +1747,23 @@ function M.new(deps, ports)
     ports.picker.pick(entries, { header = target_core.hidden_line(list.count) }, function(entry)
       if entry then
         self:open({ kind = "pr", number = entry.pr.number })
+      end
+    end)
+  end
+
+  function self:pick()
+    local index = index_machine.good_index(session:index_state())
+    if index then
+      return offer(index)
+    end
+    -- No good index (none read yet, or the last read failed): the user asked for the PRs, so a manual
+    -- refresh reads them. Its loud failure is the Session's to show, at ERROR every time (AD-13), never
+    -- "no open PRs"; a quiet one the Session keeps quiet, so it is named here.
+    session:refresh("manual", function(answer)
+      if answer.ok then
+        return offer(assert(index_machine.good_index(answer.value), "review: a refresh that answered ok holds a good index"))
+      elseif result.split(answer.error).kind == "quiet" then
+        report(answer.error)
       end
     end)
   end
@@ -1845,6 +1948,7 @@ function M.new(deps, ports)
     if not t then
       return
     end
+    forget_unreadable(t)
     run(function()
       reload(t)
     end)

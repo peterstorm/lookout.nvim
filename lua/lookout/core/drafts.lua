@@ -248,7 +248,8 @@ function M.place_all(drafts, drift_of)
 end
 
 ---The file-level draft an outdated draft becomes (AS-046): same id and path, RIGHT side, written at
----`head`, its body then a blank line then the code it was written on, fenced (FR-053, FR-105).
+---`head`, its body then a blank line then the code it was written on, fenced; just the fenced code
+---when the body is empty (FR-053, FR-105).
 ---@param d lookout.LineDraft
 ---@param head lookout.Sha
 ---@return lookout.FileDraft

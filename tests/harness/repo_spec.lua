@@ -1,6 +1,14 @@
 -- tests/support/repo.lua: the working repository, its bare origin with refs/pull/<n>/head, helpers.
 local repo = require("support.repo")
 local world = require("support.world")
+local system = require("support.system")
+
+---The stdout of `git <args>` (the shim on PATH), its output read whole on every Neovim.
+---@param args string[]
+---@return string
+local function git_out(args)
+  return system.run(vim.list_extend({ "git" }, args)):wait().stdout
+end
 
 describe("repo fixture", function()
   it("builds main with one commit, pushed to a bare origin that serves any SHA", function()
@@ -58,10 +66,10 @@ describe("repo fixture", function()
     r:checkout("main")
     eq(c2, r:rev("HEAD"))
     local up = r:add_remote("upstream")
-    eq("true", vim.trim(vim.system({ "git", "-C", up, "config", "uploadpack.allowAnySHA1InWant" }, { text = true }):wait().stdout))
+    eq("true", vim.trim(git_out({ "-C", up, "config", "uploadpack.allowAnySHA1InWant" })))
     r:push("main", "upstream")
     local fork_head = r:pr_head(3, { remote = "upstream", files = { z = "z\n" } })
-    eq(fork_head, vim.trim(vim.system({ "git", "-C", up, "rev-parse", "refs/pull/3/head" }, { text = true }):wait().stdout))
+    eq(fork_head, vim.trim(git_out({ "-C", up, "rev-parse", "refs/pull/3/head" })))
   end)
 
   it("template: builds once per run, copies per call with remotes rewritten, each copy registered", function()
@@ -91,12 +99,53 @@ describe("repo fixture", function()
     truthy(vim.trim(wt:query({ "rev-parse", "--git-common-dir" })):find(a.dir, 1, true))
   end)
 
+  it("runs the real git with Neovim's whole environment, minus the repository selectors, plus the fixed identity", function()
+    local r = repo.new()
+    local saved = { probe = vim.env.LOOKOUT_ENV_PROBE, index = vim.env.GIT_INDEX_FILE }
+    vim.env.LOOKOUT_ENV_PROBE = "kept"
+    vim.env.GIT_INDEX_FILE = "/nonexistent/index"
+    -- a shell alias prints the environment git runs with, which is the one support.repo gave it
+    local ok, out = pcall(r.query, r, { "-c", "alias.printenv=!env", "printenv" })
+    vim.env.LOOKOUT_ENV_PROBE, vim.env.GIT_INDEX_FILE = saved.probe, saved.index
+    truthy(ok, out)
+    local env = {}
+    for _, line in ipairs(vim.split(out, "\n", { trimempty = true })) do
+      local k, v = line:match("^([^=]+)=(.*)$")
+      if k then
+        env[k] = v
+      end
+    end
+    eq("kept", env.LOOKOUT_ENV_PROBE, "Neovim's environment reaches git")
+    eq(vim.env.HOME, env.HOME)
+    eq(nil, env.GIT_INDEX_FILE, "repository selectors are scrubbed")
+    eq("Lookout Test", env.GIT_AUTHOR_NAME)
+    eq("test@lookout.invalid", env.GIT_COMMITTER_EMAIL)
+    eq("/dev/null", env.GIT_CONFIG_GLOBAL)
+  end)
+
   it("copies repositories with worktrees, rewriting their links", function()
     local base = repo.new({ register = false })
     base:add_worktree("side")
     local copy = repo.copy(base, world.tmpdir("copy") .. "/c")
     local wt = copy.root .. "/side"
-    local common = vim.trim(vim.system({ "git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir" }, { text = true }):wait().stdout)
-    eq(copy.dir .. "/.git", common)
+    local common = vim.trim(git_out({ "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir" }))
+    eq(vim.uv.fs_realpath(copy.dir .. "/.git"), vim.uv.fs_realpath(common))
+  end)
+
+  it("hands out resolved paths, as git answers them, under a temp dir reached through a symlink", function()
+    local real = world.tmpdir("real")
+    local link = world.tmpdir("link-parent") .. "/link"
+    truthy(vim.uv.fs_symlink(real, link))
+    for _, dir in ipairs({ world.tmpdir(), world.TMP }) do
+      eq(vim.uv.fs_realpath(dir), dir)
+    end
+    local r = repo.new({ root = link .. "/r", register = false })
+    eq(real .. "/r", r.root)
+    eq(r.dir, vim.trim(r:query({ "rev-parse", "--show-toplevel" })))
+    r:add_worktree("side")
+    local copy = repo.copy(r, link .. "/copy", { register = false })
+    eq(real .. "/copy", copy.root)
+    local common = git_out({ "-C", copy.root .. "/side", "rev-parse", "--path-format=absolute", "--git-common-dir" })
+    eq(copy.dir .. "/.git", vim.trim(common), "the copied worktree links to the copy, not the original")
   end)
 end)

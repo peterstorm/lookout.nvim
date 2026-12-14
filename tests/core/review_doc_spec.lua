@@ -579,26 +579,52 @@ describe("review_doc properties", function()
     end)
   end)
 
-  it("apply stamps exactly the items whose content changed", function()
+  -- apply writes its changes in order and judges each write against the document the earlier changes
+  -- left, so an edit followed by its revert is two real writes: the item ends with its old content
+  -- under a new rev. The stamp contract is per change, not per net difference.
+  it("apply stamps an item only from a change that addresses it, and stamps every net change", function()
     property(gen_doc_and_changes, function(c)
       local out = review_doc.apply(c.doc, c.changes, c.stamp)
-      local issued = {}
-      for _, id in ipairs(c.stamp.rev_ids) do
-        issued[id] = true
+      local index_of = {} -- rev id -> the index of the change it was issued to
+      for i, id in ipairs(c.stamp.rev_ids) do
+        index_of[id] = i
+      end
+      local touched = {} -- section .. "\0" .. key -> true when some change addresses it
+      for _, change in ipairs(c.changes) do
+        local section, key = target_of(change)
+        touched[section .. "\0" .. key] = true
       end
       for _, section in ipairs(SECTIONS) do
         for key, item in pairs(out[section]) do
+          local what = section .. "." .. key
           local old = c.doc[section][key]
-          local same = old ~= nil and old.deleted == item.deleted and vim.deep_equal(old.value, item.value)
-          if same then
-            eq(old.rev, item.rev, section .. "." .. key .. ": an unchanged item keeps its rev")
+          local kept = old ~= nil and old.rev == item.rev
+          if not touched[section .. "\0" .. key] then
+            truthy(kept, what .. ": an item no change addresses keeps its rev")
+          elseif kept then
+            eq(old, item, what .. ": an item that keeps its rev keeps all of it")
           else
-            truthy(issued[item.rev], section .. "." .. key .. ": a changed item takes a rev from the stamp")
-            eq(c.stamp.now, item.at, section .. "." .. key .. " at")
+            local i = index_of[item.rev]
+            truthy(i, what .. ": a rewritten item takes a rev from the stamp")
+            local section_i, key_i = target_of(c.changes[i])
+            eq({ section, key }, { section_i, key_i }, what .. ": its rev was issued to a change that addresses it")
+            eq(c.stamp.now, item.at, what .. " at")
           end
+          local same = old ~= nil and old.deleted == item.deleted and vim.deep_equal(old.value, item.value)
+          truthy(same or not kept, what .. ": an item whose content changed takes a new rev")
         end
       end
     end)
+  end)
+
+  it("apply of an edit and its revert in one call stamps the revert", function()
+    local doc = review_doc.apply(review_doc.empty(KEY), { { kind = "put_draft", draft = draft("a") } }, stamp(1, "r1"))
+    doc = review_doc.apply(doc, { { kind = "delete_draft", id = "a" } }, stamp(2, "r2"))
+    local out = review_doc.apply(doc, {
+      { kind = "put_draft", draft = draft("a") },
+      { kind = "delete_draft", id = "a" },
+    }, stamp(3, "r3", "r4"))
+    eq({ rev = "r4", prev_rev = "r3", at = 3, deleted = true }, out.drafts.a)
   end)
 
   it("apply of one change twice equals applying it once", function()

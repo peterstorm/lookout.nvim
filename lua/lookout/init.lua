@@ -13,7 +13,9 @@
 --
 -- The registry keeps one Session per git common directory (every worktree of a repository shares it),
 -- found on disk from the directory (`.git`, a `gitdir:` pointer, `commondir`); a directory outside any
--- repository gets a Session of its own, which switches off quietly (not_git_repo). Each Session has its
+-- repository gets a Session of its own, which switches off quietly (not_git_repo). A `.git` pointer or a
+-- `commondir` file that cannot be read or names no directory gives the directory a Session apart from
+-- its repository's, and the registry writes why to that Session's log (:Lookout log). Each Session has its
 -- own SessionPorts (ports.session_ports, bound late to its directory and repository). deps.on_session(fn)
 -- runs fn for every Session the registry holds and for each one it makes from then on, as it makes it,
 -- whatever first asked for it (a buffer, FocusGained, a :Review command, health).
@@ -204,37 +206,79 @@ end
 
 -- Shell: the registry ---------------------------------------------------------------------------------------
 
----The first line of a file, or nil when it cannot be read.
+---The errno io.open answers for a file that does not exist.
+local ENOENT = 2
+
+---What a file's first line is: absent (no such file), unreadable (with why), or the line.
+---@alias lookout.init.FirstLine
+---| { kind: "absent" }
+---| { kind: "unreadable", why: string }
+---| { kind: "line", line: string }
+
+---Where the registry finds `dir`'s repository: outside any (no `.git` above it), its git common
+---directory (a real path), or a fallback when a `.git` pointer or a `commondir` file cannot be read or
+---names no directory: then `dir` is the git directory found before the failure (nil: none, so the
+---directory's own real path keys its Session), and `cause` says why. A fallback splits the directory off
+---the repository's shared Session, so the registry logs its cause.
+---@alias lookout.init.CommonDir
+---| { kind: "outside" }
+---| { kind: "found", dir: string }
+---| { kind: "fallback", dir: string?, cause: string }
+
 ---@param path string
----@return string?
+---@return lookout.init.FirstLine
 local function first_line(path)
-  local fd = io.open(path, "rb")
+  local fd, why, code = io.open(path, "rb")
   if not fd then
-    return nil
+    return code == ENOENT and { kind = "absent" } or { kind = "unreadable", why = tostring(why) }
   end
   local line = fd:read("*l")
   fd:close()
-  return line
+  return line and { kind = "line", line = line } or { kind = "unreadable", why = path .. " is empty" }
 end
 
----The git common directory of the repository `dir` is in (a real path), or nil outside any.
+---The git common directory of the repository `dir` is in (see lookout.init.CommonDir).
 ---@param dir string a real path
----@return string?
+---@return lookout.init.CommonDir
 local function common_dir(dir)
   local dotgit = vim.fs.find(".git", { path = dir, upward = true, limit = 1 })[1]
   if not dotgit then
-    return nil
+    return { kind = "outside" }
   end
   local gitdir = dotgit
   if vim.fn.isdirectory(dotgit) == 0 then
-    local pointed = pointed_gitdir(first_line(dotgit) or "")
+    local read = first_line(dotgit)
+    local pointed = read.kind == "line" and pointed_gitdir(read.line) or nil
     if not pointed then
-      return nil
+      local why ---@type string
+      if read.kind == "unreadable" then
+        why = read.why
+      elseif read.kind == "line" then
+        why = ("%s names no git directory: %q"):format(dotgit, read.line)
+      else
+        why = dotgit .. " is gone"
+      end
+      return { kind = "fallback", cause = why }
     end
     gitdir = absolute(pointed, vim.fs.dirname(dotgit))
   end
-  local common = first_line(gitdir .. "/commondir")
-  return vim.uv.fs_realpath(common and absolute(vim.trim(common), gitdir) or gitdir)
+  local real_gitdir = vim.uv.fs_realpath(gitdir)
+  if not real_gitdir then
+    return { kind = "fallback", cause = ("%s names git directory %s, which does not exist"):format(dotgit, gitdir) }
+  end
+  local commondir = gitdir .. "/commondir"
+  local read = first_line(commondir)
+  if read.kind == "absent" then
+    return { kind = "found", dir = real_gitdir }
+  elseif read.kind == "unreadable" then
+    return { kind = "fallback", dir = real_gitdir, cause = read.why }
+  end
+  local common = absolute(vim.trim(read.line), gitdir)
+  local real_common = vim.uv.fs_realpath(common)
+  if not real_common then
+    return { kind = "fallback", cause = ("%s names %s, which does not exist"):format(commondir, common) }
+  end
+  return { kind = "found", dir = real_common }
 end
 
 ---Settles `entry` with for_dir's answer and runs what waited on it. A failed choice is settled ok once a
@@ -271,9 +315,13 @@ local function registry(cfg, on_made)
     if not real or vim.fn.isdirectory(real) == 0 then
       return nil
     end
-    local key = common_dir(real) or real
+    local found = common_dir(real)
+    local key = found.kind ~= "outside" and found.dir or real
     if not entries[key] then
       local entry = { ports = ports.session_ports(cfg), choice = { kind = "pending", waiting = {} } }
+      if found.kind == "fallback" then
+        entry.ports.log(("registry: %s, so %s has a Session apart from its repository's"):format(found.cause, key))
+      end
       entry.session = Session.for_dir(real, entry.ports, function(answer)
         settle(entry, answer)
       end)

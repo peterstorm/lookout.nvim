@@ -112,15 +112,7 @@ end
 
 -- Stand-ins for this testcase's OS and screen boundaries -------------------------------------------------------
 
----Runs `restore` once, after this testcase (the runner's after-each checks are process-wide).
----@param restore fun()
-local function after_this_testcase(restore)
-  local unregister
-  unregister = after_each_check(function()
-    unregister()
-    restore()
-  end)
-end
+local after_this_testcase = rw.after_this_testcase
 
 local function reload_clipboard_provider()
   vim.g.loaded_clipboard_provider = nil
@@ -366,11 +358,7 @@ local function start(overlay, opts)
     end)
     settle(300)
   end
-  wait_until("marks " .. vim.inspect(overlay.marks), function()
-    return vim.deep_equal(overlay.marks, ow.marks(buf))
-  end, nil, function()
-    return ow.view(buf)
-  end)
+  ow.wait_marks(buf, overlay.marks)
   return { lookout = lookout, repo = r, buf = buf }
 end
 
@@ -650,11 +638,7 @@ describe("overlay peek float", function()
     local t = start(ONE)
     vim.api.nvim_buf_set_lines(t.buf, 39, 41, false, { "local mine_040 = 0", "local mine_041 = 0" })
     autocmd("TextChanged", t.buf)
-    wait_until("the nearby marks on my rewrite", function()
-      return vim.deep_equal({ [40] = { "nearby:open" }, [41] = { "nearby:open" } }, ow.marks(t.buf))
-    end, nil, function()
-      return ow.view(t.buf)
-    end)
+    ow.wait_marks(t.buf, { [40] = { "nearby:open" }, [41] = { "nearby:open" } })
     cursor_to(40)
     keys("<leader>rp")
     local current = vim.api.nvim_buf_get_lines(t.buf, 0, -1, false)

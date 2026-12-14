@@ -75,9 +75,18 @@ describe("sha256.hex", function()
     end)
   end)
 
+  it("hashes messages holding NUL bytes", function()
+    eq("6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d", sha256.hex("\0"))
+    eq("66a2256f272ef4528aa5f2685496a4412d81f1560ad6b1a16bec1560cf23c85d", sha256.hex("a\0b\0\0c"))
+  end)
+
   it("agrees with Neovim's sha256 on arbitrary bytes", function()
+    -- Neovim 0.10 hands vim.fn a Lua string holding NUL as a Blob, which its sha256() refuses (E976);
+    -- there the oracle sees NUL-free bytes, and the known answers above hold NUL.
+    local oracle_takes_nul = pcall(vim.fn.sha256, "\0")
     property(function(rand)
-      return bytes(rand, rand(0, 300))
+      local s = bytes(rand, rand(0, 300))
+      return oracle_takes_nul and s or (s:gsub("%z", "\1"))
     end, function(s)
       eq(vim.fn.sha256(s), sha256.hex(s))
     end)

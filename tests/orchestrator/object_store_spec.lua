@@ -189,6 +189,11 @@ local function need()
   return require("lookout.core.object_need")
 end
 
+---An error's one line, as the ObjectStore logs it (required per call, like need()).
+local function describe_error(e)
+  return require("lookout.core.result").describe(e)
+end
+
 local function specs_of(fetch)
   return vim.tbl_map(function(s)
     return s.oid .. ":" .. s.ref
@@ -422,7 +427,7 @@ describe("read_objects", function()
     eq(2, git.read_count("show"))
     eq(2, #git.fetches) -- fetch_pr's and the one refetch
     eq({ missing }, backgrounds)
-    eq({ require("lookout.core.result").describe(missing) }, logged)
+    eq({ describe_error(missing) }, logged)
   end)
 
   it("a failed refetch answers object_missing without re-running the read", function()
@@ -449,8 +454,7 @@ describe("read_objects", function()
     local missing = { kind = "object_missing", sha = sha(1), pr = 7 }
     eq({ err(missing) }, got)
     eq({ missing }, backgrounds)
-    local describe = require("lookout.core.result").describe
-    eq({ describe(cause), describe(missing) }, logged)
+    eq({ describe_error(cause), describe_error(missing) }, logged)
   end)
 
   it("pr with no recorded OIDs answers object_missing with no fetch", function()
@@ -789,8 +793,7 @@ describe("sync_heads", function()
     eq(2, #backgrounds)
     eq(got[1].error, backgrounds[1])
     truthy(backgrounds[1].detail ~= backgrounds[2].detail, "the second batch's failure is its own")
-    local describe = require("lookout.core.result").describe
-    eq(vim.tbl_map(describe, backgrounds), logged)
+    eq(vim.tbl_map(describe_error, backgrounds), logged)
     eq(sha(120), git.refs[pr_ref(120)])
   end)
 
@@ -965,8 +968,7 @@ describe("prune", function()
     end
     eq({ err(failed(pr_ref(2))) }, got)
     eq({ failed(pr_ref(2)), failed(pr_ref(3)) }, backgrounds)
-    local describe = require("lookout.core.result").describe
-    eq({ describe(failed(pr_ref(2))), describe(failed(pr_ref(3))) }, logged)
+    eq({ describe_error(failed(pr_ref(2))), describe_error(failed(pr_ref(3))) }, logged)
     eq(nil, git.refs[base_ref(3)])
   end)
 
@@ -1022,7 +1024,7 @@ describe("drop_reviewed", function()
     objects:drop_reviewed(7, cb)
     eq("local_failed", got[1].error.kind)
     eq({ got[1].error }, backgrounds)
-    eq({ require("lookout.core.result").describe(got[1].error) }, logged)
+    eq({ describe_error(got[1].error) }, logged)
   end)
 end)
 

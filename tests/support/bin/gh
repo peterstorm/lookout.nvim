@@ -11,15 +11,7 @@ local function die(msg)
   os.exit(1)
 end
 
-local function read(path)
-  local fd = io.open(path, "rb")
-  if not fd then
-    return nil
-  end
-  local s = fd:read("*a")
-  fd:close()
-  return s
-end
+local read = core.read
 
 local function write(path, text)
   local tmp = path .. ".tmp." .. vim.uv.os_getpid()

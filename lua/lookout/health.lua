@@ -582,18 +582,18 @@ local function answers(reads, ms)
   return got
 end
 
----An optional plugin's state, as shell/relay and shell/picker load it: a module that is not found is
----absent; one that raises is broken.
+---An optional plugin's state, detected by shell/optional_plugin exactly as shell/relay and shell/picker
+---detect it: loaded is active, absent is absent, broken carries its load error.
 ---@param module string
 ---@return lookout.health.Plugin
 local function plugin_state(module)
-  local loaded, err = pcall(require, module)
-  if loaded then
+  local loaded = require("lookout.shell.optional_plugin").load(module)
+  if loaded.kind == "loaded" then
     return { kind = "active" }
-  elseif vim.startswith(tostring(err), ("module '%s' not found"):format(module)) then
+  elseif loaded.kind == "absent" then
     return { kind = "absent" }
   end
-  return { kind = "broken", detail = tostring(err) }
+  return { kind = "broken", detail = loaded.error }
 end
 
 ---relay.nvim's state and, when active, its selection keys as shell/relay finds them in the global maps.

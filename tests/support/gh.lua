@@ -306,7 +306,10 @@ end
 
 -- Shell: spec-side helpers ----------------------------------------------------------------------------
 
-local function read(path)
+---A whole file's bytes, or nil when it cannot be opened (the stand-in gh reads through this too).
+---@param path string
+---@return string?
+function M.read(path)
   local fd = io.open(path, "rb")
   if not fd then
     return nil
@@ -315,6 +318,7 @@ local function read(path)
   fd:close()
   return s
 end
+local read = M.read
 
 local function write(path, text)
   local fd = assert(io.open(path, "wb"), "cannot write " .. path)

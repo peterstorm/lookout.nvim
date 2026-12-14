@@ -3,28 +3,31 @@
 --
 -- The scan reads tokens, not raw text: comments and string contents never trip it (a comment may say
 -- "INV-1 rules out vim.fn.sha256"), while every way of reaching the forbidden surface does:
---   * vim.<field> for an editor or I/O field (vim.api, vim.fn, vim.uv, vim.notify, vim.b, ...);
+--   * vim.<field> for any field outside VIM_PURE, the allowlist of pure helpers below. The scan fails
+--     closed: an I/O-capable field (vim.api, vim.fn, vim.uv, vim.fs, vim.call, vim.loader, ...) and a
+--     field Neovim adds later are both flagged until someone reads it and lists it as pure;
 --   * vim as a bare value (an alias or vim[...] would hide every field after it);
 --   * io and os, whole (os.time, os.date, os.getenv, os.execute, io.open, ...);
 --   * math.random / math.randomseed (randomness arrives as a parameter);
 --   * globals that load code or reach the environment (_G, getfenv, setfenv, loadstring, loadfile,
 --     dofile, print);
 --   * require of ffi, of a lookout module outside lookout.core, or of a computed name.
--- Pure helpers stay allowed: vim.text, vim.diff, vim.json, vim.tbl_*, vim.list_*, vim.split,
--- vim.startswith, vim.deep_equal, vim.inspect and the like.
 
----vim fields that reach the editor, the event loop, processes, the environment or the screen.
-local VIM_FORBIDDEN = {}
+---The vim fields the core may use: pure functions of their arguments and constant values, reaching no
+---editor state, event loop, process, file, environment or screen. vim.fs is absent as a whole: its
+---normalize and joinpath are pure, but dir, find, root and parents read the disk and the cwd.
+local VIM_PURE = {}
 for _, f in ipairs({
-  -- INV-1's list
-  "api", "fn", "system", "uv", "loop", "schedule", "defer_fn", "cmd", "notify", "ui", "keymap",
-  "bo", "wo", "b", "w", "g", "o", "opt",
-  -- the same surface by other names
-  "schedule_wrap", "notify_once", "wait", "in_fast_event", "env", "v", "t", "go", "opt_local",
-  "opt_global", "print", "on_key", "paste", "rpcnotify", "rpcrequest", "lsp", "diagnostic",
-  "treesitter", "highlight", "hl", "secure", "health",
+  -- tables and lists
+  "tbl_map", "tbl_filter", "tbl_extend", "tbl_deep_extend", "tbl_keys", "tbl_values", "tbl_contains",
+  "tbl_isempty", "tbl_count", "tbl_get", "list_extend", "list_slice", "list_contains", "islist",
+  "isarray", "deep_equal", "deepcopy", "spairs", "iter", "empty_dict", "NIL",
+  -- strings
+  "split", "gsplit", "startswith", "endswith", "trim", "pesc", "inspect",
+  -- encodings and text algorithms
+  "json", "base64", "text", "diff",
 }) do
-  VIM_FORBIDDEN[f] = true
+  VIM_PURE[f] = true
 end
 
 local GLOBAL_FORBIDDEN = {
@@ -67,6 +70,7 @@ local function tokenize(src)
   end
   while i <= n do
     local c = src:sub(i, i)
+    local bracket = c == "[" and long_open(i) -- a long string's level, when one opens here
     if c == "\n" then
       line = line + 1
       i = i + 1
@@ -80,10 +84,9 @@ local function tokenize(src)
         local eol = src:find("\n", i, true)
         i = eol or n + 1
       end
-    elseif c == "[" and long_open(i) then
-      local level = long_open(i)
+    elseif bracket then
       local at_line = line
-      push("string", long_body(i + level + 2, level), at_line)
+      push("string", long_body(i + bracket + 2, bracket), at_line)
     elseif c == '"' or c == "'" then
       local j, parts, at_line = i + 1, {}, line
       while j <= n do
@@ -143,7 +146,7 @@ local function violations(src)
     if free and tok.value == "vim" then
       if not dotted then
         report(tok, "vim used as a value (an alias hides the fields reached through it)")
-      elseif VIM_FORBIDDEN[field.value] then
+      elseif not VIM_PURE[field.value] then
         report(tok, "vim." .. field.value)
       end
     elseif free and (tok.value == "io" or tok.value == "os") then
@@ -224,6 +227,26 @@ describe("purity scan", function()
     flags("loadstring('return 1')()", "loadstring")
     flags("_G.vim.fn.x()", "_G")
     flags("local ffi = require('ffi')", 'require("ffi")')
+  end)
+
+  it("fails closed: flags every vim field outside the pure allowlist, I/O-capable or unknown", function()
+    flags("for name in vim.fs.dir(p) do end", "vim.fs")
+    flags("local f = vim.fs.find('x', { upward = true })", "vim.fs")
+    flags("local r = vim.fs.root(0, '.git')", "vim.fs")
+    flags("local p = vim.fs.normalize(p)", "vim.fs")
+    flags("vim.call('system', 'ls')", "vim.call")
+    flags("vim.loader.enable()", "vim.loader")
+    flags("vim.snippet.expand(s)", "vim.snippet")
+    flags("vim.ui_attach(ns, {}, f)", "vim.ui_attach")
+    flags("local ft = vim.filetype.match({ filename = p })", "vim.filetype")
+    flags("local v = vim.version()", "vim.version")
+    flags("vim.some_field_neovim_adds_later(x)", "vim.some_field_neovim_adds_later")
+  end)
+
+  it("allows every field of the pure allowlist", function()
+    for field in pairs(VIM_PURE) do
+      passes(("local x = vim.%s"):format(field))
+    end
   end)
 
   it("flags vim used as a value, which would hide what is reached through it", function()

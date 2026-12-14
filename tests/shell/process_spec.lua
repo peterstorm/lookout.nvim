@@ -123,7 +123,7 @@ local function run_err(process, s, ms)
   return a.result.error, a
 end
 
----Replaces the module-private `system` (the spawner `run` calls, `vim.system` in production) in this
+---Replaces the module-private `system` (the spawner `run` calls, `spawn` over vim.uv.spawn in production) in this
 ---module instance only: the seam a test reaches to make a pipe fail, which no fake executable can.
 ---Raises when `run` has no such seam.
 ---@param process table
@@ -286,6 +286,31 @@ describe("process.run", function()
     with_process(function(process)
       local out = run_ok(process, spec("git", { "bytes", tostring(CAP) }, { timeout_ms = 20000 }), 20000)
       eq({ bytes = CAP, code = 0 }, { bytes = #out.stdout, code = out.code })
+    end)
+  end)
+
+  it("answers every byte a process wrote just before it exited, across many concurrent runs", function()
+    -- Neovim 0.10's vim.system closed the pipes as soon as the exit was reported, so output still in
+    -- them was lost and a run answered ok with a short stdout (a few in 200 of these, under load).
+    with_process(function(process)
+      local RUNS, OUT, ERR = 200, 300000, 70000
+      local answers = {}
+      for i = 1, RUNS do
+        process.run(spec("git", { "split", tostring(OUT), tostring(ERR) }, { timeout_ms = 30000 }), function(r)
+          answers[i] = r
+        end)
+      end
+      await(function()
+        return vim.tbl_count(answers) == RUNS
+      end, 60000, "every run's answer")
+      local short = {}
+      for i = 1, RUNS do
+        local r = answers[i]
+        if not (r.ok and #r.value.stdout == OUT and #r.value.stderr == ERR and r.value.code == 0) then
+          short[#short + 1] = r.ok and ("run %d: %d/%d bytes, code %d"):format(i, #r.value.stdout + #r.value.stderr, OUT + ERR, r.value.code) or ("run %d: %s"):format(i, vim.inspect(r.error))
+        end
+      end
+      eq({}, short)
     end)
   end)
 

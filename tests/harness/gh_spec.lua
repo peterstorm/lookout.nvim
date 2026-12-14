@@ -1,11 +1,13 @@
 -- The stand-in gh (tests/support/bin/gh) and its model (tests/support/gh.lua).
 local world = require("support.world")
 local gh = require("support.gh")
+local system = require("support.system")
 
----Runs the gh on PATH (the stand-in); `stdin` goes to `--input -`.
+---Runs the gh on PATH (the stand-in); `stdin` goes to `--input -`; past `timeout` it gets SIGTERM, as
+---vim.system's timeout sends (support.system: its output read whole on every Neovim).
 local function run_gh(args, stdin, timeout)
   local t0 = vim.uv.hrtime()
-  local r = vim.system(vim.list_extend({ "gh" }, args), { stdin = stdin, text = true, timeout = timeout }):wait()
+  local r = system.run(vim.list_extend({ "gh" }, args), { stdin = stdin, timeout = timeout }):wait()
   return r, (vim.uv.hrtime() - t0) / 1e6
 end
 
@@ -141,7 +143,7 @@ describe("stand-in gh", function()
     eq({ 7, "HTTP 502" }, { fail.code, fail.stderr })
   end)
 
-  it("ends at once when stopped during its delay (vim.system's timeout)", function()
+  it("ends at once when stopped during its delay (SIGTERM, as vim.system's timeout sends)", function()
     gh.scenario({ responses = { Hang = { stdout = "never", delay_ms = 1500 } } })
     local r, ms = graphql({ query = "query Hang { x }" }, 200)
     eq(124, r.code)
@@ -185,7 +187,7 @@ describe("stand-in gh", function()
     gh.scenario({ responses = { Q = queue } })
     local procs = {}
     for i = 1, 8 do
-      procs[i] = vim.system({ "gh", "api", "graphql", "--input", "-" }, { stdin = '{"query":"query Q { x }"}', text = true })
+      procs[i] = system.run({ "gh", "api", "graphql", "--input", "-" }, { stdin = '{"query":"query Q { x }"}' })
     end
     local got = {}
     for i = 1, 8 do

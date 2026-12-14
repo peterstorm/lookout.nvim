@@ -168,6 +168,12 @@ describe("buffers.snapshot", function()
   end)
 end)
 
+-- The debounce cases wait for positive signals only: a firing they expect, or a sentinel's. To show that
+-- nothing more fires, a case touches a sentinel buffer last and awaits its firing (`settled`): timers of
+-- one quiet period fire in the order they were started and their firings are scheduled in order, so
+-- once the sentinel fired, every firing due before it has run. No case sleeps a fixed settle window, and
+-- every await uses the runner's LOOKOUT_WAIT_MS budget. The one fixed block is vim.uv.sleep in the
+-- expiry races, which must hold the loop past a timer's expiry and only ever errs long.
 describe("buffers.debounce", function()
   ---A debounce whose firings are recorded as { bufnr, at (ns), fast }.
   local function recording(ms)
@@ -178,25 +184,62 @@ describe("buffers.debounce", function()
     return d, fired
   end
 
+  ---Touches a fresh sentinel buffer through `d` and waits for its firing, so every firing due before it
+  ---has run; then forgets the sentinel and its record. Answers the buffers `fired` holds, in order.
+  ---@param d lookout.Debounce
+  ---@param fired { bufnr: integer }[]
+  ---@return integer[]
+  local function settled(d, fired)
+    local sentinel = buf_named(tmpdir() .. "/sentinel.lua")
+    d:touch(sentinel)
+    await(function()
+      return vim.iter(fired):any(function(f)
+        return f.bufnr == sentinel
+      end)
+    end, nil, "the sentinel's firing")
+    for i = #fired, 1, -1 do
+      if fired[i].bufnr == sentinel then
+        table.remove(fired, i)
+      end
+    end
+    wipe(sentinel)
+    return vim.tbl_map(function(f)
+      return f.bufnr
+    end, fired)
+  end
+
   it("fires once per pause, 150 ms after the last touch, outside fast-event context", function()
     local bufnr = buf_named(tmpdir() .. "/a.lua")
     local d, fired = recording(150)
-    local last
+    local touches = {}
     for _ = 1, 5 do
       d:touch(bufnr)
-      last = vim.uv.hrtime()
+      touches[#touches + 1] = vim.uv.hrtime()
       vim.wait(40)
     end
-    eq({}, fired, "no firing while edits keep coming")
+    -- a loaded machine can stretch a 40 ms wait past the quiet period: such a gap may end its own pause
+    local surely, maybe = 0, 0
+    for i = 2, #touches do
+      local gap_ms = (touches[i] - touches[i - 1]) / 1e6
+      surely = surely + (gap_ms >= 200 and 1 or 0)
+      maybe = maybe + (gap_ms >= 150 and 1 or 0)
+    end
     await(function()
-      return #fired > 0
-    end, 1000, "the debounced call")
-    vim.wait(300)
-    eq(1, #fired, "one firing for the whole burst")
-    eq(bufnr, fired[1].bufnr)
-    eq(false, fired[1].fast)
-    local after_ms = (fired[1].at - last) / 1e6
-    truthy(after_ms >= 145, ("fired %.0f ms after the last touch"):format(after_ms))
+      return #fired > 0 and fired[#fired].at > touches[#touches]
+    end, nil, "the firing after the last touch")
+    local got = settled(d, fired)
+    eq(vim.tbl_map(function()
+      return bufnr
+    end, got), got, "only the touched buffer fired")
+    truthy(#fired >= 1 + surely and #fired <= 1 + maybe, ("%d firings for a burst with %d to %d long gaps"):format(#fired, surely, maybe))
+    for _, f in ipairs(fired) do
+      eq(false, f.fast, "fired outside fast-event context")
+      local before = vim.iter(touches):filter(function(t)
+        return t <= f.at
+      end):totable()
+      local after_ms = (f.at - before[#before]) / 1e6
+      truthy(after_ms >= 145, ("fired %.0f ms after the touch before it"):format(after_ms))
+    end
     wipe(bufnr)
   end)
 
@@ -205,15 +248,12 @@ describe("buffers.debounce", function()
     local a, b = buf_named(root .. "/a.lua"), buf_named(root .. "/b.lua")
     local d, fired = recording(60)
     d:touch(a)
-    vim.wait(30)
+    vim.wait(30) -- spacing, not a settle: a's second touch restarts a's quiet period alone
     d:touch(b)
     d:touch(a)
-    await(function()
-      return #fired == 2
-    end, 1000, "both buffers' firings")
-    vim.wait(150)
-    eq(2, #fired)
-    eq({ a, b }, { math.min(fired[1].bufnr, fired[2].bufnr), math.max(fired[1].bufnr, fired[2].bufnr) })
+    local got = settled(d, fired)
+    table.sort(got)
+    eq({ math.min(a, b), math.max(a, b) }, got, "one firing each")
     wipe(a)
     wipe(b)
   end)
@@ -224,11 +264,12 @@ describe("buffers.debounce", function()
     d:touch(bufnr)
     await(function()
       return #fired == 1
-    end, 1000, "the first firing")
+    end, nil, "the first firing")
     d:touch(bufnr)
     await(function()
       return #fired == 2
-    end, 1000, "the second firing")
+    end, nil, "the second firing")
+    eq({ bufnr, bufnr }, settled(d, fired))
     wipe(bufnr)
   end)
 
@@ -239,23 +280,17 @@ describe("buffers.debounce", function()
     d:touch(a)
     d:touch(b)
     d:cancel(a)
-    await(function()
-      return #fired == 1
-    end, 1000, "b's firing")
-    vim.wait(100)
-    eq({ b }, vim.tbl_map(function(f)
-      return f.bufnr
-    end, fired))
+    eq({ b }, settled(d, fired))
 
     d:touch(a)
     d:touch(c)
     d:cancel_all()
-    vim.wait(150)
-    eq(1, #fired, "nothing fires after cancel_all")
+    eq({ b }, settled(d, fired), "nothing fires after cancel_all")
     d:touch(c)
     await(function()
       return #fired == 2
-    end, 1000, "a touch after cancel_all still fires")
+    end, nil, "a touch after cancel_all still fires")
+    eq({ b, c }, settled(d, fired))
     for _, bufnr in ipairs({ a, b, c }) do
       wipe(bufnr)
     end
@@ -271,8 +306,7 @@ describe("buffers.debounce", function()
     vim.schedule(function()
       d:cancel(bufnr)
     end)
-    vim.wait(100)
-    eq({}, fired)
+    eq({}, settled(d, fired))
     wipe(bufnr)
   end)
 
@@ -288,9 +322,8 @@ describe("buffers.debounce", function()
     end)
     await(function()
       return #fired > 0
-    end, 1000, "the restarted firing")
-    vim.wait(150)
-    eq(1, #fired, "the expired timer's firing was superseded")
+    end, nil, "the restarted firing")
+    eq({ bufnr }, settled(d, fired), "the expired timer's firing was superseded")
     local after_ms = (fired[1].at - retouched) / 1e6
     truthy(after_ms >= 55, ("fired %.0f ms after the re-touch"):format(after_ms))
     wipe(bufnr)
@@ -301,7 +334,6 @@ describe("buffers.debounce", function()
     local d, fired = recording(30)
     d:touch(bufnr)
     wipe(bufnr)
-    vim.wait(120)
-    eq({}, fired)
+    eq({}, settled(d, fired))
   end)
 end)

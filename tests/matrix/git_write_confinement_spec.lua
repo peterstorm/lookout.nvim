@@ -13,11 +13,14 @@
 --                worktrees, the user's own working tree included, is refused as local_failed before
 --                any process could run.
 --   siblings     each driven in a temp repository with process.run wrapped to record every spec it is
---                handed: each spec runs git with an argv gitcmd.classify recognizes, every ref a step
+--                handed: each spec runs git with an argv a gitcmd constructor built (that very table)
+--                and gitcmd.classify recognizes, every ref a step
 --                changed is under refs/lookout/, every worktree but the user's lies under
 --                <common>/lookout/worktrees/, and the user's state is unchanged.
---                shell/git.lua: every GitPort method, a missing-object read and the refusals (no write
---                runs for a ref outside refs/lookout/ or the user's own working tree);
+--                shell/git.lua: every GitPort method (the row fails on one it does not drive), a
+--                missing-object read and the refusals (no write runs for a ref outside refs/lookout/ or
+--                the user's own working tree); a control proves the judge fails an argv classify
+--                recognizes that no gitcmd constructor built;
 --                orchestrator/object_store.lua: fetch_pr, sync_heads, the refetch, prune and
 --                drop_reviewed.
 --                orchestrator/reviewed.lua, over the ObjectStore and the adapter narrowed by
@@ -117,13 +120,20 @@ local function worktrees(r)
   return dirs
 end
 
+---The repository's common git dir, symlinks resolved.
+---@param r lookout.test.Repo
+---@return string
+local function common_of(r)
+  return vim.fn.resolve(vim.trim(r:query({ "rev-parse", "--path-format=absolute", "--git-common-dir" })))
+end
+
 describe("git write confinement", function()
   it("owner: gitcmd's write commands, run by git, change only refs/lookout/ and <common>/lookout/worktrees/", function()
     local r = repo.new()
     local base = r:rev("HEAD")
     local head = r:pr_head(1, { files = { ["a.lua"] = "one\n" } })
     local pushed = r:pr_head(1, { files = { ["a.lua"] = "two\n" } }) -- a force push: not a descendant of head
-    local common = vim.fn.resolve(vim.trim(r:query({ "rev-parse", "--path-format=absolute", "--git-common-dir" })))
+    local common = common_of(r)
     local dir = common .. "/lookout/worktrees/matrix-1"
     local steps = {
       { "fetch", "origin", { { oid = head, ref = "refs/lookout/pr/1" }, { oid = base, ref = "refs/lookout/base/1" } } },
@@ -177,7 +187,7 @@ describe("git write confinement", function()
   it("owner: a ref outside refs/lookout/ or a directory outside the private worktrees is refused as local_failed", function()
     local r = repo.new()
     local head = r:rev("HEAD")
-    local common = vim.fn.resolve(vim.trim(r:query({ "rev-parse", "--path-format=absolute", "--git-common-dir" })))
+    local common = common_of(r)
     local cases = {
       { "update_ref", "refs/heads/main", head, head },
       { "update_ref", "refs/remotes/origin/main", head, nil, n = 3 },
@@ -239,16 +249,39 @@ local function value_of(r, what)
   return r.value
 end
 
----@param r lookout.test.Repo
----@return string
-local function common_of(r)
-  return vim.fn.resolve(vim.trim(r:query({ "rev-parse", "--path-format=absolute", "--git-common-dir" })))
+---Wraps every function core/gitcmd exports (classify aside) so each argv table a constructor builds is
+---kept, by identity, until `restore()` puts the real functions back. An argv a caller wrote itself, or
+---copied from one gitcmd built, is not among them even when classify recognizes it ({ "checkout", sha }
+---built inline, say): what the subcommand-literal scan cannot see, this sees for every argv a row runs.
+---@return { argv: table<string[], true>, restore: fun() }
+local function gitcmd_built()
+  local mod, real = gitcmd(), {}
+  local self = { argv = setmetatable({}, { __mode = "k" }) }
+  for name, f in pairs(mod) do
+    if type(f) == "function" and name ~= "classify" then
+      real[name] = f
+      mod[name] = function(...)
+        local r = f(...)
+        if type(r) == "table" and r.ok and type(r.value) == "table" and type(r.value.argv) == "table" then
+          self.argv[r.value.argv] = true
+        end
+        return r
+      end
+    end
+  end
+  function self.restore()
+    for name, f in pairs(real) do
+      mod[name] = f
+    end
+  end
+  return self
 end
 
 ---Judges calls into a sibling over repository `r`: `step(what, start)` runs `start(cb)` with
 ---shell/process.run wrapped to record every spec it is handed, waits for its one answer, and fails
----unless every spec ran git with an argv gitcmd.classify recognizes, every ref the call changed is
----under refs/lookout/, and every worktree but the user's lies under <common>/lookout/worktrees/.
+---unless every spec ran git with an argv a gitcmd constructor built (the very table, see gitcmd_built)
+---and gitcmd.classify recognizes, every ref the call changed is under refs/lookout/, and every
+---worktree but the user's lies under <common>/lookout/worktrees/.
 ---Answers the call's answer and the ops it ran, in order; `ops` gathers every step's.
 ---@class lookout.test.Judge
 ---@field step fun(what: string, start: fun(cb: fun(r: lookout.Result))): (answer: lookout.Result, ops: string[])
@@ -261,20 +294,22 @@ local function judge(r)
   local self = { ops = {} }
 
   function self.step(what, start)
-    local real, ran = process.run, {}
+    local real, ran, built = process.run, {}, gitcmd_built()
     process.run = function(spec, cb)
-      ran[#ran + 1] = { exe = spec.exe, argv = vim.deepcopy(spec.argv) }
+      ran[#ran + 1] = { exe = spec.exe, argv = vim.deepcopy(spec.argv), built = built.argv[spec.argv] == true }
       return real(spec, cb)
     end
     local before = refs(r)
     local ok, answer = pcall(answer_of, start, what)
     process.run = real
+    built.restore()
     if not ok then
       error(answer, 0)
     end
     local ops = {}
     for _, spec in ipairs(ran) do
       eq("git", spec.exe, what .. ": a process other than git")
+      truthy(spec.built, ("%s ran an argv no gitcmd constructor built: %s"):format(what, vim.inspect(spec.argv)))
       local op = gitcmd().classify(spec.argv)
       truthy(op, ("%s ran an argv gitcmd does not build: %s"):format(what, vim.inspect(spec.argv)))
       ops[#ops + 1] = op
@@ -320,7 +355,7 @@ describe("sibling: shell/git.lua", function()
     local absent = ("%040x"):format(0xdead)
     local common = common_of(r)
     local dir = common .. "/lookout/worktrees/matrix-git"
-    local port = require("lookout.shell.git").new(r.dir, TIMEOUTS)
+    local port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
     local j = judge(r)
 
     ---Each call: what it is, how to start it, and what it answers (a check of the value, or `refused`:
@@ -454,6 +489,19 @@ describe("sibling: shell/git.lua", function()
         port.is_clean(r.dir, cb)
       end, refused = "local_failed" },
     }
+    -- every method of the adapter is driven, so each argv it can run is judged built by gitcmd
+    local driven, methods = {}, {}
+    for _, c in ipairs(calls) do
+      driven[c[1]:match("^[%w_]+")] = true
+    end
+    for name, f in pairs(port) do
+      if vim.is_callable(f) and not driven[name] then
+        methods[#methods + 1] = name
+      end
+    end
+    table.sort(methods)
+    eq({}, methods, "GitPort methods the row does not drive")
+
     for _, c in ipairs(calls) do
       local what = "git." .. c[1]
       local answer, ops = j.step(what, c[2])
@@ -478,6 +526,29 @@ describe("sibling: shell/git.lua", function()
     eq({ vim.fn.resolve(r.dir) }, worktrees(r), "the private worktree is gone")
     repo.assert_unchanged(r)
   end)
+
+  it("the judge fails an argv classify recognizes when no gitcmd constructor built it, and passes the one gitcmd built", function()
+    local r = repo.new()
+    local head = r:rev("HEAD")
+    local process = require("lookout.shell.process")
+    ---Runs `argv` in the repository as shell/git would; answers process.run's answer.
+    local function run_git(argv)
+      return function(cb)
+        process.run({ exe = "git", argv = argv, cwd = r.dir, timeout_ms = TIMEOUTS.git_ms, op = "control" }, cb)
+      end
+    end
+    local j = judge(r)
+    -- built outside any step, then copied: the same words as a gitcmd argv, not a table gitcmd built
+    local copied = vim.deepcopy(gitcmd().show(head, "README.md").value.argv)
+    eq("show", gitcmd().classify(copied), "precondition: classify recognizes the copy")
+    local ok, e = pcall(j.step, "a copied argv", run_git(copied))
+    eq(false, ok, "the judge passed an argv gitcmd did not build")
+    truthy(tostring(e):find("no gitcmd constructor built", 1, true), tostring(e))
+    j.step("gitcmd's own argv", function(cb)
+      local built = gitcmd().show(head, "README.md")
+      run_git(built.value.argv)(cb)
+    end)
+  end)
 end)
 
 ---ObjectStore over the real adapter in a temp repository: main with a.lua, pushed; PR #1 and #2 heads
@@ -489,7 +560,7 @@ local function store_world()
   r:push("main")
   local w = { r = r, base = r:rev("HEAD"), noticed = {} }
   w.heads = { r:pr_head(1, { files = { ["a.lua"] = "one\n" } }), r:pr_head(2, { files = { ["a.lua"] = "two\n" } }) }
-  w.port = require("lookout.shell.git").new(r.dir, TIMEOUTS)
+  w.port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
   w.facts = value_of(answer_of(w.port.facts, "facts"), "facts")
   w.facts.github = { reason = "origin", repo = { host = "github.com", owner = "lookout", name = "matrix" }, fetch = { kind = "remote", remote = "origin" } }
   w.facts.default_branch = "main"
@@ -1079,7 +1150,8 @@ local CLOSE = { ["{"] = "}", ["("] = ")", ["["] = "]" }
 ---Plus "update-ref" in any string. Keyed fields (kind = "commit"), comparisons, kind lists and field
 ---specs ({ "commit", "commit", parse }) do not count. An argv literal without any option
 ---({ "checkout", sha }) passes this tripwire; the guarantee is dynamic: only shell/git.lua runs git
----(the exe catch-all), and its row checks every argv it runs is one classify recognizes.
+---(the exe catch-all), and its row drives every adapter method and checks every argv it runs is a
+---table a gitcmd constructor built (the scanner's own case below pins that this literal is unflagged).
 ---@param tokens confinement.Token[]
 ---@return confinement.Token[]
 local function subcommand_literals(tokens)
@@ -1197,6 +1269,7 @@ describe("git write confinement catch-all", function()
     eq(1, #exe_git(tokenize('process.run({ exe = "git", argv = argv }, cb)')))
     eq(1, #exe_git(tokenize("local spec = { [\"exe\"] = 'git' }")))
     local clean = {
+      'local argv = { "checkout", sha }', -- knowingly unflagged: no option, no "git"; the sibling row's judge covers it
       '-- { "checkout", sha }',
       '--[[ { "push", origin } ]]',
       '--[==[ local s = "update-ref" ]==]',

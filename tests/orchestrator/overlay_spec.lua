@@ -101,6 +101,7 @@ local ANSWERS = {
 ---@field calls { pr: integer, path: string }[]
 ---@field draws { bufnr: integer, ov: lookout.Overlay, opts: { virt_text: boolean } }[]
 ---@field clears integer[]
+---@field logged string[]  every line the Overlay wrote to its log port
 ---@field hold boolean
 ---@field held fun()[]
 ---@field now integer  what ports.now answers: NOW unless the test moves it
@@ -110,14 +111,20 @@ local ANSWERS = {
 ---@return OverlayWorld
 local function world(opts)
   opts = opts or {}
+  -- buffer 1's path: PATH by default; `false` (a table cannot hold nil) means no repository file
+  local path = PATH
+  if opts.path ~= nil then
+    path = opts.path or nil
+  end
   local w = {
     state = opts.state or fresh({ PR1, PR2, PR3 }),
     head = opts.head or { kind = "branch", name = "main", oid = sha(50) },
-    buffers = { [1] = { path = opts.path == nil and PATH or opts.path or nil, lines = opts.lines or vim.list_slice(BASE), changedtick = 1 } },
+    buffers = { [1] = { path = path, lines = opts.lines or vim.list_slice(BASE), changedtick = 1 } },
     answers = opts.answers or ANSWERS,
     calls = {},
     draws = {},
     clears = {},
+    logged = {},
     hold = false,
     held = {},
     now = NOW,
@@ -186,6 +193,9 @@ local function world(opts)
     labels = function()
       return w.labels
     end,
+    log = function(line)
+      w.logged[#w.logged + 1] = line
+    end,
   })
   function w.edit(bufnr, start, finish, replacement)
     local b = w.buffers[bufnr]
@@ -231,6 +241,20 @@ local function numbers(prs)
   return vim.tbl_map(function(p)
     return p.number
   end, prs)
+end
+
+---The PR numbers of picker entries (or anything else carrying a PrSummary as `pr`), in order.
+local function pr_numbers(entries)
+  return vim.tbl_map(function(e)
+    return e.pr.number
+  end, entries)
+end
+
+---The PR number of each HunkCache call, in call order.
+local function calls_prs(w)
+  return vim.tbl_map(function(c)
+    return c.pr
+  end, w.calls)
 end
 
 local ALL_THREE = {
@@ -280,9 +304,7 @@ describe("overlay: entering a buffer", function()
     })
     w.overlay:buf_enter(1)
     eq({ [5] = { "exact:open:1" }, [6] = { "exact:open:1" } }, marks(w.last(1).ov))
-    eq({ 1 }, vim.tbl_map(function(c)
-      return c.pr
-    end, w.calls))
+    eq({ 1 }, calls_prs(w))
   end)
 
   it("FR-006: on a detached HEAD no PR is the checked-out one", function()
@@ -306,9 +328,7 @@ describe("overlay: entering a buffer", function()
     local w = world({ config = { include_drafts = false } })
     w.overlay:buf_enter(1)
     eq({ [5] = { "exact:open:1" }, [6] = { "exact:open:1" }, [10] = { "insert:open:2" } }, marks(w.last(1).ov))
-    eq({ 1, 2 }, vim.tbl_map(function(c)
-      return c.pr
-    end, w.calls))
+    eq({ 1, 2 }, calls_prs(w))
     eq("⎇ 2 PRs", w.overlay:status(1))
   end)
 
@@ -343,9 +363,7 @@ describe("overlay: entering a buffer", function()
     eq({ { pr = 4, path = PATH }, { pr = 5, path = PATH } }, w.calls)
     eq({ [2] = { "exact:open:4" } }, marks(w.last(1).ov))
     eq("⎇ 1 PR", w.overlay:status(1))
-    eq({ 4 }, numbers(vim.tbl_map(function(e)
-      return e.pr
-    end, w.overlay:touching(1))))
+    eq({ 4 }, pr_numbers(w.overlay:touching(1)))
   end)
 
   it("a PR whose list renames a file, naming only its new path, is asked about the path and counts only when it has hunks there", function()
@@ -363,13 +381,11 @@ describe("overlay: entering a buffer", function()
     eq({ [18] = { "exact:open:6" } }, marks(w.last(1).ov))
     eq("⎇ 1 PR", w.overlay:status(1))
     local entries = w.overlay:touching(1)
-    eq({ 6 }, numbers(vim.tbl_map(function(e)
-      return e.pr
-    end, entries)))
+    eq({ 6 }, pr_numbers(entries))
     truthy(entries[1].text:find("+1 −1", 1, true), entries[1].text)
   end)
 
-  it("a PR whose hunks fail on its first load is left out while the others are drawn", function()
+  it("a PR whose hunks fail on its first load is left out while the others are drawn; object_missing is the ObjectStore's to show, so nothing is logged", function()
     local answers = vim.tbl_extend("force", {}, ANSWERS, {
       [2] = { ok = false, error = { kind = "object_missing", sha = sha(2), pr = 2 } },
     })
@@ -377,6 +393,24 @@ describe("overlay: entering a buffer", function()
     w.overlay:buf_enter(1)
     eq({ [5] = { "exact:open:1" }, [6] = { "exact:open:1" }, [15] = { "exact:draft:3" } }, marks(w.last(1).ov))
     eq("⎇ 2 PRs", w.overlay:status(1))
+    eq({}, w.logged)
+  end)
+
+  it("a PR whose hunks fail on its first load with any other kind is left out, and the log names the PR, the path, that it is left out and why", function()
+    local w = world({ answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = FAILED }) })
+    w.overlay:buf_enter(1)
+    eq({ [5] = { "exact:open:1" }, [6] = { "exact:open:1" }, [15] = { "exact:draft:3" } }, marks(w.last(1).ov))
+    eq("⎇ 2 PRs", w.overlay:status(1))
+    local why = require("lookout.core.result").describe(FAILED.error)
+    eq({ ("overlay: PR #2's hunks in %s could not be read, so it is left out of the overlay: %s"):format(PATH, why) }, w.logged)
+  end)
+
+  it("each load whose hunks fail logs again: the HunkCache keeps no failure, so each refresh asks and fails anew", function()
+    local w = world({ answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = FAILED }) })
+    w.overlay:buf_enter(1)
+    w.refresh(fresh({ PR1, PR2, PR3 }))
+    eq(2, #w.logged)
+    eq(w.logged[1], w.logged[2])
   end)
 
   it("a binary file the PR changes has no hunks: listed, counted, and marks nothing", function()
@@ -644,9 +678,9 @@ describe("overlay: refreshes", function()
     eq(ALL_THREE, marks(w.last(1).ov))
     eq("⎇ 3 PRs", w.overlay:status(1))
     eq(PR2, assert(w.overlay:peek(1, 10, 1)).pr)
-    eq({ 1, 2, 3 }, numbers(vim.tbl_map(function(e)
-      return e.pr
-    end, w.overlay:touching(1))))
+    eq({ 1, 2, 3 }, pr_numbers(w.overlay:touching(1)))
+    eq(1, #w.logged)
+    truthy(w.logged[1]:find("PR #2's hunks in " .. PATH .. " could not be read, so the marks its last load drew stay", 1, true), w.logged[1])
   end)
 
   it("SC-007: kept hunks are remapped by later edits, and dropped once their PR leaves the index", function()

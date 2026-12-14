@@ -437,6 +437,19 @@ describe("gh_parse.pr_detail", function()
     eq({ kind = "pr_not_found", number = 7 }, error_of(gh().pr_detail('{"data":{"repository":{"pullRequest":null}}}', 7)))
   end)
 
+  it("answers GitHub's own reason, not pr_not_found, for a null pullRequest beside another error", function()
+    for _, kind in ipairs({ "FORBIDDEN", "SAML_PROTECTED" }) do
+      local message = "Resource protected by organization policy (" .. kind .. ")."
+      local stdout = vim.json.encode({
+        data = { repository = { pullRequest = vim.NIL } },
+        errors = { { type = kind, path = { "repository", "pullRequest" }, message = message } },
+      })
+      local e = error_of(gh().pr_detail(stdout, 142))
+      eq("fetch_failed", e.kind, kind)
+      truthy(e.detail:find(message, 1, true), e.detail)
+    end
+  end)
+
   it("answers fetch_failed, never a partly trusted PR, for a malformed answer", function()
     local bad_oid = detail_with(function(pr)
       pr.headRefOid = "HEAD"
@@ -551,6 +564,20 @@ describe("gh_parse.threads_page", function()
     local parsed = value_of(gh().threads_page(stdout))
     eq({ "PRRT_kwDOHx7Yk85a000003", "PRRT_kwDOHx7Yk85a000004", "PRRT_kwDOHx7Yk85a000005" }, ids(parsed.value.threads))
     eq({ "thread", "thread" }, dropped_records(parsed.dropped))
+  end)
+
+  it("reports a thread GitHub cut at its first comments as dropped comments, never as whole", function()
+    local stdout = threads_with(function(nodes)
+      nodes[1].comments.totalCount = 140
+      nodes[2].comments.totalCount = #nodes[2].comments.nodes
+    end)
+    local parsed = value_of(gh().threads_page(stdout))
+    local threads = parsed.value.threads
+    eq(5, #threads, "the cut thread is kept with the comments read")
+    eq({ "PRRC_kwDOHx7Yk85u000001", "PRRC_kwDOHx7Yk85u000002" }, ids(threads[1].comments))
+    eq({
+      { record = "comment", id = "PRRT_kwDOHx7Yk85a000001", reason = "138 of the thread's 140 comments were not read: the answer holds the first 2" },
+    }, parsed.dropped)
   end)
 
   it("answers the next page's cursor while GitHub has more", function()

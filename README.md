@@ -270,10 +270,19 @@ vim.api.nvim_create_autocmd("User", {
 
 Drafts, viewed marks and notes: one JSON file per review under
 `<git common dir>/lookout/reviews/`, shared by every worktree and merged item by item, so two
-Neovims never lose each other's work (a replaced edit is announced). The file is locked with
-`flock` while written; on NFS `flock` may not hold, so keep the repository on a local disk
-when two machines review it at once. A review file that is not lookout's JSON, or was written by
-a newer lookout, is announced once and the review is read-only.
+Neovims keep each other's items as long as both can parse them (a replaced edit is announced).
+The file is locked with `flock` while written; on NFS `flock` may not hold, so keep the
+repository on a local disk when two machines review it at once. A review file that is not
+lookout's JSON, holds a submission record lookout cannot parse, or was written by a newer
+lookout is announced once and the review is read-only.
+
+**A stored item that fails parsing is lost.** Every read parses each draft, viewed mark, note
+and refused reply on its own. One that fails (a hand edit, or a field another lookout build
+writes and this one rejects) is dropped at load: the rest of the file is used, the drop is one
+line in `:Lookout log`, and no message is shown. The next write by any session that dropped it
+rebuilds the file from what parsed, so the item is erased from disk for good, and the session
+that wrote it is not told. Whether lookout should keep dropped items is an open decision
+([ADR-0026](docs/adr/0026-stored-files-parsed-at-boundary.md)).
 
 Refs: `refs/lookout/pr/<n>`, `base/<n>`, `commit/<oid>`, `reviewed/<n>` (your last reviewed head,
 for `i`) and `last-look/<branch>` (for catch-ups). Private checkouts live under
@@ -286,4 +295,5 @@ modelines off.
 
 `nvim -l tests/run.lua --all` runs the suite with no dependencies beyond git; optional plugins
 come pinned from `tests/deps.lock` (`scripts/fetch-test-deps.sh`). `LOOKOUT_SEED` varies the
-property inputs. Design: [`docs/plans/2026-12-11-lookout-design.md`](docs/plans/2026-12-11-lookout-design.md).
+property inputs. `bun test scripts/` tests the two scripts: Loom's runner (`scripts/loom-test.ts`)
+and the dependency fetcher, both run as processes against a stub `nvim` or local repositories. Design: [`docs/plans/2026-12-11-lookout-design.md`](docs/plans/2026-12-11-lookout-design.md).

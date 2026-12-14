@@ -9,6 +9,15 @@
 #
 # With neither set the shim execs git directly. A SIGKILLed shim writes no line.
 
+# A signal that arrives before the shim can log it (a loaded machine runs this setup slowly: a caller
+# that stops a call at once, as a stale blame's is, would otherwise find no line) is held, and handled
+# as soon as the handler below is in place, so every stopped call is logged as stopped. exec resets
+# these for git itself.
+held=
+trap 'held="TERM 15"' TERM
+trap 'held="INT 2"' INT
+trap 'held="HUP 1"' HUP
+
 real=${LOOKOUT_REAL_GIT:-}
 if [ -z "$real" ]; then
   echo "git shim: LOOKOUT_REAL_GIT is not set (tests/support/world.lua sets it)" >&2
@@ -105,10 +114,16 @@ log_line() { # exit [signal]
 }
 
 child=
+# Every background child gets the signal, the one just started whose pid is not yet in $child too: a
+# child left running would hold the caller's stdout open past the shim's end.
 on_signal() { # name number
-  if [ -n "$child" ]; then
-    kill -"$1" "$child" 2>/dev/null
-    wait "$child" 2>/dev/null
+  local pids
+  pids=$(jobs -p)
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086 # one word per pid
+    kill -"$1" $pids 2>/dev/null
+    # shellcheck disable=SC2086
+    wait $pids 2>/dev/null
   fi
   log_line $((128 + $2)) "$1"
   trap - "$1" # die by the same signal, as git would, so the caller sees a signal, not an exit code
@@ -118,6 +133,10 @@ on_signal() { # name number
 trap 'on_signal TERM 15' TERM
 trap 'on_signal INT 2' INT
 trap 'on_signal HUP 1' HUP
+if [ -n "$held" ]; then
+  # shellcheck disable=SC2086 # "name number"
+  on_signal $held
+fi
 
 # Children run in the background so a signal is handled at once; fd 3 carries the caller's stdin past
 # the /dev/null a background job would otherwise get.

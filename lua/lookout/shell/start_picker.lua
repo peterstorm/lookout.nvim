@@ -3,11 +3,14 @@
 -- lookout.RecentMerge itself or nil (dismissed, or no merge to offer: then nothing opens and the answer is
 -- immediate); a backend's later answer is dropped. Each merge shows as "<short commit> <subject>", the
 -- subject on one line without control characters (AD-8), in the order given (newest first).
--- Telescope is detected at each choice, as shell/picker.lua does: loaded, the choice is a telescope
--- picker; not installed, vim.ui.select, silently; installed but failing to load, vim.ui.select too, the
--- load error (one line, without control characters) told through `notify` once per StartPicker. Telescope's answer is scheduled after its picker
--- closed: the merge `<CR>` chose, else nil for any way the prompt goes away.
+-- Telescope is detected at each choice through shell/optional_plugin, as shell/picker.lua does: loaded,
+-- the choice is a telescope picker; not installed, vim.ui.select, silently; installed but failing to load,
+-- or raising as the telescope picker is built (a broken telescope.pickers, say), vim.ui.select too, the
+-- error (one line, without control characters) told through `notify` once per StartPicker, and a late
+-- answer from the broken telescope dropped. Telescope's answer is scheduled after its picker closed: the
+-- merge `<CR>` chose, else nil for any way the prompt goes away.
 
+local optional_plugin = require("lookout.shell.optional_plugin")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -41,20 +44,6 @@ local function once(on_choice)
       on_choice(merge)
     end
   end
-end
-
----@return lookout.TelescopeLoad   (declared in shell/picker.lua); a broken load's error is already `shown`
-local function load_telescope()
-  local ok, err = pcall(require, "telescope")
-  if ok then
-    return { kind = "loaded" }
-  end
-  local msg = tostring(err)
-  -- only telescope itself missing; a module telescope requires being missing is a broken install
-  if vim.startswith(msg, "module 'telescope' not found") then
-    return { kind = "absent" }
-  end
-  return { kind = "broken", error = shown(msg) }
 end
 
 ---@param items lookout.StartItem[]
@@ -113,11 +102,11 @@ local function telescope(items, answer)
     :find()
 end
 
----The StartPicker, telling a telescope load error through `notify` (WARN) the first time it happens.
+---The StartPicker, telling a broken telescope through `notify` (WARN) the first time it happens.
 ---@param notify lookout.NotifyFn
 ---@return lookout.StartPicker
 function M.new(notify)
-  local reported = false
+  local optional = optional_plugin.new("telescope", notify, "choosing with vim.ui.select")
 
   ---@param merges lookout.RecentMerge[]
   ---@param on_choice fun(merge: lookout.RecentMerge?)
@@ -128,16 +117,11 @@ function M.new(notify)
       return
     end
     local items = vim.tbl_map(item, merges)
-    local loaded = load_telescope()
-    if loaded.kind == "loaded" then
-      telescope(items, answer)
-      return
-    end
-    if loaded.kind == "broken" and not reported then
-      reported = true
-      notify("lookout: telescope failed to load, choosing with vim.ui.select: " .. loaded.error, vim.log.levels.WARN)
-    end
-    native(items, answer)
+    optional.use(answer, function(_, answer_telescope)
+      telescope(items, answer_telescope)
+    end, function(answer_native)
+      native(items, answer_native)
+    end)
   end
 
   return { choose = choose }

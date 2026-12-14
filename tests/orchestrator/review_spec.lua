@@ -201,17 +201,19 @@ local function fake_targets(objects)
   return t
 end
 
+---Reviewed answering `r.ref` for every read and a move for every record; `r.read_answer` and
+---`r.record_answer`, when set, answer instead (a failure, a lost compare-and-swap).
 local function fake_reviewed(g)
   local r = { ref = { kind = "none" }, reads = {}, records = {} }
   function r:read(pr, head, cb)
     r.reads[#r.reads + 1] = { pr, head }
     g.run("reviewed", function()
-      cb(ok(r.ref))
+      cb(r.read_answer or ok(r.ref))
     end)
   end
   function r:record(pr, head, old, cb)
     r.records[#r.records + 1] = { pr = pr, head = head, old = old }
-    cb(ok({ moved = true }))
+    cb(r.record_answer or ok({ moved = true }))
   end
   return r
 end
@@ -773,6 +775,32 @@ describe("Review:open", function()
     end), "the older head is read through need.pr_oids, so a missing commit is fetched")
   end)
 
+  it("a placement while a drift read is out joins that read: each drift is read once, and both placements see it", function()
+    local w = world()
+    w.store.doc = review_doc.apply(review_doc.empty({ kind = "pr", n = 142 }), {
+      { kind = "put_draft", draft = { kind = "line", id = "kept", path = "src/a.lua", side = "RIGHT", commit = C1, line = 3, snapshot = { "three" }, body = "kept body" } },
+    }, { now = NOW, rev_ids = { "r1" } })
+    local function drift_reads()
+      return #vim.tbl_filter(function(a)
+        return a == ("show %s:src/a.lua"):format(C1)
+      end, w.objects.asked)
+    end
+    w.g.holding.show = true
+    local tab = open_pr(w)
+    eq(1, drift_reads(), "the open's placement started the read")
+    w.review:reload_state(tab) -- a document change while the read is out places again
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq(1, drift_reads(), "the later placements joined it")
+    w.g.release()
+    await(function()
+      return w.view.panels[tab] ~= nil and has_line(w.view.panels[tab], "src/a.lua:3  kept body")
+    end, nil, "placed through the one read")
+    eq(1, drift_reads())
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq(1, drift_reads(), "a read drift is kept for the span's life")
+    eq({}, w.notes)
+  end)
+
   it("FR-053: a draft whose stored lines lie past the file at its commit, or whose commit cannot be read, is placed outdated, never raised", function()
     local w = world()
     local C9 = sha(0xe9)
@@ -798,6 +826,96 @@ describe("Review:open", function()
     truthy(has_line(w.view.panels[tab], "Outdated  1"), vim.inspect(texts(w.view.panels[tab])))
     eq("src/a.lua", last_shown(w).file.path, "the first file still opens")
     eq({}, w.notes)
+  end)
+
+  it("a note whose drift cannot be read is placed outdated and said once at WARN, naming its path, commit and why; R reads it again", function()
+    local w = world()
+    local C9 = sha(0xe9)
+    w.targets.answers.default = ok({ kind = "commit", sha = C2, parent = C1, subject = "second", message = "second", author = "alice" })
+    local function note(id, path)
+      return { kind = "lines", id = id, path = path, rev = { kind = "commit", sha = C9 }, range = { first = 1, last = 1 }, snapshot = { "one" }, body = id .. " body" }
+    end
+    w.store.doc = review_doc.apply(review_doc.empty({ kind = "commit", sha = C2 }), {
+      { kind = "put_note", note = note("n1", "src/a.lua") },
+      { kind = "put_note", note = note("n2", "src/a.lua") },
+    }, { now = NOW, rev_ids = { "r1", "r2" } })
+    w.new():open({ kind = "commit", rev = { kind = "full", sha = C2 } })
+    local tab = w.view.tabs[1]
+    eq(1, #w.notes, "one drift key, one line: " .. vim.inspect(w.notes))
+    eq(vim.log.levels.WARN, w.notes[1].level)
+    local msg = w.notes[1].msg
+    truthy(msg:find("notes on src/a.lua written at " .. short(C9) .. " are outdated", 1, true), msg)
+    truthy(msg:find(C9 .. " has no src/a.lua", 1, true), "names why: " .. msg)
+    truthy(msg:find("R reads it again", 1, true), msg)
+
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq(1, #w.notes, "a document change places the notes again but says nothing again: " .. vim.inspect(w.notes))
+
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    await(function()
+      return #w.notes == 2
+    end, nil, "R reads the drift again and says it again")
+    eq(msg, w.notes[2].msg)
+  end)
+
+  it("R on a PR reads an unreadable drift again once: its reload of the PR reads it, and the state's reload that ends R does not read it a second time", function()
+    local w = world()
+    local C9 = sha(0xe9)
+    w.store.doc = review_doc.apply(review_doc.empty({ kind = "pr", n = 142 }), {
+      { kind = "put_note", note = { kind = "lines", id = "n1", path = "src/a.lua", rev = { kind = "commit", sha = C9 }, range = { first = 1, last = 1 }, snapshot = { "one" }, body = "n1 body" } },
+    }, { now = NOW, rev_ids = { "r1" } })
+    local function drift_reads()
+      return #vim.tbl_filter(function(a)
+        return a == ("show %s:src/a.lua"):format(C9)
+      end, w.objects.asked)
+    end
+    local tab = open_pr(w)
+    eq(1, drift_reads())
+    eq(1, #w.notes, vim.inspect(w.notes))
+    local NEW = sha(0x77) -- a pushed head: R reloads the PR as a new span, then the state
+    w.objects.bases[key(BASE, NEW)] = MB
+    w.objects.changes[key(MB, NEW)] = { { path = "src/a.lua", status = "M", blob = sha(0xa2) } }
+    w.objects.files[NEW] = { ["src/a.lua"] = { "one", "TWO" } }
+    w.targets.answers[2] = ok(pr_target(OPEN, { head_oid = NEW }))
+    local loads = w.store.loads
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    await(function()
+      return w.store.loads > loads and #w.notes >= 2
+    end, nil, "R reloaded the state and said the failure again")
+    truthy(has_line(w.view.panels[tab], "M src/a.lua"), vim.inspect(texts(w.view.panels[tab])))
+    eq(2, drift_reads(), "one read for the R")
+    eq({ w.notes[1].msg, w.notes[1].msg }, vim.tbl_map(function(n)
+      return n.msg
+    end, w.notes), "said once for the R")
+    w.review:reload_state(tab) -- FocusGained
+    await(function()
+      return #w.notes == 3
+    end, nil, "a FocusGained reload reads it again")
+    eq(3, drift_reads(), "one read for the FocusGained reload")
+  end)
+
+  it("a draft whose drift cannot be read says nothing here: it is Comments' to say", function()
+    local w = world()
+    w.store.doc = review_doc.apply(review_doc.empty({ kind = "pr", n = 142 }), {
+      { kind = "put_draft", draft = { kind = "line", id = "lost", path = "src/a.lua", side = "RIGHT", commit = sha(0xe9), line = 1, snapshot = { "one" }, body = "lost body" } },
+    }, { now = NOW, rev_ids = { "r1" } })
+    local tab = open_pr(w)
+    truthy(has_line(w.view.panels[tab], "Outdated  1"), vim.inspect(texts(w.view.panels[tab])))
+    eq({}, w.notes)
+  end)
+
+  it("a reviewed-head read that fails still draws the panel without the ↻ line, and says why once", function()
+    local w = world()
+    local failed = { kind = "local_failed", op = "read_ref", detail = "cannot read refs/lookout/reviewed/142" }
+    w.reviewed.read_answer = err(failed)
+    local tab = open_pr(w)
+    eq(1, #w.view.tabs, "the tab opens")
+    local lines = w.view.panels[tab]
+    eq("#142 Refactor auth", texts(lines)[1])
+    truthy(has_line(lines, "M src/a.lua"), vim.inspect(texts(lines)))
+    eq(false, has_line(lines, "↻"), vim.inspect(texts(lines)))
+    eq("src/a.lua", last_shown(w).file.path, "the first file opens")
+    eq({ { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes)
   end)
 
   it("a merged PR reads no reviewed head and its byline says who merged it", function()
@@ -1229,6 +1347,22 @@ describe("Review:dispatch", function()
     truthy(has_line(first.lines, "A src/c.lua"), vim.inspect(texts(first.lines)))
   end)
 
+  it("R whose re-resolve fails keeps the tab and its pin and says why once", function()
+    local w = world()
+    local tab = open_pr(w)
+    local before = texts(w.view.panels[tab])
+    local failed = { kind = "fetch_failed", from = "github", op = "pr", detail = "HTTP 502" }
+    w.targets.answers[2] = err(failed)
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    eq({ kind = "pr", number = 142 }, w.targets.requests[2], "the PR was resolved again")
+    eq(before, texts(w.view.panels[tab]), "the old panel is kept")
+    eq({ { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes)
+    eq({}, w.objects.unpins, "the tab's one pin is kept")
+    truthy(w.review:handle(tab), "the review is still open")
+    eq("open_pr", w.review:handle(tab).target.kind)
+    eq(2, w.store.loads, "the state still reloads")
+  end)
+
   it("R while rate limited queries nothing on GitHub and still reloads the state", function()
     local w = world()
     local tab = open_pr(w)
@@ -1301,6 +1435,31 @@ describe("Review:note_review_work", function()
     local tab = open_pr(w)
     w.review:note_review_work(tab)
     eq({}, w.reviewed.records)
+  end)
+
+  it("a lost reviewed-head CAS leaves the tab usable and records nothing again at that head", function()
+    local w = world()
+    w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 2, rebased = false } }
+    w.reviewed.record_answer = ok({ moved = false, now = C2 })
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    eq({ { pr = 142, head = HEAD, old = C1 } }, w.reviewed.records)
+    w.review:note_review_work(tab)
+    eq(1, #w.reviewed.records, "no second record against the stale old value")
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq("#142 · 1/3 · 0 drafts", w.view.labels[tab], "later work still runs")
+    eq({}, w.notes, "Reviewed passes its own failures to background; the tab says nothing")
+  end)
+
+  it("a failed reviewed-head record leaves the tab usable", function()
+    local w = world()
+    w.reviewed.record_answer = err({ kind = "local_failed", op = "update_ref", detail = "cannot lock ref" })
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    eq(1, #w.reviewed.records)
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq("#142 · 1/3 · 0 drafts", w.view.labels[tab])
+    eq({}, w.notes)
   end)
 end)
 
@@ -1378,21 +1537,56 @@ describe("Review:pick", function()
     eq({}, w.notes)
   end)
 
-  it("from a failing or off index, neither holding a good index, opens no picker and says so in one line", function()
-    for _, state in ipairs({
-      { kind = "failing", tried_at = NOW, error = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "timeout" } },
-      { kind = "off", reason = { kind = "gh_missing" } },
+  it("with a good index asks the Session for no refresh", function()
+    local w = world()
+    w.index = { kind = "fresh", index = { prs = { summary(1) }, total_open = 1, shown = 1 }, at = NOW, tried_at = NOW }
+    w.new():pick()
+    eq({ {}, 1 }, { w.refreshes, #w.picks })
+  end)
+
+  it("without a good index refreshes manually first, then lists the index that refresh read", function()
+    for _, kind in ipairs({ "empty", "failing", "off" }) do
+      local w = world()
+      w.index = ({
+        empty = { kind = "empty" },
+        failing = { kind = "failing", tried_at = NOW, error = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "timeout" } },
+        off = { kind = "off", reason = { kind = "gh_missing" } },
+      })[kind]
+      w.refresh_answer = ok({ kind = "fresh", index = { prs = { summary(4) }, total_open = 1, shown = 1 }, at = NOW, tried_at = NOW })
+      w.new():pick()
+      eq({ "manual" }, w.refreshes, kind)
+      eq(1, #w.picks, kind)
+      eq(4, w.picks[1].entries[1].pr.number, kind)
+      eq({}, w.notes, kind)
+    end
+  end)
+
+  it("when the refresh fails loudly opens no picker and adds nothing to the Session's line: never no open PRs", function()
+    for _, e in ipairs({
+      { kind = "fetch_failed", from = "github", op = "open_prs", detail = "HTTP 502: Bad Gateway" },
+      { kind = "rate_limited", reset_at = NOW + 60 },
     }) do
       local w = world()
-      w.index = state
+      w.index = { kind = "failing", tried_at = NOW, error = e }
+      w.refresh_answer = err(e)
       w.new():pick()
-      eq(0, #w.picks, state.kind)
-      eq({ { msg = "lookout: no open PRs", level = vim.log.levels.INFO } }, w.notes, state.kind)
+      eq({ "manual" }, w.refreshes, e.kind)
+      eq({ 0, {} }, { #w.picks, w.notes }, e.kind .. ": the Session shows a manual refresh's loud failure, at ERROR")
     end
+  end)
+
+  it("when the refresh fails quietly opens no picker and names why in one line, never no open PRs", function()
+    local w = world()
+    w.index = { kind = "off", reason = { kind = "gh_missing" } }
+    w.refresh_answer = err({ kind = "gh_missing" })
+    w.new():pick()
+    eq(0, #w.picks)
+    eq({ { msg = result.describe({ kind = "gh_missing" }), level = vim.log.levels.ERROR } }, w.notes)
   end)
 
   it("with no open PR opens no picker and says so in one line", function()
     local w = world()
+    w.index = { kind = "fresh", index = { prs = {}, total_open = 0, shown = 0 }, at = NOW, tried_at = NOW }
     w.new():pick()
     eq(0, #w.picks)
     eq({ { msg = "lookout: no open PRs", level = vim.log.levels.INFO } }, w.notes)
@@ -1459,11 +1653,7 @@ end)
 
 describe("Review:buf_changed", function()
   it("a branch review's edited file goes through BranchReview, its changes are applied and the pane redrawn", function()
-    local w = world()
-    local branch = { kind = "branch", head = { kind = "branch", name = "topic", oid = LOCAL }, base_branch = "main", merge_base = MB, root = "/repo" }
-    w.targets.answers.default = ok(branch)
-    w.objects.changes[key(MB, nil)] = { { path = "src/a.lua", status = "M" } }
-    w.objects.diffs[key(MB, nil)] = { w.objects.diffs[key(MB, HEAD)][1] }
+    local w = branch_world()
     w.new():open({ kind = "default" })
     local tab = w.view.tabs[1]
     local s = last_shown(w)
@@ -1488,19 +1678,12 @@ describe("Review:buf_changed", function()
   end)
 
   it("a worktree file still shown after narrowing stays the editable file when edited, and the narrowed view keeps the commit's diff", function()
-    local w = world()
-    local branch = { kind = "branch", head = { kind = "branch", name = "topic", oid = LOCAL }, base_branch = "main", merge_base = MB, root = "/repo" }
-    w.targets.answers.default = ok(branch)
-    w.objects.changes[key(MB, nil)] = { { path = "src/a.lua", status = "M" } }
-    w.objects.diffs[key(MB, nil)] = { w.objects.diffs[key(MB, HEAD)][1] }
+    local w = branch_world()
     w.objects.logs[MB .. ".." .. LOCAL] = w.objects.logs[MB .. ".." .. HEAD]
     w.new():open({ kind = "default" })
     local tab = w.view.tabs[1]
     eq("worktree", last_shown(w).file.kind)
-    local worktree = vim.tbl_filter(function(a)
-      return a.kind == "worktree"
-    end, w.keys.attached)
-    local bufnr = worktree[#worktree].bufnr
+    local bufnr = worktree_buf(w)
     w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
     truthy(has_line(w.view.panels[tab], "Narrowed to " .. short(C2) .. " second"), vim.inspect(texts(w.view.panels[tab])))
     eq("worktree", last_shown(w).file.kind, "the pane still shows the working tree's file")
@@ -1521,11 +1704,7 @@ describe("Review:buf_changed", function()
   end)
 
   it("an edited file whose content cannot be hashed says so once and changes nothing: no stale blob is kept", function()
-    local w = world()
-    local branch = { kind = "branch", head = { kind = "branch", name = "topic", oid = LOCAL }, base_branch = "main", merge_base = MB, root = "/repo" }
-    w.targets.answers.default = ok(branch)
-    w.objects.changes[key(MB, nil)] = { { path = "src/a.lua", status = "M" } }
-    w.objects.diffs[key(MB, nil)] = { w.objects.diffs[key(MB, HEAD)][1] }
+    local w = branch_world()
     w.new():open({ kind = "default" })
     local tab = w.view.tabs[1]
     local shown, label = #w.view.shown, w.view.labels[tab]

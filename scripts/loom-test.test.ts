@@ -1,4 +1,7 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { classifySpec, describeDrop, EMPTY_REPORT, parseArgs, planRun, selectSpecs, type SpecPath } from "./loom-test";
 
 describe("EMPTY_REPORT", () => {
@@ -104,5 +107,133 @@ describe("planRun", () => {
   it("describes every drop reason", () => {
     expect(describeDrop({ path: "x", reason: "missing" })).toBe("loom-test: not running x (no such file)");
     expect(describeDrop({ path: "x", reason: "harness-directory" })).toContain("tests/deps or tests/support");
+  });
+});
+
+// The shell, run as the engine runs it: `bun scripts/loom-test.ts …` as a process, with a stub `nvim`
+// first on PATH. The stub logs its working directory and argv, then exits with a chosen code, kills
+// itself with SIGKILL, or announces its pid and sleeps until a signal ends it.
+describe("main against a stub nvim", () => {
+  const SCRIPT = resolve(import.meta.dir, "loom-test.ts");
+  const REPO = resolve(import.meta.dir, "..");
+  const SPEC = "tests/core/result_spec.lua";
+  const STUB = [
+    "#!/usr/bin/env bash",
+    'printf "%s\\n" "$PWD" "$@" > "$STUB_NVIM_LOG"',
+    'case "$STUB_NVIM_MODE" in',
+    '  exit) exit "$STUB_NVIM_EXIT" ;;',
+    "  kill) kill -KILL $$ ;;",
+    '  hang) echo $$ > "$STUB_NVIM_READY.tmp" && mv "$STUB_NVIM_READY.tmp" "$STUB_NVIM_READY" && exec sleep 30 ;;',
+    "esac",
+    "",
+  ].join("\n");
+
+  type StubMode = Readonly<{ mode: "exit"; code: number }> | Readonly<{ mode: "kill" }> | Readonly<{ mode: "hang" }>;
+
+  let dir = "";
+  let running: Bun.Subprocess[] = [];
+  const logPath = () => join(dir, "nvim.log");
+  const readyPath = () => join(dir, "nvim.ready");
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "loom-test-main-"));
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin", "nvim"), STUB);
+    chmodSync(join(dir, "bin", "nvim"), 0o755);
+    running = [];
+  });
+
+  afterEach(() => {
+    for (const child of running) child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Starts the runner from the temp directory (so a relative --junit resolves there). */
+  const start = (argv: readonly string[], stub: StubMode) => {
+    const child = Bun.spawn([process.execPath, SCRIPT, ...argv], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PATH: `${join(dir, "bin")}:${process.env.PATH ?? ""}`,
+        STUB_NVIM_LOG: logPath(),
+        STUB_NVIM_READY: readyPath(),
+        STUB_NVIM_MODE: stub.mode,
+        STUB_NVIM_EXIT: stub.mode === "exit" ? String(stub.code) : "",
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    running.push(child);
+    return child;
+  };
+
+  /** The stub's log: its working directory, then each argument. */
+  const stubLog = (): readonly string[] => readFileSync(logPath(), "utf8").trimEnd().split("\n");
+
+  const waitForPid = async (): Promise<number> => {
+    for (let waited = 0; waited < 5000; waited += 10) {
+      if (existsSync(readyPath())) return Number(readFileSync(readyPath(), "utf8").trim());
+      await Bun.sleep(10);
+    }
+    throw new Error("the stub nvim never started");
+  };
+
+  const isAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("runs nvim from the repository root with the planned argv and passes its exit code through", async () => {
+    for (const code of [0, 1, 3]) {
+      const child = start(["--junit", "out/r.xml", SPEC, "README.md"], { mode: "exit", code });
+      expect(await child.exited).toBe(code);
+      expect(stubLog()).toEqual([REPO, "--headless", "-l", "tests/run.lua", "--junit", join(dir, "out/r.xml"), SPEC]);
+    }
+  });
+
+  it("passes --all through to nvim", async () => {
+    const child = start(["--all", "--junit", "r.xml"], { mode: "exit", code: 0 });
+    expect(await child.exited).toBe(0);
+    expect(stubLog().slice(1)).toEqual(["--headless", "-l", "tests/run.lua", "--junit", join(dir, "r.xml"), "--all"]);
+  });
+
+  it("exits 128 + the signal number when nvim dies by a signal", async () => {
+    const child = start(["--junit", "r.xml", SPEC], { mode: "kill" });
+    expect(await child.exited).toBe(128 + 9);
+  });
+
+  it("forwards SIGTERM and SIGINT to nvim and exits 128 + that signal", async () => {
+    for (const [signal, number] of [["SIGTERM", 15], ["SIGINT", 2]] as const) {
+      rmSync(readyPath(), { force: true });
+      const child = start(["--junit", "r.xml", SPEC], { mode: "hang" });
+      const pid = await waitForPid();
+      child.kill(signal);
+      expect(await child.exited).toBe(128 + number);
+      expect(isAlive(pid)).toBe(false);
+    }
+  });
+
+  it("writes the zero-test report, creating its directory, and runs no nvim when nothing runnable is handed", async () => {
+    const child = start(["--junit", "deep/er/r.xml", "lua/lookout/core/result.lua", "tests/gone_spec.lua"], { mode: "exit", code: 7 });
+    expect(await child.exited).toBe(0);
+    expect(readFileSync(join(dir, "deep/er/r.xml"), "utf8")).toBe(EMPTY_REPORT);
+    expect(existsSync(logPath())).toBe(false);
+    const stderr = await new Response(child.stderr).text();
+    expect(stderr).toContain("loom-test: not running lua/lookout/core/result.lua (outside tests/)");
+    expect(stderr).toContain("loom-test: not running tests/gone_spec.lua (no such file)");
+    expect(stderr).toContain("wrote an empty report");
+  });
+
+  it("exits 2 on a usage error, writing no report and running no nvim", async () => {
+    const child = start(["--junit", "r.xml", "--all", SPEC], { mode: "exit", code: 0 });
+    expect(await child.exited).toBe(2);
+    expect(existsSync(join(dir, "r.xml"))).toBe(false);
+    expect(existsSync(logPath())).toBe(false);
+    expect(await new Response(child.stderr).text()).toContain("usage: bun scripts/loom-test.ts");
   });
 });

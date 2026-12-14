@@ -5,6 +5,7 @@
 -- No dependencies. Specs are `*_spec.lua` files using the globals below:
 --   describe(name, fn)  it(name, fn)  eq(expected, actual, msg?)  truthy(v, msg?)
 --   fixture(name)  await(fn, ms?, what?)  property([n,] gen, prop)  after_each_check(fn) -> unregister
+--   pending(reason)
 --
 -- `--all` runs every tests/**/*_spec.lua outside tests/deps and tests/support; with neither files nor
 -- `--all` nothing runs (and `--junit` writes a zero-test report). `--junit` writes one <testsuite> per
@@ -12,11 +13,29 @@
 -- testcase named by its own path with <error>: name == classname == file is how Loom's JUnit reader
 -- (classifyTestcase, ADR-0037) recognizes a collection error. This deviates from the plan's `(load)`
 -- name, which Loom would read as an ordinary failed test. After every testcase the registered
--- after-each checks run; a failing check fails that testcase. Exit 0 when everything passed, 1 on any
--- failure, 2 on a usage error.
+-- after-each checks run; a failing check fails that testcase.
+--
+-- pending(reason), inside an `it`, ends that testcase as pending: a precondition the environment cannot
+-- meet (running as root, a filesystem ignoring modes), never a defect of lookout's. It is no failure: the
+-- report gives it <skipped message="reason"/>, stderr a `PENDING <file> › <name>: <reason>` line and the
+-- summary its count. A testcase that fails after calling it (an assertion the body still ran, or an
+-- after-each check) is failed, not pending.
+--
+-- Exit 0 when everything passed, 1 on any failure, 2 on a usage error. A run given spec files (or --all)
+-- that verified nothing also exits 1: no testcase ran (a wrong working directory, a changed glob, a
+-- --filter matching nothing), or every testcase that ran was pending. A green run always checked
+-- something; a pending testcase beside one that passed leaves the run green.
 --
 -- Environment: LOOKOUT_SEED (property seed, default 20261211), LOOKOUT_PROPERTY_RUNS (cases per
 -- property, default 100), LOOKOUT_WAIT_MS (await's default wait, default 1500).
+
+-- Canonical temp paths: git answers resolved paths, and macOS's TMPDIR (/var/folders/...) is a symlink
+-- (to /private/var/folders/...). Neovim makes its temp dir under TMPDIR on the first tempname(), which
+-- nothing has called yet, so resolving TMPDIR here makes every tempname() a spec, a support module or a
+-- child Neovim takes canonical.
+if (vim.env.TMPDIR or "") ~= "" then
+  vim.env.TMPDIR = vim.uv.fs_realpath(vim.env.TMPDIR) or vim.env.TMPDIR
+end
 
 local root = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h"))
 package.path = table.concat({ root .. "/lua/?.lua", root .. "/lua/?/init.lua", root .. "/tests/?.lua", package.path }, ";")
@@ -160,8 +179,8 @@ end
 ---@class lookout.test.Case
 ---@field name string
 ---@field seconds number
----@field outcome "passed" | "failed" | "load_error"
----@field message string?
+---@field outcome "passed" | "failed" | "load_error" | "pending"
+---@field message string?  the failure, or the reason a pending testcase gave
 
 ---@class lookout.test.Suite
 ---@field file string  repo-relative path (absolute outside the checkout)
@@ -178,13 +197,13 @@ local EMPTY_REPORT = '<?xml version="1.0" encoding="UTF-8"?>\n'
 ---@param suites lookout.test.Suite[]
 ---@return string
 local function junit_xml(suites)
-  local head = '<?xml version="1.0" encoding="UTF-8"?>\n'
   if #suites == 0 then
     return EMPTY_REPORT
   end
-  local lines, total = {}, { tests = 0, failures = 0, errors = 0, seconds = 0 }
+  local head = '<?xml version="1.0" encoding="UTF-8"?>\n'
+  local lines, total = {}, { tests = 0, failures = 0, errors = 0, skipped = 0, seconds = 0 }
   for _, suite in ipairs(suites) do
-    local failures, errors = 0, 0
+    local failures, errors, skipped = 0, 0, 0
     local body = {}
     for _, case in ipairs(suite.cases) do
       local open = ('    <testcase classname="%s" file="%s" name="%s" time="%.3f"'):format(
@@ -195,6 +214,9 @@ local function junit_xml(suites)
       )
       if case.outcome == "passed" then
         body[#body + 1] = open .. "/>"
+      elseif case.outcome == "pending" then
+        skipped = skipped + 1
+        body[#body + 1] = ('%s>\n      <skipped message="%s"/>\n    </testcase>'):format(open, xml_attr(case.message or ""))
       else
         local tag = case.outcome == "load_error" and "error" or "failure"
         if tag == "error" then
@@ -212,12 +234,13 @@ local function junit_xml(suites)
         )
       end
     end
-    lines[#lines + 1] = ('  <testsuite name="%s" file="%s" tests="%d" failures="%d" errors="%d" skipped="0" time="%.3f">'):format(
+    lines[#lines + 1] = ('  <testsuite name="%s" file="%s" tests="%d" failures="%d" errors="%d" skipped="%d" time="%.3f">'):format(
       xml_attr(suite.file),
       xml_attr(suite.file),
       #suite.cases,
       failures,
       errors,
+      skipped,
       suite.seconds
     )
     vim.list_extend(lines, body)
@@ -225,10 +248,17 @@ local function junit_xml(suites)
     total.tests = total.tests + #suite.cases
     total.failures = total.failures + failures
     total.errors = total.errors + errors
+    total.skipped = total.skipped + skipped
     total.seconds = total.seconds + suite.seconds
   end
   return head
-    .. ('<testsuites tests="%d" failures="%d" errors="%d" time="%.3f">\n'):format(total.tests, total.failures, total.errors, total.seconds)
+    .. ('<testsuites tests="%d" failures="%d" errors="%d" skipped="%d" time="%.3f">\n'):format(
+      total.tests,
+      total.failures,
+      total.errors,
+      total.skipped,
+      total.seconds
+    )
     .. table.concat(lines, "\n")
     .. "\n</testsuites>\n"
 end
@@ -254,7 +284,16 @@ local stack = {} ---@type string[]
 local current ---@type lookout.test.Suite?
 local checks = {} ---@type { fn: fun(ctx: table) }[]
 local failures = {} ---@type string[]
-local passed, failed = 0, 0
+local pendings = {} ---@type string[]
+local passed, failed, pended = 0, 0, 0
+
+---The running testcase's state: whether one runs, and the reason pending() gave in it (nil: none).
+---@type { reason: string? }?
+local running
+
+---What pending() raises to end the body; `it` recognizes it by identity (debug.traceback hands a table
+---error back unchanged).
+local PENDING = {}
 
 function _G.describe(name, fn)
   stack[#stack + 1] = name
@@ -287,9 +326,14 @@ function _G.it(name, fn)
     return
   end
   local t0 = vim.uv.hrtime()
+  local case = { reason = nil } ---@type { reason: string? }
+  running = case
   local ok, e = xpcall(fn, debug.traceback)
-  local message = not ok and tostring(e) or nil
-  local ctx = { file = current.file, name = name, failed = not ok }
+  running = nil
+  local reason = case.reason
+  -- pending() raised PENDING to end the body; a body that caught it and went on to fail is failed
+  local message = not ok and e ~= PENDING and tostring(e) or nil
+  local ctx = { file = current.file, name = name, failed = message ~= nil, pending = reason ~= nil and message == nil }
   for _, check in ipairs(vim.list_slice(checks, 1)) do
     local cok, ce = xpcall(check.fn, debug.traceback, ctx)
     if not cok then
@@ -297,13 +341,32 @@ function _G.it(name, fn)
     end
   end
   local seconds = (vim.uv.hrtime() - t0) / 1e9
-  current.cases[#current.cases + 1] = { name = name, seconds = seconds, outcome = message and "failed" or "passed", message = message }
   if message then
+    current.cases[#current.cases + 1] = { name = name, seconds = seconds, outcome = "failed", message = message }
     failed = failed + 1
     failures[#failures + 1] = current.file .. " › " .. full .. "\n    " .. message:gsub("\n", "\n    ")
+  elseif reason then
+    current.cases[#current.cases + 1] = { name = name, seconds = seconds, outcome = "pending", message = reason }
+    pended = pended + 1
+    pendings[#pendings + 1] = ("PENDING %s › %s: %s"):format(current.file, full, reason)
   else
+    current.cases[#current.cases + 1] = { name = name, seconds = seconds, outcome = "passed" }
     passed = passed + 1
   end
+end
+
+---Ends the running testcase as pending, naming why its precondition cannot hold here (see the header).
+---Raises past the rest of the body; called outside a testcase, or without a reason, it is the spec's bug.
+---@param reason string
+function _G.pending(reason)
+  if running == nil then
+    error("pending() outside a testcase", 2)
+  end
+  if type(reason) ~= "string" or reason == "" then
+    error("pending() needs the reason as a non-empty string", 2)
+  end
+  running.reason = reason
+  error(PENDING, 0)
 end
 
 function _G.eq(expected, actual, msg)
@@ -404,11 +467,26 @@ if args.junit then
   fd:close()
 end
 
+for _, p in ipairs(pendings) do
+  io.stderr:write(p .. "\n")
+end
 for _, f in ipairs(failures) do
   io.stderr:write("FAIL " .. f .. "\n\n")
 end
 if failed > 0 then
   io.stderr:write(("(LOOKOUT_SEED=%d)\n"):format(SEED))
 end
-io.stdout:write(("%d passed, %d failed\n"):format(passed, failed))
-os.exit(failed == 0 and 0 or 1)
+-- Asked to run specs (files or --all) and nothing was verified: no testcase ran (a wrong working
+-- directory, a changed glob or a --filter that matches nothing), or every one that ran was pending.
+-- Plain CI has only the exit code, so this fails instead of reading green.
+local verified_nothing = args.selection.kind ~= "none" and passed + failed == 0
+if verified_nothing then
+  local filter = args.filter and (" (--filter " .. args.filter .. ")") or ""
+  if pended > 0 then
+    io.stderr:write(("run.lua: every testcase that ran was pending (%d)%s: nothing was verified\n"):format(pended, filter))
+  else
+    io.stderr:write(("run.lua: %d spec file(s) given and no testcase ran%s\n"):format(#specs, filter))
+  end
+end
+io.stdout:write(("%d passed, %d failed, %d pending\n"):format(passed, failed, pended))
+os.exit((failed == 0 and not verified_nothing) and 0 or 1)

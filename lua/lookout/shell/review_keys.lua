@@ -12,10 +12,13 @@
 -- tab's claim, and the maps go with the last claim. Closing the tabpage drops that tab's claims here
 -- (TabClosed); a review that ends while its tabpage stays open detaches each buffer it attached itself
 -- (Review:close does), or the maps on a real worktree file outlive it. A wiped buffer is forgotten. A
--- map the user set over one of lookout's lhs is left alone.
+-- buffer-local map the user set over one of lookout's lhs is left alone: detach does not delete it, and
+-- no later map pass (a register, a re-attach) replaces it while it holds the lhs. Once the user removes
+-- it, the next map pass binds lookout's key there again.
 
 local core = require("lookout.core.review_keys")
 local help_view = require("lookout.shell.help_view")
+local tab_view = require("lookout.shell.tab")
 
 local M = {}
 
@@ -40,10 +43,12 @@ local BUF_KINDS = { "panel", "object", "worktree", "thread" }
 ---@field lhs string
 ---@field fn fun()
 
----An attached buffer: its claims (latest last; the maps follow it), its maps and its BufWipeout autocmd.
+---An attached buffer: its claims (latest last; the maps follow it), its maps, the lhs the user took over
+---and its BufWipeout autocmd.
 ---@class lookout.review_keys.Attached
 ---@field claims lookout.review_keys.Claim[]
 ---@field maps lookout.review_keys.Map[]
+---@field taken table<string, true>   lhs where the user set a buffer-local map over lookout's
 ---@field on_wipe integer
 
 local ports = 0 -- ports made so far: each gets its own autocmd group
@@ -59,15 +64,43 @@ local function still_ours(bufnr, map)
   end)
 end
 
+---True when a buffer-local normal-mode map holds `lhs` in `bufnr`.
+---@param bufnr integer
+---@param lhs string
+---@return boolean
+local function held(bufnr, lhs)
+  return vim.api.nvim_buf_call(bufnr, function()
+    return vim.fn.maparg(lhs, "n", false, true).buffer == 1
+  end)
+end
+
+---Deletes the maps this port set that are still its own; an lhs the user set a map over since is left
+---alone and remembered as taken.
 ---@param bufnr integer
 ---@param entry lookout.review_keys.Attached
 local function unmap(bufnr, entry)
   for _, map in ipairs(entry.maps) do
     if still_ours(bufnr, map) then
       vim.keymap.del("n", map.lhs, { buffer = bufnr })
+    else
+      entry.taken[map.lhs] = true
     end
   end
   entry.maps = {}
+end
+
+---True when `lhs` is the user's in `bufnr`: they set a map over lookout's there and it still holds it.
+---An lhs whose map the user removed since is lookout's again.
+---@param bufnr integer
+---@param entry lookout.review_keys.Attached
+---@param lhs string
+---@return boolean
+local function users(bufnr, entry, lhs)
+  if entry.taken[lhs] and held(bufnr, lhs) then
+    return true
+  end
+  entry.taken[lhs] = nil
+  return false
 end
 
 ---`claims` without `tab`'s.
@@ -118,7 +151,7 @@ function M.new(deps)
   end
 
   ---Maps, in place of the buffer's earlier maps, every handled action of the latest claim's buffer
-  ---kind that applies to its target.
+  ---kind that applies to its target, except at an lhs the user took over.
   ---@param bufnr integer
   ---@param entry lookout.review_keys.Attached
   local function map(bufnr, entry)
@@ -126,7 +159,7 @@ function M.new(deps)
     local c = entry.claims[#entry.claims]
     for _, r in ipairs(resolved) do
       local id = r.spec.id
-      if r.buf_kind == c.buf_kind and handlers[id] and core.applies(r.spec, c.target) then
+      if r.buf_kind == c.buf_kind and handlers[id] and core.applies(r.spec, c.target) and not users(bufnr, entry, r.lhs) then
         local fn = function()
           press(bufnr, id)
         end
@@ -205,6 +238,7 @@ function M.new(deps)
       entry = {
         claims = {},
         maps = {},
+        taken = {},
         on_wipe = vim.api.nvim_create_autocmd("BufWipeout", {
           group = group,
           buffer = bufnr,
@@ -237,7 +271,7 @@ function M.new(deps)
     callback = function()
       for bufnr, entry in pairs(attached) do
         local open = vim.tbl_filter(function(c)
-          return vim.api.nvim_tabpage_is_valid(c.tab)
+          return tab_view.is_open(c.tab)
         end, entry.claims)
         if #open < #entry.claims then
           entry.claims = open

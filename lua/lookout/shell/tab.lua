@@ -29,10 +29,19 @@ local PANEL_OPTIONS = {
   winfixwidth = true,
 }
 
+---Whether tabpage `page` is open: one of nvim_list_tabpages(). Not nvim_tabpage_is_valid, which on
+---Neovim 0.10 still answers true for a tabpage inside its own TabClosed (0.11+ answers false there), so
+---a TabClosed handler would keep what the closed tab held.
+---@param page integer
+---@return boolean
+function M.is_open(page)
+  return vim.list_contains(vim.api.nvim_list_tabpages(), page)
+end
+
 ---@param page integer
 ---@return boolean
 local function is_review(page)
-  return vim.api.nvim_tabpage_is_valid(page) and vim.t[page].lookout_panel ~= nil
+  return M.is_open(page) and vim.t[page].lookout_panel ~= nil
 end
 
 ---The tab's non-floating windows, left to right (then top to bottom).

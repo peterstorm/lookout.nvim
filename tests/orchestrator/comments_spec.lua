@@ -14,6 +14,7 @@ local result = require("lookout.core.result")
 local review_doc = require("lookout.core.review_doc")
 local review_state = require("lookout.orchestrator.review_state")
 local store_merge = require("lookout.core.store_merge")
+local submit_core = require("lookout.core.submit")
 local target_core = require("lookout.core.target")
 local text = require("lookout.core.text")
 
@@ -957,6 +958,14 @@ local function seed_three(s)
   seed_drafts(s, { line_draft("a", 3, "draft at 3"), line_draft("b", 8, "draft at 8"), line_draft("c", 12, "draft at 12") })
 end
 
+---Another session's submission record on PR at the head (dave's Comment, no drafts), started at
+---`started_at` and in flight until `settle_until`.
+---@param started_at integer
+---@param settle_until integer
+local function other_record(started_at, settle_until)
+  return { id = "rec-other", login = "dave", pr = PR, commit = HEAD, event = "COMMENT", body = "x", inline_count = 0, draft_revs = {}, fingerprint = string.rep("0", 64), started_at = started_at, settle_until = settle_until }
+end
+
 ---s, then confirms the submit view it opened with its `pick`th event (default Comment) and `body`.
 local function submit(n, tab, body, pick)
   local before = #n.submits
@@ -1116,7 +1125,7 @@ describe("submission", function()
     local tab = open_tab(n, pr_target())
     n.c:submit(tab.tab)
     local view = last(n.submits)
-    local other = { id = "rec-other", login = "dave", pr = PR, commit = HEAD, event = "COMMENT", body = "x", inline_count = 0, draft_revs = {}, fingerprint = string.rep("0", 64), started_at = NOW - 5, settle_until = NOW + 85 }
+    local other = other_record(NOW - 5, NOW + 85)
     s.store.claim(PR_KEY, { kind = "new", record = other })
     view.on.confirm(view.model.events[1], "mine")
     eq(0, s.gh.count("submit"))
@@ -1199,7 +1208,7 @@ describe("submission", function()
     seed_three(s)
     local n = session(s)
     local tab = open_tab(n, pr_target())
-    local other = { id = "rec-other", login = "dave", pr = PR, commit = HEAD, event = "COMMENT", body = "x", inline_count = 0, draft_revs = {}, fingerprint = string.rep("0", 64), started_at = NOW, settle_until = NOW + WINDOW }
+    local other = other_record(NOW, NOW + WINDOW)
     s.store.claim(PR_KEY, { kind = "new", record = other })
     tab.reload()
     local views, calls = #n.submits, #s.gh.calls
@@ -1215,7 +1224,7 @@ describe("submission", function()
     local tab = open_tab(n, pr_target())
     n.c:submit(tab.tab)
     local view = last(n.submits)
-    local other = { id = "rec-other", login = "dave", pr = PR, commit = HEAD, event = "COMMENT", body = "x", inline_count = 0, draft_revs = {}, fingerprint = string.rep("0", 64), started_at = NOW, settle_until = NOW + WINDOW }
+    local other = other_record(NOW, NOW + WINDOW)
     s.store.claim(PR_KEY, { kind = "new", record = other })
     tab.reload()
     local claims = 0
@@ -1230,6 +1239,56 @@ describe("submission", function()
     eq({ unknown_line(NOW + WINDOW) }, n.notified)
     n.c:submit(tab.tab)
     eq({ "my_reviews" }, s.gh.ops(calls), "the next s reconciles the other record")
+  end)
+
+  it("FR-054: a PR with no node id is refused locally on s, on confirm and on a replace past the window: nothing is claimed or sent", function()
+    ---The PR target with its node id gone, as a PrCore GitHub answered without one.
+    local function idless()
+      local target = pr_target()
+      target.pr.id = nil
+      return target
+    end
+    local refused = result.describe(submit_core.review_at(idless().pr, "dave").error)
+    truthy(refused:find("no GitHub node id", 1, true), refused)
+
+    local s = shared()
+    seed_three(s)
+    local n = session(s)
+    local target = idless()
+    local tab = open_tab(n, target)
+    local claims = 0
+    local claim = s.store.claim_submission
+    function s.store.claim_submission(...)
+      claims = claims + 1
+      return claim(...)
+    end
+    local calls = #s.gh.calls
+    n.c:submit(tab.tab)
+    eq({ 0, { refused } }, { #n.submits, n.notified }, "s opens no submit view and says why")
+    n.c:confirm(tab.tab, submit_core.allowed_events(target, "dave")[1], "Overall fine.")
+    eq({ refused, refused }, n.notified, "confirm says why too")
+    eq({ 0, {} }, { claims, vim.tbl_filter(function(op)
+      return op ~= "viewer"
+    end, s.gh.ops(calls)) }, "no claim and no GitHub call past the viewer's login")
+    eq({ 3, 0 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") })
+
+    -- A record whose outcome was lost, found unmatched past its window by a session whose PR has no id.
+    s.gh.submits = { "lost" }
+    local sender = session(s)
+    submit(sender, open_tab(sender, pr_target()))
+    local late = session(s)
+    local late_tab = open_tab(late, idless())
+    s.now = NOW + WINDOW
+    calls = #s.gh.calls
+    late.c:submit(late_tab.tab)
+    eq({ "my_reviews" }, vim.tbl_filter(function(op)
+      return op ~= "viewer"
+    end, s.gh.ops(calls)), "checked, nothing sent")
+    eq({ refused }, late.notified)
+    eq({ 3, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") }, "the record stays live")
+    calls = #s.gh.calls
+    late.c:submit(late_tab.tab)
+    eq({ "my_reviews" }, s.gh.ops(calls), "the refused replace left the submission idle: s checks again")
   end)
 
   it("FR-054: random interleavings of two sessions' presses, answers, clock steps, restarts and edits land each draft version at most once and lose none", function()
@@ -1347,6 +1406,15 @@ end)
 
 -- Local notes ---------------------------------------------------------------------------------------------------
 
+---The live notes the store holds for `key`, by id.
+local function notes_by_id(s, key)
+  local out = {}
+  for _, note in ipairs(s.store.live(key, "notes")) do
+    out[note.id] = note
+  end
+  return out
+end
+
 describe("copy_notes", function()
   it("FR-107: y copies every note as markdown; a note on moved lines is copied and stored at its new line, an outdated one quotes its original code", function()
     local s = shared()
@@ -1365,10 +1433,7 @@ describe("copy_notes", function()
     for _, want in ipairs({ "src/a.lua:5", "moved note", "src/a.lua:7", "l7", "gone note", "file note" }) do
       truthy(copied:find(want, 1, true), ("%q in the copy:\n%s"):format(want, copied))
     end
-    local stored = {}
-    for _, note in ipairs(s.store.live(key, "notes")) do
-      stored[note.id] = note
-    end
+    local stored = notes_by_id(s, key)
     eq({ { first = 5, last = 5 }, { kind = "commit", sha = HEAD } }, { stored.n1.range, stored.n1.rev }, "the move written back")
     eq({ first = 7, last = 7 }, stored.n2.range, "an outdated note keeps its range")
   end)
@@ -1388,10 +1453,7 @@ describe("copy_notes", function()
     for _, want in ipairs({ "src/a.lua:5", "moved note", "src/a.lua:2", "l2", "lost note" }) do
       truthy(copied:find(want, 1, true), ("%q in the copy:\n%s"):format(want, copied))
     end
-    local stored = {}
-    for _, note in ipairs(s.store.live(key, "notes")) do
-      stored[note.id] = note
-    end
+    local stored = notes_by_id(s, key)
     eq({ { first = 2, last = 2 }, { kind = "commit", sha = GONE } }, { stored.n2.range, stored.n2.rev }, "nothing written back for it")
     eq({ first = 5, last = 5 }, stored.n1.range, "the readable move still written back")
     local said = last(n.notified)

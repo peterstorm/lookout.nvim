@@ -46,13 +46,7 @@ local HEAD = rw.lines("head", FILE)
 local BASE = rw.lines("base", FILE)
 local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the stand-in clock where a case fixes the time
 local MAP_MODES = { "n", "x", "s", "o", "i" }
-local MUTATIONS = {
-  LookoutAddPullRequestReview = true,
-  LookoutAddPullRequestReviewThreadReply = true,
-  LookoutResolveReviewThread = true,
-  LookoutUnresolveReviewThread = true,
-}
-local short = rw.short
+local short, iso, texts = rw.short, rw.iso, rw.texts
 
 -- Production triggers ----------------------------------------------------------------------------------
 
@@ -307,29 +301,12 @@ end
 
 -- Stand-in gh answers ----------------------------------------------------------------------------------------
 
-local function iso(t)
-  return os.date("!%Y-%m-%dT%H:%M:%SZ", t)
-end
-
----An associated pull request as GitHub's commit -> PRs answer lists it: merged into main.
+---An associated pull request as GitHub's commit -> PRs answer lists it: merged into main an hour ago.
 local function merged_pr_node(number, title, author)
-  return {
-    number = number,
-    title = title,
-    url = ("%s/pull/%d"):format(rw.URL, number),
-    state = "MERGED",
-    merged = true,
-    mergedAt = iso(T0 - 3600),
-    isDraft = false,
-    author = { login = author },
-    baseRefName = "main",
-    headRefName = ("pr-%d"):format(number),
-  }
+  return rw.commit_pr_node({ number = number, title = title, author = author, state = "MERGED", merged_at = T0 - 3600 })
 end
 
-local function commit_prs_answer(nodes)
-  return { data = { repository = { object = { associatedPullRequests = { nodes = nodes } } } } }
-end
+local commit_prs_answer = rw.commit_prs_body
 
 ---Every commit's PRs answered with `nodes`.
 local function every_commit(nodes)
@@ -371,15 +348,6 @@ local function thread_answer(id, comments)
 end
 
 -- Worlds ---------------------------------------------------------------------------------------------------------
-
----File lines as the contents repo.lua writes.
-local function texts(files)
-  local out = {}
-  for path, lines in pairs(files) do
-    out[path] = rw.text(lines)
-  end
-  return out
-end
 
 local function with(lines, overrides)
   local out = vim.deepcopy(lines)
@@ -481,10 +449,8 @@ local function browse_handler()
       return ("%s/blob/%s/%s#L%d-L%d"):format(rw.URL, opts.commit, opts.path, opts.line1, opts.line2)
     end,
   }
-  local unregister
-  unregister = after_each_check(function()
+  rw.after_this_testcase(function()
     vim.g.fugitive_browse_handlers = nil
-    unregister()
   end)
   return seen
 end
@@ -837,7 +803,7 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     eq(2, #deliveries, "two deliveries")
     local mutations = {}
     for _, c in ipairs(gh.calls()) do
-      if MUTATIONS[c.operationName or ""] or (type(c.stdin) == "string" and c.stdin:find("mutation", 1, true)) then
+      if vim.tbl_contains(rw.MUTATIONS, c.operationName) or (type(c.stdin) == "string" and c.stdin:find("mutation", 1, true)) then
         mutations[#mutations + 1] = c.operationName or c.key
       end
     end

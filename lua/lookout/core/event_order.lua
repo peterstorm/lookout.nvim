@@ -16,7 +16,8 @@
 
 ---@type lookout.TriggerOrder[]
 local ORDER = {
-  -- init.lua debounces it (150 ms); review handles the branch reviews of the changed file (FR-064)
+  -- init.lua debounces it by config.debounce_ms (default 150); review handles the branch reviews of the
+  -- changed file (FR-064)
   { trigger = "buf_changed", autocmds = { "TextChanged", "TextChangedI" }, slots = { "overlay", "review" } },
   -- the review reload re-reads every open review's state (AD-4 trigger 3)
   { trigger = "focus_gained", autocmds = { "FocusGained" }, slots = { "session_refresh", "review_reload" } },

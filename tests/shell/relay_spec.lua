@@ -107,6 +107,16 @@ local function nothing_delivered(deliveries)
   eq({}, deliveries, "nothing reaches the agent")
 end
 
+---relay's basket items, once it holds any; waits for them as `what`.
+---@param what string
+---@return table[]
+local function basket_items(what)
+  return await(function()
+    local items = require("relay").basket().items
+    return #items > 0 and items or nil
+  end, nil, what)
+end
+
 ---PR #142's context for PATH.
 ---@return lookout.RelayPrContext
 local function pr_context()
@@ -478,10 +488,7 @@ describe("relay's add-to-basket key in an attached buffer", function()
     local source = object_source()
     shell_relay().attach(b, source)
     press("3GV5G<leader>ab")
-    local basket = await(function()
-      local items = require("relay").basket().items
-      return #items > 0 and items or nil
-    end, nil, "the basket to hold the selection")
+    local basket = basket_items("the basket to hold the selection")
     local items = relay_item().items(source({ first = 3, last = 5 }))
     eq({
       {
@@ -506,10 +513,7 @@ describe("relay's add-to-basket key in an attached buffer", function()
       }
     end)
     press("3GV4G<leader>ab")
-    local basket = await(function()
-      local items = require("relay").basket().items
-      return #items > 0 and items or nil
-    end, nil, "the basket to hold the selection")
+    local basket = basket_items("the basket to hold the selection")
     eq({
       {
         kind = "text",
@@ -543,10 +547,7 @@ describe("relay's add-to-basket key in an attached buffer", function()
       return send
     end)
     press("<leader>ab")
-    local basket = await(function()
-      local items = require("relay").basket().items
-      return #items > 0 and items or nil
-    end, nil, "the basket to hold the thread")
+    local basket = basket_items("the basket to hold the thread")
     local items = relay_item().items(send)
     eq(("#142:%s:3 (GitHub thread)"):format(PATH), basket[1].origin)
     eq(table.concat({ items[2].text, "", "`````markdown", items[1].text, "`````" }, "\n"), basket[1].text, "the quote's own fence is four backticks")
@@ -557,9 +558,7 @@ describe("relay's add-to-basket key in an attached buffer", function()
     local b = review_buffer()
     shell_relay().attach(b, object_source())
     press("3GV5G<leader>ab")
-    await(function()
-      return #require("relay").basket().items > 0
-    end, nil, "the first add")
+    basket_items("the first add")
     press("3GV5G<leader>ab")
     vim.wait(100)
     eq(1, #require("relay").basket().items)

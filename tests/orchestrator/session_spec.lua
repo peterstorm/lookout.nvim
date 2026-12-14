@@ -123,11 +123,13 @@ local function fake_world(opts)
     end
     cb(ok(nil))
   end
+  ---As `git update-ref -d <ref> <old>`: deletes only a ref still at `old`, else refuses to lock it.
   function git.delete_ref(ref, old, cb)
     w.deletes[#w.deletes + 1] = { ref = ref, old = old }
-    if w.refs[ref] == old then
-      w.refs[ref] = nil
+    if w.refs[ref] ~= old then
+      return cb(err({ kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }))
     end
+    w.refs[ref] = nil
     cb(ok(nil))
   end
   for _, m in ipairs(LOCAL_UNUSED) do
@@ -193,6 +195,21 @@ local function fake_world(opts)
   return w
 end
 
+---Waits until `got` holds `n` answers, then a little more for a late extra one; fails unless it holds
+---exactly `n`, so each of `n` waiters answered once.
+---@param got any[]
+---@param n integer
+---@param what string
+local function settle(got, n, what)
+  await(function()
+    return #got >= n
+  end, nil, what)
+  vim.wait(20, function()
+    return #got > n
+  end, 5)
+  eq(n, #got, what .. ": each answered once")
+end
+
 ---Starts `start(cb)`, waits for its answer and a little more for a second one; returns the one answer.
 ---Fails when the call answered before it returned (NFR-001) or more than once.
 local function answer_of(start, what)
@@ -203,13 +220,7 @@ local function answer_of(start, what)
     got[#got + 1] = r
   end)
   returned = true
-  await(function()
-    return #got > 0
-  end, nil, what)
-  vim.wait(20, function()
-    return #got > 1
-  end, 5)
-  eq(1, #got, what .. " answers once")
+  settle(got, 1, what)
   eq(false, early, what .. " answers after it returns")
   return got[1]
 end
@@ -409,12 +420,7 @@ describe("Session.for_dir", function()
     eq({}, order, "nothing answers before the choice does")
     eq(0, w.index_calls, "no index query before the repository is chosen")
     eq(1, w.facts_calls, "only for_dir's choice reads the facts yet")
-    await(function()
-      return got.manual ~= nil and got.focus ~= nil
-    end, nil, "the deferred triggers")
-    vim.wait(20, function()
-      return #order > 3
-    end, 5)
+    settle(order, 3, "for_dir and the deferred triggers")
     eq({ "for_dir", "manual", "focus" }, order, "for_dir answers first, then each deferred trigger once")
     eq(true, got.for_dir.ok)
     eq(1, w.index_calls, "the second deferred trigger joined the first's refresh")
@@ -483,13 +489,7 @@ describe("session:refresh", function()
     eq({}, got, "nothing answers before the index does")
     eq(1, w.index_calls, "one index query for three triggers")
     w.release()
-    await(function()
-      return #got == 3
-    end, nil, "three answers")
-    vim.wait(20, function()
-      return #got > 3
-    end, 5)
-    eq(3, #got)
+    settle(got, 3, "the three triggers")
     for _, r in ipairs(got) do
       eq(ok(session:index_state()), r)
     end
@@ -755,13 +755,7 @@ describe("session:refresh", function()
     end
     exploding = true -- the flow raises when it stamps the index, after the index answered
     w.release()
-    await(function()
-      return #got == 2
-    end, nil, "both waiters")
-    vim.wait(20, function()
-      return #got > 2
-    end, 5)
-    eq(2, #got, "each waiter answered once")
+    settle(got, 2, "both waiters")
     eq(got[1], got[2])
     local e = got[1].error
     eq(false, got[1].ok)
@@ -786,5 +780,22 @@ describe("session:refresh", function()
     eq(true, again.ok, vim.inspect(again))
     eq(3, w.index_calls, "the next refresh goes instead of joining the flight that raised")
     eq({ [1] = sha(21) }, heads_of(session:index_state()))
+  end)
+
+  it("whose index query fails with an error outside the closed set logs the illegal LC-2 step with its event and cause, and answers local_failed{refresh}", function()
+    local w = fake_world()
+    local session = open(w)
+    local before = session:index_state()
+    w.index = err({ kind = "bogus" })
+    local r = refresh(session, "focus")
+    eq(false, r.ok)
+    eq("local_failed", r.error.kind)
+    eq("refresh", r.error.op)
+    eq(1, #w.logged)
+    local line = w.logged[1]
+    truthy(line:find("LC-2 has no fail from empty: error kind outside the closed set: bogus", 1, true), line)
+    truthy(line:find("stack traceback", 1, true), "the log keeps the traceback")
+    eq({ r.error }, w.backgrounds, "an automatic refresh's failure goes to background")
+    eq(before, session:index_state(), "LC-2 is left as it was")
   end)
 end)

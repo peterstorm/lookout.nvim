@@ -511,7 +511,8 @@ describe("the working tree as a review opens it (pure)", function()
   end)
 
   it("property: place never stands a note on lines that are not its code, and after relocations every note whose code is found stands", function()
-    local function random_lines(rand, n)
+    ---Exactly `n` lines of code over four symbols (no blank line): not the describe's random_lines.
+    local function random_code_lines(rand, n)
       local lines = {}
       for i = 1, n do
         lines[i] = ({ "a", "b", "end", "x = 1" })[rand(1, 4)]
@@ -519,10 +520,10 @@ describe("the working tree as a review opens it (pure)", function()
       return lines
     end
     property(function(rand)
-      local before = random_lines(rand, rand(1, 10))
+      local before = random_code_lines(rand, rand(1, 10))
       local first = rand(1, #before)
       local range = R(first, math.min(#before, first + rand(0, 2)))
-      local now = random_lines(rand, rand(1, 12))
+      local now = random_code_lines(rand, rand(1, 12))
       return { note = lines_note("n", before, range), now = now }
     end, function(c)
       local M = require(MODULE)

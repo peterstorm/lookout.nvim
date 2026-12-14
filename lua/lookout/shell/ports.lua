@@ -13,15 +13,20 @@
 --     before the binding (local_git(ports.git)) follows it. Binding again with the same value keeps the
 --     first; another value, or a call before the binding, is the caller's bug, raised. A directory is the
 --     same by its real path (a trailing slash, `..` or a symlink to it), a repository by host/owner/name
---     ignoring case, as GitHub matches them;
+--     ignoring case, as GitHub matches them. The late ports carry GIT_METHODS and GH_METHODS, and the
+--     adapter a binding builds must carry each of them, raised at the binding otherwise;
+--     tests/shell/ports_spec.lua holds those lists equal to the adapters' methods and to the port types
+--     declared in types/overlay.lua, so none of the three drifts from the others;
 --   * `log` is the LogPort: called with a line, it keeps it as a clean, timed note in a bounded ring of
 --     its own (log.CAPACITY), beside the process ring `entries()` reads (AD-12). Every record gh_parse
---     drops reaches it as one note naming the op, the record and its id, never a body (AD-8).
+--     drops, and every `diff --git` section core/hunks drops from git's diff, reaches it as one note
+--     naming the op and the record or section, never a body (AD-8).
 
 local gh = require("lookout.shell.gh")
 local git = require("lookout.shell.git")
 local log = require("lookout.core.log")
 local notify = require("lookout.shell.notify")
+local paths = require("lookout.shell.paths")
 local process = require("lookout.shell.process")
 local text = require("lookout.core.text")
 
@@ -108,7 +113,7 @@ end
 ---@param dir string
 ---@return string
 local function dir_key(dir)
-  local abs = vim.fs.normalize(vim.fs.abspath(dir))
+  local abs = paths.absolute(dir)
   return vim.uv.fs_realpath(abs) or abs
 end
 
@@ -117,6 +122,21 @@ end
 ---@return string
 local function repo_key(repo)
   return ("%s/%s/%s"):format(tostring(repo.host), tostring(repo.owner), tostring(repo.name)):lower()
+end
+
+---`port` itself, once it is shown to carry every one of `methods`; a port lacking one is the caller's bug,
+---raised naming it (`what`), so a method missing from an adapter fails where the port is built, not at
+---some later call.
+---@generic P
+---@param methods string[]
+---@param port P
+---@param what string
+---@return P
+local function conforming(methods, port, what)
+  for _, m in ipairs(methods) do
+    assert(vim.is_callable(port[m]), ("%s has no method %s"):format(what, m))
+  end
+  return port
 end
 
 ---A port carrying every one of `methods`, each answering through the port `b` holds at the call.
@@ -169,11 +189,19 @@ function M.session_ports(config)
     end
   end
 
+  ---@param op string
+  ---@param dropped lookout.hunks.Dropped[]
+  local function on_git_dropped(op, dropped)
+    for _, d in ipairs(dropped) do
+      logged(("git %s dropped section %d (%s): %s"):format(op, d.section, d.header, d.reason))
+    end
+  end
+
   ---@param cwd string
   ---@param r lookout.GitHubRepo
   ---@return lookout.GhPort
   local function gh_over(cwd, r)
-    return gh.new({ cwd = cwd, repo = r, on_dropped = on_dropped }, config.timeouts)
+    return conforming(GH_METHODS, gh.new({ cwd = cwd, repo = r, on_dropped = on_dropped }, config.timeouts), "shell/ports: gh")
   end
 
   return {
@@ -188,7 +216,7 @@ function M.session_ports(config)
     config = config,
     bind_dir = function(d)
       dir.bind(d, function(key)
-        return git.new(key, config.timeouts)
+        return conforming(GIT_METHODS, git.new(key, config.timeouts, on_git_dropped), "shell/ports: git")
       end)
     end,
     gh_for = function(r)
@@ -208,9 +236,9 @@ end
 ---@param port lookout.GitPort
 ---@return lookout.LocalGitPort
 function M.local_git(port)
+  conforming(LOCAL_METHODS, port, "ports.local_git: git")
   local out = {}
   for _, m in ipairs(LOCAL_METHODS) do
-    assert(vim.is_callable(port[m]), "ports.local_git: git has no method " .. m)
     out[m] = port[m]
   end
   return out

@@ -218,15 +218,19 @@ describe("reviewed:record", function()
   end)
 
   it("answers a lost CAS as not moved, where the ref is now, with no error and no notice", function()
-    for _, now in ipairs({ OTHER, false }) do
+    local cases = {
+      { what = "the ref moved to another head", now = OTHER },
+      { what = "the ref was deleted", now = nil },
+    }
+    for _, c in ipairs(cases) do
       local git = fake_git()
-      git.refs[REF] = now or nil
+      git.refs[REF] = c.now
       local reviewed, notices = reviewed_over(git, fake_objects({}))
-      eq(ok({ moved = false, now = now or nil }), answer(function(cb)
+      eq(ok({ moved = false, now = c.now }), answer(function(cb)
         reviewed:record(142, HEAD, OLDER, cb)
-      end, "record"))
-      eq(now or nil, git.refs[REF], "the ref")
-      eq({}, notices, "background notices")
+      end, "record"), c.what)
+      eq(c.now, git.refs[REF], c.what .. ": the ref")
+      eq({}, notices, c.what .. ": background notices")
     end
   end)
 
@@ -262,7 +266,7 @@ local function temp_world()
   local c2 = r:commit({ ["a.lua"] = "2\n" }, "c2")
   local c3 = r:commit({ ["a.lua"] = "3\n" }, "c3")
   local side = r:commit_on(r:rev("main~3"), { ["a.lua"] = "side\n" }, "side", { where = "work" })
-  local git = require("lookout.shell.git").new(r.dir, TIMEOUTS)
+  local git = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
   local facts = {
     github = { reason = "origin", repo = { host = "github.com", owner = "o", name = "r" }, fetch = { kind = "remote", remote = "origin" } },
   }

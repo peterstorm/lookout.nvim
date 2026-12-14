@@ -129,13 +129,18 @@
 
 -- Parsing at the trust boundary (AD-26) ----------------------------------------------------------------------
 
----An item the parser refused, logged and left out; the rest of the file is used. `id` is nil when the whole
----section was malformed. A submission record is never dropped alone: a malformed one, or two live ones,
----make the whole file unparseable, so no claim passes over a record it could not read.
----@class lookout.Dropped
----@field section lookout.StoreSection
----@field id string?
----@field reason string   what was wrong, one line: e.g. "commit is not a SHA"
+---The part of a stored file a drop names: a review document's section, a saved-revs file's section, or
+---the commit-prs cache's `entries`.
+---@alias lookout.DroppedSection lookout.StoreSection | "entries"
+
+---What the parser refused, logged and left out; the rest of the file is used. `item`: one item, by its
+---id (sanitized to one line); `section`: the whole section was malformed, so no item of it is named. A
+---submission record is never dropped alone: a malformed one, or two live ones, make the whole file
+---unparseable, so no claim passes over a record it could not read. `reason` is what was wrong, one line:
+---e.g. "commit is not a SHA". store_parse.describe_dropped is the one log line for either variant.
+---@alias lookout.Dropped
+---| { kind: "item", section: lookout.DroppedSection, id: string, reason: string }
+---| { kind: "section", section: lookout.DroppedSection, reason: string }
 
 ---A review file read as data. `newer`: written by a later lookout (schema > 1), read with schema-1 rules for
 ---display only.

@@ -1,8 +1,10 @@
 -- LC-2: the PR index's freshness (AD-18), a pure typed reducer.
 --
 -- transition(state, event) accepts exactly LC-2's table and answers every other step as illegal,
--- including a quiet `fail` and a loud `switch_off` (AD-27). decide(state, reason, now, ttl_s) says
--- whether a refresh trigger may call gh; good_index(state) is the index a fresh or stale state holds;
+-- including a quiet `fail` and a loud `switch_off` (AD-27); an illegal step whose event carries no error,
+-- or one outside the closed set, names that cause, so the Session's raise of it says what was wrong.
+-- failure_event(e, at) is the event a failure drives. decide(state, reason, now, ttl_s) says whether a
+-- refresh trigger may call gh; good_index(state) is the index a fresh or stale state holds;
 -- age_minutes(state, now) feeds the statusline's `stale Nm`.
 -- Time arrives as a parameter (INV-1). Types: lookout.IndexState, lookout.IndexEvent and
 -- lookout.RefreshDecision in types/overlay.lua.
@@ -12,16 +14,20 @@ local result = require("lookout.core.result")
 local M = {}
 
 ---The half of AD-27's split `e` falls in, as result.split decides: quiet errors switch the overlay off,
----loud ones make it stale or failing. nil when `e` is not an Error of the closed set: split raises that
----as a defect, but here it only makes the step illegal.
+---loud ones make it stale or failing. nil, with the cause, when `e` is no Error of the closed set: split
+---raises that as a defect, but here it only makes the step illegal, and the cause travels with it.
 ---@param e any
----@return "quiet"|"loud"|nil
+---@return "quiet"|"loud"|nil half
+---@return string? cause  set iff half is nil
 local function half_of(e)
   if type(e) ~= "table" then
-    return nil
+    return nil, "the event carries no error"
   end
   local ok, split = pcall(result.split, e)
-  return ok and split.kind or nil
+  if not ok then
+    return nil, "error kind outside the closed set: " .. tostring(e.kind)
+  end
+  return split.kind
 end
 
 ---LC-2's table: event kind -> from kind -> the step building the next state. Absent means illegal.
@@ -52,26 +58,39 @@ STEPS.reset = {
   end,
 }
 
----The error class each event kind must carry, when it carries one.
+---The half of the split each event kind's error must fall in, and the field that carries it.
+---@type table<string, { field: string, half: "quiet"|"loud" }>
 local CARRIES = {
-  fail = function(e)
-    return half_of(e.error) == "loud"
-  end,
-  switch_off = function(e)
-    return half_of(e.reason) == "quiet"
-  end,
+  fail = { field = "error", half = "loud" },
+  switch_off = { field = "reason", half = "quiet" },
 }
 
 ---@param s lookout.IndexState
 ---@param e lookout.IndexEvent
----@return { ok: true, state: lookout.IndexState } | { ok: false, illegal: { from: string, event: string } }
+---@return { ok: true, state: lookout.IndexState } | { ok: false, illegal: { from: string, event: string, cause: string? } }
 function M.transition(s, e)
   local step = (STEPS[e.kind] or {})[s.kind]
   local carries = CARRIES[e.kind]
-  if not step or (carries and not carries(e)) then
-    return { ok = false, illegal = { from = s.kind, event = e.kind } }
+  local half, cause
+  if carries then
+    half, cause = half_of(e[carries.field])
+  end
+  if not step or (carries and half ~= carries.half) then
+    return { ok = false, illegal = { from = s.kind, event = e.kind, cause = cause } }
   end
   return { ok = true, state = step(s, e) }
+end
+
+---The LC-2 event a failure drives: a quiet error switches the overlay off, a loud one fails the index.
+---An error outside the closed set drives `fail`, which transition refuses, naming that cause.
+---@param e lookout.Error
+---@param at integer  epoch seconds
+---@return lookout.IndexEvent
+function M.failure_event(e, at)
+  if half_of(e) == "quiet" then
+    return { kind = "switch_off", reason = e }
+  end
+  return { kind = "fail", error = e, at = at }
 end
 
 ---@param s lookout.IndexState

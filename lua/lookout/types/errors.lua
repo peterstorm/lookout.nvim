@@ -157,7 +157,9 @@
 ---| "worktree_failed"
 ---| "reply_refused"
 ---| "local_failed"
----The `kind` of an error: the key of the once-per-kind notice (AD-13).
+---The `kind` of an error: the key of the once-per-kind notice (AD-13), except that a local_failed's notice
+---key also carries its op's family (`local_failed:<family>`, core/notice.lua's key), so a failed lock, a
+---failed store and refused input are each shown once.
 ---@alias lookout.ErrorKind lookout.QuietKind | lookout.LoudKind
 
 ---`result.split(e)`'s answer: the error, narrowed to its half of the set.

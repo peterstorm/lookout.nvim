@@ -301,7 +301,7 @@ describe("store load and save", function()
     eq(nil, loaded.doc.drafts.bad)
     eq(1, #reader.dropped)
     eq(file, reader.dropped[1].path)
-    eq({ { section = "drafts", id = "bad", reason = "commit is not a SHA" } }, reader.dropped[1].dropped)
+    eq({ { kind = "item", section = "drafts", id = "bad", reason = "commit is not a SHA" } }, reader.dropped[1].dropped)
   end)
 
   it("answers each call's callback exactly once", function()

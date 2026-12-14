@@ -3,8 +3,9 @@
 -- calls), with a fixed identity and fixed commit dates (stable SHAs).
 --
 -- SC-002: every working repository this module builds (template copies and worktrees included) is
--- snapshotted and registered; its own mutating helpers re-snapshot; after every testcase the runner's
--- after-each check asserts each registered repository unchanged, then clears the list. A spec that
+-- snapshotted and registered; its own mutating helpers re-snapshot; after every testcase support.world's
+-- after-each cleanup, once it has ended lookout's lifetime, runs `check`: each registered repository
+-- unchanged, then the list cleared. A spec that
 -- changes a repository on purpose by other means (a user's edit) calls `r:snapshot()` afterwards.
 -- Build repositories inside `it`: one built at file load is checked only after the file's first case.
 --
@@ -13,6 +14,8 @@
 --   r:commit({ ["a.lua"] = "x\n" }, "add a")              -- on HEAD; false deletes a file
 --   local head = r:pr_head(7, { files = { ["a.lua"] = "y\n" } })  -- built in origin only
 --   repo.state_snapshot(r); repo.assert_unchanged(r)
+
+local system = require("support.system")
 
 local M = {}
 
@@ -49,6 +52,10 @@ local SCRUBBED = {
   GIT_ALTERNATE_OBJECT_DIRECTORIES = true, GIT_COMMON_DIR = true, GIT_PREFIX = true, GIT_NAMESPACE = true,
 }
 
+---The real git's whole environment: Neovim's, minus the repository-selecting variables, with a
+---fixed identity and no system or global config, plus `extra`.
+---@param extra table<string, string>?
+---@return table<string, string>
 local function git_env(extra)
   local env = {}
   for k, v in pairs(vim.fn.environ()) do
@@ -64,11 +71,12 @@ local function git_env(extra)
   return vim.tbl_extend("force", env, extra or {})
 end
 
----Starts the real git; returns a waiter answering stdout or raising with stderr.
+---Starts the real git (support.system: its output read whole on every Neovim); returns a waiter
+---answering stdout or raising with stderr.
 local function start(args, opts)
   opts = opts or {}
   local cmd = vim.list_extend({ real_git() }, args)
-  local proc = vim.system(cmd, { cwd = opts.cwd, stdin = opts.stdin, env = git_env(opts.env), clear_env = true, text = true })
+  local proc = system.run(cmd, { cwd = opts.cwd, stdin = opts.stdin, env = git_env(opts.env), clear_env = true })
   return function()
     local r = proc:wait()
     if r.code ~= 0 and not opts.allow_failure then
@@ -84,6 +92,15 @@ end
 
 local function trim(s)
   return (s:gsub("%s+$", ""))
+end
+
+---Creates `path` (and its parents) and answers its resolved absolute path: git writes and answers
+---resolved paths, so a repository's own paths must be resolved too (macOS's temp dir is a symlink).
+---@param path string
+---@return string
+function M.canonical_dir(path)
+  vim.fn.mkdir(path, "p")
+  return vim.fs.normalize(assert(vim.uv.fs_realpath(path), "cannot resolve " .. path))
 end
 
 local function write_file(path, content)
@@ -206,6 +223,9 @@ end
 ---@param r lookout.test.Repo
 ---@return lookout.test.Repo
 function M.register(r)
+  -- The check runs from support.world's after-each cleanup (after its restart): loading the world here
+  -- means no repository is registered without it, and the world raises outside tests/run.lua.
+  require("support.world")
   r.registered = true
   r._snapshot = M.state_snapshot(r)
   registered[#registered + 1] = r
@@ -264,9 +284,7 @@ end
 ---@return lookout.test.Repo
 function M.new(opts)
   opts = opts or {}
-  local root = opts.root or vim.fn.tempname()
-  vim.fn.mkdir(root, "p")
-  root = vim.fs.normalize((vim.fn.fnamemodify(root, ":p"):gsub("/$", "")))
+  local root = M.canonical_dir(opts.root or vim.fn.tempname())
   local r = setmetatable({ root = root, dir = root .. "/work", origin = root .. "/origin.git", registered = false, _tick = { 0 } }, Repo)
   init_bare(r.origin)
   git({ "init", "-q", "-b", "main", r.dir })
@@ -290,8 +308,8 @@ end
 ---@return lookout.test.Repo
 function M.copy(r, dest, opts)
   dest = vim.fs.normalize(dest)
-  vim.fn.mkdir(vim.fn.fnamemodify(dest, ":h"), "p")
-  local res = vim.system({ "cp", "-a", r.root, dest }):wait()
+  dest = M.canonical_dir(vim.fn.fnamemodify(dest, ":h")) .. "/" .. vim.fn.fnamemodify(dest, ":t")
+  local res = system.run({ "cp", "-a", r.root, dest }):wait()
   if res.code ~= 0 then
     error("cp -a failed: " .. (res.stderr or ""), 2)
   end
@@ -538,10 +556,6 @@ function Repo:add_worktree(name, rev)
     M.register(wt)
   end
   return wt
-end
-
-if _G.after_each_check then
-  _G.after_each_check(M.check)
 end
 
 return M

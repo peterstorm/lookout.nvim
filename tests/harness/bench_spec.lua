@@ -41,12 +41,46 @@ describe("bench.p95", function()
 end)
 
 describe("bench.measure", function()
-  local function after_ms(ms, fn)
-    vim.defer_fn(fn, ms)
+  local function now_ms()
+    return vim.uv.hrtime() / 1e6
+  end
+
+  ---The clock readings each measured sample is bracketed by: just before measure's own t0 (its untimed
+  ---`before`), the dispatch's start, and either side of the call that ends the sample. Bounds from these
+  ---hold however loaded the machine is, where a fixed wall-clock ceiling does not.
+  local function clocked()
+    local c = { samples = {} }
+    function c.before(_, warmup)
+      c.current = { before = now_ms() }
+      if not warmup then
+        c.samples[#c.samples + 1] = c.current
+      end
+    end
+    function c.dispatched()
+      c.current.dispatch = now_ms()
+    end
+    function c.ending(fn)
+      local s = c.current
+      return function()
+        s.end_from = now_ms()
+        fn()
+        s.end_to = now_ms()
+      end
+    end
+    ---Asserts sample i lies between the earliest and latest t0-to-end it could be, minus `subtract`.
+    function c.brackets(r, subtract)
+      eq(#c.samples, #r.samples)
+      for i, s in ipairs(c.samples) do
+        local lo, hi = s.end_from - s.dispatch - subtract, s.end_to - s.before - subtract
+        truthy(r.samples[i] >= lo and r.samples[i] <= hi, ("sample %.2f ms outside [%.2f, %.2f]"):format(r.samples[i], lo, hi))
+      end
+    end
+    return c
   end
 
   it("times from just before the dispatch to the User event, after warm-ups", function()
     local dispatched = 0
+    local c = clocked()
     local r = bench.measure({
       label = "event",
       budget_ms = 200,
@@ -54,42 +88,46 @@ describe("bench.measure", function()
       match = function(ev)
         return ev.data and ev.data.what == "panel"
       end,
+      before = c.before,
       dispatch = function()
+        c.dispatched()
         dispatched = dispatched + 1
-        after_ms(5, function()
+        vim.defer_fn(function()
           vim.api.nvim_exec_autocmds("User", { pattern = "LookoutBenchHarness", data = { what = "other" } })
-        end)
-        after_ms(20, function()
+        end, 5)
+        vim.defer_fn(c.ending(function()
           vim.api.nvim_exec_autocmds("User", { pattern = "LookoutBenchHarness", data = { what = "panel" } })
-        end)
+        end), 20)
       end,
       samples = 5,
     })
     eq(3 + 5, dispatched)
     eq(5, #r.samples)
-    for _, ms in ipairs(r.samples) do
-      truthy(ms >= 19 and ms < 120, ("sample %.1f ms"):format(ms))
-    end
+    eq({}, r.capped, "every sample ended at an event")
+    -- bracketed by the panel event's firing, so none ended at the earlier "other" event
+    c.brackets(r, 0)
     eq(false, r.breached)
-    truthy(r.p95 >= 19)
+    eq(bench.p95(r.samples), r.p95)
     bench.assert_budget(r)
     eq(0, #vim.api.nvim_get_autocmds({ event = "User", pattern = "LookoutBenchHarness" }), "listeners removed")
   end)
 
   it("times callback-style calls to done(), subtracting a configured pause", function()
+    local c = clocked()
     local r = bench.measure({
       label = "done",
       budget_ms = 100,
       subtract_ms = 30,
+      before = c.before,
       dispatch = function(done)
-        after_ms(40, done)
+        c.dispatched()
+        vim.defer_fn(c.ending(done), 40)
       end,
       warmups = 0,
       samples = 3,
     })
-    for _, ms in ipairs(r.samples) do
-      truthy(ms >= 9 and ms < 60, ("sample %.1f ms"):format(ms))
-    end
+    eq({}, r.capped)
+    c.brackets(r, 30) -- each sample is its time to done() less exactly the 30 ms configured
   end)
 
   it("caps each sample at twice the budget and stops at the second over-budget sample", function()
@@ -107,7 +145,8 @@ describe("bench.measure", function()
     eq({ 20, 20 }, r.samples)
     eq({ 1, 2 }, r.capped)
     eq({ true, true, nil }, { r.stopped_early, r.breached, r.p95 })
-    truthy(elapsed < 1000, ("took %.0f ms"):format(elapsed))
+    -- five capped waits of 20 ms, with a bounded wait's headroom for a loaded machine
+    truthy(elapsed < 5 * 20 + world.WAIT_MS, ("took %.0f ms"):format(elapsed))
     local ok, e = pcall(bench.assert_budget, r)
     eq(false, ok)
     truthy(tostring(e):find("never answers: stopped at the second over-budget sample of 2, budget 10 ms; samples (ms): >20.0, >20.0", 1, true), e)
@@ -122,7 +161,7 @@ describe("bench.measure", function()
       dispatch = function(done)
         i = i + 1
         if i == 20 then
-          after_ms(25, done)
+          vim.defer_fn(done, 25)
         else
           done()
         end
@@ -138,7 +177,7 @@ describe("bench.measure", function()
       dispatch = function(done)
         i = i + 1
         if i >= 19 then
-          after_ms(25, done)
+          vim.defer_fn(done, 25)
         else
           done()
         end
@@ -188,18 +227,23 @@ describe("bench world", function()
 
   it("serves the 200-PR index as two undelayed pages and each PR's detail", function()
     local w = bench.world()
-    bench.scenario(w, { index_op = "OpenPrs", detail_op = "PrDetail" })
+    local paths = bench.scenario(w, { index_op = "OpenPrs", detail_op = "PrDetail" })
+    -- undelayed: no response the stand-in serves carries a delay (a wall-clock ceiling would only
+    -- measure the machine's load)
+    for op, responses in pairs(vim.json.decode(gh.read(paths.path)).responses) do
+      for _, response in ipairs(responses) do
+        eq(nil, response.delay_ms, op .. " responses are undelayed")
+      end
+    end
     local function ask(op, vars)
       local body = vim.json.encode({ query = ("query %s { x }"):format(op), variables = vars })
-      local t0 = vim.uv.hrtime()
-      local res = vim.system({ "gh", "api", "graphql", "--input", "-" }, { stdin = body, text = true }):wait()
-      return vim.json.decode(res.stdout), (vim.uv.hrtime() - t0) / 1e6
+      local res = require("support.system").run({ "gh", "api", "graphql", "--input", "-" }, { stdin = body }):wait()
+      return vim.json.decode(res.stdout)
     end
     for _ = 1, 2 do
-      local p1, ms = ask("OpenPrs", { after = vim.NIL })
+      local p1 = ask("OpenPrs", { after = vim.NIL })
       local prs = p1.data.repository.pullRequests
       eq({ 200, true, 100 }, { prs.totalCount, prs.pageInfo.hasNextPage, #prs.nodes })
-      truthy(ms < 500, ("page 1 took %.0f ms"):format(ms))
       local p2 = ask("OpenPrs", { after = prs.pageInfo.endCursor }).data.repository.pullRequests
       eq({ false, 100, 101 }, { p2.pageInfo.hasNextPage, #p2.nodes, p2.nodes[1].number })
     end

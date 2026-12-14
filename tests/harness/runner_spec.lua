@@ -20,6 +20,30 @@ it("an error with control bytes", function() error("bad \1\2 byte \255 end") end
 ]],
 }
 
+---Whether `s` is well-formed UTF-8: each lead byte followed by its count of continuation bytes, no
+---stray continuation or invalid lead byte (vim.str_utfindex validates nothing, and its arguments differ
+---between Neovim 0.10 and 0.11).
+---@param s string
+---@return boolean
+local function valid_utf8(s)
+  local i = 1
+  while i <= #s do
+    local c = s:byte(i)
+    local len = c < 0x80 and 1 or (c >= 0xC2 and c <= 0xDF) and 2 or (c >= 0xE0 and c <= 0xEF) and 3 or (c >= 0xF0 and c <= 0xF4) and 4 or nil
+    if not len or i + len - 1 > #s then
+      return false
+    end
+    for j = i + 1, i + len - 1 do
+      local b = s:byte(j)
+      if b < 0x80 or b > 0xBF then
+        return false
+      end
+    end
+    i = i + len
+  end
+  return true
+end
+
 describe("runner", function()
   it("writes one testsuite per file and one testcase per it, named by the it() name", function()
     local paths = child.write_specs(SPECS)
@@ -83,7 +107,7 @@ describe("runner", function()
     eq(1, run.code)
     local xml = assert(run.junit).xml
     eq(nil, xml:find("[%z\1-\8\11\12\14-\31]"), "no control characters")
-    truthy(vim.str_utfindex(xml, "utf-8") ~= nil)
+    truthy(valid_utf8(xml), "valid UTF-8")
     truthy(xml:find("bad \\x01\\x02 byte \\xff end", 1, true), xml)
   end)
 
@@ -109,6 +133,85 @@ describe("runner", function()
         .. '<testsuite name="loom-test" tests="0" failures="0" errors="0" skipped="0"></testsuite></testsuites>\n',
       assert(run.junit).xml
     )
+  end)
+
+  it("fails a run given spec files that executes no testcase: a --filter matching nothing, or a file without one", function()
+    local paths = child.write_specs({ ["empty_spec.lua"] = "describe('nothing here', function() end)\n" })
+    local missed = child.run({ "--filter", "no such testcase", "tests/harness/fixtures/pass_spec.lua" })
+    eq(1, missed.code, missed.stderr)
+    truthy(missed.stdout:find("0 passed, 0 failed", 1, true), missed.stdout)
+    truthy(missed.stderr:find("no testcase ran (--filter no such testcase)", 1, true), missed.stderr)
+    eq(0, #assert(missed.junit).cases)
+    local empty = child.run({ paths["empty_spec.lua"] })
+    eq(1, empty.code, empty.stderr)
+    truthy(empty.stderr:find("1 spec file(s) given and no testcase ran", 1, true), empty.stderr)
+  end)
+
+  it("ends a testcase at pending(reason) as skipped, no failure: PENDING on stderr, <skipped/> in the report, counted in the summary", function()
+    local paths = child.write_specs({
+      ["pending_spec.lua"] = [[
+local after = {}
+after_each_check(function(ctx)
+  after[#after + 1] = ctx.name .. (ctx.pending and ":pending" or "") .. (ctx.failed and ":failed" or "")
+end)
+it("passes", function() end)
+it("needs root", function()
+  pending("runs only as root & <not> here")
+  error("the body goes no further")
+end)
+it("caught, then failed", function()
+  pcall(pending, "swallowed")
+  error("a real failure")
+end)
+it("caught, then passed", function()
+  pcall(pending, "still pending")
+end)
+it("saw the outcomes", function()
+  eq({ "passes", "needs root:pending", "caught, then failed:failed", "caught, then passed:pending" }, after)
+end)
+]],
+    })
+    local run = child.run({ paths["pending_spec.lua"] })
+    eq(1, run.code, "one real failure: " .. run.stderr)
+    truthy(run.stdout:find("2 passed, 1 failed, 2 pending", 1, true), run.stdout)
+    truthy(run.stderr:find("PENDING " .. paths["pending_spec.lua"] .. " › needs root: runs only as root & <not> here", 1, true), run.stderr)
+    truthy(not run.stderr:find("the body goes no further", 1, true), run.stderr)
+    local junit = assert(run.junit)
+    eq("runs only as root & <not> here", child.case(junit, "needs root").skipped)
+    eq(nil, child.case(junit, "needs root").failure)
+    eq("still pending", child.case(junit, "caught, then passed").skipped)
+    truthy(child.case(junit, "caught, then failed").failure:find("a real failure", 1, true))
+    eq(nil, child.case(junit, "caught, then failed").skipped)
+    eq({ "5", "1", "0", "2" }, { junit.suites[1].tests, junit.suites[1].failures, junit.suites[1].errors, junit.suites[1].skipped })
+    eq({ "5", "1", "0", "2" }, { junit.root.tests, junit.root.failures, junit.root.errors, junit.root.skipped })
+    eq(nil, child.case(junit, "saw the outcomes").failure)
+  end)
+
+  it("passes a run with pending testcases beside passing ones, and fails one where every testcase was pending: nothing was verified", function()
+    local paths = child.write_specs({
+      ["some_spec.lua"] = 'it("passes", function() end)\nit("skips", function() pending("not here") end)\n',
+      ["all_spec.lua"] = 'it("skips", function() pending("not here") end)\nit("skips too", function() pending("nor here") end)\n',
+    })
+    local some = child.run({ paths["some_spec.lua"] })
+    eq(0, some.code, some.stderr)
+    truthy(some.stdout:find("1 passed, 0 failed, 1 pending", 1, true), some.stdout)
+    local all = child.run({ paths["all_spec.lua"] })
+    eq(1, all.code, all.stderr)
+    truthy(all.stdout:find("0 passed, 0 failed, 2 pending", 1, true), all.stdout)
+    truthy(all.stderr:find("every testcase that ran was pending (2): nothing was verified", 1, true), all.stderr)
+  end)
+
+  it("refuses pending() outside a testcase or without a reason, as the spec's bug", function()
+    local paths = child.write_specs({
+      ["outside_spec.lua"] = 'pending("at load")\n',
+      ["reasonless_spec.lua"] = 'it("no reason", function() pending() end)\n',
+    })
+    local outside = child.run({ paths["outside_spec.lua"] })
+    eq(1, outside.code)
+    truthy(assert(child.case(assert(outside.junit), paths["outside_spec.lua"])).error:find("pending() outside a testcase", 1, true))
+    local reasonless = child.run({ paths["reasonless_spec.lua"] })
+    eq(1, reasonless.code)
+    truthy(child.case(assert(reasonless.junit), "no reason").failure:find("non-empty string", 1, true))
   end)
 
   it("refuses usage errors with exit 2", function()

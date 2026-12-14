@@ -220,21 +220,7 @@ local function type_body(view, body)
 end
 
 ---The buffer-local lookout map for `lhs` in `mode`, or nil.
----@param buf integer
----@param mode string
----@param lhs string
----@return table?
-local function lookout_map(buf, mode, lhs)
-  local want = vim.api.nvim_replace_termcodes(lhs, true, true, true)
-  for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
-    local raw = m.lhsraw or vim.api.nvim_replace_termcodes(m.lhs, true, true, true)
-    local hit = raw == want or m.lhsrawalt == want
-    if hit and type(m.desc) == "string" and m.desc:find("^lookout") then
-      return m
-    end
-  end
-  return nil
-end
+local lookout_map = require("support.keymap").lookout_map
 
 ---Runs the event loop until neither float of `view` is open.
 ---@param view submit_view_spec.View

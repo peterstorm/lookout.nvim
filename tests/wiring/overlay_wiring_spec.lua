@@ -4,7 +4,8 @@
 -- under another directory's repository moving to that repository's Overlay, the line it shows when a
 -- peek or a pick has no PR to show (or the picked PR no marked line), the picker's choice opening the
 -- peek on that PR, the labels' toggle reaching an overlay built after it, keymaps and highlights across
--- setups and :colorscheme, :Lookout log (the runs and the Session's log notes), the statusline outside a repository file, and the peek's `o`
+-- setups and :colorscheme, :Lookout log (the runs and the Session's log notes), each Overlay logging
+-- into its own Session's log, the statusline outside a repository file, and the peek's `o`
 -- reaching the review "open" handler with the file and line (init.lua's open_review seam).
 --
 -- Triggers are Neovim's own dispatchers (nvim_exec_autocmds, nvim_feedkeys "mx", nvim_cmd); the loop runs
@@ -17,9 +18,15 @@ local AUTH = ow.AUTH
 local MARKS_142 = { [40] = { "exact:open" }, [41] = { "exact:open" } }
 local LABEL_142 = { [40] = { "#142 alice · refactor auth" } }
 local REVIEW_WIRING = "lookout.wiring.review"
+local OVERLAY_WIRING = "lookout.wiring.overlay"
+local HUNK_CACHE = "lookout.orchestrator.hunk_cache"
 
 after_each_check(function()
   package.preload[REVIEW_WIRING] = nil
+  if package.preload[HUNK_CACHE] then -- a case stood the HunkCache in: the next loads the real one
+    package.preload[HUNK_CACHE] = nil
+    package.loaded[HUNK_CACHE], package.loaded[OVERLAY_WIRING] = nil, nil
+  end
 end)
 
 -- Triggers --------------------------------------------------------------------------------------------------
@@ -375,6 +382,36 @@ describe("overlay wiring: commands", function()
     truthy(vim.iter(log.lines):any(function(l)
       return l:find("gh", 1, true) ~= nil and l:find("ms /", 1, true) ~= nil
     end), "the runs are listed too")
+  end)
+
+  it("a PR whose hunks cannot be read (not object_missing) is left out and the Session's log says which and why", function()
+    -- The HunkCache stood in, answering every PR's hunks with a local failure, so the real wiring and
+    -- the real Overlay meet a failure no repository state gives reliably.
+    package.loaded[HUNK_CACHE], package.loaded[OVERLAY_WIRING] = nil, nil
+    package.preload[HUNK_CACHE] = function()
+      return {
+        new = function()
+          return {
+            hunks = function(_, _, _, cb)
+              cb({ ok = false, error = { kind = "local_failed", op = "diff", detail = "git exited 128" } })
+            end,
+          }
+        end,
+      }
+    end
+    local t = start({ { prs = { 142 } } })
+    autocmd("BufEnter", t.buf)
+    local _, ports = t.lookout.health_deps().session_for(t.repo.dir)
+    local note = wait_until("the failure's log note", function()
+      return vim.iter(assert(ports).log.notes()):find(function(n)
+        return n.line:find("PR #142's hunks in " .. AUTH, 1, true) ~= nil
+      end)
+    end, function()
+      return ports.log.notes()
+    end)
+    truthy(note.line:find("left out of the overlay", 1, true) and note.line:find("git exited 128", 1, true), note.line)
+    eq({}, ow.marks(t.buf))
+    eq({}, messages(), "logged, not notified")
   end)
 
   it("FR-100: :Lookout log from a directory that is gone (no Session) lists the runs and no notes", function()

@@ -42,11 +42,12 @@ local overlay_view = require("lookout.shell.overlay_view")
 local peek = require("lookout.shell.peek")
 local picker = require("lookout.shell.picker")
 local process = require("lookout.shell.process")
+local shared = require("lookout.wiring.shared")
 
 local M = {}
 
----Every keymap of this module carries a desc starting with this, so a later attach finds them.
-local DESC = "lookout: overlay "
+---This module's global keys: every desc starts with "lookout: overlay ", so a later attach finds them.
+local KEYS = shared.global_keys("lookout: overlay ")
 
 -- Pure --------------------------------------------------------------------------------------------------
 
@@ -124,24 +125,6 @@ local function first_marks(overlay, bufnr)
   return out
 end
 
----Unmaps every global normal-mode key an earlier attach mapped.
-local function unmap_earlier()
-  for _, m in ipairs(vim.api.nvim_get_keymap("n")) do
-    if type(m.desc) == "string" and vim.startswith(m.desc, DESC) then
-      vim.keymap.del("n", m.lhs)
-    end
-  end
-end
-
----@param lhs lookout.Lhs
----@param fn fun()
----@param what string
-local function map(lhs, fn, what)
-  if lhs then
-    vim.keymap.set("n", lhs, fn, { desc = DESC .. what })
-  end
-end
-
 ---One Session's overlay: its Overlay and the snapshot port it reads buffers through.
 ---@class lookout.wiring.Context
 ---@field overlay lookout.OverlayOrchestrator
@@ -152,6 +135,7 @@ function M.attach(deps)
   local cfg = deps.config
   local virt_text = cfg.virt_text -- the one labels state (FR-005), read by every Overlay at each draw
   local contexts = {} ---@type table<lookout.Session, lookout.wiring.Context>
+  local logs = {} ---@type table<lookout.Session, lookout.LogPort>  each Session's log, from its ports
   local entered = {} ---@type table<integer, lookout.wiring.Context>  each entered buffer's context
   local peek_view = peek.new({ config = cfg, open_review = deps.open_review })
   local pick = picker.new(deps.notify)
@@ -176,6 +160,7 @@ function M.attach(deps)
           labels = function()
             return virt_text
           end,
+          log = assert(logs[session], "wiring/overlay: every Session reached on_session first"),
         }),
         snapshot = snapshot,
       }
@@ -213,6 +198,10 @@ function M.attach(deps)
     local snap = ctx.snapshot(bufnr)
     return assert(snap and snap.path, "wiring/overlay: a buffer a PR touches is a repository file")
   end
+
+  deps.on_session(function(session, ports)
+    logs[session] = ports.log
+  end)
 
   overlay_view.define_highlights()
   vim.api.nvim_create_autocmd("ColorScheme", {
@@ -276,8 +265,8 @@ function M.attach(deps)
     return ctx and ctx.overlay:status(bufnr) or ""
   end)
 
-  local keys = cfg.keys
-  unmap_earlier()
+  local keys, map = cfg.keys, KEYS.map
+  KEYS.unmap_earlier()
   map(keys.next_pr, function()
     overlay_view.jump(0, 1, vim.v.count1)
   end, "next PR region")

@@ -323,9 +323,32 @@ describe("hunks.parse goldens", function()
     eq({ { path = "x", status = "M", binary = false, hunks = { hunk(1, 1, 1, 1, { "a" }, { "b" }) } } }, got)
   end)
 
-  it("answers no files for empty input", function()
-    eq({}, hunks.parse(""))
-    eq({}, hunks.parse("\n"))
+  it("answers no files and drops nothing for empty input", function()
+    eq({ {}, {} }, { hunks.parse("") })
+    eq({ {}, {} }, { hunks.parse("\n") })
+  end)
+
+  it("reports a section that names no path as dropped, and keeps the files around it", function()
+    local files, dropped = hunks.parse(text({
+      "diff --git a/x b/x",
+      "--- a/x",
+      "+++ b/x",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "diff --git \"unclosed\27[31m",
+      "Binary files differ",
+      "diff --git a/y b/y",
+      "--- a/y",
+      "+++ b/y",
+      "@@ -1 +1 @@",
+      "-c",
+      "+d",
+    }))
+    eq({ "x", "y" }, vim.tbl_map(function(f)
+      return f.path
+    end, files))
+    eq({ { section = 2, header = 'diff --git "unclosed[31m', reason = "names no path" } }, dropped)
   end)
 
   it("keeps a hunk cut short consistent: its counts are the lines it holds", function()
@@ -494,7 +517,7 @@ end
 describe("hunks.parse properties", function()
   it("round-trips: parsing git's rendering of FileDiffs gives them back", function()
     property(gen_diff, function(case)
-      eq(case.files, hunks.parse(case.text))
+      eq({ case.files, {} }, { hunks.parse(case.text) })
     end)
   end)
 
@@ -524,7 +547,13 @@ describe("hunks.parse properties", function()
       end
       return table.concat(lines, "\n")
     end, function(input)
-      for _, file in ipairs(hunks.parse(input)) do
+      local files, dropped = hunks.parse(input)
+      local sections = 0
+      for line in (input .. "\n"):gmatch("([^\n]*)\n") do
+        sections = sections + (vim.startswith(line, "diff --git ") and 1 or 0)
+      end
+      eq(sections, #files + #dropped, "every diff --git section is a FileDiff or reported dropped")
+      for _, file in ipairs(files) do
         truthy(type(file.path) == "string" and file.path ~= "", "a FileDiff names no path")
         for _, hk in ipairs(file.hunks) do
           eq(hk.old_count, #hk.old_lines)

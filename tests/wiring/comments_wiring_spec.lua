@@ -124,21 +124,31 @@ local function write_draft(text)
 end
 
 local function close_reviews()
+  local failed = {}
   for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
     if vim.t[tab].lookout_panel ~= nil then
       vim.api.nvim_set_current_tabpage(tab)
-      pcall(review, "close")
+      local closed, e = pcall(review, "close")
+      if not closed then
+        failed[#failed + 1] = tostring(e)
+      end
     end
   end
   settle(100)
+  if #failed > 0 then
+    error(":Review close failed: " .. table.concat(failed, "; "), 0)
+  end
 end
 
+---it(), then close_reviews whatever the case did; a failed close fails the case, after its own error.
 local function case(name, fn)
   it(name, function()
     local ok, err = xpcall(fn, debug.traceback)
-    close_reviews()
+    local closed, close_err = pcall(close_reviews)
     if not ok then
-      error(err, 0)
+      error(closed and err or (err .. "\n" .. close_err), 0)
+    elseif not closed then
+      error(close_err, 0)
     end
   end)
 end
@@ -366,8 +376,9 @@ describe("comments wiring: s and y", function()
       local reg = vim.fn.getreg('"')
       return has(reg, "a local note") and reg
     end)
-    truthy(has(text, "src/user.lua:3"), text)
-    truthy(has(text, rw.lines("head", "src/user.lua")[3]) or has(text, "> "), text)
+    local code = rw.lines("head", "src/user.lua")[3]
+    local fence = require("lookout.core.text").fence_for(code)
+    truthy(has(text, table.concat({ "src/user.lua:3", fence, code, fence, "a local note" }, "\n")), "the fenced code line under its place: " .. text)
     eq({}, cw.calls(cw.OPS.reply), "nothing reaches GitHub")
   end)
 end)

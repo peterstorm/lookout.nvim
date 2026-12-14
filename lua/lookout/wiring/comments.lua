@@ -29,6 +29,7 @@ local threads = require("lookout.core.threads")
 local composer = require("lookout.shell.composer")
 local submit_view = require("lookout.shell.submit_view")
 local thread_view = require("lookout.shell.thread_view")
+local shared = require("lookout.wiring.shared")
 
 local M = {}
 
@@ -49,14 +50,6 @@ local function request(id, place, range)
 end
 
 -- Shell ---------------------------------------------------------------------------------------------------
-
----A fresh random id for a draft or note: 96 random bits in hex.
----@return string
-local function new_id()
-  return (vim.uv.random(12):gsub(".", function(c)
-    return ("%02x"):format(c:byte())
-  end))
-end
 
 ---@param deps lookout.WiringDeps
 function M.attach(deps)
@@ -81,7 +74,7 @@ function M.attach(deps)
       },
       view = vim.tbl_extend("error", views, { signs = parts.pane.signs }),
       hover = deps.ui.hover,
-      new_id = new_id,
+      new_id = shared.random_id,
       notify = deps.notify,
       now = deps.now,
       config = cfg,

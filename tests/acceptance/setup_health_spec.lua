@@ -56,6 +56,7 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local health = require("support.health")
 local ow = require("acceptance.support.overlay_world")
 local rw = require("acceptance.support.review_world")
 
@@ -192,16 +193,16 @@ end
 -- Per-testcase cleanup ----------------------------------------------------------------------------------------
 
 local START_DIR = vim.fn.getcwd()
-local pending = {} ---@type fun()[]
+local cleanups = {} ---@type fun()[]  (not `pending`: that is the runner's global)
 
 local function on_cleanup(fn)
-  pending[#pending + 1] = fn
+  cleanups[#cleanups + 1] = fn
 end
 
 if _G.after_each_check then
   _G.after_each_check(function()
-    local fns = pending
-    pending = {}
+    local fns = cleanups
+    cleanups = {}
     -- Every cleanup runs, a failing one included, then every failure is raised naming this testcase.
     local errors = {}
     for i = #fns, 1, -1 do
@@ -326,90 +327,25 @@ local function messages()
   end, world.notifications())
 end
 
----Counts User LookoutRefreshed from now on (a "Lookout…" group: world.restart removes it).
----@return { refreshed: integer }
-local function record_refreshes()
-  local seen = { refreshed = 0 }
-  local group = vim.api.nvim_create_augroup("LookoutTestCt11Refreshes", { clear = true })
-  vim.api.nvim_create_autocmd("User", {
-    group = group,
-    pattern = "LookoutRefreshed",
-    callback = function()
-      seen.refreshed = seen.refreshed + 1
-    end,
-  })
-  return seen
-end
-
----`:Review refresh`, then waits for its outcome (one more LookoutRefreshed).
+---`:Review refresh`, then waits for its outcome (one more LookoutRefreshed in ow.record_events' `seen`).
+---@param seen lookout.test.OverlayEvents
 local function refresh(seen)
-  local before = seen.refreshed
+  local before = seen.count("LookoutRefreshed")
   review("refresh")
   wait_for("the outcome of :Review refresh (User LookoutRefreshed)", function()
-    return seen.refreshed > before
+    return seen.count("LookoutRefreshed") > before
   end, WAIT * 2)
 end
 
 -- The health report ---------------------------------------------------------------------------------------------
 
----@class ct11.Entry
----@field level "ok"|"warn"|"error"|"info"
----@field text string
----@field advice string[]
+---@alias ct11.Entry lookout.test.HealthEntry
 
-local LEVELS = { { "OK", "ok" }, { "WARNING", "warn" }, { "ERROR", "error" } }
-
----vim.health's report lines as entries (both its plain "- OK" and its "- ✅ OK" spellings). Pure.
----@param lines string[]
----@return ct11.Entry[]
-local function parse_report(lines)
-  local entries, cur, in_advice = {}, nil, false
-  for _, line in ipairs(lines) do
-    local body = line:match("^%- (.*)$")
-    if body then
-      local level, text = "info", body
-      for _, l in ipairs(LEVELS) do
-        local t = body:match("^[^%w]*" .. l[1] .. " (.*)$") or (body:match("^[^%w]*" .. l[1] .. "$") and "")
-        if t then
-          level, text = l[2], t
-          break
-        end
-      end
-      cur = { level = level, text = text, advice = {} }
-      entries[#entries + 1] = cur
-      in_advice = false
-    elseif cur and line:match("^  %- ADVICE:%s*$") then
-      in_advice = true
-    elseif cur and in_advice and line:match("^    %- ") then
-      cur.advice[#cur.advice + 1] = line:match("^    %- (.*)$")
-    elseif cur and in_advice and #cur.advice > 0 and line:match("^      %S") then
-      cur.advice[#cur.advice] = cur.advice[#cur.advice] .. " " .. vim.trim(line)
-    elseif cur and not in_advice and line:match("^  %S") then
-      cur.text = cur.text .. " " .. vim.trim(line)
-    else
-      cur, in_advice = nil, false
-    end
-  end
-  return entries
-end
-
----Runs `:checkhealth lookout` through Neovim's command dispatcher; returns its report once complete.
+---Runs `:checkhealth lookout` through Neovim's command dispatcher (support.health); returns its report
+---once complete.
 ---@return ct11.Entry[]
 local function health_report()
-  local before = {}
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    before[b] = true
-  end
-  vim.api.nvim_cmd({ cmd = "checkhealth", args = { "lookout" } }, {})
-  local buf = wait_for("the :checkhealth lookout report", function()
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if not before[b] and vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "checkhealth" then
-        return b
-      end
-    end
-    return nil
-  end, HEALTH_WAIT_MS)
-  return parse_report(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  return health.entries(health.run(HEALTH_WAIT_MS))
 end
 
 local function has(s, needle)
@@ -671,13 +607,9 @@ local function overlay_case(opts)
   return { lookout = lookout, repo = r, buf = buf }
 end
 
----Waits until the buffer's overlay marks are exactly `marks`.
+---Waits until the buffer's overlay marks are exactly `marks`, for twice the wait (a first refresh fetches).
 local function wait_marks(bufnr, marks)
-  wait_for("marks " .. vim.inspect(marks), function()
-    return vim.deep_equal(marks, ow.marks(bufnr))
-  end, WAIT * 2, function()
-    return ow.view(bufnr)
-  end)
+  ow.wait_marks(bufnr, marks, WAIT * 2)
 end
 
 ---The repository's only remote stops being GitHub's: origin points at the bare origin's path.
@@ -841,6 +773,13 @@ end
 
 ---Opens the thread view of #142's open thread from the panel (expanding Threads first when collapsed).
 local function open_thread_view()
+  -- The threads first: the panel draws before they are read, and a fold toggled on the empty section
+  -- could be undone or redrawn under the press when they arrive.
+  wait_for("#142's threads read", function()
+    local lines = rw.panel_lines()
+    local row = rw.section(lines, "Threads")
+    return row ~= nil and not vim.startswith(lines[row], "Threads  0 open · 0 resolved")
+  end, WAIT * 2)
   if rw.find(rw.panel_lines(), "httpOnly") == nil then
     local row = assert(rw.section(rw.panel_lines(), "Threads"), "a Threads section")
     rw.focus(assert(rw.panel()), row)
@@ -1075,7 +1014,7 @@ end)
 describe("private checkouts of closed PRs", function()
   it("FR-106: a clean private checkout is kept while its PR is open and removed on the first refresh after the PR closes", function()
     local w = review_case()
-    local seen = record_refreshes()
+    local seen = ow.record_events()
     local wt = open_private(w)
     close_review()
     refresh(seen)
@@ -1090,7 +1029,7 @@ describe("private checkouts of closed PRs", function()
 
   it("FR-106: a private checkout with uncommitted changes is kept when its PR closes and the health check lists it", function()
     local w = review_case()
-    local seen = record_refreshes()
+    local seen = ow.record_events()
     local wt = open_private(w)
     write_uncommitted_change()
     close_review()
@@ -1111,7 +1050,7 @@ describe("private checkouts of closed PRs", function()
   it("FR-106: a clean private checkout of a PR that is still open is kept and the health check warns about nothing", function()
     fake_git_version("2.40.0") -- the host's git adds no warning of its own
     local w = review_case()
-    local seen = record_refreshes()
+    local seen = ow.record_events()
     local wt = open_private(w)
     close_review()
     refresh(seen)
@@ -1125,7 +1064,7 @@ describe("private checkouts of closed PRs", function()
   it("FR-106: a private checkout with uncommitted changes whose PR is still open is kept and the health check warns about nothing", function()
     fake_git_version("2.40.0") -- the host's git adds no warning of its own
     local w = review_case()
-    local seen = record_refreshes()
+    local seen = ow.record_events()
     local wt = open_private(w)
     write_uncommitted_change()
     close_review()
@@ -1139,7 +1078,7 @@ describe("private checkouts of closed PRs", function()
 
   it("FR-106: a clean private checkout open in a review tab survives the refresh with its buffers writable and is removed when the tab closes", function()
     local w = review_case()
-    local seen = record_refreshes()
+    local seen = ow.record_events()
     local wt = open_private(w)
     local _, buf = open_file("src/auth.lua", nil, REVIEW_HEAD)
 
@@ -1257,6 +1196,19 @@ describe("review-tab keys", function()
     panel_buf = assert(panel_buf)
     eq({}, buffer_lookout_maps(panel_buf), "the panel's lookout maps")
     expect_keys("review panel", { panel_buf }, nil, REVIEW_DEFAULTS)
+  end)
+
+  -- The file pane carries the tab-wide keys (comment, suggest, next_hunk, ...). With every key false no
+  -- file could be opened, so open alone keeps a (remapped) lhs: open is panel-only, so the pane must end
+  -- with no lookout key at all.
+  it("FR-075: every review-tab key but open set to false leaves the file pane without a lookout key", function()
+    local keys = all_false(REVIEW_DEFAULTS)
+    keys.open = REVIEW_REMAP.open
+    review_case({ setup = { keys = keys } })
+    open_review("142")
+    local _, buf = open_file("src/auth.lua", REVIEW_REMAP.open, REVIEW_HEAD)
+    eq({}, buffer_lookout_maps(buf), "the file pane's lookout maps")
+    expect_keys("file pane", { buf }, nil, REVIEW_DEFAULTS)
   end)
 
   it("FR-075: keys.worktree remaps the checked-out file keys: the new lhs act, <leader>rc, <leader>rS, <leader>rC and <leader>rt are unmapped and c, S, C and t stay Vim's", function()

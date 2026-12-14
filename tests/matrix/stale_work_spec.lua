@@ -449,18 +449,21 @@ describe("stale work", function()
   end)
 end)
 
+-- The rows ----------------------------------------------------------------------------------------------
+
+local world = require("support.world")
+
+---Runs the event loop for `ms` with nothing to wait for (an absence is checked after it).
+local function settle(ms)
+  vim.wait(ms, function()
+    return false
+  end, 10)
+end
+
 -- The overlay row: Overlay over a Session built as setup builds it ----------------------------------
 
 describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
-  local world = require("support.world")
   local ow = require("acceptance.support.overlay_world")
-
-  ---Runs the event loop for `ms` with nothing to wait for (an absence is checked after it).
-  local function settle(ms)
-    vim.wait(ms, function()
-      return false
-    end, 10)
-  end
 
   ---Answers what `start(cb)` called back with, running the event loop until it did.
   local function answer_of(start, what)
@@ -536,6 +539,7 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
       labels = function()
         return config.virt_text
       end,
+      log = function() end,
     })
     function w.calls_for(bufnr)
       return vim.tbl_map(function(c)
@@ -631,7 +635,6 @@ end
 -- another Neovim's save would) while its work goes stale; once its answer comes, nothing it would show
 -- reaches the screen. Each step has a control: the same step left current does reach it.
 
-local world = require("support.world")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local gh = require("support.gh")
@@ -641,12 +644,6 @@ local DEMO = { host = "github.com", owner = "lookout", name = "demo" }
 local KEY = { kind = "pr", n = rw.PR }
 local REVIEWED_REF = "refs/lookout/reviewed/" .. rw.PR
 local SUBMIT_OP = "LookoutAddPullRequestReview"
-
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
 
 local function review(...)
   vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
@@ -1296,9 +1293,10 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
     local since = watch(tab, view)
     vim.api.nvim_win_set_cursor(0, { 1, 0 }) -- line 1 last changed by the base commit
     press("<leader>rb")
-    await(function()
+    local both = vim.wait(4 * world.WAIT_MS, function()
       return #completed("blame") >= 2
-    end, 4 * world.WAIT_MS, "both blames to answer")
+    end, 10)
+    truthy(both, "timed out waiting for both blames to answer; git calls: " .. vim.inspect(world.git_calls()) .. "; messages: " .. vim.inspect(world.notifications()))
     settle(400)
     local seen = since()
     eq({ "peek.blame" }, seen.view, "one float: the newer blame's")
@@ -1315,16 +1313,9 @@ end)
 
 describe("sibling: orchestrator/review_state.lua (per tab)", function()
   local async = require("lookout.async")
-  local world = require("support.world")
   local GH_REPO = { host = "github.com", owner = "lookout", name = "stale" }
-  local KEY = { kind = "pr", n = 7 }
+  local STATE_KEY = { kind = "pr", n = 7 } -- this row's own PR, not the CT-5 world's KEY
   local VIEWED = { kind = "put_viewed", viewed = { path = "src/a.lua", blob = ("a"):rep(40) } }
-
-  local function settle(ms)
-    vim.wait(ms, function()
-      return false
-    end, 10)
-  end
 
   ---A ReviewState over a fresh shell/store under `common`, its token from `gens` under `key`, loaded,
   ---and a recorder of every fan-out.
@@ -1342,7 +1333,7 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
       on_lost = function() end,
       on_dropped = function() end,
     })
-    local state = require("lookout.orchestrator.review_state").new(KEY, {
+    local state = require("lookout.orchestrator.review_state").new(STATE_KEY, {
       store = store,
       rev_id = function()
         seq = seq + 1
@@ -1369,7 +1360,7 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
   ---An apply (its save held by the lock) and a reload queued behind it; `between()` runs while the
   ---store holds both; answers the two callers' Results once the lock is released.
   local function held(common, state, between)
-    local release = hold_lock(review_lock(common, GH_REPO, KEY))
+    local release = hold_lock(review_lock(common, GH_REPO, STATE_KEY))
     local answers = {}
     local ok, err = xpcall(function()
       state:apply({ VIEWED }, function(r)

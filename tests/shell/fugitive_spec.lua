@@ -73,6 +73,39 @@ local function capturing(over)
   return hook, picks
 end
 
+---A line of a fugitive blame buffer: commit edab417f's line 1, holding `a`.
+local BLAME_LINE = "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a"
+
+---Runs `fn` in a Neovim whose vim.fn.exists answers `answers[expr]` for each expression named there (any
+---other as the real exists) and whose vim.fn holds `functions` (name → function). However `fn` ends, it
+---puts exists, those functions and g:loaded_fugitive back as they were.
+---@param answers table<string, integer>
+---@param fn fun()
+---@param functions table<string, function>?
+local function with_exists(answers, fn, functions)
+  local exists, loaded, saved = vim.fn.exists, vim.g.loaded_fugitive, {}
+  vim.fn.exists = function(expr)
+    local answer = answers[expr]
+    if answer ~= nil then
+      return answer
+    end
+    return exists(expr)
+  end
+  for name, f in pairs(functions or {}) do
+    saved[name] = rawget(vim.fn, name)
+    rawset(vim.fn, name, f)
+  end
+  local ok, err = xpcall(fn, debug.traceback)
+  vim.fn.exists = exists
+  vim.g.loaded_fugitive = loaded
+  for name in pairs(functions or {}) do
+    rawset(vim.fn, name, saved[name])
+  end
+  if not ok then
+    error(err, 0)
+  end
+end
+
 ---A repository with src/auth.lua committed: the repo and the commit.
 ---@param content string?
 ---@return lookout.test.Repo, string
@@ -86,22 +119,12 @@ describe("fugitive.active", function()
   it("is false without fugitive, and with only a user's g:loaded_fugitive (fugitive's disable idiom)", function()
     -- an earlier spec in the same Neovim may have sourced real vim-fugitive, leaving *FugitiveFind
     -- defined after world removed the dep: stand in a Neovim where fugitive's functions do not exist
-    local exists, loaded = vim.fn.exists, vim.g.loaded_fugitive
-    vim.fn.exists = function(expr)
-      if expr == "*FugitiveFind" then
-        return 0
-      end
-      return exists(expr)
-    end
-    local ok, err = pcall(function()
+    with_exists({ ["*FugitiveFind"] = 0 }, function()
       vim.g.loaded_fugitive = nil
       eq(false, fugitive().active(), "no g:loaded_fugitive, no FugitiveFind")
       vim.g.loaded_fugitive = 1
       eq(false, fugitive().active(), "g:loaded_fugitive alone")
     end)
-    vim.fn.exists = exists
-    vim.g.loaded_fugitive = loaded
-    assert(ok, err)
   end)
 
   it("is true once vim-fugitive is loaded", function()
@@ -231,7 +254,7 @@ end)
 describe("fugitive.attach_blame", function()
   it("maps the key buffer-locally in a fugitiveblame buffer, described as lookout's", function()
     fugitive().attach_blame((capturing()))
-    local b = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local b = blame_buffer({ BLAME_LINE })
     truthy(our_map(b, "<leader>rb"), "lookout's buffer-local <leader>rb")
   end)
 
@@ -270,58 +293,40 @@ describe("fugitive.attach_blame", function()
   end)
 
   it("a commit pick carries no git_dir when FugitiveGitDir is not defined", function()
-    local exists = vim.fn.exists
-    vim.fn.exists = function(expr)
-      if expr == "*FugitiveGitDir" then
-        return 0
-      end
-      return exists(expr)
-    end
-    local ok, err = pcall(function()
+    with_exists({ ["*FugitiveGitDir"] = 0 }, function()
       local hook, picks = capturing()
       fugitive().attach_blame(hook)
-      blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+      blame_buffer({ BLAME_LINE })
       press("<leader>rb")
       eq(1, #picks)
       eq("commit", picks[1].kind)
       eq("edab417f", picks[1].rev)
       eq(nil, picks[1].git_dir)
     end)
-    vim.fn.exists = exists
-    assert(ok, err)
   end)
 
   it("a commit pick carries no git_dir when FugitiveGitDir answers ''", function()
-    local exists, git_dir = vim.fn.exists, rawget(vim.fn, "FugitiveGitDir")
     local asked = {}
-    vim.fn.exists = function(expr)
-      if expr == "*FugitiveGitDir" then
-        return 1
-      end
-      return exists(expr)
-    end
-    rawset(vim.fn, "FugitiveGitDir", function(bufnr)
-      asked[#asked + 1] = bufnr
-      return ""
-    end)
-    local ok, err = pcall(function()
+    with_exists({ ["*FugitiveGitDir"] = 1 }, function()
       local hook, picks = capturing()
       fugitive().attach_blame(hook)
-      local b = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+      local b = blame_buffer({ BLAME_LINE })
       press("<leader>rb")
       eq({ b }, asked, "fugitive was asked about the blame buffer")
       eq(1, #picks)
       eq("commit", picks[1].kind)
       eq("edab417f", picks[1].rev)
       eq(nil, picks[1].git_dir)
-    end)
-    vim.fn.exists = exists
-    rawset(vim.fn, "FugitiveGitDir", git_dir)
-    assert(ok, err)
+    end, {
+      FugitiveGitDir = function(bufnr)
+        asked[#asked + 1] = bufnr
+        return ""
+      end,
+    })
   end)
 
   it("maps the fugitiveblame buffers that already exist when it attaches", function()
-    local b = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local b = blame_buffer({ BLAME_LINE })
     local hook, picks = capturing()
     fugitive().attach_blame(hook)
     truthy(our_map(b, "<leader>rb"), "mapped on attach")
@@ -331,12 +336,12 @@ describe("fugitive.attach_blame", function()
 
   it("takes the remapped key, and false maps nothing", function()
     fugitive().attach_blame((capturing({ lhs = "gp" })))
-    local b = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local b = blame_buffer({ BLAME_LINE })
     truthy(our_map(b, "gp"), "the remapped key")
     eq(nil, our_map(b, "<leader>rb"), "not the default")
 
     fugitive().attach_blame((capturing({ lhs = false })))
-    local c = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local c = blame_buffer({ BLAME_LINE })
     eq(nil, our_map(b, "gp"), "disabled: the earlier map is gone")
     eq(nil, our_map(c, "gp"))
     eq(nil, our_map(c, "<leader>rb"))
@@ -345,14 +350,14 @@ describe("fugitive.attach_blame", function()
   it("attaching again replaces the earlier hook: one pick per press, the earlier key unmapped", function()
     local first, first_picks = capturing()
     fugitive().attach_blame(first)
-    local b = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local b = blame_buffer({ BLAME_LINE })
     local second, second_picks = capturing({ lhs = "gp" })
     fugitive().attach_blame(second)
     eq(nil, our_map(b, "<leader>rb"), "the earlier key is unmapped")
     press("gp")
     eq(0, #first_picks)
     eq(1, #second_picks)
-    local c = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local c = blame_buffer({ BLAME_LINE })
     press("gp")
     eq(0, #first_picks, "the earlier hook no longer sees new buffers")
     eq(2, #second_picks)
@@ -361,15 +366,15 @@ describe("fugitive.attach_blame", function()
 
   it("detach_blame unmaps every blame buffer and stops mapping new ones", function()
     fugitive().attach_blame((capturing()))
-    local b = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local b = blame_buffer({ BLAME_LINE })
     fugitive().detach_blame()
     eq(nil, our_map(b, "<leader>rb"))
-    local c = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local c = blame_buffer({ BLAME_LINE })
     eq(nil, our_map(c, "<leader>rb"))
   end)
 
   it("detach_blame leaves a user's own map of the same key in place", function()
-    local b = blame_buffer({ "edab417f 1 (T 2026-12-13 11:16:18 +0100 1) a" })
+    local b = blame_buffer({ BLAME_LINE })
     vim.keymap.set("n", "<leader>rb", "<Nop>", { buffer = b, desc = "mine" })
     fugitive().detach_blame()
     eq("mine", vim.api.nvim_buf_call(b, function()
@@ -406,7 +411,8 @@ describe("fugitive.attach_blame", function()
     eq("commit", picks[1].kind)
     truthy(vim.startswith(two, picks[1].rev), ("line 2 is %s's: %s"):format(two, picks[1].rev))
     truthy(vim.startswith(one, picks[2].rev), ("line 1 is %s's: %s"):format(one, picks[2].rev))
-    eq(vim.fs.normalize(r.dir .. "/.git"), vim.fs.normalize(picks[1].git_dir))
+    -- by real path on both sides: fugitive may resolve the macOS /var → /private/var symlink
+    eq(vim.uv.fs_realpath(r.dir .. "/.git"), vim.uv.fs_realpath(picks[1].git_dir))
   end)
 end)
 

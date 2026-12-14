@@ -53,6 +53,7 @@ local GHE_HOST = "ghe.example.com"
 local GHE_URL = ("git@%s:%s.git"):format(GHE_HOST, SLUG)
 local PR_URL = ("https://%s/%s/pull/%d"):format(HOST, SLUG, PR)
 local TITLE = "Harden token refresh"
+local PR_NODE_ID = "PR_kwDOct10" -- the PR's GraphQL node id: both documents ask for `id`, GitHub always answers it
 local THREAD_ID = "PRRT_ct10_thread"
 local THREAD_BODY = "Prefer a named constant for the refresh window."
 local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the stand-in clock wherever a case fixes the time
@@ -82,17 +83,17 @@ local QUIET_MS = 500 -- a quiet error has no outcome to wait for: the time it ge
 -- Per-testcase cleanup ----------------------------------------------------------------------------------
 
 local START_DIR = vim.fn.getcwd()
-local pending = {} ---@type fun()[]
+local cleanups = {} ---@type fun()[]
 
 ---Runs `fn` after this testcase, whatever its outcome (after the world's reset and the SC-002 check).
 local function on_cleanup(fn)
-  pending[#pending + 1] = fn
+  cleanups[#cleanups + 1] = fn
 end
 
 if _G.after_each_check then
   _G.after_each_check(function()
-    local fns = pending
-    pending = {}
+    local fns = cleanups
+    cleanups = {}
     -- Every cleanup runs, a failing one included, so one bad restore cannot leak the others' state
     -- into the next testcase; then every failure is raised, failing this testcase by name.
     local errors = {}
@@ -199,6 +200,7 @@ end
 
 local function index_page(w)
   local node = {
+    id = PR_NODE_ID,
     number = PR,
     title = TITLE,
     url = PR_URL,
@@ -235,6 +237,7 @@ local function pr_detail(w)
     data = {
       repository = {
         pullRequest = {
+          id = PR_NODE_ID,
           number = PR,
           title = TITLE,
           body = "Refresh tokens before they expire.",
@@ -579,6 +582,48 @@ local function type_text(win, text)
   press('gg"_dGi' .. text .. "<Esc>")
 end
 
+---Opens the submit view from the panel and types `text` into its body editor: one <C-s> confirms it
+---with the default event (Comment).
+local function compose_submission(panel, text)
+  vim.api.nvim_set_current_win(panel)
+  press("s")
+  type_text(wait_for(editor_win, "the submit view's body editor"), text)
+end
+
+---Submits a review of `text` from the panel through the submit view.
+local function submit_review(panel, text)
+  compose_submission(panel, text)
+  press("<C-s>")
+end
+
+---Opens #7's review and its thread view, and types `text` into the reply area: one <C-s> posts it.
+local function compose_reply(seen, text)
+  type_text(open_thread(seen, open_review(seen, tostring(PR))), text)
+end
+
+---Replies `text` in #7's thread through the thread view's reply area.
+local function reply_in_thread(seen, text)
+  compose_reply(seen, text)
+  press("<C-s>")
+end
+
+---Replaces vim.ui.input for this testcase with a stand-in that cancels every prompt, recording each in
+---`into` (a fresh list when nil). Returns that list.
+---@param into string[]?
+---@return string[]
+local function stub_ui_input(into)
+  local prompts = into or {}
+  local ui_input = vim.ui.input
+  vim.ui.input = function(_, on_confirm)
+    prompts[#prompts + 1] = "vim.ui.input"
+    on_confirm(nil)
+  end
+  on_cleanup(function()
+    vim.ui.input = ui_input
+  end)
+  return prompts
+end
+
 -- Notifications ------------------------------------------------------------------------------------------------
 
 ---Every captured vim.notify message.
@@ -801,7 +846,23 @@ end
 
 -- Repository confinement (FR-070, NFR-011, SC-002) -------------------------------------------------------------------
 
----Every file under `dir`: relative path → content digest; a directory `skip(rel)` names is one entry.
+local UNREADABLE = "unreadable:"
+
+---A file this process cannot open, as files_under records it: the open error, then the size and the
+---change time, so a file rewritten while unreadable still differs between two records (a confinement
+---check never passes because a file could not be read).
+---@param abs string
+---@param err string?
+---@return string
+local function unreadable(abs, err)
+  local st = vim.uv.fs_lstat(abs)
+  local stamp = st and ("size %d ctime %d.%09d mtime %d.%09d mode %o"):format(st.size, st.ctime.sec, st.ctime.nsec, st.mtime.sec, st.mtime.nsec, st.mode)
+    or "gone"
+  return ("%s%s %s"):format(UNREADABLE, tostring(err), stamp)
+end
+
+---Every file under `dir`: relative path → content digest; a directory `skip(rel)` names is one entry, a
+---link is its target's name and a file that cannot be opened is recorded by `unreadable`.
 local function files_under(dir, skip)
   local out = {}
   local function visit(rel)
@@ -822,12 +883,14 @@ local function files_under(dir, skip)
       elseif kind == "link" then
         out[child] = "link " .. (vim.uv.fs_readlink(abs) or "?")
       else
-        local fd = io.open(abs, "rb")
-        local content = fd and fd:read("*a") or ""
+        local fd, err = io.open(abs, "rb")
         if fd then
+          -- core/sha256, not vim.fn.sha256: Neovim 0.10 hands vim.fn bytes holding NUL as a Blob (E976)
+          out[child] = require("lookout.core.sha256").hex(fd:read("*a"))
           fd:close()
+        else
+          out[child] = unreadable(abs, err)
         end
-        out[child] = vim.fn.sha256(content)
       end
     end
   end
@@ -1289,12 +1352,7 @@ describe("CT-10 repository state untouched", function()
     local before = baseline(w)
     local seen = capture_events()
     setup()
-    local panel = open_review(seen, tostring(PR))
-    vim.api.nvim_set_current_win(panel)
-    press("s")
-    local body = wait_for(editor_win, "the submit view's body editor")
-    type_text(body, "Looks right; ship it after the constant.")
-    press("<C-s>")
+    submit_review(open_review(seen, tostring(PR)), "Looks right; ship it after the constant.")
     wait_for(function()
       return gh.count(OPS.submit) > 0
     end, OPS.submit)
@@ -1483,41 +1541,37 @@ describe("CT-10 loud error kinds, one line each", function()
     new_world({ [OPS.submit] = graphql_error("UNPROCESSABLE", reason, { "addPullRequestReview" }) })
     local seen = capture_events()
     setup()
-    local panel = open_review(seen, tostring(PR))
-    vim.api.nvim_set_current_win(panel)
-    press("s")
-    type_text(wait_for(editor_win, "the submit view's body editor"), "Looks right.")
-    press("<C-s>")
+    submit_review(open_review(seen, tostring(PR)), "Looks right.")
     local line = expect_one_line({ kind = "submit_rejected", per_thread = {}, reason = ANY }, "the rejected submission")
     truthy(line:find(reason, 1, true), "the submit_rejected line names GitHub's reason: " .. line)
   end)
 
-  it("FR-071: SC-008 NFR-022 submit_unknown: a submission unanswered past submit_ms becomes submit_unknown for PR #7, its retry window from the stored record", function()
+  ---A submission of #7 left unanswered past submit_ms (the clock fixed at T0, its claim's started_at).
+  ---Answers the review panel.
+  local function lost_submission()
     new_world({ [OPS.submit] = { stdout = { data = vim.NIL }, delay_ms = LATE_MS, repeats = true } })
     local seen = capture_events()
     world.set_time(T0)
     setup({ timeouts = TIMEOUTS })
     local panel = open_review(seen, tostring(PR))
+    submit_review(panel, "Looks right.")
+    return panel
+  end
+
+  it("FR-071: SC-008 NFR-022 submit_unknown: a submission unanswered past submit_ms becomes exactly one submit_unknown line for PR #7", function()
+    lost_submission()
+    expect_exact_line({ kind = "submit_unknown", pr = PR }, "the submission past submit_ms")
+  end)
+
+  it("FR-071: SC-008 submit_unknown: s again inside the stored record's window names PR #7 and the retry window from that record, and sends nothing", function()
+    local panel = lost_submission()
+    expect_exact_line({ kind = "submit_unknown", pr = PR }, "the submission past submit_ms")
+    local settle_until = T0 + math.ceil(TIMEOUTS.submit_ms / 1000) + 30 -- AD-5: started_at + ceil(submit_ms / 1000) + 30
+    local submits = gh.count(OPS.submit)
     vim.api.nvim_set_current_win(panel)
     press("s")
-    type_text(wait_for(editor_win, "the submit view's body editor"), "Looks right.")
-    press("<C-s>")
-    local describe = load_module("lookout.core.result").describe
-    local settle_until = T0 + math.ceil(TIMEOUTS.submit_ms / 1000) + 30 -- AD-5: started_at + ceil(submit_ms / 1000) + 30
-    local accepted = {
-      describe({ kind = "submit_unknown", pr = PR, retry_after = settle_until }),
-      describe({ kind = "submit_unknown", pr = PR }),
-    }
-    local line = wait_for(function()
-      return vim.iter(messages()):find(function(m)
-        return vim.tbl_contains(accepted, m)
-      end)
-    end, ("a submit_unknown line for PR #%d within submit_ms; notifications: %s"):format(PR, vim.inspect(messages())))
-    settle(SETTLE_MS)
-    eq(1, #vim.tbl_filter(function(m)
-      return m == line
-    end, messages()), "submit_unknown lines")
-    assert_closed_set()
+    expect_exact_line({ kind = "submit_unknown", pr = PR, retry_after = settle_until }, "s inside the record's window")
+    eq(submits, gh.count(OPS.submit), "nothing sent again inside the window")
   end)
 
   it("FR-071: SC-008 worktree_failed: :Review worktree when the private checkout cannot be created shows one worktree_failed line and keeps the review open", function()
@@ -1541,9 +1595,7 @@ describe("CT-10 loud error kinds, one line each", function()
     new_world({ [OPS.reply] = graphql_error("FORBIDDEN", reason, { "addPullRequestReviewThreadReply" }) })
     local seen = capture_events()
     setup()
-    local area = open_thread(seen, open_review(seen, tostring(PR)))
-    type_text(area, "On it.")
-    press("<C-s>")
+    reply_in_thread(seen, "On it.")
     local line = expect_one_line({ kind = "reply_refused", action = "reply", reason = ANY }, "the refused reply")
     truthy(line:find(reason, 1, true), "the reply_refused line names GitHub's reason: " .. line)
   end)
@@ -1556,7 +1608,11 @@ describe("CT-10 loud error kinds, one line each", function()
     on_cleanup(function()
       assert(vim.uv.fs_chmod(state, tonumber("755", 8)))
     end)
-    truthy(vim.fn.filewritable(state) == 0, "the state directory is read-only (this case cannot run as root)")
+    if vim.fn.filewritable(state) ~= 0 then
+      -- chmod cannot make the directory read-only here (root, or a filesystem that ignores modes): the
+      -- precondition is the environment's, not lookout's, so the case is pending rather than failed.
+      pending("the state directory stays writable after chmod 555 (running as root, or the filesystem ignores modes)")
+    end
     local seen = capture_events()
     setup()
     local panel = open_review(seen, tostring(PR))
@@ -1628,14 +1684,7 @@ describe("CT-10 GitHub only through the user's gh", function()
         vim.fn[name] = original
       end)
     end
-    local ui_input = vim.ui.input
-    vim.ui.input = function(opts, on_confirm)
-      prompts[#prompts + 1] = "vim.ui.input"
-      on_confirm(nil)
-    end
-    on_cleanup(function()
-      vim.ui.input = ui_input
-    end)
+    stub_ui_input(prompts)
     local w = new_world()
     local seen = capture_events()
     setup()
@@ -1645,9 +1694,7 @@ describe("CT-10 GitHub only through the user's gh", function()
     wait_for(function()
       return seen.refreshed > 0
     end, "LookoutRefreshed")
-    local area = open_thread(seen, open_review(seen, tostring(PR)))
-    type_text(area, "Thanks, fixed.")
-    press("<C-s>")
+    reply_in_thread(seen, "Thanks, fixed.")
     wait_for(function()
       return gh.count(OPS.reply) > 0
     end, OPS.reply)
@@ -1671,9 +1718,12 @@ describe("CT-10 GitHub only through the user's gh", function()
       end
     end
     for _, dir in ipairs({ w.common .. "/lookout", vim.fn.stdpath("data"), vim.fn.stdpath("state"), vim.fn.stdpath("cache") }) do
-      for rel in pairs(files_under(dir)) do
-        local fd = io.open(dir .. "/" .. rel, "rb")
-        if fd then
+      for rel, digest in pairs(files_under(dir)) do
+        -- A file that cannot be read cannot be shown free of the credential: it fails the scan. A link
+        -- is not followed: lookout writes none, so a link here (a test dependency's) is not its file.
+        truthy(not vim.startswith(digest, UNREADABLE), ("cannot scan %s/%s for the credential: %s"):format(dir, rel, digest))
+        if not vim.startswith(digest, "link ") then
+          local fd = assert(io.open(dir .. "/" .. rel, "rb"))
           seen_text[#seen_text + 1] = fd:read("*a")
           fd:close()
         end
@@ -1692,15 +1742,7 @@ describe("CT-10 GitHub only through the user's gh", function()
       [OPS.index] = { stderr = "To get started with GitHub CLI, please run:  gh auth login\n", exit = 4, repeats = true },
     })
     w.repo:git({ "remote", "set-url", "origin", GHE_URL })
-    local ui_input = vim.ui.input
-    local prompted = 0
-    vim.ui.input = function(_, on_confirm)
-      prompted = prompted + 1
-      on_confirm(nil)
-    end
-    on_cleanup(function()
-      vim.ui.input = ui_input
-    end)
+    local prompted = stub_ui_input()
     setup()
     review("refresh")
     expect_exact_line({ kind = "gh_unauthenticated", host = GHE_HOST }, ":Review refresh on GHE")
@@ -1712,7 +1754,7 @@ describe("CT-10 GitHub only through the user's gh", function()
       truthy(names_host, "a gh call that does not name " .. GHE_HOST .. ": gh " .. table.concat(c.argv, " "))
       truthy(table.concat(vim.list_slice(c.argv, 1, 2), " ") ~= "auth login", "lookout ran gh auth login")
     end
-    eq(0, prompted, "prompts")
+    eq({}, prompted, "prompts")
   end)
 
   for _, text in ipairs(ENCODING_CASES) do
@@ -1720,9 +1762,7 @@ describe("CT-10 GitHub only through the user's gh", function()
       new_world()
       local seen = capture_events()
       setup()
-      local area = open_thread(seen, open_review(seen, tostring(PR)))
-      type_text(area, text)
-      press("<C-s>")
+      reply_in_thread(seen, text)
       local call = wait_for(function()
         return first_call(OPS.reply)
       end, OPS.reply)
@@ -1735,11 +1775,7 @@ describe("CT-10 GitHub only through the user's gh", function()
       new_world()
       local seen = capture_events()
       setup()
-      local panel = open_review(seen, tostring(PR))
-      vim.api.nvim_set_current_win(panel)
-      press("s")
-      type_text(wait_for(editor_win, "the submit view's body editor"), text)
-      press("<C-s>")
+      submit_review(open_review(seen, tostring(PR)), text)
       local call = wait_for(function()
         return first_call(OPS.submit)
       end, OPS.submit)
@@ -1761,12 +1797,11 @@ describe("CT-10 GitHub only through the user's gh", function()
     local w = new_world()
     local seen = capture_events()
     setup()
-    local area = open_thread(seen, open_review(seen, tostring(PR)))
+    compose_reply(seen, "Done in the next push.")
     rescenario(w, {
       [OPS.reply] = { stdout = responses(w)[OPS.reply].stdout, delay_ms = DELAY_MS, repeats = true },
       [OPS.resolve] = { stdout = responses(w)[OPS.resolve].stdout, delay_ms = DELAY_MS, repeats = true },
     })
-    type_text(area, "Done in the next push.")
     local reply = observe(function()
       press("<C-s>")
     end, gh_exit(OPS.reply), "<C-s> (reply)")
@@ -1785,9 +1820,7 @@ describe("CT-10 GitHub only through the user's gh", function()
     setup()
     local panel = open_review(seen, tostring(PR))
     rescenario(w, { [OPS.submit] = { stdout = responses(w)[OPS.submit].stdout, delay_ms = DELAY_MS, repeats = true } })
-    vim.api.nvim_set_current_win(panel)
-    press("s")
-    type_text(wait_for(editor_win, "the submit view's body editor"), "Looks right.")
+    compose_submission(panel, "Looks right.")
     local o = observe(function()
       press("<C-s>")
     end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")

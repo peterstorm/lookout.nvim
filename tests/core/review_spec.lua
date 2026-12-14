@@ -108,6 +108,20 @@ local function doc_with(viewed, drafts)
   return with_changes(review_doc.empty(KEY), changes)
 end
 
+---Every file of the review world viewed at its blob (ZERO for the deleted one), path -> blob.
+local function every_viewed()
+  local all = {}
+  for _, f in ipairs(files()) do
+    all[f.path] = f.blob or ZERO
+  end
+  return all
+end
+
+---A document in which every file is viewed.
+local function all_viewed()
+  return doc_with(every_viewed())
+end
+
 local EMPTY = review_doc.empty(KEY)
 local BASELINE = { reviewed = OLD, commits = 3, rebased = false }
 local BEHIND = { kind = "behind", baseline = BASELINE }
@@ -335,11 +349,7 @@ describe("review_core.next_unviewed", function()
 
   it("starts at the first file without `from`, and answers nil when every file is viewed", function()
     eq("src/auth.lua", core().next_unviewed(r, EMPTY, nil))
-    local all = {}
-    for _, f in ipairs(files()) do
-      all[f.path] = f.blob or ZERO
-    end
-    eq(nil, core().next_unviewed(r, doc_with(all), nil))
+    eq(nil, core().next_unviewed(r, all_viewed(), nil))
   end)
 
   it("skips collapsed generated files and reaches them, after the others, once expanded", function()
@@ -543,10 +553,7 @@ describe("review_core.decide: <Space> (toggle_viewed)", function()
   end)
 
   it("opens nothing when no unviewed file is left", function()
-    local all = {}
-    for _, f in ipairs(files()) do
-      all[f.path] = f.blob or ZERO
-    end
+    local all = every_viewed()
     all["src/util.lua"] = nil
     local d = decide(open_review({ kind = "at_head" }), doc_with(all), "toggle_viewed", on_file("src/util.lua"))
     eq({ "apply", "render" }, kinds_of(d.effects))
@@ -678,11 +685,7 @@ describe("review_core.decide: navigation, layout, gF, R and q", function()
   it("FR-035: ]u opens the next unviewed file", function()
     local doc = doc_with({ ["src/old.lua"] = ZERO })
     eq({ { kind = "open_file", path = "src/token.lua" } }, decide(r, doc, "next_unviewed", ctx({ path = "src/auth.lua" })).effects)
-    local all = {}
-    for _, f in ipairs(files()) do
-      all[f.path] = f.blob or ZERO
-    end
-    eq({}, decide(r, doc_with(all), "next_unviewed", ctx({ path = "src/auth.lua" })).effects)
+    eq({}, decide(r, all_viewed(), "next_unviewed", ctx({ path = "src/auth.lua" })).effects)
   end)
 
   it("t toggles inline and side-by-side and re-renders the file", function()
@@ -892,9 +895,7 @@ describe("review_core properties", function()
       end
       core().summary(r, doc)
       core().header(r, { now = 1700000100 })
-      local d = core().decide(r, doc, ACTIONS[1], gen_ctx(function(a)
-        return a
-      end))
+      local d = core().decide(r, doc, ACTIONS[1], on_file("src/auth.lua"))
       truthy(type(d.review) == "table" and type(d.effects) == "table", "decide answers { review, effects }")
       eq(args.r, r, "a function changed the review it was given")
       eq(args.doc, doc, "a function changed the document it was given")

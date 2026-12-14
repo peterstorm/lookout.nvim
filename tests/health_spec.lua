@@ -5,6 +5,7 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local health_report = require("support.health")
 
 local function health()
   return require("lookout.health")
@@ -609,25 +610,9 @@ local function stand_in_lookout(deps)
   }
 end
 
----Runs `:checkhealth lookout` and answers the report buffer's lines once complete.
+---Runs `:checkhealth lookout` and answers the report buffer's lines once complete (support.health).
 local function checkhealth()
-  local before = {}
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    before[b] = true
-  end
-  vim.api.nvim_cmd({ cmd = "checkhealth", args = { "lookout" } }, {})
-  local buf
-  vim.wait(10000, function()
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if not before[b] and vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "checkhealth" then
-        buf = b
-        return true
-      end
-    end
-    return false
-  end, 10)
-  truthy(buf, "no :checkhealth lookout buffer")
-  return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  return health_report.run(10000)
 end
 
 local function line_with(lines, level, needle)
@@ -788,6 +773,23 @@ describe(":checkhealth lookout", function()
     expect_line(checkhealth(), "", "telescope.nvim: not active")
     world.use_deps({ "plenary.nvim", "telescope.nvim" })
     expect_line(checkhealth(), "OK", "telescope.nvim: active")
+  end)
+
+  it("reports a telescope.nvim that raises while it loads as a warning naming its error, as shell/optional_plugin detects it", function()
+    gh.scenario({ responses = { [""] = GH_VERSION } })
+    stand_in_lookout({ config = CONFIG, session_for = function()
+      return session({ kind = "empty" })
+    end })
+    package.loaded.telescope = nil
+    package.preload.telescope = function()
+      error("telescope/init.lua:9: boom from the stand-in", 0)
+    end
+    local ok_run, lines = pcall(checkhealth)
+    package.preload.telescope = nil
+    package.loaded.telescope = nil
+    assert(ok_run, lines)
+    local l = expect_line(lines, "WARNING", "telescope.nvim: not active")
+    truthy(has(l, "boom from the stand-in"), l)
   end)
 
   it("reports the missing GitHub CLI as an error with where to get it", function()

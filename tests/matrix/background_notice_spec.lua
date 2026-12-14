@@ -63,6 +63,7 @@
 
 local cw = require("acceptance.support.comments_world")
 local gh = require("support.gh")
+local health = require("support.health")
 local repo = require("support.repo")
 local rw = require("acceptance.support.review_world")
 local world = require("support.world")
@@ -310,6 +311,19 @@ describe("owner: shell/notify.background", function()
       notify.background(e)
     end)
     eq({ result.describe(e), result.describe(e), result.describe(e) }, msgs)
+  end)
+
+  it("local_failed is noticed once per op family: a refused setting does not hide a later store failure, and each repeats silently", function()
+    local notify = fresh_notify()
+    local config = { kind = "local_failed", op = "config", detail = "max_prs: expected a positive integer, got -1" }
+    local store = { kind = "local_failed", op = "store.save", detail = "EACCES: permission denied" }
+    local msgs = shown(function()
+      notify.background(config)
+      notify.background(store)
+      notify.background({ kind = "local_failed", op = "repo.override", detail = "not owner/name" }) -- input again
+      notify.background({ kind = "local_failed", op = "store.load", detail = "unparseable" }) -- store again
+    end)
+    eq({ result.describe(config), result.describe(store) }, msgs, "one line for the input family, one for the store family")
   end)
 
   it("FR-073: a quiet kind never notifies: background raises on each, and a loud kind after them still shows", function()
@@ -709,47 +723,18 @@ local function open_quietly(session, r)
   return off
 end
 
----@class notice.Entry
----@field level "ok"|"warn"|"error"|"info"
----@field text string
----@field advice string[]
-
 ---`:checkhealth lookout` through Neovim's command dispatcher: the report's vim.health entries.
----@return notice.Entry[]
+---@return lookout.test.HealthEntry[]
 local function health_report()
-  local before = {}
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    before[b] = true
-  end
-  vim.api.nvim_cmd({ cmd = "checkhealth", args = { "lookout" } }, {})
-  local buf = await(function()
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if not before[b] and vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "checkhealth" then
-        return b
-      end
-    end
-  end, 3 * world.WAIT_MS, "the :checkhealth lookout report")
-  local entries, cur = {}, nil
-  for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    local body = line:match("^%- (.*)$")
-    local advice = line:match("^    %- (.*)$")
-    if body then
-      local level = body:match("^%W*(OK)%f[%W]") or body:match("^%W*(WARNING)%f[%W]") or body:match("^%W*(ERROR)%f[%W]")
-      cur = { level = ({ OK = "ok", WARNING = "warn", ERROR = "error" })[level] or "info", text = body, advice = {} }
-      entries[#entries + 1] = cur
-    elseif cur and advice then
-      cur.advice[#cur.advice + 1] = advice
-    end
-  end
-  return entries
+  return health.entries(health.run(3 * world.WAIT_MS))
 end
 
 ---The entries at `level` whose text holds `text` and whose advice, when `advice` is given, holds it too.
----@param report notice.Entry[]
+---@param report lookout.test.HealthEntry[]
 ---@param level string
 ---@param text string
 ---@param advice string?
----@return notice.Entry[]
+---@return lookout.test.HealthEntry[]
 local function entries(report, level, text, advice)
   return vim.tbl_filter(function(e)
     return e.level == level
@@ -1158,19 +1143,35 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
         end)
       end, world.git_calls("fetch"))
     end
+    ---The reads of a file at `gone` the shim logged: each is one drift read's first try.
+    local function reads()
+      return #vim.tbl_filter(function(c)
+        return vim.iter(c.argv):any(function(a)
+          return vim.startswith(a, gone .. ":")
+        end)
+      end, world.git_calls("show"))
+    end
     eq(0, refetches(), "precondition: nothing asked for " .. gone .. " yet")
 
+    -- One R starts several reads of `gone` (the review panel's placement and the pane's signs), and
+    -- the ObjectStore joins each one's refetch to the fetch of the same set in flight. A fetch that
+    -- lands in a few milliseconds can finish before the last of them misses, which then refetches on
+    -- its own: held for half a bounded wait, the one fetch is still in flight when every read of the
+    -- same R asks for it, so each R refetches exactly once. A fetch joined that way would hide a reader
+    -- reading twice, so the reads are counted too: each reader reads `gone` once per R.
+    world.slow_git({ fetch = math.floor(world.WAIT_MS / 2) })
     rw.focus_panel("^#142")
     local msgs = shown(function(msgs)
       press("R")
       await_lines(msgs, 2, "the first R's object_missing and outdated lines")
-      eq(1, refetches(), "the first R's drift read refetched " .. gone)
+      settle(SETTLE_MS)
+      eq(1, refetches(), "the first R's drift reads refetched " .. gone .. " in one fetch")
+      eq(2, reads(), "the first R: one read of " .. gone .. " by the panel's placement, one by the pane's signs")
       press("R")
       await_lines(msgs, 3, "the second R's outdated line")
-      await(function()
-        return refetches() == 2
-      end, 2 * world.WAIT_MS, "the second R's drift read refetched " .. gone)
       settle(SETTLE_MS)
+      eq(2, refetches(), "the second R's drift reads refetched " .. gone .. " again, in one fetch")
+      eq(4, reads(), "the second R: one read of " .. gone .. " by each reader again")
     end)
     local missing = result.describe({ kind = "object_missing", sha = gone, pr = rw.PR })
     eq(missing, msgs[1], "the ObjectStore's notice of the first read")

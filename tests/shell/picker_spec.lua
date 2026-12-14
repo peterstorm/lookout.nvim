@@ -409,6 +409,58 @@ describe("picker with a telescope that fails to load", function()
       truthy(notes[1].msg:find("lookout_test_no_such_dependency", 1, true), "names the missing module: " .. notes[1].msg)
     end)
   end))
+
+  it("falls back to vim.ui.select, warning once, when a telescope module the backend requires fails", wide(function()
+    local es, first, second = entries(), recorder(), recorder()
+    with_preload({
+      telescope = function()
+        return {}
+      end,
+      ["telescope.actions"] = function()
+        error("telescope.actions: broken install", 0)
+      end,
+    }, function()
+      local p, notes = picker()
+      p.pick(es, { header = "h" }, first.on_choice)
+      truthy(world.selects()[1], "the pick fell back to vim.ui.select instead of raising")
+      truthy(preview_float(), "with its preview float")
+      world.selects()[1].choose(3)
+      p.pick(entries(), {}, second.on_choice)
+      world.selects()[2].cancel()
+      eq(1, #first.answers, "answered once")
+      truthy(first.answers[1].entry == es[3], "the entry chosen in vim.ui.select")
+      eq({ { entry = nil } }, second.answers)
+      eq(1, #notes, "warned once for both picks")
+      eq(vim.log.levels.WARN, notes[1].level)
+      eq("lookout: telescope failed, picking with vim.ui.select: telescope.actions: broken install", notes[1].msg)
+    end)
+  end))
+
+  it("drops a late answer from a telescope backend that raised, so the fallback's answer is the only one", wide(function()
+    local es, r = entries(), recorder()
+    local late ---@type fun(e: lookout.PickerEntry?)?
+    with_preload({
+      telescope = function()
+        return {}
+      end,
+      ["lookout.shell.picker_telescope"] = function()
+        return {
+          pick = function(_, answer)
+            late = answer
+            error("telescope.pickers: broken", 0)
+          end,
+        }
+      end,
+    }, function()
+      local p = picker()
+      p.pick(es, {}, r.on_choice)
+      truthy(late, "the backend ran")
+      late(es[1]) -- the broken backend answers before the user chose in the fallback
+      world.selects()[1].choose(2)
+    end)
+    eq(1, #r.answers, "answered once")
+    truthy(r.answers[1].entry == es[2], "the fallback's answer, not the broken backend's")
+  end))
 end)
 
 describe("picker with telescope", function()

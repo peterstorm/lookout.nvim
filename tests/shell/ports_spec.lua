@@ -13,8 +13,11 @@
 --   * every adapter is armed with config.timeouts: git with git_ms and fetch_ms, gh with gh_ms and
 --     submit_ms;
 --   * `log` is callable with a line, kept clean and bounded beside the ring log; records gh_parse drops
---     reach it as notes, never a body;
---   * local_git(git) answers exactly LocalGitPort's methods: no object read and no fetch (AD-22).
+--     and diff sections core/hunks drops reach it as notes, never a body;
+--   * local_git(git) answers exactly LocalGitPort's methods: no object read and no fetch (AD-22);
+--   * the port surface has one shape in three places: the late git and gh, the real adapters and the
+--     GitPort, GhPort and LocalGitPort types/overlay.lua declares; an adapter lacking a method raises at
+--     its binding.
 
 local world = require("support.world")
 local gh = require("support.gh")
@@ -106,6 +109,56 @@ local function armed_since(p, since)
     end
   end
   return out
+end
+
+---The fields types/overlay.lua declares for `class` (`---@class <class>` then its `---@field` lines), sorted.
+---@param class string
+---@return string[]
+local function declared(class)
+  local types = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")) .. "/lua/lookout/types/overlay.lua"
+  local fields, inside = {}, false
+  for _, line in ipairs(vim.fn.readfile(types)) do
+    local opened = line:match("^%-%-%-@class ([%w_.]+)")
+    if opened then
+      inside = opened == class
+    elseif inside then
+      local field = line:match("^%-%-%-@field ([%w_]+)")
+      if field then
+        fields[#fields + 1] = field
+      elseif not vim.startswith(line, "---") then
+        inside = false
+      end
+    end
+  end
+  truthy(#fields > 0, "types/overlay.lua declares " .. class)
+  table.sort(fields)
+  return fields
+end
+
+---@param t table
+---@return string[]
+local function sorted_keys(t)
+  local keys = vim.tbl_keys(t)
+  table.sort(keys)
+  return keys
+end
+
+---Runs `fn` with every git command answering `stdout` and exiting 0: the shim runs a stand-in in place
+---of the real git (LOOKOUT_REAL_GIT), which drains its stdin first.
+---@param stdout string
+---@param fn fun()
+local function with_git_answering(stdout, fn)
+  local dir = world.tmpdir("fake-git")
+  vim.fn.writefile(vim.split(stdout, "\n", { plain = true }), dir .. "/stdout", "b")
+  vim.fn.writefile({ "#!/bin/sh", "cat >/dev/null", ("cat '%s/stdout'"):format(dir) }, dir .. "/git")
+  assert(vim.uv.fs_chmod(dir .. "/git", tonumber("755", 8)))
+  local before = vim.env.LOOKOUT_REAL_GIT
+  vim.env.LOOKOUT_REAL_GIT = dir .. "/git"
+  local done, e = xpcall(fn, debug.traceback)
+  vim.env.LOOKOUT_REAL_GIT = before
+  if not done then
+    error(e, 0)
+  end
 end
 
 ---Fails unless `fn` raises an error whose message holds `needle`.
@@ -276,6 +329,33 @@ describe("shell/ports session_ports", function()
     truthy(notes[1].line:find("gh LookoutOpenPrs dropped pr (no id): ", 1, true), notes[1].line)
   end)
 
+  it("AD-8, AD-12: every diff section git's diff drops reaches the log as a note naming the op and the section, never a body", function()
+    local SHA = ("ab"):rep(20)
+    local p = ports().session_ports(config())
+    p.bind_dir(world.tmpdir("ports-git-drop"))
+    local diff = table.concat({
+      "diff --git a/x b/x",
+      "--- a/x",
+      "+++ b/x",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      'diff --git "unclosed\27[31m',
+      "+a secret body line",
+    }, "\n")
+    with_git_answering(diff, function()
+      local files = value_of(answer(function(cb)
+        p.git.diff(SHA, SHA, {}, 0, cb)
+      end, "git.diff"), "git.diff")
+      eq({ "x" }, vim.tbl_map(function(f)
+        return f.path
+      end, files))
+    end)
+    eq({ 'git diff dropped section 2 (diff --git "unclosed[31m): names no path' }, vim.tbl_map(function(n)
+      return n.line
+    end, p.log.notes()))
+  end)
+
   it("NFR-022, AD-8: gh_for's GhPort is armed with gh_ms and routes its dropped records to the log", function()
     local page = fixture("gh/index_page_2.json")
     page.data.repository.pullRequests.nodes[1].number = "x"
@@ -418,17 +498,45 @@ describe("shell/ports binding", function()
   end)
 
   it("git and gh carry exactly the real adapters' methods, so none is out of reach once bound", function()
-    local function sorted_keys(t)
-      local keys = vim.tbl_keys(t)
-      table.sort(keys)
-      return keys
-    end
     local p = ports().session_ports(config())
     local dir = world.tmpdir("ports-shape")
-    local real_git = require("lookout.shell.git").new(dir, TIMEOUTS)
+    local real_git = require("lookout.shell.git").new(dir, TIMEOUTS, function() end)
     local real_gh = require("lookout.shell.gh").new({ cwd = dir, repo = PARENT, on_dropped = function() end }, TIMEOUTS)
     eq(sorted_keys(real_git), sorted_keys(p.git))
     eq(sorted_keys(real_gh), sorted_keys(p.gh))
+  end)
+
+  it("git, gh and local_git carry exactly the GitPort, GhPort and LocalGitPort types/overlay.lua declares", function()
+    local p = ports().session_ports(config())
+    eq(declared("lookout.GitPort"), sorted_keys(p.git), "GitPort")
+    eq(declared("lookout.GhPort"), sorted_keys(p.gh), "GhPort")
+    eq(declared("lookout.LocalGitPort"), sorted_keys(ports().local_git(p.git)), "LocalGitPort")
+    eq(GIT_METHODS, declared("lookout.GitPort"), "this spec's GIT_METHODS")
+    eq(GH_METHODS, declared("lookout.GhPort"), "this spec's GH_METHODS")
+    eq(LOCAL_METHODS, declared("lookout.LocalGitPort"), "this spec's LOCAL_METHODS")
+  end)
+
+  it("an adapter lacking a port method is the caller's bug, raised at the binding naming it, not at a later call", function()
+    local real = require("lookout.shell.git")
+    package.loaded["lookout.shell.git"] = {
+      new = function(...)
+        local adapter = real.new(...)
+        adapter.rev_list_count = nil
+        return adapter
+      end,
+    }
+    package.loaded["lookout.shell.ports"] = nil
+    local done, e = xpcall(function()
+      local p = require("lookout.shell.ports").session_ports(config())
+      raises("shell/ports: git has no method rev_list_count", function()
+        p.bind_dir(world.tmpdir("ports-drift"))
+      end)
+    end, debug.traceback)
+    package.loaded["lookout.shell.git"] = nil
+    package.loaded["lookout.shell.ports"] = nil
+    if not done then
+      error(e, 0)
+    end
   end)
 end)
 

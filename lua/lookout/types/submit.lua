@@ -11,7 +11,7 @@
 --
 -- What CT-7's acceptance tests observe (tests/acceptance/submit_spec.lua) is declared in the sections
 -- "On screen: the submit view" and "The GitHub boundary" below; the rest is the cross-module surface
--- consumers import. core/submit.lua (allowed_events, plan, match, settle_until) and
+-- consumers import. core/submit.lua (allowed_events, review_at, plan, match, settle_until) and
 -- core/submit_machine.lua (transition, hydrate) are the pure modules these shapes are read and built by.
 
 -- Events (FR-054, FR-055, NFR-013) -----------------------------------------------------------------------------
@@ -37,13 +37,22 @@
 ---| { kind: "lines", draft_id: string, path: lookout.RepoPath, side: lookout.Side, range: lookout.LineRange, body: string }
 ---| { kind: "file", draft_id: string, path: lookout.RepoPath, body: string }
 
+---Who reviews which PR at which head, built only by `submit.review_at(pr, login)`. addPullRequestReview
+---names the PR by its node id, so review_at refuses a PrCore without one as local_failed{op = "submit"}
+---naming the missing id, before any GitHub call; a SubmitAt always carries it.
+---@class lookout.SubmitAt
+---@field login string        the gh account's login
+---@field pr integer          PrCore.number
+---@field pr_id string        PrCore.id, never ""
+---@field commit lookout.Sha  PrCore.head_oid
+
 ---What one submission sends, built only by `submit.plan(drafts, placeable, choice, body, at)`. Every draft
 ---given to the plan is in exactly one of `inline` and `to_body`, so no draft is lost (FR-056).
 ---@class lookout.SubmitPlan
 ---@field login string                    the gh account's login (who reviews)
 ---@field pr integer
----@field pr_id string?                 the PR's node id (PrCore.id, from `at.pr_id`), sent as pullRequestId; not in
----                                       the fingerprint, since it names the same PR as `pr`
+---@field pr_id string                    the PR's node id (SubmitAt.pr_id, never ""), sent as pullRequestId; not
+---                                       in the fingerprint, since it names the same PR as `pr`
 ---@field commit lookout.Sha              the head the review is on (GitHub's commitOID)
 ---@field event lookout.PermittedEvent
 ---@field inline lookout.InlineThread[]   ascending by draft id
@@ -226,11 +235,16 @@
 ---The label the submit view shows for an event.
 ---@alias lookout.ReviewEventLabel "Comment" | "Approve" | "Request changes"
 
+---At least one PermittedEvent: element 1 is always present, so a reader may take the first without a
+---guard. allowed_events answers `{}` on a target that is no PR; Comments opens no view then, so a list
+---it hands the view is always this shape, and submit_view.open raises on an empty one before drawing.
+---@alias lookout.NonEmptyPermittedEvents { [1]: lookout.PermittedEvent, [integer]: lookout.PermittedEvent }
+
 ---What shell/submit_view.lua draws. Built by Comments from `submit.allowed_events` and the split a plan of
 ---the current drafts gives (placement depends on neither event nor body).
 ---@class lookout.SubmitViewModel
 ---@field pr integer
----@field events lookout.PermittedEvent[]   allowed_events' answer in its order; never empty
+---@field events lookout.NonEmptyPermittedEvents   allowed_events' answer in its order
 ---@field inline lookout.Draft[]            the drafts going inline (plan.inline's drafts, in its order)
 ---@field to_body lookout.Draft[]           plan.to_body, in body order
 

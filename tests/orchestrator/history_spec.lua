@@ -1009,7 +1009,7 @@ describe("history in a temp repository", function()
   end
 
   local function real_history(r, w)
-    local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 })
+    local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 }, function() end)
     local objects = require("lookout.orchestrator.object_store").new(FACTS, {
       git = git,
       background = function() end,

@@ -59,14 +59,7 @@ local function settle(ms)
   end, 10)
 end
 
----Waits until the buffer's marks are exactly `marks`.
-local function wait_marks(bufnr, marks, ms)
-  wait_until("marks " .. vim.inspect(marks), function()
-    return vim.deep_equal(marks, ow.marks(bufnr))
-  end, ms, function()
-    return ow.view(bufnr)
-  end)
-end
+local wait_marks = ow.wait_marks
 
 -- The world ---------------------------------------------------------------------------------------------------
 
@@ -375,18 +368,10 @@ describe("overlay labels toggle", function()
     local labels = { [40] = { "#142 alice · refactor auth" }, [50] = { "#151 bob · tidy auth" } }
     eq(labels, ow.labels(t.buf))
     keys("<leader>rv")
-    wait_until("the labels to disappear", function()
-      return next(ow.labels(t.buf)) == nil
-    end, nil, function()
-      return ow.view(t.buf)
-    end)
+    ow.wait_labels(t.buf, {})
     eq(marks, ow.marks(t.buf))
     keys("<leader>rv")
-    wait_until("the labels to return", function()
-      return vim.deep_equal(labels, ow.labels(t.buf))
-    end, nil, function()
-      return ow.view(t.buf)
-    end)
+    ow.wait_labels(t.buf, labels)
     eq(marks, ow.marks(t.buf))
   end)
 
@@ -397,11 +382,7 @@ describe("overlay labels toggle", function()
     wait_marks(t.buf, marks)
     eq("", vim.fn.maparg("<leader>rv", "n"), "<leader>rv is unmapped")
     keys("<leader>xv")
-    wait_until("the labels to disappear", function()
-      return next(ow.labels(t.buf)) == nil
-    end, nil, function()
-      return ow.view(t.buf)
-    end)
+    ow.wait_labels(t.buf, {})
     eq(marks, ow.marks(t.buf))
   end)
 
@@ -574,6 +555,66 @@ describe("overlay failures", function()
     end, nil, t.lookout.overlay_status)
     settle(300)
     eq(1, #world.notifications(), "one notification per error kind per session")
+  end)
+
+  it("AS-016: a gh auth failure after a network failure is notified once as its own kind, keeps the marks and is never retried without a trigger", function()
+    local t = start({ index = { { prs = { 142, 151, 160 } }, { fail = "network" }, { fail = "auth" } } })
+    autocmd("BufEnter", t.buf)
+    wait_marks(t.buf, { [40] = { "exact:open" }, [41] = { "exact:open" }, [50] = { "exact:open" }, [63] = { "insert:open" } })
+    local shown = ow.view(t.buf)
+    world.set_time(ow.T0 + 5 * 60)
+    autocmd("FocusGained")
+    wait_until("the network failure's notification", function()
+      return #world.notifications() == 1
+    end, nil, world.notifications)
+    world.set_time(ow.T0 + 6 * 60)
+    autocmd("FocusGained")
+    wait_until("the auth failure's own notification", function()
+      return #world.notifications() == 2
+    end, nil, world.notifications)
+    local auth = world.notifications()[2].msg
+    truthy(auth:find("gh auth login", 1, true), "the second line names the auth failure: " .. auth)
+    eq(nil, world.notifications()[1].msg:find("gh auth login", 1, true), "the first line is the network failure's")
+    eq("⎇ 3 PRs · stale 6m", t.lookout.overlay_status())
+    eq(shown, ow.view(t.buf), "SC-007: the last good marks stay")
+    eq(3, ow.index_queries())
+    settle(600)
+    eq(3, ow.index_queries(), "no retry loop: an auth failure waits for the next trigger")
+
+    world.set_time(ow.T0 + 7 * 60)
+    autocmd("FocusGained")
+    wait_until("the next trigger's query", function()
+      return ow.index_queries() == 4 and t.lookout.overlay_status() == "⎇ 3 PRs · stale 7m"
+    end, nil, t.lookout.overlay_status)
+    settle(300)
+    eq(2, #world.notifications(), "the same auth failure again adds no line")
+    eq(shown, ow.view(t.buf), "the marks still stay")
+  end)
+
+  it("SC-007: a malformed index answer keeps the marks, shows the data's age and is notified once", function()
+    local t = start({ index = { { prs = { 142, 151, 160 } }, { fail = "malformed" } } })
+    autocmd("BufEnter", t.buf)
+    wait_marks(t.buf, { [40] = { "exact:open" }, [41] = { "exact:open" }, [50] = { "exact:open" }, [63] = { "insert:open" } })
+    local shown = ow.view(t.buf)
+    world.set_time(ow.T0 + 4 * 60)
+    autocmd("FocusGained")
+    wait_until("the stale status", function()
+      return t.lookout.overlay_status() == "⎇ 3 PRs · stale 4m"
+    end, nil, t.lookout.overlay_status)
+    eq(shown, ow.view(t.buf), "a parse failure does not clear the overlay")
+    wait_until("one notification", function()
+      return #world.notifications() == 1
+    end, nil, world.notifications)
+    local line = world.notifications()[1].msg
+    truthy(line:find("GitHub", 1, true), "a fetch from GitHub failed: " .. line)
+    world.set_time(ow.T0 + 5 * 60)
+    autocmd("FocusGained")
+    wait_until("the second malformed answer", function()
+      return ow.index_queries() == 3 and t.lookout.overlay_status() == "⎇ 3 PRs · stale 5m"
+    end, nil, t.lookout.overlay_status)
+    settle(300)
+    eq(1, #world.notifications(), "one notification per error kind per session")
+    eq(shown, ow.view(t.buf), "the marks still stay")
   end)
 
   it("FR-012: the statusline counts touching PRs, and after a failure adds the data's age in whole minutes", function()

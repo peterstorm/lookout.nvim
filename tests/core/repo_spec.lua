@@ -478,59 +478,32 @@ describe("repo.key_string", function()
     truthy(vim.endswith(s, h8(name)))
   end)
 
-  it("raises on a key whose fields would leave [A-Za-z0-9._-]", function()
-    for _, k in ipairs({
-      { kind = "commit", sha = "../../etc" },
-      { kind = "pr", n = 1.5 },
-      { kind = "pr", n = "1/2" },
-      { kind = "branch", name = "a", hash8 = "zz/zz" },
-      { kind = "since", branch = "a", hash8 = h8("a"), from = "x y" },
-      { kind = "nope" },
-    }) do
-      truthy(not pcall(repo.key_string, k), vim.inspect(k))
-    end
-  end)
-
   it("renders a commit key's sha lowercase, so one commit has one component", function()
     eq("commit-" .. SHA, repo.key_string({ kind = "commit", sha = SHA:upper() }))
   end)
 
-  it("raises on a forged commit key whose sha is abbreviated", function()
-    truthy(not pcall(repo.key_string, { kind = "commit", sha = SHA:sub(1, 12) }))
-  end)
-
-  it("raises on a forged commit key whose sha is 40 characters but not hex", function()
-    truthy(not pcall(repo.key_string, { kind = "commit", sha = string.rep("z", 40) }))
-  end)
-
-  it("raises on a forged commit key without a sha", function()
-    truthy(not pcall(repo.key_string, { kind = "commit" }))
-  end)
-
-  it("raises on a forged pr key whose number is not a pull request number", function()
-    for _, n in ipairs({ 0, -1, 2 ^ 31 }) do
-      truthy(not pcall(repo.key_string, { kind = "pr", n = n }), tostring(n))
+  it("raises on a key whose fields would leave [A-Za-z0-9._-], and on every forged key", function()
+    for _, case in ipairs({
+      { "a commit sha that climbs out", { kind = "commit", sha = "../../etc" } },
+      { "a fractional pr number", { kind = "pr", n = 1.5 } },
+      { "a pr number with a slash", { kind = "pr", n = "1/2" } },
+      { "a branch hash8 with a slash", { kind = "branch", name = "a", hash8 = "zz/zz" } },
+      { "a since from point with a space", { kind = "since", branch = "a", hash8 = h8("a"), from = "x y" } },
+      { "a kind outside the closed set", { kind = "nope" } },
+      { "an abbreviated commit sha", { kind = "commit", sha = SHA:sub(1, 12) } },
+      { "a 40-character commit sha that is not hex", { kind = "commit", sha = string.rep("z", 40) } },
+      { "a commit key without a sha", { kind = "commit" } },
+      { "pr number 0", { kind = "pr", n = 0 } },
+      { "a negative pr number", { kind = "pr", n = -1 } },
+      { "a pr number past 2^31 - 1", { kind = "pr", n = 2 ^ 31 } },
+      { "a branch hash8 that is not the name's", { kind = "branch", name = "feature/a", hash8 = h8("feature_a") } },
+      { "a branch hash8 that is the name's in another case", { kind = "branch", name = "main", hash8 = h8("main"):upper() } },
+      { "a branch key without a name", { kind = "branch", hash8 = h8("") } },
+      { "a since hash8 that is not the branch's", { kind = "since", branch = "main", hash8 = h8("master"), from = SHA } },
+      { "a since from point that is no full sha", { kind = "since", branch = "main", hash8 = h8("main"), from = SHA:sub(1, 7) } },
+    }) do
+      truthy(not pcall(repo.key_string, case[2]), case[1] .. ": " .. vim.inspect(case[2]))
     end
-  end)
-
-  it("raises on a forged branch key whose hash8 is not the name's", function()
-    truthy(not pcall(repo.key_string, { kind = "branch", name = "feature/a", hash8 = h8("feature_a") }))
-  end)
-
-  it("raises on a forged branch key whose hash8 is the name's in another case", function()
-    truthy(not pcall(repo.key_string, { kind = "branch", name = "main", hash8 = h8("main"):upper() }))
-  end)
-
-  it("raises on a forged branch key without a name", function()
-    truthy(not pcall(repo.key_string, { kind = "branch", hash8 = h8("") }))
-  end)
-
-  it("raises on a forged since key whose hash8 is not the branch's", function()
-    truthy(not pcall(repo.key_string, { kind = "since", branch = "main", hash8 = h8("master"), from = SHA }))
-  end)
-
-  it("raises on a forged since key whose from point is no full sha", function()
-    truthy(not pcall(repo.key_string, { kind = "since", branch = "main", hash8 = h8("main"), from = SHA:sub(1, 7) }))
   end)
 
   it("raises on any branch or since key whose hash8 differs from its name's (property)", function()

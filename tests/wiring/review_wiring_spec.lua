@@ -129,6 +129,25 @@ local function private_worktree(w)
   return nil
 end
 
+---Serves #142 closed from now on.
+---@param w review_world.World
+local function close_pr(w)
+  local pr = w:pr()
+  pr.state = "CLOSED"
+  pr.closed_by = "alice"
+  pr.updated_at = pr.updated_at + 60
+  w:serve()
+end
+
+---Waits until the private checkout `wt` is gone, from git's list and from the disk.
+local function removed(w, wt)
+  wait_for("the private checkout removed", function()
+    return private_worktree(w) == nil and vim.fn.isdirectory(wt.path) == 0
+  end, WAIT * 2, function()
+    return rw.worktrees(w.repo)
+  end)
+end
+
 ---Records every User LookoutRefreshed from now on.
 local function record_refreshes()
   local seen = { n = 0 }
@@ -154,22 +173,31 @@ end
 
 ---Closes every review tab left open, letting the work in flight for it drop.
 local function close_reviews()
+  local failed = {}
   for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
     if vim.t[tab].lookout_panel ~= nil then
       vim.api.nvim_set_current_tabpage(tab)
-      pcall(review, "close")
+      local closed, e = pcall(review, "close")
+      if not closed then
+        failed[#failed + 1] = tostring(e)
+      end
     end
   end
   settle(100)
+  if #failed > 0 then
+    error(":Review close failed: " .. table.concat(failed, "; "), 0)
+  end
 end
 
----it(), then close_reviews whatever the case did.
+---it(), then close_reviews whatever the case did; a failed close fails the case, after its own error.
 local function case(name, fn)
   it(name, function()
     local ok, err = xpcall(fn, debug.traceback)
-    close_reviews()
+    local closed, close_err = pcall(close_reviews)
     if not ok then
-      error(err, 0)
+      error(closed and err or (err .. "\n" .. close_err), 0)
+    elseif not closed then
+      error(close_err, 0)
     end
   end)
 end
@@ -313,21 +341,13 @@ describe("review wiring: :Review worktree and :Review close", function()
     local wt = wait_for("the private checkout of #142", function()
       return rw.panel() ~= nil and vim.endswith(rw.panel_lines()[2] or "", "checked out · private") and private_worktree(w)
     end, WAIT * 2)
-    local pr = w:pr()
-    pr.state = "CLOSED"
-    pr.closed_by = "alice"
-    pr.updated_at = pr.updated_at + 60
-    w:serve()
+    close_pr(w)
     refresh(seen)
     settle(300)
     truthy(private_worktree(w) ~= nil, "kept while its review tab is open")
     vim.api.nvim_set_current_tabpage(tab)
     vim.api.nvim_cmd({ cmd = "tabclose" }, {})
-    wait_for("the private checkout removed", function()
-      return private_worktree(w) == nil and vim.fn.isdirectory(wt.path) == 0
-    end, WAIT * 2, function()
-      return rw.worktrees(w.repo)
-    end)
+    removed(w, wt)
     eq("", require("lookout").review_status(), "no review in the current tab")
   end)
 end)
@@ -354,29 +374,11 @@ local function private_checkout_left(w, edit)
   return wt
 end
 
----Serves #142 closed from now on.
----@param w review_world.World
-local function close_pr(w)
-  local pr = w:pr()
-  pr.state = "CLOSED"
-  pr.closed_by = "alice"
-  pr.updated_at = pr.updated_at + 60
-  w:serve()
-end
-
 ---Another setup, so a new registry whose Session of this directory nothing met yet: as in a Neovim
 ---started again over the checkouts left on disk, with no file entered.
 ---@param w review_world.World
 local function set_up_again(w)
   require("lookout").setup(w:setup_opts({ debounce_ms = 151 }))
-end
-
-local function removed(w, wt)
-  wait_for("the private checkout removed", function()
-    return private_worktree(w) == nil and vim.fn.isdirectory(wt.path) == 0
-  end, WAIT * 2, function()
-    return rw.worktrees(w.repo)
-  end)
 end
 
 local function add_fix(dir)

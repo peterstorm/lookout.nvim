@@ -9,9 +9,18 @@
 -- the next one is taken. `old_path` is set only for a rename or a copy. A binary file has no hunks.
 -- Each hunk side holds exactly its counted lines in file order, context included
 -- (`#old_lines == old_count`); a hunk the text cuts short keeps the lines it has, and its counts are
--- theirs. A `diff --git` section that names no path yields no FileDiff.
+-- theirs. A `diff --git` section that names no path yields no FileDiff; `parse` reports it in its second
+-- answer, so the shell can log the file the review is missing instead of showing a smaller PR silently.
+
+local text = require("lookout.core.text")
 
 local M = {}
+
+---A `diff --git` section `parse` could not turn into a FileDiff, for the shell to log.
+---@class lookout.hunks.Dropped
+---@field section integer  which `diff --git` section of the diff, counted from 1
+---@field header string    its `diff --git` line, sanitized to one line
+---@field reason string
 
 local ESCAPES = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v" }
 
@@ -231,9 +240,10 @@ local function split_lines(text)
 end
 
 ---git's unified diff (-U0 or -U3, renames and copies detected or not) → one FileDiff per file, in
----the diff's order. Total: any text parses.
+---the diff's order, and every section that names no path. Total: any text parses.
 ---@param diff_text string
----@return lookout.FileDiff[]
+---@return lookout.FileDiff[] files
+---@return lookout.hunks.Dropped[] dropped  in the diff's order; empty when every section named its file
 function M.parse(diff_text)
   local lines = split_lines(diff_text)
   local starts = {} ---@type integer[]
@@ -242,11 +252,17 @@ function M.parse(diff_text)
       starts[#starts + 1] = i
     end
   end
-  local files = {} ---@type lookout.FileDiff[]
+  local files, dropped = {}, {} ---@type lookout.FileDiff[], lookout.hunks.Dropped[]
   for k, first in ipairs(starts) do
-    files[#files + 1] = parse_file(lines, first, (starts[k + 1] or #lines + 1) - 1)
+    local file = parse_file(lines, first, (starts[k + 1] or #lines + 1) - 1)
+    if file then
+      files[#files + 1] = file
+    else
+      local header = text.single_line(text.sanitize(lines[first]))
+      dropped[#dropped + 1] = { section = k, header = header, reason = "names no path" }
+    end
   end
-  return files
+  return files, dropped
 end
 
 return M

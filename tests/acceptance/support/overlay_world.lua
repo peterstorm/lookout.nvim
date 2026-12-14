@@ -1,12 +1,14 @@
 -- The CT-2/CT-3 overlay world: a template repository whose bare origin carries the PR heads, stand-in gh
 -- scenarios answering the open-PR index from tests/fixtures/graphql/overlay/index.json, and readers of
--- what the overlay put on screen. It never calls setup, dispatches or waits, and injects no port (AD-9,
--- AD-15): the specs do all of that themselves.
+-- what the overlay put on screen. It never calls setup or dispatches, and injects no port (AD-9, AD-15):
+-- the specs do that themselves. Its one kind of wait is wait_marks' and wait_labels': they run the event
+-- loop until the buffer shows what the spec expects, so a timeout shows what is drawn in one place.
 --
 --   local ow = require("acceptance.support.overlay_world")
 --   local r = ow.repo()                                      -- a fresh registered copy (SC-002)
 --   ow.scenario({ { prs = { 142, 151 } }, { fail = "network" } })
 --   ow.marks(bufnr)   --> { [40] = { "exact:open" }, ... }   ow.labels(bufnr) --> { [40] = { "#142 alice · refactor auth" } }
+--   ow.wait_marks(bufnr, { [40] = { "exact:open" } })         ow.wait_labels(bufnr, {})  -- no labels
 --
 -- The repository looks like GitHub to lookout: origin's URL is git@github.com:lookout/overlay.git, and the
 -- repository's core.sshCommand (ssh.variant simple) is a script beside it that runs the real
@@ -238,9 +240,13 @@ end
 ---@class lookout.test.OverlayAnswer
 ---@field prs integer[]?       the open PRs the index lists, in this order
 ---@field total integer?       totalCount (default #prs)
----@field fail ("network"|"rate_limit")?
+---@field fail ("network"|"rate_limit"|"auth"|"malformed")?
 ---@field reset_at integer?    rate_limit: when the limit resets (default T0 + 600)
 ---@field delay_ms integer?
+
+-- How each failure reaches lookout: "network" gh's lost-connection exit; "rate_limit" GitHub's
+-- RATE_LIMITED; "auth" gh's logged-out exit 4 (its "gh auth login" hint, gh_unauthenticated); "malformed"
+-- a successful exit whose body lacks data.repository.pullRequests (a partial answer, fetch_failed).
 
 local RATE_LIMITED = { type = "RATE_LIMITED", code = "graphql_rate_limit", message = "API rate limit already exceeded for user ID 1." }
 
@@ -248,6 +254,10 @@ local RATE_LIMITED = { type = "RATE_LIMITED", code = "graphql_rate_limit", messa
 local function index_response(a)
   if a.fail == "network" then
     return { exit = 1, stderr = "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n", delay_ms = a.delay_ms }
+  elseif a.fail == "auth" then
+    return { exit = 4, stderr = "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n", delay_ms = a.delay_ms }
+  elseif a.fail == "malformed" then
+    return { stdout = { data = { repository = { pullRequests = { totalCount = 3, nodes = vim.NIL } } } }, delay_ms = a.delay_ms }
   elseif a.fail == "rate_limit" then
     return {
       exit = 1,
@@ -370,6 +380,38 @@ end
 ---@return { marks: table<integer, string[]>, labels: table<integer, string[]> }
 function M.view(bufnr)
   return { marks = M.marks(bufnr), labels = M.labels(bufnr) }
+end
+
+---Runs the event loop until read(bufnr) equals `expected`, for `ms` (default world.WAIT_MS); on timeout
+---raises at the spec's call, naming `what` and showing the buffer's view.
+---@param what string
+---@param read fun(bufnr: integer): table<integer, string[]>
+---@param bufnr integer
+---@param expected table<integer, string[]>
+---@param ms integer?
+local function wait_view(what, read, bufnr, expected, ms)
+  local ok = vim.wait(ms or world.WAIT_MS, function()
+    return vim.deep_equal(expected, read(bufnr))
+  end, 10)
+  if not ok then
+    error(("timed out waiting for %s %s; now: %s"):format(what, vim.inspect(expected), vim.inspect(M.view(bufnr))), 3)
+  end
+end
+
+---Waits until the buffer's marks are exactly `marks` (M.marks' shape).
+---@param bufnr integer
+---@param marks table<integer, string[]>
+---@param ms integer?
+function M.wait_marks(bufnr, marks, ms)
+  wait_view("marks", M.marks, bufnr, marks, ms)
+end
+
+---Waits until the buffer's labels are exactly `labels` (M.labels' shape; {} waits for none).
+---@param bufnr integer
+---@param labels table<integer, string[]>
+---@param ms integer?
+function M.wait_labels(bufnr, labels, ms)
+  wait_view("labels", M.labels, bufnr, labels, ms)
 end
 
 ---The definitions of the three styles of one mark kind ("Exact", "Nearby", "Insert").

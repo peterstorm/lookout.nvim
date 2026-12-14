@@ -1,7 +1,9 @@
 -- shell/git: the GitPort adapter (AD-8, AD-22, NFR-022), the anti-corruption layer between git and
 -- lookout. The only file that passes exe = "git" to shell/process.lua, and it runs only argv that
--- core/gitcmd builds. `new(cwd, timeouts)` binds a port to one directory; every method answers its
--- callback exactly once with a lookout.Result, and none raises.
+-- core/gitcmd builds. `new(cwd, timeouts, on_dropped)` binds a port to one directory; every method
+-- answers its callback exactly once with a lookout.Result, and none raises. A `diff --git` section
+-- core/hunks cannot read (one naming no path) is left out of diff's answer and reported to on_dropped
+-- with the op that read it: its section number, header line and reason, never its body.
 --
 -- What a call answers:
 --   * gitcmd refuses an argument → gitcmd's local_failed{op = "gitcmd.<op>"}, before any process runs;
@@ -36,6 +38,7 @@ local generated = require("lookout.core.generated")
 local gitcmd = require("lookout.core.gitcmd")
 local hunks = require("lookout.core.hunks")
 local path = require("lookout.core.path")
+local paths = require("lookout.shell.paths")
 local process = require("lookout.shell.process")
 local result = require("lookout.core.result")
 local text = require("lookout.core.text")
@@ -393,9 +396,9 @@ end
 ---@param dir string
 ---@return boolean
 local function in_no_work_tree(dir)
-  local abs = vim.fs.normalize(vim.fs.abspath(dir))
+  local abs = paths.absolute(dir)
   local root = vim.fs.root(abs, ".git")
-  return root == nil or vim.fs.relpath(root .. "/.git", abs) ~= nil
+  return root == nil or paths.within(root .. "/.git", abs)
 end
 
 ---Runs `fn` as an async flow and answers `cb` with what it returns.
@@ -471,15 +474,23 @@ function M.version(cwd, timeouts, cb)
   end)
 end
 
+---Where a port reports the `diff --git` sections core/hunks.parse could not read (a section naming no
+---path): called only with a non-empty list, with the op that read them (setup: the log ring, as gh's
+---on_dropped). A dropped section is left out of the answer, never partly trusted.
+---@alias lookout.GitOnDropped fun(op: string, dropped: lookout.hunks.Dropped[])
+
 ---The GitPort over the repository holding `cwd`, each command armed with its kind's timeout
----(lookout.Timeouts carries both). A malformed argument is the caller's bug, raised here.
+---(lookout.Timeouts carries both), reporting what a diff read dropped to `on_dropped`. A malformed
+---argument is the caller's bug, raised here.
 ---@param cwd string
 ---@param timeouts lookout.GitTimeouts
+---@param on_dropped lookout.GitOnDropped
 ---@return lookout.GitPort
-function M.new(cwd, timeouts)
+function M.new(cwd, timeouts, on_dropped)
   check_cwd("git.new", cwd)
   check_ms("git.new", timeouts, "fetch_ms")
   check_ms("git.new", timeouts, "git_ms")
+  assert(vim.is_callable(on_dropped), "git.new: on_dropped must be a function")
 
   ---`start` in this port's directory, armed with its timeouts.
   ---@param op string
@@ -734,7 +745,11 @@ function M.new(cwd, timeouts)
   function port.diff(base, head, paths, context, cb)
     flow(cb, function()
       return read("diff", { base, head }, gitcmd.diff(base, head, paths, context), on_success(function(stdout)
-        return result.ok(hunks.parse(stdout))
+        local files, dropped = hunks.parse(stdout)
+        if #dropped > 0 then
+          on_dropped("diff", dropped)
+        end
+        return result.ok(files)
       end))
     end)
   end

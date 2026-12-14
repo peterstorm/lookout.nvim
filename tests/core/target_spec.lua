@@ -161,19 +161,16 @@ describe("target.parse", function()
   end)
 
   it("a revision core/path refuses is invalid, as a commit as for since: never a request without its revision", function()
-    local path = require("lookout.core.path")
+    local patch = require("support.patch")
     local result = require("lookout.core.result")
-    local rev_arg = path.rev_arg
-    path.rev_arg = function()
+    local refuse = function()
       return result.err({ kind = "local_failed", op = "path.rev_arg", detail = "refused" })
     end
-    local ok, err = pcall(function()
+    patch.with_patched(patch.field(require("lookout.core.path"), "rev_arg", refuse), function()
       invalid("abc1234")
       invalid(SHA1)
       invalid("since abc1234")
     end)
-    path.rev_arg = rev_arg
-    assert(ok, err)
   end)
 
   it("pick, worktree, refresh, close and done are commands, alone and as written", function()

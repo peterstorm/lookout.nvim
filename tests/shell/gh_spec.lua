@@ -91,6 +91,24 @@ local function error_of(r)
   return r.error
 end
 
+---A fresh port's open_prs(max) answer (default max 5).
+---@param max integer?
+---@return lookout.Result
+local function open_prs_answer(max)
+  return answer(function(cb)
+    port().open_prs(max or 5, cb)
+  end)
+end
+
+---A fresh port's answer to a reply of `body` (default "hi") on thread PRRT_open.
+---@param body string?
+---@return lookout.Result
+local function reply_answer(body)
+  return answer(function(cb)
+    port().reply("PRRT_open", body or "hi", cb)
+  end)
+end
+
 ---The logged calls of one key (operationName, REST path or `auth status`/`repo view`).
 local function calls_of(key)
   return vim.tbl_filter(function(c)
@@ -198,9 +216,7 @@ describe("shell/gh reads", function()
         },
       },
     })
-    local index = value_of(answer(function(cb)
-      port().open_prs(5, cb)
-    end))
+    local index = value_of(open_prs_answer())
     eq(5, index.total_open)
     eq(5, index.shown)
     eq({ 142, 145, 131, 127, 119 }, vim.tbl_map(function(pr)
@@ -246,13 +262,9 @@ describe("shell/gh reads", function()
         LookoutOpenPrs = index_page,
       },
     })
-    eq({ kind = "gh_unauthenticated", host = "github.com" }, error_of(answer(function(cb)
-      port().open_prs(5, cb)
-    end)))
+    eq({ kind = "gh_unauthenticated", host = "github.com" }, error_of(open_prs_answer()))
     gh.scenario({ responses = { ["auth status"] = { stdout = "github.com\n  - Git operations protocol: https\n" }, LookoutOpenPrs = index_page } })
-    local e = error_of(answer(function(cb)
-      port().open_prs(5, cb)
-    end))
+    local e = error_of(open_prs_answer())
     eq({ "fetch_failed", "github", "auth_status" }, { e.kind, e.from, e.op })
     eq({}, calls_of("LookoutViewer"), "no LookoutViewer query")
   end)
@@ -273,14 +285,10 @@ describe("shell/gh reads", function()
 
   it("open_prs answers the auth read's failure and the index's failure", function()
     gh.scenario({ responses = { ["auth status"] = fixture("gh/errors.json").network, LookoutOpenPrs = { stdout = fixture("gh/index_page_2.json"), repeats = true } } })
-    local e = error_of(answer(function(cb)
-      port().open_prs(5, cb)
-    end))
+    local e = error_of(open_prs_answer())
     eq({ "fetch_failed", "github", "auth_status" }, { e.kind, e.from, e.op })
     gh.scenario({ responses = { LookoutOpenPrs = fixture("gh/errors.json").server_error } })
-    e = error_of(answer(function(cb)
-      port().open_prs(5, cb)
-    end))
+    e = error_of(open_prs_answer())
     eq({ "fetch_failed", "github", "LookoutOpenPrs" }, { e.kind, e.from, e.op })
     truthy(e.detail:find("502", 1, true), e.detail)
   end)
@@ -619,9 +627,7 @@ describe("shell/gh version and auth_status_for", function()
         LookoutOpenPrs = { stdout = fixture("gh/index_page_2.json"), repeats = true },
       },
     })
-    eq({ kind = "gh_unauthenticated", host = "github.com" }, error_of(answer(function(cb)
-      port().open_prs(5, cb)
-    end)))
+    eq({ kind = "gh_unauthenticated", host = "github.com" }, error_of(open_prs_answer()))
     eq({}, calls_of("LookoutViewer"), "no LookoutViewer query")
   end)
 
@@ -655,17 +661,13 @@ describe("shell/gh reply and set_resolved", function()
     local answer_json = vim.deepcopy(fixture(THREADS_FIXTURE)[REPLY_OP])
     answer_json.data.addPullRequestReviewThreadReply.comment.author = author
     gh.scenario({ responses = { [REPLY_OP] = { stdout = answer_json } } })
-    return answer(function(cb)
-      port().reply("PRRT_open", "hi", cb)
-    end)
+    return reply_answer()
   end
 
   it("reply sends the body byte-equal and answers the posted comment", function()
     local body = 'a "quoted" -F field=@/etc/passwd\nsecond line\t$(rm -rf /) `x` 😀'
     gh.scenario({ responses = { [REPLY_OP] = { stdout = fixture(THREADS_FIXTURE)[REPLY_OP] } } })
-    local comment = value_of(answer(function(cb)
-      port().reply("PRRT_open", body, cb)
-    end))
+    local comment = value_of(reply_answer(body))
     eq({
       id = "PRRC_1100",
       database_id = 1100,
@@ -701,22 +703,16 @@ describe("shell/gh reply and set_resolved", function()
     gh.scenario({ responses = { [REPLY_OP] = { stdout = locked.stdout, stderr = locked.stderr, exit = 1 } } })
     eq(
       { kind = "reply_refused", action = "reply", reason = "Unable to create comment because issue is locked." },
-      error_of(answer(function(cb)
-        port().reply("PRRT_open", "hi", cb)
-      end))
+      error_of(reply_answer())
     )
     gh.scenario({ responses = { [REPLY_OP] = { stdout = { data = { addPullRequestReviewThreadReply = { comment = { id = "PRRC_1" } } } } } } })
-    local e = error_of(answer(function(cb)
-      port().reply("PRRT_open", "hi", cb)
-    end))
+    local e = error_of(reply_answer())
     eq({ "fetch_failed", "github", REPLY_OP }, { e.kind, e.from, e.op })
   end)
 
   it("a reply that times out or answers no JSON is fetch_failed from github", function()
     gh.scenario({ responses = { [REPLY_OP] = fixture("gh/errors.json").network } })
-    local e = error_of(answer(function(cb)
-      port().reply("PRRT_open", "hi", cb)
-    end))
+    local e = error_of(reply_answer())
     eq({ "fetch_failed", "github" }, { e.kind, e.from })
     gh.scenario({ responses = { [REPLY_OP] = { stdout = fixture(THREADS_FIXTURE)[REPLY_OP], delay_ms = 1500 } } })
     e = error_of(answer(function(cb)
@@ -729,9 +725,7 @@ describe("shell/gh reply and set_resolved", function()
   it("AD-13: a reply GitHub answers RATE_LIMITED is rate_limited with the reset read under gh_ms, never reply_refused", function()
     local errors = fixture("gh/errors.json")
     gh.scenario({ responses = { [REPLY_OP] = errors.rate_limited_graphql, rate_limit = { stdout = errors.rate_limit } } })
-    eq({ kind = "rate_limited", reset_at = 1797094200 }, error_of(answer(function(cb)
-      port().reply("PRRT_open", "hi", cb)
-    end)))
+    eq({ kind = "rate_limited", reset_at = 1797094200 }, error_of(reply_answer()))
     eq(1, #calls_of("rate_limit"))
     eq(TIMEOUTS.gh_ms, armed().rate_limit)
   end)
@@ -739,14 +733,10 @@ describe("shell/gh reply and set_resolved", function()
   it("a reply that exits non-zero without GitHub's errors is classified: REST's rate limit, gh logged out", function()
     local errors = fixture("gh/errors.json")
     gh.scenario({ responses = { [REPLY_OP] = errors.rate_limited_rest, rate_limit = { stdout = errors.rate_limit } } })
-    eq({ kind = "rate_limited", reset_at = 1797094200 }, error_of(answer(function(cb)
-      port().reply("PRRT_open", "hi", cb)
-    end)))
+    eq({ kind = "rate_limited", reset_at = 1797094200 }, error_of(reply_answer()))
     eq(1, #calls_of("rate_limit"))
     gh.scenario({ responses = { [REPLY_OP] = errors.unauthenticated_no_token } })
-    eq({ kind = "gh_unauthenticated", host = "github.com" }, error_of(answer(function(cb)
-      port().reply("PRRT_open", "hi", cb)
-    end)))
+    eq({ kind = "gh_unauthenticated", host = "github.com" }, error_of(reply_answer()))
   end)
 
   it("a reply or toggle GitHub answers INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT is fetch_failed carrying GitHub's message, never reply_refused", function()

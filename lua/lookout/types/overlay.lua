@@ -123,7 +123,7 @@
 
 ---@alias lookout.IndexTransition
 ---| { ok: true, state: lookout.IndexState }
----| { ok: false, illegal: { from: lookout.IndexStateKind, event: lookout.IndexEventKind } }
+---| { ok: false, illegal: { from: lookout.IndexStateKind, event: lookout.IndexEventKind, cause: string? } }  cause: why an event outside LC-2's contract (a fail with no error, an error outside the closed set) was refused
 
 ---@alias lookout.RefreshReason "focus" | "enter" | "manual"
 
@@ -378,6 +378,7 @@
 ---@field now fun(): integer        epoch seconds, looked up at call time (peek titles, picker ages, the stale status)
 ---@field labels fun(): boolean      whether labels (virt_text) show, looked up at every draw: the one labels state, owned by
 ---                                   the wiring and shared by every Overlay (FR-005); config.virt_text only seeds it
+---@field log lookout.LogPort        the Session's log: a failure the overlay does not show is written here with its reason
 
 ---Every method returns at once; work for a left buffer is discarded by its lookout.Token (NFR-006).
 ---@class lookout.OverlayOrchestrator

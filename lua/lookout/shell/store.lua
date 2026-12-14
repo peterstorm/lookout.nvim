@@ -250,13 +250,13 @@ local function parse_saved(ok, decoded)
     saved[section] = {}
     local node = sections[section]
     if whole or (node ~= nil and type(node) ~= "table") then
-      dropped[#dropped + 1] = { section = section, id = nil, reason = whole or "is not a table of saved revs" }
+      dropped[#dropped + 1] = { kind = "section", section = section, reason = whole or "is not a table of saved revs" }
     end
     for id, rev in pairs(type(node) == "table" and node or {}) do
       if type(id) == "string" and type(rev) == "string" then
         saved[section][id] = rev
       else
-        dropped[#dropped + 1] = { section = section, id = tostring(id), reason = "is not a saved rev" }
+        dropped[#dropped + 1] = { kind = "item", section = section, id = tostring(id), reason = "is not a saved rev" }
       end
     end
   end

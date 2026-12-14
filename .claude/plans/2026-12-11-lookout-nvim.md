@@ -25,7 +25,7 @@ Interview answers: conform to relay, extending where needed; correctness and no 
 ### AD-1: Context-sliced orchestrators over a per-repository Session
 
 **Choice:**
-- **Orchestrators** `orchestrator/overlay.lua`, `review.lua`, `comments.lua`, `history.lua`, each over its own Ports table (5 to 9 fields).
+- **Orchestrators** `orchestrator/overlay.lua`, `review.lua`, `comments.lua`, `history.lua`, each over its own Ports table (3 to 8 fields: OverlayPorts 3, CommentsPorts 5, HistoryPorts 6, ReviewPorts 8).
 - **Session** (`orchestrator/session.lua`), one per git common directory: repository facts, the PR index and LC-2, single-flight refresh, TTL and rate gate, the `refreshed` event. It builds the **ObjectStore** (`orchestrator/object_store.lua`, AD-23, `session:objects()`): every object read and fetch, recorded PR OIDs, pinning, ref pruning. **HunkCache** (`orchestrator/hunk_cache.lua`, one per Session) gives Overlay PR hunks per (HEAD, PR head, path) through `objects:reads`.
 - **Review's collaborators** draw nothing and only Review calls them: `targets.lua`, `reviewed.lua`, `review_state.lua`, `checkouts.lua` (private worktrees), `branch_review.lua`, `interdiff.lua` (AD-20, AD-24, AD-25).
 - **Communication.** Orchestrators share the Session and ObjectStore by reference and subscribe to `refreshed`; none `require`s another, and three published functions reach their callers injected (an acyclic module graph): `review:open(request, at?)` (peek's `o`); `review:on_open(fn)`, through which `comments.attach(handle)` gets each tab's `ReviewHandle` (Phase 6; no subscriber before); `history.catch_up(request, cb) -> ReviewTarget` (`TargetsPorts.catch_up`, Phase 7). Copying notes is Comments' own action.
@@ -1659,7 +1659,7 @@ Contract Tasks (CT-1 to CT-16) and the LC-1 and LC-2 machine Tasks go in the ear
 
 Each phase ends with a **Completes** line: the FR and AS ids whose last piece it builds, claimed by its Tasks (`spec_anchors`); earlier phases contribute (`spec_contributions`). Every FR and AS id is in exactly one Completes line. Phases 1 and 2 complete nothing; Phase 3 completes FR-074 and FR-103, decided by the Session and ObjectStore alone, so CT-15 and CT-16 fall due there.
 
-**Claims and the runner budget.** A Task's acceptance stop check runs every acceptance file of every contract its claims select ("Time budget"), so decompose groups each phase's anchors so one Task's claims select at most two contracts' file sets; an id anchored in two contracts (FR-001, FR-008, FR-009, FR-030, FR-033, FR-074, FR-103) counts both.
+**Claims and the runner budget.** A Task's acceptance stop check runs every acceptance file of every contract its claims select ("Time budget"), so decompose groups each phase's anchors so one Task's claims select at most two contracts' file sets; an id anchored in two contracts (FR-001, FR-008, FR-009, FR-010, FR-030, FR-033, FR-074, FR-103) counts both.
 
 A Task adds the owned-rule matrix rows of the siblings it builds; each phase lists its rows.
 

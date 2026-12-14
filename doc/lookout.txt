@@ -486,7 +486,9 @@ generated.lockfiles                                 *lookout-generated*
     Gemfile.lock, poetry.lock, Pipfile.lock, pdm.lock, uv.lock, pixi.lock,
     composer.lock, go.sum, go.work.sum, flake.lock, mix.lock, rebar.lock,
     pubspec.lock, Podfile.lock, Package.resolved, Cartfile.resolved,
-    packages.lock.json. A file marked `linguist-generated` in the PR
+    packages.lock.json, paket.lock, gradle.lockfile, MODULE.bazel.lock,
+    stack.yaml.lock, cabal.project.freeze, conan.lock, shard.lock,
+    lazy-lock.json. A file marked `linguist-generated` in the PR
     head's `.gitattributes` is generated too; `-linguist-generated` or
     `linguist-generated=false` shows a lockfile's diff.
 
@@ -712,10 +714,24 @@ and last-look refs move by compare-and-swap, so two Neovims never undo each
 other's move.
 
 Saving reads the file again under its lock and merges item by item, so two
-Neovims on one review keep each other's work. When another session replaced
-an item you wrote, lookout says so once. A review file that is not
-lookout's JSON, or that a newer lookout wrote, is announced once and the
-review is read-only: lookout never overwrites it.
+Neovims on one review keep each other's items as long as both can parse
+them (|lookout-dropped|). When another session replaced an item you
+wrote, lookout says so once. The review is read-only, announced once, when
+its file is not lookout's JSON, holds a submission record lookout cannot
+parse, or was written by a newer lookout: lookout never overwrites such a
+file.
+
+                                                            *lookout-dropped*
+Stored items that fail parsing are lost ~
+Every read parses each stored draft, viewed mark, note and refused reply
+on its own, and drops one that fails (a hand edit, or a field another
+lookout build writes and this one rejects); a section that is not an
+object is dropped whole. The rest of the file is used. A drop is one line
+in |lookout-log| and shows no message. The next write by any session that
+dropped the item (a save, or a submission's claim or settle) rebuilds the
+file from what parsed, so the item is erased from disk for good, and the
+session that wrote it is not told. lookout keeps no copy of a dropped
+item; whether it should is an open decision.
 
 A private checkout is removed when its PR is closed and it is clean, after
 any review tab of it closed. One with uncommitted changes is kept and

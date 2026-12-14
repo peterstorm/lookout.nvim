@@ -96,6 +96,13 @@ local HOSTILE = {
   "# vim: set tw=77:",
 }
 
+---HOSTILE without its NUL line: a file's content through git (which takes a file holding NUL for
+---binary, and the pane then shows no lines), and the two-thread peek row (its NUL twin is the row after
+---it). Every other kind of control character, and both modelines, stay.
+local HOSTILE_NO_NUL = vim.tbl_filter(function(l)
+  return not l:find("%z")
+end, HOSTILE)
+
 ---The same text as virt-text chunks and as virtual lines (strings and chunk lists).
 local HOSTILE_CHUNKS = {
   { "#142 \27[1mbold\27[0m\r", "Comment" },
@@ -481,15 +488,51 @@ local function assert_safe_display(bufnr)
   eq(true, vim.b[bufnr].lookout_safe)
 end
 
+---The floating windows open now.
+---@return integer[]
+local function floats()
+  return vim.tbl_filter(function(w)
+    return vim.api.nvim_win_get_config(w).relative ~= ""
+  end, vim.api.nvim_list_wins())
+end
+
+---Closes every float open now, raising on one that will not close.
 local function close_floats()
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(win).relative ~= "" then
-      vim.api.nvim_win_close(win, true)
-    end
+  for _, win in ipairs(floats()) do
+    vim.api.nvim_win_close(win, true)
+  end
+end
+
+---Runs `body`, then closes every float it left, failed or not: world's reset keeps the current window,
+---which must not be a float. A float that will not close does not hide `body`'s own failure.
+---@param body fun()
+local function with_floats_closed(body)
+  local ok, e = xpcall(body, debug.traceback)
+  for _, win in ipairs(floats()) do
+    pcall(vim.api.nvim_win_close, win, true)
+  end
+  if not ok then
+    error(e, 0)
   end
 end
 
 describe("owner: shell/safe_buf", function()
+  it("the modeline detector sees an unprotected buffer", function()
+    -- The positive control of every `modeline_applied` check: a plain buffer, 'modeline' on, fed
+    -- HOSTILE, takes both its modelines once provoked. A broken provoke or detector fails here instead
+    -- of letting every eq(false, modeline_applied(...)) pass vacuously.
+    local plain = vim.api.nvim_create_buf(false, false)
+    vim.b[plain].lookout_test_control = true
+    vim.api.nvim_buf_set_lines(plain, 0, -1, false, HOSTILE)
+    eq(true, vim.bo[plain].modeline, "precondition: a plain buffer keeps 'modeline' on")
+    eq(false, modeline_applied(plain), "precondition: nothing applied before Neovim processed the modelines")
+    provoke_modelines(plain)
+    eq(3, vim.bo[plain].tabstop, "the top modeline applied")
+    eq(77, vim.bo[plain].textwidth, "the bottom modeline applied")
+    eq(true, modeline_applied(plain))
+    vim.api.nvim_buf_delete(plain, { force = true })
+  end)
+
   it("a scratch buffer shows HOSTILE clean, modelines unapplied", function()
     local b = safe_buf.create({ kind = "scratch", name = "lookout://safe_display/scratch" }).bufnr
     assert_safe_display(b)
@@ -556,14 +599,6 @@ local function assert_clean_buffer(bufnr, marks)
   eq(false, modeline_applied(bufnr), "a HOSTILE modeline was applied")
   eq(false, vim.bo[bufnr].modeline)
   eq(true, vim.b[bufnr].lookout_safe)
-end
-
----The floating windows open now.
----@return integer[]
-local function floats()
-  return vim.tbl_filter(function(w)
-    return vim.api.nvim_win_get_config(w).relative ~= ""
-  end, vim.api.nvim_list_wins())
 end
 
 ---@param win integer
@@ -689,6 +724,7 @@ local function hostile_overlay()
     now = function()
       return 1765411200
     end,
+    log = function() end,
   })
   local _, marks = record_extmarks(function()
     overlay:buf_enter(buf)
@@ -818,58 +854,64 @@ describe("sibling: shell/picker", function()
   end)
 end)
 
+---Keys typed into telescope's prompt in Insert mode ("x" ends Insert mode, so "A" re-enters it).
+---@param lhs string
+local function prompt_keys(lhs)
+  vim.api.nvim_feedkeys("", "x", false)
+  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("A" .. lhs, true, false, true), "mx", false)
+end
+
+---Runs `body` on a 200x50 screen (telescope hides its previewer below 120 columns), its buffers
+---another plugin's (`with_foreign_buffers`); then, failed or not, closes every float, leaves Insert
+---mode and restores the screen size.
+---@param body fun()
+local function with_telescope(body)
+  local columns, lines = vim.o.columns, vim.o.lines
+  vim.o.columns, vim.o.lines = 200, 50
+  local ok, e = pcall(with_floats_closed, function()
+    with_foreign_buffers(body)
+  end)
+  vim.cmd("stopinsert")
+  vim.o.columns, vim.o.lines = columns, lines
+  if not ok then
+    error(e, 0)
+  end
+end
+
 describe("sibling: shell/picker_telescope", function()
   local TELESCOPE = { "plenary.nvim", "telescope.nvim" }
 
-  ---Keys typed into telescope's prompt in Insert mode ("x" ends Insert mode, so "A" re-enters it).
-  local function prompt_keys(lhs)
-    vim.api.nvim_feedkeys("", "x", false)
-    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("A" .. lhs, true, false, true), "mx", false)
-  end
-
   it("the prompt title, the results and the preview buffer are clean, modelines unapplied", function()
-    local columns, lines = vim.o.columns, vim.o.lines
-    vim.o.columns, vim.o.lines = 200, 50 -- telescope hides its previewer below 120 columns
-    local ok, e = xpcall(function()
-      with_foreign_buffers(function()
-        local w = hostile_overlay()
-        world.use_deps(TELESCOPE)
-        require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
-        local _, marks = record_extmarks(function()
-          require("lookout.shell.picker").new(function() end).pick(w.overlay:touching(w.buf), { header = HOSTILE_TEXT }, function() end)
-        end)
-        local prompt = await(function()
-          return vim.iter(vim.api.nvim_list_bufs()):find(function(b)
-            return vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt"
-          end)
-        end, nil, "the telescope prompt")
-        local tp = require("telescope.actions.state").get_current_picker(prompt)
-        local preview = await(function()
-          local pw = tp.preview_win
-          local b = pw and vim.api.nvim_win_is_valid(pw) and vim.api.nvim_win_get_buf(pw)
-          return b and vim.b[b].lookout_safe and b
-        end, nil, "the entry's preview")
-        eq(false, has_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
-        local results = vim.api.nvim_buf_get_lines(tp.results_bufnr, 0, -1, false)
-        truthy(table.concat(results, "\n"):find("refactor", 1, true), "the results list the PR")
-        eq({}, screen_offences(tp.results_bufnr))
-        truthy(#vim.api.nvim_buf_get_lines(preview, 0, -1, false) > #HOSTILE, "the preview shows the PR's hunk")
-        assert_clean_buffer(preview, marks)
-        prompt_keys("<C-c>")
-        await(function()
-          return #floats() == 0
-        end, nil, "telescope to close")
-        settle(50)
+    with_telescope(function()
+      local w = hostile_overlay()
+      world.use_deps(TELESCOPE)
+      require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
+      local _, marks = record_extmarks(function()
+        require("lookout.shell.picker").new(function() end).pick(w.overlay:touching(w.buf), { header = HOSTILE_TEXT }, function() end)
       end)
-    end, debug.traceback)
-    for _, f in ipairs(floats()) do
-      pcall(vim.api.nvim_win_close, f, true)
-    end
-    vim.cmd("stopinsert")
-    vim.o.columns, vim.o.lines = columns, lines
-    if not ok then
-      error(e, 0)
-    end
+      local prompt = await(function()
+        return vim.iter(vim.api.nvim_list_bufs()):find(function(b)
+          return vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt"
+        end)
+      end, nil, "the telescope prompt")
+      local tp = require("telescope.actions.state").get_current_picker(prompt)
+      local preview = await(function()
+        local pw = tp.preview_win
+        local b = pw and vim.api.nvim_win_is_valid(pw) and vim.api.nvim_win_get_buf(pw)
+        return b and vim.b[b].lookout_safe and b
+      end, nil, "the entry's preview")
+      eq(false, has_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
+      local results = vim.api.nvim_buf_get_lines(tp.results_bufnr, 0, -1, false)
+      truthy(table.concat(results, "\n"):find("refactor", 1, true), "the results list the PR")
+      eq({}, screen_offences(tp.results_bufnr))
+      truthy(#vim.api.nvim_buf_get_lines(preview, 0, -1, false) > #HOSTILE, "the preview shows the PR's hunk")
+      assert_clean_buffer(preview, marks)
+      prompt_keys("<C-c>")
+      await(function()
+        return #floats() == 0
+      end, nil, "telescope to close")
+      settle(50)
+    end)
   end)
 end)
 
@@ -979,11 +1021,6 @@ end
 describe("sibling: the review tab through setup (shell/tab, shell/file_pane, shell/object_buf)", function()
   local rw = require("acceptance.support.review_world")
 
-  ---HOSTILE as a file's content: git takes a NUL byte for a binary file, which the pane does not show as
-  ---lines, so the NUL line stays out; every other kind of control character, and both modelines, stay.
-  local HOSTILE_FILE = vim.tbl_filter(function(l)
-    return not l:find("%z")
-  end, HOSTILE)
   local HOSTILE_PATH = "src/hostile.lua"
   ---A commit subject (git keeps no NUL in a message, and ends it at the first line break).
   local HOSTILE_SUBJECT = "hostile \27[31mcommit\27[0m \127\194\155csi bell\7"
@@ -1003,7 +1040,7 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
     local pr = w:pr()
     pr.title = HOSTILE_TEXT
     pr.body = table.concat(HOSTILE, "\n")
-    w:push({ [HOSTILE_PATH] = HOSTILE_FILE }, HOSTILE_SUBJECT)
+    w:push({ [HOSTILE_PATH] = HOSTILE_NO_NUL }, HOSTILE_SUBJECT)
     w:serve()
     w:enter()
     local tab_view = require("lookout.shell.tab")
@@ -1023,7 +1060,7 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
         local _, buf = rw.pane()
         return buf
           and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. HOSTILE_PATH)
-          and vim.api.nvim_buf_line_count(buf) == #HOSTILE_FILE
+          and vim.api.nvim_buf_line_count(buf) == #HOSTILE_NO_NUL
           and buf
       end, nil, "the pane to show " .. HOSTILE_PATH)
     end)
@@ -1125,19 +1162,6 @@ end)
 
 -- The comment views (CT-6, CT-7) and the start picker (CT-9), driven directly with HOSTILE ----------------------
 
----Runs `body`, then closes every float it left, failed or not: world's reset keeps the current window,
----which must not be a float.
----@param body fun()
-local function with_floats_closed(body)
-  local ok, e = xpcall(body, debug.traceback)
-  for _, win in ipairs(floats()) do
-    pcall(vim.api.nvim_win_close, win, true)
-  end
-  if not ok then
-    error(e, 0)
-  end
-end
-
 ---A lookout scratch buffer of three lines in the current window, for a float to open under its line 2.
 ---@return lookout.ComposerAnchor
 local function anchor_window()
@@ -1158,12 +1182,6 @@ local function assert_clean_floats(marks, n)
     eq({}, float_offences(win))
   end
 end
-
----HOSTILE without its NUL line: a file's content through git (which takes a file holding NUL for
----binary), and the two-thread peek row (its NUL twin is the row after it).
-local HOSTILE_NO_NUL = vim.tbl_filter(function(l)
-  return not l:find("%z")
-end, HOSTILE)
 
 ---A thread on lines 2-3 of `path`, its author's login hostile and its one comment `lines`.
 ---@param lines string[]
@@ -1303,41 +1321,28 @@ describe("sibling: shell/start_picker", function()
   end)
 
   it("with telescope, the prompt title and the results lines are clean", function()
-    local columns, lines = vim.o.columns, vim.o.lines
-    vim.o.columns, vim.o.lines = 200, 50
-    local ok, e = xpcall(function()
-      with_foreign_buffers(function()
-        world.use_deps({ "plenary.nvim", "telescope.nvim" })
-        require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
-        require("lookout.shell.start_picker").new(function() end).choose(HOSTILE_MERGES, function() end)
-        local prompt = await(function()
-          return vim.iter(vim.api.nvim_list_bufs()):find(function(b)
-            return vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt"
-          end)
-        end, nil, "the telescope prompt")
-        local tp = require("telescope.actions.state").get_current_picker(prompt)
-        local results = await(function()
-          local shown = vim.api.nvim_buf_get_lines(tp.results_bufnr, 0, -1, false)
-          return table.concat(shown, "\n"):find("refactor", 1, true) and shown
-        end, nil, "the results listing the merges")
-        eq(false, has_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
-        eq({}, vim.tbl_filter(has_control, results))
-        vim.api.nvim_feedkeys("", "x", false)
-        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("A<C-c>", true, false, true), "mx", false)
-        await(function()
-          return #floats() == 0
-        end, nil, "telescope to close")
-        settle(50)
-      end)
-    end, debug.traceback)
-    for _, f in ipairs(floats()) do
-      pcall(vim.api.nvim_win_close, f, true)
-    end
-    vim.cmd("stopinsert")
-    vim.o.columns, vim.o.lines = columns, lines
-    if not ok then
-      error(e, 0)
-    end
+    with_telescope(function()
+      world.use_deps({ "plenary.nvim", "telescope.nvim" })
+      require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
+      require("lookout.shell.start_picker").new(function() end).choose(HOSTILE_MERGES, function() end)
+      local prompt = await(function()
+        return vim.iter(vim.api.nvim_list_bufs()):find(function(b)
+          return vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt"
+        end)
+      end, nil, "the telescope prompt")
+      local tp = require("telescope.actions.state").get_current_picker(prompt)
+      local results = await(function()
+        local shown = vim.api.nvim_buf_get_lines(tp.results_bufnr, 0, -1, false)
+        return table.concat(shown, "\n"):find("refactor", 1, true) and shown
+      end, nil, "the results listing the merges")
+      eq(false, has_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
+      eq({}, vim.tbl_filter(has_control, results))
+      prompt_keys("<C-c>")
+      await(function()
+        return #floats() == 0
+      end, nil, "telescope to close")
+      settle(50)
+    end)
   end)
 end)
 
@@ -1436,9 +1441,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     assert_clean_floats(marks, 1)
     local _, pane_buf = rw.pane()
     assert_clean_buffer(assert(pane_buf), marks)
-    for _, win in ipairs(floats()) do
-      vim.api.nvim_win_close(win, true)
-    end
+    close_floats()
 
     -- The panel's thread entry, and the thread view <CR> opens on it.
     marks = recorded(function()
@@ -1502,9 +1505,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     assert_clean_floats(marks, 2)
     local summary = table.concat(rw.buf_lines(vim.api.nvim_win_get_buf(assert(float_titled("submit review")))), "\n")
     truthy(summary:find("draft title", 1, true), "the summary lists the draft:\n" .. summary)
-    for _, win in ipairs(floats()) do
-      vim.api.nvim_win_close(win, true)
-    end
+    close_floats()
     vim.api.nvim_cmd({ cmd = "Review", args = { "close" } }, {})
   end)
 
@@ -1699,9 +1700,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
       truthy(table.concat(float.lines, "\n"):find("refactor", 1, true), "the float shows the PR's title:\n" .. table.concat(float.lines, "\n"))
       eq(true, float.safe, "the peek float is lookout's")
       assert_clean_floats(marks, 1)
-      for _, f in ipairs(floats()) do
-        vim.api.nvim_win_close(f, true)
-      end
+      close_floats()
     end)
   end
 

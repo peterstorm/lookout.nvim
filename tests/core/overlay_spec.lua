@@ -482,4 +482,18 @@ describe("overlay status (FR-012)", function()
     eq("", overlay.status({ kind = "failing", tried_at = 1, error = ERR }, 3, 5))
     eq("", overlay.status({ kind = "off", reason = { kind = "gh_missing" } }, 3, 5))
   end)
+
+  it("shows an index exactly when index_machine.good_index says the state holds one", function()
+    local overlay = require("lookout.core.overlay")
+    local index_machine = require("lookout.core.index_machine")
+    -- states carrying an index field whatever their kind: only good_index decides whether it is shown
+    for _, state in ipairs({
+      { kind = "fresh", index = INDEX, at = 1, tried_at = 1 },
+      { kind = "stale", index = INDEX, at = 1, tried_at = 1, error = ERR },
+      { kind = "failing", index = INDEX, tried_at = 1, error = ERR },
+      { kind = "off", index = INDEX, reason = { kind = "gh_missing" } },
+    }) do
+      eq(index_machine.good_index(state) ~= nil, overlay.status(state, 3, 600) ~= "", state.kind)
+    end
+  end)
 end)

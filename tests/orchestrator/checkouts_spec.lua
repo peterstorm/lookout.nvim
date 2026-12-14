@@ -587,7 +587,7 @@ local TIMEOUTS = { fetch_ms = 5000, git_ms = 5000 }
 local function temp_world()
   local r = repo.new()
   local head = r:commit_on(r:rev("main"), { ["src/auth.lua"] = "return 1\n" }, "pr head", { where = "work" })
-  local git = require("lookout.shell.git").new(r.dir, TIMEOUTS)
+  local git = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
   local common = assert(vim.uv.fs_realpath(vim.trim((r:query({ "rev-parse", "--path-format=absolute", "--git-common-dir" })))))
   local pins = {}
   local session = fake_session(fresh({ 142 }), pins, common)

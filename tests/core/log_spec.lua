@@ -114,26 +114,27 @@ describe("log", function()
 
   it("refuses a malformed entry", function()
     local log = require("lookout.core.log")
+    local no_at = entry(1)
+    no_at.at = nil -- `over` cannot express an absent field: pairs skips a nil value
     local cases = {
-      { over = { op = "" }, why = "op" },
-      { over = { op = 3 }, why = "op" },
-      { over = { argv_summary = false }, why = "argv_summary" },
-      { over = { at = 1.5 }, why = "at" },
-      { over = { ms = -1 }, why = "ms" },
-      { over = { timeout_ms = 0 }, why = "timeout_ms" },
-      { over = { timeout_ms = "10000" }, why = "timeout_ms" },
-      { over = { outcome = "exploded" }, why = "outcome" },
-      { over = { error_kind = "fetch_failed" }, why = "error_kind" }, -- an ok run carries no error kind
-      { over = { outcome = "failed", error_kind = "" }, why = "error_kind" },
+      { entry = entry(1, { op = "" }), why = "op" },
+      { entry = entry(1, { op = 3 }), why = "op" },
+      { entry = entry(1, { argv_summary = false }), why = "argv_summary" },
+      { entry = entry(1, { at = 1.5 }), why = "at" },
+      { entry = entry(1, { at = "nil" }), why = "at" },
+      { entry = no_at, why = "at" },
+      { entry = entry(1, { ms = -1 }), why = "ms" },
+      { entry = entry(1, { timeout_ms = 0 }), why = "timeout_ms" },
+      { entry = entry(1, { timeout_ms = "10000" }), why = "timeout_ms" },
+      { entry = entry(1, { outcome = "exploded" }), why = "outcome" },
+      { entry = entry(1, { error_kind = "fetch_failed" }), why = "error_kind" }, -- an ok run carries no error kind
+      { entry = entry(1, { outcome = "failed", error_kind = "" }), why = "error_kind" },
     }
     for _, case in ipairs(cases) do
-      local ok, e = pcall(log.append, log.empty(), entry(1, case.over))
-      eq(false, ok, case.why)
+      local ok, e = pcall(log.append, log.empty(), case.entry)
+      eq(false, ok, case.why .. ": " .. vim.inspect(case.entry))
       truthy(tostring(e):find("log entry: " .. case.why, 1, true), tostring(e))
     end
-    local ok, e = pcall(log.append, log.empty(), entry(1, { at = "nil" }))
-    eq(false, ok)
-    truthy(tostring(e):find("log entry: at", 1, true), tostring(e))
   end)
 
   it("accepts a failure with or without an error kind", function()

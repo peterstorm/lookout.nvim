@@ -2,13 +2,15 @@
 -- buffer `lookout://<repo-key>/<sha>/<path>` filled through shell/safe_buf with the lines Review read;
 -- with fugitive loaded (pinned vim-fugitive from tests/deps), the buffer
 -- `fugitive://<common-dir>//<sha>/<path>` that fugitive reads, loaded with modelines off. Either way
--- read-only, b:lookout_safe, and object_buf itself runs no git.
+-- read-only, b:lookout_safe. That object_buf itself runs no git is a dependency-direction rule, held
+-- structurally by tests/architecture/dependency_spec.lua (no require chain from object_buf or fugitive
+-- reaches process, git, gh or ports) and tests/architecture/owners_spec.lua (only shell/process.lua
+-- starts a process).
 
 local world = require("support.world")
 local repo = require("support.repo")
 local object_buf = require("lookout.shell.object_buf")
 
-local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
 local SHA = ("ab"):rep(20)
 local KEY = "github.com_lookout_demo-1a2b3c4d"
 
@@ -190,14 +192,5 @@ describe("object_buf.open with fugitive loaded", function()
     truthy(tostring(msg):find(missing .. ":src/auth.lua", 1, true), tostring(msg))
     eq(before, #vim.api.nvim_list_bufs(), "no buffer added")
     eq(0, vim.fn.bufexists(("fugitive://%s//%s/src/auth.lua"):format(common, missing)))
-  end)
-end)
-
-describe("object_buf runs no git", function()
-  it("requires neither lookout.shell.git nor lookout.shell.process, and starts no process", function()
-    local src = table.concat(vim.fn.readfile(ROOT .. "/lua/lookout/shell/object_buf.lua"), "\n")
-    for _, banned in ipairs({ "lookout.shell.git", "lookout.shell.process", "process.run", "vim.system", "jobstart", "vim.fn.system", "io.popen", "os.execute" }) do
-      eq(nil, src:find(banned, 1, true), "object_buf.lua mentions " .. banned)
-    end
   end)
 end)

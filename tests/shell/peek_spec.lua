@@ -162,14 +162,7 @@ end
 ---@param lhs string
 ---@return boolean
 local function mapped(buf, lhs)
-  local want = vim.api.nvim_replace_termcodes(lhs, true, true, true)
-  for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
-    local raw = m.lhsraw or vim.api.nvim_replace_termcodes(m.lhs, true, true, true)
-    if raw == want and type(m.desc) == "string" and m.desc:find("^lookout") then
-      return true
-    end
-  end
-  return false
+  return require("support.keymap").lookout_map(buf, "n", lhs) ~= nil
 end
 
 ---A normal window on a file-like buffer with the cursor on line 40; answers the window.

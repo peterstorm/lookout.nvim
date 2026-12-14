@@ -82,25 +82,35 @@ local function history_map(lhs)
   return nil
 end
 
----A float's title and lines as one text.
+---What a float rw.float_with found reads: its title (when it has one), then its lines, as one text.
 local function float_text(f)
-  local title = vim.api.nvim_win_get_config(f.win).title
-  if type(title) == "table" then
-    title = table.concat(vim.tbl_map(function(chunk)
-      return chunk[1]
-    end, title))
-  end
-  return (title or "") .. "\n" .. table.concat(f.lines, "\n")
+  return table.concat(f.lines, "\n")
 end
 
----The lookout float whose title or lines hold `needle`, or nil.
-local function float_with(needle)
-  for _, f in ipairs(rw.floats()) do
-    if f.safe and has(float_text(f), needle) then
-      return f
-    end
-  end
-  return nil
+---PR #142 as GitHub's commit→PR lookup names it once merged.
+local MERGED_142 = {
+  number = rw.PR,
+  title = "Refactor auth",
+  url = rw.URL .. "/pull/" .. rw.PR,
+  state = "MERGED",
+  merged = true,
+  mergedAt = "2025-12-11T02:00:00Z",
+  baseRefName = "main",
+  author = { login = "alice" },
+}
+
+---The stand-in gh's responses: every commit→PR lookup answers MERGED_142.
+local function merged_answer()
+  return {
+    responses = {
+      [rw.OPS.commit_prs] = {
+        {
+          stdout = { data = { repository = { object = { __typename = "Commit", associatedPullRequests = { nodes = { MERGED_142 } } } } } },
+          repeats = true,
+        },
+      },
+    },
+  }
 end
 
 local function last_look(w, branch)
@@ -117,21 +127,31 @@ local function catch_up(w)
 end
 
 local function close_reviews()
+  local failed = {}
   for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
     if vim.t[tab].lookout_panel ~= nil then
       vim.api.nvim_set_current_tabpage(tab)
-      pcall(review, "close")
+      local closed, e = pcall(review, "close")
+      if not closed then
+        failed[#failed + 1] = tostring(e)
+      end
     end
   end
   settle(100)
+  if #failed > 0 then
+    error(":Review close failed: " .. table.concat(failed, "; "), 0)
+  end
 end
 
+---it(), then close_reviews whatever the case did; a failed close fails the case, after its own error.
 local function case(name, fn)
   it(name, function()
     local ok, err = xpcall(fn, debug.traceback)
-    close_reviews()
+    local closed, close_err = pcall(close_reviews)
     if not ok then
-      error(err, 0)
+      error(closed and err or (err .. "\n" .. close_err), 0)
+    elseif not closed then
+      error(close_err, 0)
     end
   end)
 end
@@ -156,8 +176,9 @@ describe("history wiring: the blame key", function()
     vim.api.nvim_win_set_cursor(0, { 3, 0 })
     press("<leader>rb")
     local f = wait_for("the blame float", function()
-      return float_with(rw.short(w.repo:rev("main")))
+      return rw.float_with(rw.short(w.repo:rev("main")))
     end, WAIT * 2, rw.floats)
+    truthy(f.safe, "a lookout float")
     truthy(has(float_text(f), "base"), "the commit's subject:\n" .. float_text(f))
     eq({}, messages())
   end)
@@ -169,7 +190,7 @@ describe("history wiring: the blame key", function()
     vim.api.nvim_win_set_cursor(0, { 3, 0 })
     press("<leader>rb")
     wait_for("the uncommitted answer", function()
-      return float_with("No commit holds this line yet")
+      return rw.float_with("No commit holds this line yet")
     end, WAIT * 2, rw.floats)
     vim.bo.modified = false
   end)
@@ -188,42 +209,24 @@ describe("history wiring: the blame key", function()
   end)
 
   case("AS-053: <leader>rb on a line of a commit merged through #142 shows #142 in the peek float, and o opens a review of #142", function()
-    local merged_142 = {
-      number = rw.PR,
-      title = "Refactor auth",
-      url = rw.URL .. "/pull/" .. rw.PR,
-      state = "MERGED",
-      merged = true,
-      mergedAt = "2025-12-11T02:00:00Z",
-      baseRefName = "main",
-      author = { login = "alice" },
-    }
     local w = rw.new()
-    w:serve({
-      responses = {
-        [rw.OPS.commit_prs] = {
-          {
-            stdout = { data = { repository = { object = { __typename = "Commit", associatedPullRequests = { nodes = { merged_142 } } } } } },
-            repeats = true,
-          },
-        },
-      },
-    })
+    w:serve(merged_answer())
     w:enter()
     require("lookout").setup(w:setup_opts())
     vim.cmd.edit(vim.fn.fnameescape(w:path("src/user.lua")))
     vim.api.nvim_win_set_cursor(0, { 3, 0 })
     press("<leader>rb")
     local f = wait_for("the blame float", function()
-      return float_with("#142")
+      return rw.float_with("#142")
     end, WAIT * 2, rw.floats)
+    truthy(f.safe, "a lookout float")
     truthy(has(float_text(f), "Refactor auth"), "the PR's title:\n" .. float_text(f))
     eq(f.win, vim.api.nvim_get_current_win(), "the float holds the cursor")
     press("o")
     wait_for("the review of #142", function()
       return rw.panel() ~= nil and rw.panel_lines()[1] == "#142 Refactor auth"
     end, WAIT * 2)
-    eq(nil, float_with("#142"), "o closed the float")
+    eq(nil, rw.float_with("#142"), "o closed the float")
     eq({}, messages())
   end)
 
@@ -233,7 +236,7 @@ describe("history wiring: the blame key", function()
     vim.api.nvim_win_set_cursor(0, { 3, 0 })
     press("<leader>rb") -- the repository is chosen and the Session's History built while git works
     wait_for("the first blame float", function()
-      return float_with(rw.short(w.repo:rev("main")))
+      return rw.float_with(rw.short(w.repo:rev("main")))
     end, WAIT * 2, rw.floats)
     press("q")
     settle(100)
@@ -348,7 +351,7 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
       truthy(blame_buffer_map("<leader>rb"), "lookout's key in the blame buffer")
       press("<leader>rb")
       local f = wait_for("the blame float", function()
-        return float_with(rw.short(w.repo:rev("main")))
+        return rw.float_with(rw.short(w.repo:rev("main")))
       end, WAIT * 2, rw.floats)
       truthy(has(float_text(f), "base"), "the commit's subject:\n" .. float_text(f))
     end)
@@ -357,45 +360,14 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
 
   case("AS-075: <leader>rb on a fugitive blame line of a commit merged through #142 shows #142 in the peek float", function()
     local w = rw.new()
-    w:serve({
-      responses = {
-        [rw.OPS.commit_prs] = {
-          {
-            stdout = {
-              data = {
-                repository = {
-                  object = {
-                    __typename = "Commit",
-                    associatedPullRequests = {
-                      nodes = {
-                        {
-                          number = rw.PR,
-                          title = "Refactor auth",
-                          url = rw.URL .. "/pull/" .. rw.PR,
-                          state = "MERGED",
-                          merged = true,
-                          mergedAt = "2025-12-11T02:00:00Z",
-                          baseRefName = "main",
-                          author = { login = "alice" },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-            repeats = true,
-          },
-        },
-      },
-    })
+    w:serve(merged_answer())
     w:enter()
     require("lookout").setup(w:setup_opts())
     fugitive_blamed_in(w.git_dir, function()
       blame_buffer({ blame_line(rw.short(w.repo:rev("main"))) })
       press("<leader>rb")
       local f = wait_for("the blame float", function()
-        return float_with("#142")
+        return rw.float_with("#142")
       end, WAIT * 2, rw.floats)
       truthy(has(float_text(f), "Refactor auth"), "the PR's title:\n" .. float_text(f))
     end)
@@ -407,7 +379,7 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
     blame_buffer({ blame_line(("0"):rep(8)) })
     press("<leader>rb")
     wait_for("the uncommitted answer", function()
-      return float_with("No commit holds this line yet")
+      return rw.float_with("No commit holds this line yet")
     end, WAIT * 2, rw.floats)
     eq({}, messages())
   end)

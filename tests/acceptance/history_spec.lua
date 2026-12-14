@@ -55,10 +55,8 @@ local OPS = {
   reply = "LookoutAddPullRequestReviewThreadReply",
   submit = "LookoutAddPullRequestReview",
   my_reviews = "LookoutMyReviews",
-  resolve = "LookoutResolveReviewThread",
-  unresolve = "LookoutUnresolveReviewThread",
 }
-local MUTATIONS = { OPS.reply, OPS.submit, OPS.resolve, OPS.unresolve }
+local iso, texts = rw.iso, rw.texts
 
 -- Content (pure) -------------------------------------------------------------------------------------------
 
@@ -68,19 +66,6 @@ local function numbered(prefix, n, overrides)
     lines[i] = overrides and overrides[i] or ("local %s%d = %d"):format(prefix, i, i)
   end
   return lines
-end
-
-local function iso(t)
-  return os.date("!%Y-%m-%dT%H:%M:%SZ", t)
-end
-
----File lines (or false: deleted) as file contents.
-local function texts(files)
-  local out = {}
-  for path, lines in pairs(files) do
-    out[path] = lines and rw.text(lines) or false
-  end
-  return out
 end
 
 local USER_120 = numbered("u", 20, { [3] = 'local u3 = "login"', [7] = 'local u7 = "form"' })
@@ -323,7 +308,7 @@ end
 ---How many logged gh calls named a GraphQL mutation lookout posts to GitHub.
 local function mutations()
   local n = 0
-  for _, op in ipairs(MUTATIONS) do
+  for _, op in ipairs(rw.MUTATIONS) do
     n = n + gh.count(op)
   end
   return n
@@ -422,25 +407,6 @@ local function build_history(w)
   return h
 end
 
----One associatedPullRequests node for a PR of the model, in the fixture's shape.
----@param pr review_world.Pr
-local function commit_pr_node(pr)
-  local node = vim.deepcopy(fixture(COMMIT_PRS_FIXTURE).data.repository.object.associatedPullRequests.nodes[2])
-  node.number = pr.number
-  node.title = pr.title
-  node.url = ("%s/pull/%d"):format(rw.URL, pr.number)
-  node.state = pr.state
-  node.merged = pr.state == "MERGED"
-  node.mergedAt = pr.state == "MERGED" and iso(pr.merged_at) or vim.NIL
-  node.baseRefName = pr.base_ref
-  node.author = { login = pr.author }
-  return node
-end
-
-local function commit_prs_body(nodes)
-  return { data = { repository = { object = { __typename = "Commit", associatedPullRequests = { nodes = nodes } } } } }
-end
-
 ---The stand-in's LookoutCommitPrs answers: #120's commits get the fixture (a backport PR first, then
 ---#120), #121's their PR, any other commit none.
 ---@param w review_world.World
@@ -452,10 +418,10 @@ local function commit_prs_answers(w, h)
       out[#out + 1] = { stdout = fixture(COMMIT_PRS_FIXTURE), when = { [OID_VAR] = oid }, repeats = true }
     end
     for _, oid in ipairs({ h.x121, h.m121 }) do
-      out[#out + 1] = { stdout = commit_prs_body({ commit_pr_node(w:pr(121)) }), when = { [OID_VAR] = oid }, repeats = true }
+      out[#out + 1] = { stdout = rw.commit_prs_body({ rw.commit_pr_node(w:pr(121)) }), when = { [OID_VAR] = oid }, repeats = true }
     end
   end
-  out[#out + 1] = { stdout = commit_prs_body({}), repeats = true }
+  out[#out + 1] = { stdout = rw.commit_prs_body({}), repeats = true }
   return out
 end
 
@@ -758,6 +724,53 @@ describe("blame to PR", function()
     wait_float("#120")
     settle()
     eq(0, commit_prs_calls(), "no lookup: the answer is remembered by commit")
+  end)
+
+  -- GitHub failing is not "no PR" (FR-060's fallback to the commit is for a commit GitHub associates with
+  -- none): the blame ends in one visible error and no answer (NFR-022), never a guessed commit card.
+  it("NFR-022: <leader>rb on a never-looked-up commit while GitHub fails shows one error line naming the failure, no answer float and no Lua error", function()
+    local c = start({
+      history = true,
+      extra = {
+        [rw.OPS.commit_prs] = {
+          { stdout = "", stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true },
+        },
+      },
+    })
+    vim.v.errmsg = ""
+    blame(c.w, "src/user.lua", 3)
+    wait_for("one notification", function()
+      return #world.notifications() >= 1
+    end)
+    settle()
+    local notes = world.notifications()
+    eq(1, #notes, "one line: " .. vim.inspect(notes))
+    eq(vim.log.levels.ERROR, notes[1].level, "at ERROR")
+    truthy(notes[1].msg:find("502", 1, true), "names GitHub's failure: " .. notes[1].msg)
+    eq(1, commit_prs_calls(), "asked GitHub once, no retry")
+    eq({}, rw.floats(), "no answer float:\n" .. all_floats_text())
+    eq("", vim.v.errmsg, "no Lua error")
+
+    c.extra[rw.OPS.commit_prs] = nil
+    c:session()
+    blame(c.w, "src/user.lua", 3)
+    wait_float("#120")
+    eq(1, commit_prs_calls(), "the failure was not remembered: a later session asks again")
+  end)
+
+  it("FR-060: <leader>rb on an unsaved line asks GitHub nothing and shows the line as not committed, with no error", function()
+    local c = start({ history = true })
+    local buf = edit(c.w, "src/user.lua")
+    edit_buffer(buf, 2, 2, { "local unsaved = true" })
+    vim.v.errmsg = ""
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    press("<leader>rb")
+    local f = wait_float("not committed yet")
+    eq(nil, float_text(f):find("#%d+"), "no PR in the float:\n" .. float_text(f))
+    settle()
+    eq(0, commit_prs_calls(), "no commit→PR lookup")
+    eq({}, world.notifications(), "no notification")
+    eq("", vim.v.errmsg, "no Lua error")
   end)
 end)
 
@@ -1064,6 +1077,113 @@ describe("catch-up", function()
     local other = copy_notes(nil)
     eq(nil, other:find("catch-up note", 1, true), "another start point is another catch-up:\n" .. other)
   end)
+
+  -- The validation and negative paths: each ends in a visible outcome, raises no Lua error and leaves
+  -- every refs/lookout/last-look/* ref where it was (NFR-022, FR-061).
+
+  ---Every refs/lookout/last-look/* ref and its value.
+  local function last_look_refs(w)
+    return vim.split(vim.trim(w.repo:query({ "for-each-ref", "--format=%(refname) %(objectname)", "refs/lookout/last-look/" })), "\n", { trimempty = true })
+  end
+
+  local function tabs()
+    return #vim.api.nvim_list_tabpages()
+  end
+
+  ---Waits for the first notification, lets the loop settle, and answers the only one.
+  local function one_notification()
+    wait_for("a notification", function()
+      return #world.notifications() >= 1
+    end)
+    settle()
+    local notes = world.notifications()
+    eq(1, #notes, "one line: " .. vim.inspect(notes))
+    return notes[1]
+  end
+
+  it("FR-022: :Review since with an unknown revision says so in one error line, opens no tab and moves no last-look point", function()
+    local c = start({
+      history = true,
+      before = function(c0)
+        c0.w.repo:git({ "update-ref", "refs/lookout/last-look/main", c0.h.m120 })
+      end,
+    })
+    local refs = last_look_refs(c.w)
+    vim.v.errmsg = ""
+    review("since", "no-such-rev")
+    local line = one_notification()
+    eq(vim.log.levels.ERROR, line.level, "at ERROR: " .. line.msg)
+    truthy(line.msg:find("no-such-rev", 1, true), "names the revision: " .. line.msg)
+    eq(1, tabs(), "no tab")
+    eq(0, #world.selects(), "no start-point choice")
+    eq(refs, last_look_refs(c.w), "the last-look point is unchanged")
+    eq("", vim.v.errmsg, "no Lua error")
+  end)
+
+  -- Nothing landed since the last look: the catch-up of the empty range opens and says so (its range
+  -- from..to with from = to, no file), asks for nothing, and neither opening nor marking it done moves
+  -- the point.
+  it("FR-061: :Review on the default branch already at its last-look point shows the empty range with no file and leaves the point", function()
+    local c = start({
+      history = true,
+      before = function(c0)
+        c0.w.repo:git({ "update-ref", "refs/lookout/last-look/main", c0.h.d1 })
+      end,
+    })
+    local refs = last_look_refs(c.w)
+    vim.v.errmsg = ""
+    review()
+    wait_panel(range("main", c.h.d1, c.h.d1))
+    eq({}, listed(), "no file: nothing landed")
+    truthy(panel_has("0/0 viewed"), "the Files section says there is none:\n" .. panel_text())
+    eq(0, #world.selects(), "no start-point choice: the point is stored")
+    review("done")
+    wait_for("the done line", function()
+      return #world.notifications() >= 1
+    end)
+    settle()
+    eq(refs, last_look_refs(c.w), "the last-look point is unchanged")
+    eq("", vim.v.errmsg, "no Lua error")
+  end)
+
+  it("FR-062: the first :Review on a branch with no merge to start from says how to start one, offers no empty choice and opens no tab", function()
+    local c = start()
+    vim.v.errmsg = ""
+    review()
+    local line = one_notification()
+    truthy(line.msg:find(":Review since", 1, true), "says how to start a catch-up: " .. line.msg)
+    eq(0, #world.selects(), "no empty start-point choice")
+    eq(1, tabs(), "no tab")
+    eq({}, last_look_refs(c.w), "no last-look point")
+    eq("", vim.v.errmsg, "no Lua error")
+  end)
+
+  it("FR-061: :Review done with no catch-up tab open, or in a PR review's tab, warns and moves no last-look point", function()
+    local c = start({
+      history = true,
+      before = function(c0)
+        c0.w.repo:git({ "update-ref", "refs/lookout/last-look/main", c0.h.m120 })
+      end,
+    })
+    local refs = last_look_refs(c.w)
+    review("done")
+    local line = one_notification()
+    eq(vim.log.levels.WARN, line.level, "at WARN: " .. line.msg)
+    eq(1, tabs(), "no tab opened")
+    eq(refs, last_look_refs(c.w), "the last-look point is unchanged")
+
+    open_pr(c)
+    local before = tabs()
+    review("done")
+    wait_for("the second line", function()
+      return #world.notifications() >= 2
+    end)
+    settle()
+    eq(2, #world.notifications(), "one line for the PR tab: " .. vim.inspect(world.notifications()))
+    eq(vim.log.levels.WARN, world.notifications()[2].level, "at WARN")
+    eq(before, tabs(), "the PR tab stays and nothing opens")
+    eq(refs, last_look_refs(c.w), "a PR review's tab never writes a last-look point")
+  end)
 end)
 
 -- US12: only what changed since my last review -----------------------------------------------------------------
@@ -1365,29 +1485,21 @@ describe("branch review", function()
     truthy(copied:find("local t8 = 8", 1, true), "the moved note's code:\n" .. copied)
     truthy(copied:find("note on t3", 1, true), "the outdated note is still copied:\n" .. copied)
     truthy(copied:find("local t3 = 3", 1, true), "the outdated note quotes its original code:\n" .. copied)
+    local function has_arrow(chunks)
+      return vim.iter(chunks or {}):any(function(chunk)
+        return chunk[1]:find("↷", 1, true) ~= nil
+      end)
+    end
     local function moved_mark()
       if panel_text():find("↷", 1, true) then
         return true
       end
-      for _, m in ipairs(rw.marks(buf)) do
+      return vim.iter(rw.marks(buf)):any(function(m)
         local d = m.details
-        for _, chunk in ipairs(d.virt_text or {}) do
-          if chunk[1]:find("↷", 1, true) then
-            return true
-          end
-        end
-        for _, l in ipairs(d.virt_lines or {}) do
-          for _, chunk in ipairs(l) do
-            if chunk[1]:find("↷", 1, true) then
-              return true
-            end
-          end
-        end
-        if type(d.sign_text) == "string" and d.sign_text:find("↷", 1, true) then
-          return true
-        end
-      end
-      return false
+        return has_arrow(d.virt_text)
+          or vim.iter(d.virt_lines or {}):any(has_arrow)
+          or (type(d.sign_text) == "string" and d.sign_text:find("↷", 1, true) ~= nil)
+      end)
     end
     wait_for("the moved note's ↷", moved_mark)
   end)

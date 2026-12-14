@@ -3,7 +3,9 @@
 -- per kind (NFR-022) and a 64 MiB output cap. `run` returns at once (NFR-001) and answers its callback
 -- exactly once, resumed through `vim.schedule` outside any fast event (AD-2). Every run is appended to
 -- the ring log with the timeout it was armed with (AD-12), before its callback runs; an entry the log
--- refuses still answers the callback, then raises.
+-- refuses still answers the callback, then raises. A run concludes only once its process has exited and
+-- both output pipes reached EOF, on every Neovim (`spawn`, over vim.uv.spawn: 0.10's vim.system drops
+-- output still unread at the exit).
 --
 -- What a run answers:
 --   * the process exited, or was stopped at its timeout → ok { stdout, stderr, code, timed_out }; a
@@ -73,9 +75,106 @@ local ENV = {
 ---@type table<lookout.Exe, string>  absolute paths, resolved on first use
 local resolved = {}
 local current = log.empty()
+
+---What `spawn` is given: vim.system's options as `run` uses them.
+---@class lookout.process.SpawnOpts
+---@field cwd string
+---@field env table<string, string>                     over the editor's environment
+---@field stdin string                                  written whole, then closed
+---@field stdout fun(err: string?, data: string?)       every chunk, then nil at EOF (or an error)
+---@field stderr fun(err: string?, data: string?)
+
+---What `spawn` answers: the running process, to signal.
+---@class lookout.process.Spawned
+---@field kill fun(self: lookout.process.Spawned, signal: string)
+
+---The editor's environment with `env` over it, as vim.system builds it (NVIM names this server).
+---@param env table<string, string>
+---@return string[]
+local function environment(env)
+  local base = vim.fn.environ() ---@type table<string, string>
+  base.NVIM = vim.v.servername
+  base.NVIM_LISTEN_ADDRESS = nil
+  local out = {}
+  for k, v in pairs(vim.tbl_extend("force", base, env)) do
+    out[#out + 1] = ("%s=%s"):format(k, v)
+  end
+  return out
+end
+
+---vim.system's contract over vim.uv.spawn, with every byte the process wrote delivered: `on_exit` runs
+---once the process has exited AND both output pipes reached EOF (or failed). Neovim 0.10's vim.system
+---closes the pipes the moment the exit is reported, dropping output still unread in them (fixed in 0.11,
+---neovim#30846), so on 0.10 a git answer could arrive truncated yet read as ok. Raises when the process
+---cannot start, as vim.system does. Called from the main loop (it reads the environment through vim.fn).
+---@param cmd string[]
+---@param opts lookout.process.SpawnOpts
+---@param on_exit fun(completed: { code: integer, signal: integer })
+---@return lookout.process.Spawned
+local function spawn(cmd, opts, on_exit)
+  local stdin, stdout, stderr = assert(vim.uv.new_pipe(false)), assert(vim.uv.new_pipe(false)), assert(vim.uv.new_pipe(false))
+  local exit ---@type { code: integer, signal: integer }?
+  local open = 2 -- output pipes not yet at EOF
+
+  local function close(h)
+    if not h:is_closing() then
+      h:close()
+    end
+  end
+
+  local function settle()
+    if exit and open == 0 then
+      on_exit(exit)
+    end
+  end
+
+  local handle, pid_or_err
+  handle, pid_or_err = vim.uv.spawn(cmd[1], {
+    args = vim.list_slice(cmd, 2),
+    cwd = opts.cwd,
+    env = environment(opts.env),
+    stdio = { stdin, stdout, stderr },
+    hide = true,
+  }, function(code, signal)
+    close(handle)
+    exit = { code = code, signal = signal }
+    settle()
+  end)
+  if not handle then
+    close(stdin)
+    close(stdout)
+    close(stderr)
+    error(tostring(pid_or_err), 0)
+  end
+
+  for pipe, deliver in pairs({ [stdout] = opts.stdout, [stderr] = opts.stderr }) do
+    pipe:read_start(function(err, data)
+      deliver(err, data)
+      if err or data == nil then
+        pipe:read_stop()
+        close(pipe)
+        open = open - 1
+        settle()
+      end
+    end)
+  end
+  stdin:write(opts.stdin)
+  stdin:shutdown(function()
+    close(stdin)
+  end)
+
+  return {
+    kill = function(_, sig)
+      if not handle:is_closing() then
+        handle:kill(sig)
+      end
+    end,
+  }
+end
+
 -- The spawner `run` calls. Tests replace it in a fresh module instance (debug.setupvalue) to make a
 -- pipe fail, which no real executable can; it is not part of the module's surface.
-local system = vim.system
+local system = spawn
 
 -- Pure ------------------------------------------------------------------------------------------------
 

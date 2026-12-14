@@ -14,7 +14,8 @@
 --     reported in `dropped`, never partly trusted. Reasons name fields, never bodies (AD-8 "Logging").
 --   * `index` is PrIndex's only constructor: shown = #prs <= total_open, the most recently updated kept.
 --   * A Thread's comments are never empty, the first is its opener: a thread whose opener fails or
---     that has no comment is dropped (CT-6).
+--     that has no comment is dropped (CT-6). A thread whose comments.totalCount exceeds the comments
+--     the answer holds is kept with those, and the unread rest is reported in `dropped`.
 --   * Every login (an author, merger, closer, reviewer, the viewer, a fork's owner) is sanitized
 --     (core/text) before it is held to a login's shape: one holding a control character is kept
 --     cleaned, never dropped for it (FR-152); one still malformed once cleaned fails its record.
@@ -593,7 +594,9 @@ end
 function M.pr_detail(stdout, number)
   local decoded = decode(stdout)
   local node = at(decoded, "data", "repository", "pullRequest")
-  if node == nil and type(at(decoded, "data", "repository")) == "table" then
+  -- a null pullRequest with no error is a PR GitHub does not know; with errors, answer_error tells
+  -- NOT_FOUND from the real cause (FORBIDDEN, an SSO-protected resource, ...)
+  if node == nil and type(at(decoded, "data", "repository")) == "table" and #list(at(decoded, "errors")) == 0 then
     return result.err({ kind = "pr_not_found", number = number })
   elseif type(node) ~= "table" then
     return result.err(answer_error(decoded, OP.detail, "data.repository.pullRequest", number))
@@ -699,9 +702,15 @@ local function thread(node, dropped)
   if not t.anchor then
     return nil, why
   end
-  t.comments, why = comments(at(node, "comments", "nodes"), dropped)
+  local nodes = at(node, "comments", "nodes")
+  t.comments, why = comments(nodes, dropped)
   if not t.comments then
     return nil, why
+  end
+  -- GitHub answers a thread's first 100 comments; the rest are reported, so a cut thread never reads as whole
+  local total, read = at(node, "comments", "totalCount"), #list(nodes)
+  if is_integer(total) and total > read then
+    drop(dropped, "comment", t.id, ("%d of the thread's %d comments were not read: the answer holds the first %d"):format(total - read, total, read))
   end
   return t
 end

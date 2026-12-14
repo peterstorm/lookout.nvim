@@ -6,6 +6,7 @@
 -- `virt_lines = safe_buf.virt_lines(...)`. Real files in private worktrees, which load_file loads, are
 -- not lookout's buffers: they follow the user's 'modeline' and take no lines from set_lines.
 
+local paths = require("lookout.shell.paths")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -143,7 +144,7 @@ end
 ---@param abs string
 ---@return integer bufnr
 function M.load_file(abs)
-  if vim.fn.isabsolutepath(abs) == 0 then
+  if not paths.is_absolute(abs) then
     error(("safe_buf.load_file: %q is not an absolute path"):format(abs), 2)
   end
   local existing = vim.fn.bufexists(abs) == 1 and vim.fn.bufadd(abs) or nil

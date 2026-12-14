@@ -255,14 +255,6 @@ local function drift_key(side, commit, path, head)
   return ("%s|%s|%s|%s"):format(side, commit, path, head)
 end
 
----Who reviews which PR at which head, as submit.plan takes it.
----@param pr lookout.PrCore
----@param login string
----@return { login: string, pr: integer, pr_id: string?, commit: lookout.Sha }
-local function plan_at(pr, login)
-  return { login = login, pr = pr.number, pr_id = pr.id, commit = pr.head_oid }
-end
-
 ---The record a won claim stores before `plan` is sent (AD-5): what it sends, the revision `doc` holds of
 ---each draft it sends, and the window its outcome may still arrive in.
 ---@param id string
@@ -954,6 +946,10 @@ function M.new(objects, ports)
     elseif not login.ok then
       return report(login.error)
     end
+    local at = submit.review_at(pr, login.value)
+    if not at.ok then
+      return report(at.error)
+    end
     local placeable = placeable_of(pr, h.current)
     if placeable == nil then
       return
@@ -961,7 +957,7 @@ function M.new(objects, ports)
       return report(placeable.error)
     end
     local doc = assert(doc_of(t), "a review tab's document is loaded")
-    local plan = submit.plan(live_values(doc.drafts), placeable.value, choice, body, plan_at(pr, login.value))
+    local plan = submit.plan(live_values(doc.drafts), placeable.value, choice, body, at.value)
     local record = record_of(ports.new_id(), plan, doc, ports.now(), ports.config.timeouts.submit_ms)
     claim_and_send(t, { kind = "new", record = record }, plan, { won = "record" })
   end
@@ -980,6 +976,11 @@ function M.new(objects, ports)
       settle(t, { kind = "rejected", record_id = old.id })
       return
     end
+    local at = submit.review_at(pr, old.login)
+    if not at.ok then
+      step(t, { kind = "reconcile_failed" })
+      return report(at.error)
+    end
     local placeable = placeable_of(pr, h.current)
     if placeable == nil then
       return
@@ -991,9 +992,8 @@ function M.new(objects, ports)
     local sent = vim.tbl_filter(function(d)
       return old.draft_revs[d.id] ~= nil
     end, live_values(doc.drafts))
-    local at = plan_at(pr, old.login)
-    local body = typed_body(old, submit.plan(sent, placeable.value, choice, "", at).body_final)
-    local plan = submit.plan(sent, placeable.value, choice, body, at)
+    local body = typed_body(old, submit.plan(sent, placeable.value, choice, "", at.value).body_final)
+    local plan = submit.plan(sent, placeable.value, choice, body, at.value)
     local record = record_of(ports.new_id(), plan, doc, ports.now(), ports.config.timeouts.submit_ms)
     claim_and_send(t, { kind = "replace", expected_id = old.id, record = record }, plan, { won = "replaced", failed = "reconcile_failed" })
   end
@@ -1035,6 +1035,10 @@ function M.new(objects, ports)
     elseif not login.ok then
       return report(login.error)
     end
+    local at = submit.review_at(pr, login.value)
+    if not at.ok then
+      return report(at.error)
+    end
     local events = submit.allowed_events(h.target, login.value)
     if #events == 0 then
       return
@@ -1046,7 +1050,7 @@ function M.new(objects, ports)
       return report(placeable.error)
     end
     local doc = assert(doc_of(t), "a review tab's document is loaded")
-    local plan = submit.plan(live_values(doc.drafts), placeable.value, events[1], "", plan_at(pr, login.value))
+    local plan = submit.plan(live_values(doc.drafts), placeable.value, events[1], "", at.value)
     local model = {
       pr = pr.number,
       events = events,

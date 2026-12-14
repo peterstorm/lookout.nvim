@@ -4,11 +4,14 @@
 -- it loads (shell/picker_telescope.lua). Without it the pick is `vim.ui.select` beside a `lookout
 -- preview` float on the right half that lists every entry's precomputed preview under the heading
 -- "<i>. #<n> <title>" (its list number, PR number and title). That float closes when the choice returns
--- (chosen or cancelled) and on a new pick. Telescope not installed falls back silently; a telescope that
--- is installed but fails to load falls back too, its load error told through `notify` once per port.
+-- (chosen or cancelled) and on a new pick. Telescope is detected through shell/optional_plugin: not
+-- installed falls back silently; installed but failing to load, or raising as the telescope picker is
+-- built (a broken telescope.pickers, say), falls back too, the error told through `notify` once per port,
+-- and a late answer from the broken telescope is dropped, so `on_choice` still answers exactly once.
 -- Either backend shows each entry's text, each heading and the header on one line without control
 -- characters, and every preview through safe_buf (AD-8).
 
+local optional_plugin = require("lookout.shell.optional_plugin")
 local safe_buf = require("lookout.shell.safe_buf")
 local text = require("lookout.core.text")
 
@@ -57,23 +60,6 @@ local function once(on_choice)
       on_choice(entry)
     end
   end
-end
-
----What requiring telescope gave: loaded, not installed, or installed but raising while it loads.
----@alias lookout.TelescopeLoad { kind: "loaded" } | { kind: "absent" } | { kind: "broken", error: string }
-
----@return lookout.TelescopeLoad
-local function load_telescope()
-  local ok, err = pcall(require, "telescope")
-  if ok then
-    return { kind = "loaded" }
-  end
-  local msg = tostring(err)
-  -- only telescope itself missing; a module telescope requires being missing is a broken install
-  if vim.startswith(msg, "module 'telescope' not found") then
-    return { kind = "absent" }
-  end
-  return { kind = "broken", error = msg }
 end
 
 -- The native backend -----------------------------------------------------------------------------------------
@@ -153,11 +139,11 @@ end
 
 -- The port ---------------------------------------------------------------------------------------------------
 
----The PickerPort, telling a telescope load error through `notify` (WARN) the first time it happens.
+---The PickerPort, telling a broken telescope through `notify` (WARN) the first time it happens.
 ---@param notify lookout.NotifyFn
 ---@return lookout.PickerPort
 function M.new(notify)
-  local reported = false
+  local telescope = optional_plugin.new("telescope", notify, "picking with vim.ui.select")
 
   ---Offers `entries`; answers `on_choice` once with the chosen entry, or nil when the pick is cancelled
   ---or there is no entry (then nothing opens and the answer is immediate).
@@ -173,16 +159,11 @@ function M.new(notify)
       answer(nil)
       return
     end
-    local telescope = load_telescope()
-    if telescope.kind == "loaded" then
-      require("lookout.shell.picker_telescope").pick(p, answer)
-      return
-    end
-    if telescope.kind == "broken" and not reported then
-      reported = true
-      notify("lookout: telescope failed to load, picking with vim.ui.select: " .. telescope.error, vim.log.levels.WARN)
-    end
-    native(p, answer)
+    telescope.use(answer, function(_, answer_telescope)
+      require("lookout.shell.picker_telescope").pick(p, answer_telescope)
+    end, function(answer_native)
+      native(p, answer_native)
+    end)
   end
 
   return { pick = pick }

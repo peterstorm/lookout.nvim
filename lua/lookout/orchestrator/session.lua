@@ -75,17 +75,6 @@ local function changed_heads(before, index)
   return changed
 end
 
----The LC-2 event a failure drives: a quiet error switches the overlay off, a loud one fails it.
----@param e lookout.Error
----@param at integer
----@return lookout.IndexEvent
-local function failure_event(e, at)
-  if result.split(e).kind == "quiet" then
-    return { kind = "switch_off", reason = e }
-  end
-  return { kind = "fail", error = e, at = at }
-end
-
 -- Shell ---------------------------------------------------------------------------------------------
 
 ---@param remotes lookout.GitRemote[]
@@ -141,12 +130,14 @@ function M.for_dir(cwd, ports, cb)
   local listeners = {} ---@type { fn: fun(state: lookout.IndexState) }[]  one entry per subscription
   local session = {} ---@type lookout.Session
 
-  ---Applies an LC-2 event; LC-2 refusing one the Session built is a defect, raised.
+  ---Applies an LC-2 event; LC-2 refusing one the Session built is a defect, raised with the step and its
+  ---cause (an error outside the closed set), which `run` writes to the log.
   ---@param event lookout.IndexEvent
   local function step(event)
     local t = index_machine.transition(state, event)
     if not t.ok then
-      error(("session: LC-2 has no %s from %s"):format(t.illegal.event, t.illegal.from), 2)
+      local cause = t.illegal.cause and (": " .. t.illegal.cause) or ""
+      error(("session: LC-2 has no %s from %s%s"):format(t.illegal.event, t.illegal.from, cause), 2)
     end
     state = t.state
   end
@@ -169,7 +160,7 @@ function M.for_dir(cwd, ports, cb)
   ---@param shown boolean
   ---@return lookout.session.Outcome
   local function failed(e, shown)
-    step(failure_event(e, ports.now()))
+    step(index_machine.failure_event(e, ports.now()))
     return { answer = result.err(e), shown = shown }
   end
 

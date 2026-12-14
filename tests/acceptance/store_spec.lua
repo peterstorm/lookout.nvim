@@ -283,11 +283,7 @@ local function live_draft_item(doc, body)
 end
 
 ---The live submission records stored for the repository (lookout.SubmissionRecord values).
-local function live_records(w)
-  return cw.stored(w, function(v)
-    return type(v.id) == "string" and type(v.fingerprint) == "string" and type(v.draft_revs) == "table" and type(v.settle_until) == "number"
-  end)
-end
+local live_records = cw.records
 
 ---The live local note whose body is `body`, or nil.
 local function stored_note(w, body)

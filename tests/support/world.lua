@@ -3,13 +3,13 @@
 --     tests/support/bin (stand-in gh, git shim) first on PATH and the real git in LOOKOUT_REAL_GIT;
 --   * installs stand-ins for vim.notify, vim.ui.select, vim.ui.open, vim.lsp.buf.hover and os.time,
 --     looked up at call time by lookout, capturing every call;
---   * installs pass-through stand-ins for vim.system, vim.schedule, vim.schedule_wrap, vim.defer_fn and
---     vim.uv.new_timer: the callbacks lookout's code hands them are wrapped to do nothing once restart()
---     ends lookout's lifetime, and the timers it creates are registered for restart() to close
---     (lookout/shell/process.lua captures vim.system at load, so a lookout loaded after this picks the
---     stand-in up);
---   * registers an after-each cleanup, world.cleanup (restart() then reset()), so each testcase starts
---     clean.
+--   * installs pass-through stand-ins for vim.system, vim.uv.spawn, vim.schedule, vim.schedule_wrap,
+--     vim.defer_fn and vim.uv.new_timer: the callbacks lookout's code hands them are wrapped to do nothing
+--     once restart() ends lookout's lifetime, and the timers it creates are registered for restart() to
+--     close (lookout/shell/process.lua spawns through vim.uv.spawn, looked up at each run, so a run still
+--     in flight at a restart is never answered, and its timeout timer is closed);
+--   * registers an after-each cleanup, world.cleanup (restart(), then support.repo's SC-002 check, then
+--     reset()), so each testcase starts clean; it raises when loaded outside tests/run.lua.
 -- It never calls setup, dispatches or waits (AD-9): specs do that themselves.
 --
 --   local world = require("support.world")
@@ -29,8 +29,7 @@ M.WAIT_MS = tonumber(vim.env.LOOKOUT_WAIT_MS) or 1500
 
 -- Environment -----------------------------------------------------------------------------------------
 
-M.TMP = vim.fn.tempname()
-vim.fn.mkdir(M.TMP, "p")
+M.TMP = repo.canonical_dir(vim.fn.tempname())
 local home = M.TMP .. "/home"
 M.HOME = home
 for _, d in ipairs({ "", "/.config", "/.local/share", "/.local/state", "/.cache" }) do
@@ -71,13 +70,11 @@ if not vim.startswith(vim.env.PATH or "", M.BIN .. ":") then
   vim.env.PATH = M.BIN .. ":" .. (vim.env.PATH or "")
 end
 
----A fresh empty directory under the world's temp tree.
+---A fresh empty directory under the world's temp tree, resolved (as git answers it).
 ---@param name string?
 ---@return string
 function M.tmpdir(name)
-  local d = vim.fn.tempname() .. (name and ("-" .. name:gsub("[^%w_.-]", "_")) or "")
-  vim.fn.mkdir(d, "p")
-  return d
+  return repo.canonical_dir(vim.fn.tempname() .. (name and ("-" .. name:gsub("[^%w_.-]", "_")) or ""))
 end
 
 -- Templates ------------------------------------------------------------------------------------------
@@ -116,8 +113,8 @@ end
 -- callbacks it scheduled and those of its child processes (on_exit, stdout, stderr) never run. The
 -- processes themselves run on to their end, as vim.system's children outlive a Neovim that quits (and as
 -- the stand-in gh must, to consume its scripted answer). Each stand-in acts only while a lua/lookout/ file
--- is on the call stack, so the harness's own work (repo helpers' vim.system(...):wait(), peers, a spec's
--- timers) is never touched: vim.system, vim.schedule, vim.schedule_wrap and vim.defer_fn wrap the
+-- is on the call stack, so the harness's own work (support.system's runs, peers, a spec's timers) is
+-- never touched: vim.system, vim.uv.spawn, vim.schedule, vim.schedule_wrap and vim.defer_fn wrap the
 -- callbacks lookout hands them with while_alive (wrapped where lookout hands them over, since Neovim's
 -- own timer callbacks for vim.defer_fn and vim.schedule_wrap later call vim.schedule with no lookout file
 -- on the stack), and vim.uv.new_timer registers the timer in the lifetime for restart() to close.
@@ -190,6 +187,7 @@ local originals = {
   hover = vim.lsp.buf.hover,
   time = os.time,
   system = vim.system,
+  spawn = vim.uv.spawn,
   new_timer = vim.uv.new_timer,
   schedule = vim.schedule,
   schedule_wrap = vim.schedule_wrap,
@@ -257,6 +255,17 @@ local stand_ins = {
     own_opts.stderr = while_alive(owner, own_opts.stderr)
     return originals.system(cmd, own_opts, while_alive(owner, on_exit))
   end,
+  -- lookout/shell/process spawns here: its exit callback, which answers the run once the output is read,
+  -- belongs to the lifetime that started it. Only a spawn lookout's own code makes: vim.system spawns
+  -- through here too, and its internal exit callback must run for its wait() to return (the vim.system
+  -- stand-in already wraps the callbacks lookout hands it).
+  spawn = function(path, options, on_exit)
+    local caller = debug.getinfo(2, "S")
+    if caller and vim.startswith(caller.source, LOOKOUT_SOURCE) then
+      on_exit = while_alive(lifetime, on_exit)
+    end
+    return originals.spawn(path, options, on_exit)
+  end,
   new_timer = function()
     local timer, err, name = originals.new_timer()
     if timer and started_by_lookout() then
@@ -294,6 +303,7 @@ function M.install()
   vim.lsp.buf.hover = stand_ins.hover
   os.time = stand_ins.time
   vim.system = stand_ins.system
+  vim.uv.spawn = stand_ins.spawn
   vim.uv.new_timer = stand_ins.new_timer
   vim.schedule = stand_ins.schedule
   vim.schedule_wrap = stand_ins.schedule_wrap
@@ -308,6 +318,7 @@ function M.restore()
   vim.lsp.buf.hover = originals.hover
   os.time = originals.time
   vim.system = originals.system
+  vim.uv.spawn = originals.spawn
   vim.uv.new_timer = originals.new_timer
   vim.schedule = originals.schedule
   vim.schedule_wrap = originals.schedule_wrap
@@ -383,8 +394,10 @@ function M.git_calls(sub)
   if fd then
     fd:close()
   end
+  -- Only whole lines: a shim still writing its line leaves a partial one at the end, read next time.
+  local complete = text:match("^.*\n") or ""
   local calls = {}
-  for line in text:gmatch("[^\n]+") do
+  for line in complete:gmatch("[^\n]+") do
     local c = vim.json.decode(line)
     if sub == nil or c.sub == sub then
       calls[#calls + 1] = c
@@ -486,10 +499,17 @@ function M.use_deps(names)
       local files = vim.fn.globpath(dir, "plugin/**/*.vim", false, true)
       vim.list_extend(files, vim.fn.globpath(dir, "plugin/**/*.lua", false, true))
       table.sort(files)
-      for _, f in ipairs(files) do
-        vim.cmd.source(vim.fn.fnameescape(f))
-      end
+      local sourced, e = pcall(function()
+        for _, f in ipairs(files) do
+          vim.cmd.source(vim.fn.fnameescape(f))
+        end
+      end)
+      -- Recorded even when a plugin file raised (one refusing this Neovim's version), so reset() still
+      -- takes the checkout off 'runtimepath' and undoes what its files did before the error.
       loaded_deps[#loaded_deps + 1] = { name = name, dir = dir, modules = top_modules(dir), added = surface_added(before, editor_surface()) }
+      if not sourced then
+        error(e, 2)
+      end
     end
   end
 end
@@ -598,8 +618,9 @@ end
 ---'previewwindow' from e.g. a fugitive blame) and one empty buffer; optional plugins removed; fresh
 ---stand-ins (captures emptied, real time); per-testcase env cleared (gh scenario, git shim log and delays);
 ---typeahead drained unexecuted (telescope's Picker:find queues an "A" no testcase may inherit).
----Raises if more than one tabpage or window survives the closes, naming each close that failed; it still
----finishes the rest of the reset first, so the next testcase does not inherit plugins or stand-ins too.
+---Raises if more than one tabpage or window, or any buffer besides the fresh one, survives the closes and
+---deletes, naming each that failed; it still finishes the rest of the reset first, so the next testcase
+---does not inherit plugins or stand-ins too.
 function M.reset()
   while vim.fn.getchar(1) ~= 0 do
     vim.fn.getchar(0)
@@ -627,35 +648,54 @@ function M.reset()
   local fresh = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(keep, fresh)
   for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    if b ~= fresh then
-      pcall(vim.api.nvim_buf_delete, b, { force = true })
+    if b ~= fresh and vim.api.nvim_buf_is_valid(b) then -- a delete's autocmds may already have wiped it
+      close(("nvim_buf_delete(%d)"):format(b), vim.api.nvim_buf_delete, b, { force = true })
     end
   end
+  -- A surviving buffer carries its lines, buffer-local maps and autocmds into the next testcase.
+  local survivors = vim.tbl_filter(function(b)
+    return b ~= fresh and vim.api.nvim_buf_is_valid(b)
+  end, vim.api.nvim_list_bufs())
   remove_deps()
   M.install()
   gh.clear()
   vim.env.LOOKOUT_SLOW_GIT = nil
   vim.env.LOOKOUT_FAKE_GIT_LOG = nil
+  local failed = #close_errors > 0 and table.concat(close_errors, "; ") or "none"
   if tabs ~= 1 or wins ~= 1 then
     error(("world.reset: %d tabpage%s and %d window%s remain, not one of each; failed closes: %s"):format(
       tabs,
       tabs == 1 and "" or "s",
       wins,
       wins == 1 and "" or "s",
-      #close_errors > 0 and table.concat(close_errors, "; ") or "none"
+      failed
+    ), 2)
+  elseif #survivors > 0 then
+    error(("world.reset: buffer%s %s remain%s besides the fresh one; failed closes: %s"):format(
+      #survivors == 1 and "" or "s",
+      table.concat(survivors, ", "),
+      #survivors == 1 and "s" or "",
+      failed
     ), 2)
   end
 end
 
----The after-each cleanup the world registers: restart() then reset().
+---The after-each cleanup the world registers, in this order: restart(), so lookout starts no more work;
+---then SC-002's check that every registered repository is unchanged (support.repo), so a git mutation
+---lookout made up to its end is caught; then reset(). A failed check is raised after the reset, so the
+---next testcase still starts clean.
 function M.cleanup()
   M.restart()
+  local checked, e = pcall(repo.check)
   M.reset()
+  if not checked then
+    error(e, 0)
+  end
 end
 
 M.install()
-if _G.after_each_check then
-  _G.after_each_check(M.cleanup)
-end
+-- Fails closed: loaded any other way, the specs would run without SC-002 and the per-testcase cleanup.
+assert(_G.after_each_check, "support.world: run specs through tests/run.lua (nvim -l tests/run.lua <specs>), whose after_each_check runs world.cleanup")
+_G.after_each_check(M.cleanup)
 
 return M

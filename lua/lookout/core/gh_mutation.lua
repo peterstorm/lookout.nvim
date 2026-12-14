@@ -13,14 +13,15 @@
 --   LookoutUnresolveReviewThread            { threadId }
 --
 -- submit_review(host, plan) takes only the plan's PermittedEvent (the owned rule of core/submit.lua): a
--- value allowed_events did not issue, unchanged, raises. It sends the plan's pr_id as pullRequestId and
--- omits the variable when the plan has none. INV-2: the bodies sent here are what the person
--- typed; this module reaches nothing but gh_query and submit, so no relay or agent input can reach it.
+-- value allowed_events did not issue, unchanged, raises. It sends the plan's pr_id as pullRequestId; a PR
+-- without a node id never reaches it, since submit.review_at refuses one locally as local_failed.
+-- INV-2: the bodies sent here are what the person typed; this module reaches nothing but gh_query and
+-- submit, so no relay or agent input can reach it.
 --
 -- What is checked, and what is trusted. Each check below raises at the caller, whose defect it is:
 --   reply, set_resolved   the thread id and the reply body are strings; the resolved flag is a boolean
---   submit_review         the event is a PermittedEvent; pr_id is nil or a non-empty string (as
---                         submit.plan refuses any other); each inline thread's kind is "lines" or "file"
+--   submit_review         the event is a PermittedEvent; pr_id is a non-empty string (as submit.plan
+--                         refuses any other); each inline thread's kind is "lines" or "file"
 --   every builder         the host cannot read as an option (gh_query.graphql)
 -- The rest of a plan (commit, body_final, and each inline thread's path, body, side and range) is trusted
 -- as the lookout.SubmitPlan type declares it: submit.plan is its only constructor and builds those fields
@@ -110,10 +111,9 @@ end
 -- Mutations --------------------------------------------------------------------------------------------
 
 ---Submits `plan` as one review of the PR whose GraphQL node id is `plan.pr_id`: its event, its final
----body and one draft thread per inline entry, in plan order, on the plan's commit. A plan without a
----pr_id sends no pullRequestId, which the document requires, so GitHub refuses the review
----(submit_rejected): the id is GitHub's to give, never lookout's to invent. A plan whose event is not a
----PermittedEvent allowed_events issued, or whose pr_id is neither nil nor a non-empty string, raises.
+---body and one draft thread per inline entry, in plan order, on the plan's commit. A plan whose event is
+---not a PermittedEvent allowed_events issued, or whose pr_id is not a non-empty string (submit.review_at
+---refuses a PR without a node id before any plan is made), raises.
 ---@param host string
 ---@param plan lookout.SubmitPlan
 ---@return lookout.GhRequest
@@ -122,8 +122,8 @@ function M.submit_review(host, plan)
     error("gh_mutation.submit_review needs a plan whose event is a PermittedEvent from submit.allowed_events", 2)
   end
   local pr_id = plan.pr_id
-  if pr_id ~= nil and (type(pr_id) ~= "string" or pr_id == "") then
-    error(("gh_mutation: the pull request id is neither absent nor a non-empty string: %s"):format(vim.inspect(pr_id)), 2)
+  if type(pr_id) ~= "string" or pr_id == "" then
+    error(("gh_mutation: the pull request id is not a non-empty string: %s"):format(vim.inspect(pr_id)), 2)
   end
   return gh_query.graphql(host, SUBMIT_REVIEW, {
     pullRequestId = pr_id,

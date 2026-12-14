@@ -59,9 +59,7 @@ end
 
 -- The world -------------------------------------------------------------------------------------------------
 
-local function iso(t)
-  return os.date("!%Y-%m-%dT%H:%M:%SZ", t)
-end
+local iso = rw.iso
 
 local function contains(text, needle)
   return text:find(needle, 1, true) ~= nil
@@ -106,6 +104,22 @@ end
 ---The catch-up start point of main (refs/lookout/last-look/main) at main's first commit.
 local function set_last_look(w)
   w.repo:git({ "update-ref", "refs/lookout/last-look/main", w.initial })
+end
+
+---main gains a merge as GitHub's merge button makes one, "Merge pull request #7 from lookout/topic", of a
+---one-commit branch topic: a recent merge a first catch-up can start from.
+local function merge_on_main(w)
+  local r = w.repo
+  r:checkout("topic", { create = true })
+  r:commit({ ["src/topic.lua"] = "local topic = 1\n" }, "Add topic")
+  r:checkout("main")
+  r:git({ "merge", "-q", "--no-ff", "--no-edit", "-m", "Merge pull request #7 from lookout/topic", "topic" })
+  r:git({ "branch", "-q", "-d", "topic" })
+end
+
+---Every refs/lookout/last-look/* ref.
+local function last_look_refs(w)
+  return vim.split(vim.trim(w.repo:query({ "for-each-ref", "--format=%(refname)", "refs/lookout/last-look/" })), "\n", { trimempty = true })
 end
 
 ---A remote `name` that reads as https://github.com/<slug>.git and fetches from a local bare repository
@@ -185,12 +199,23 @@ local function line_of(e)
   return require("lookout.core.result").describe(e)
 end
 
+---True when `msg` is CT-10's line for `e`, whose `op` (when the error has one) and `detail` may be any
+---text: the error's own fields fix the rest of the line.
+local function is_line_of(msg, e)
+  local line = line_of(vim.tbl_extend("force", e, { op = e.op or "OPMARK", detail = "DETAILMARK" }))
+  local pat = vim.pesc(line):gsub("OPMARK", ".-"):gsub("DETAILMARK", ".-")
+  return msg:match("^" .. pat .. "$") ~= nil
+end
+
 ---True when `msg` is the line of fetch_failed{ from = "github", op = op } with any detail (any op when
 ---`op` is nil).
 local function is_github_fetch_failed(msg, op)
-  local line = line_of({ kind = "fetch_failed", from = "github", op = op or "OPMARK", detail = "DETAILMARK" })
-  local pat = vim.pesc(line):gsub("OPMARK", ".-"):gsub("DETAILMARK", ".-")
-  return msg:match("^" .. pat .. "$") ~= nil
+  return is_line_of(msg, { kind = "fetch_failed", from = "github", op = op })
+end
+
+---True when `msg` is the line of local_failed{ op = op } with any detail (any op when `op` is nil).
+local function is_local_failed(msg, op)
+  return is_line_of(msg, { kind = "local_failed", op = op })
 end
 
 ---Waits for the vim.ui.select stand-in to be called once; returns that call.
@@ -621,6 +646,44 @@ describe(":Review arguments", function()
     eq(0, #world.selects(), "no start point asked for: the stored one is used")
   end)
 
+  -- The first use: no last-look point is stored. With a recent merge the user is asked for a start
+  -- point; without one, one local_failed line says how to start a catch-up. Either way no tab opens
+  -- until a start point is chosen, and nothing is stored.
+  for _, form in ipairs({ { args = { "since" }, name = ":Review since" }, { args = {}, name = ":Review on the default branch" } }) do
+    it(("FR-022: %s with no stored last-look point and no merge to start from opens nothing and says how to start a catch-up"):format(form.name), function()
+      local w = start({ before = set_origin_head })
+      settle()
+      local before = rw.layout()
+      review(unpack(form.args))
+      local msg = one_message()
+      truthy(is_local_failed(msg), "a local_failed line: " .. msg)
+      truthy(contains(msg, ":Review since"), "it says how to start one: " .. msg)
+      eq(0, #world.selects(), "no empty start-point choice")
+      eq(before, rw.layout(), "no tab, no window")
+      eq({}, last_look_refs(w), "nothing stored")
+    end)
+
+    it(("FR-022: %s with no stored last-look point asks for a start point among recent merges, and a cancelled choice opens nothing"):format(form.name), function()
+      local w = start({
+        before = function(w0)
+          set_origin_head(w0)
+          merge_on_main(w0)
+        end,
+      })
+      settle()
+      local before = rw.layout()
+      review(unpack(form.args))
+      local sel = wait_select()
+      truthy(#sel.items > 0, "the choice offers the merge")
+      eq(before, rw.layout(), "no tab while the start point is asked")
+      sel.cancel()
+      local msg = one_message()
+      truthy(is_local_failed(msg), "a cancelled choice is one local_failed line: " .. msg)
+      eq(before, rw.layout(), "no tab, no window")
+      eq({}, last_look_refs(w), "nothing stored")
+    end)
+  end
+
   it("FR-022: :Review refresh runs one index query and opens nothing", function()
     start()
     settle(500)
@@ -1005,6 +1068,31 @@ describe(":Review pick", function()
     local msg = one_message()
     truthy(contains(msg, "no open PRs"), "the line says there are no open PRs: " .. msg)
     eq(0, #world.selects(), "vim.ui.select not called")
+    eq(before, rw.layout(), "no picker window, no tab")
+  end)
+
+  it("FR-024: when GitHub fails the index read, :Review pick opens no picker and shows one fetch_failed line carrying GitHub's answer", function()
+    start({
+      serve = function()
+        return { responses = { [OPS.index] = { { stderr = BAD_GATEWAY, exit = 1, repeats = true } } } }
+      end,
+    })
+    settle(500)
+    local before, earlier = rw.layout(), #world.notifications()
+    review("pick")
+    wait_for("a line for the pick", function()
+      return #world.notifications() > earlier
+    end, function()
+      return vim.inspect(world.notifications())
+    end)
+    settle()
+    local lines = vim.list_slice(world.notifications(), earlier + 1)
+    eq(1, #lines, "one line for the pick: " .. vim.inspect(lines))
+    local msg = tostring(lines[1].msg)
+    truthy(is_github_fetch_failed(msg), "a fetch_failed line from GitHub, not the no-open-PRs line: " .. msg)
+    truthy(contains(msg, "502"), "the line carries GitHub's answer: " .. msg)
+    eq(0, #world.selects(), "vim.ui.select not called")
+    eq(nil, preview_float(), "no preview float")
     eq(before, rw.layout(), "no picker window, no tab")
   end)
 end)

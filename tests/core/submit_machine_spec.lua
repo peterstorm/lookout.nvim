@@ -95,6 +95,28 @@ local function record_at(settle_until)
   return { id = "rec-1", login = "octocat", started_at = settle_until - 31, settle_until = settle_until }
 end
 
+local FIXED_RECORD = record_at(1800000031)
+
+---A fixed well-formed state of the given kind, so a failure outside property() names the exact state.
+local function fixed_state(kind)
+  if kind == "reconciling" or kind == "replacing" then
+    return { kind = kind, record = FIXED_RECORD }
+  end
+  return { kind = kind }
+end
+
+---A fixed well-formed event of the given kind; an unmatched query starts just before FIXED_RECORD's window ends.
+local function fixed_event(kind)
+  if kind == "retry" then
+    return { kind = "retry", record = FIXED_RECORD }
+  elseif kind == "unmatched" then
+    return { kind = "unmatched", queried_at = FIXED_RECORD.settle_until - 31 }
+  elseif kind == "claim_lost_record" then
+    return { kind = "claim_lost_record", existing = FIXED_RECORD }
+  end
+  return { kind = kind }
+end
+
 -- Unit tests ---------------------------------------------------------------------------------------
 
 describe("submit_machine.hydrate", function()
@@ -222,7 +244,7 @@ describe("submit_machine.transition", function()
   it("send is reached only from recorded", function()
     local sm = require("lookout.core.submit_machine")
     for _, kind in ipairs(STATES) do
-      local got = sm.transition(gen_state(math.random, kind), { kind = "send" })
+      local got = sm.transition(fixed_state(kind), { kind = "send" })
       eq(kind == "recorded", got.ok, kind)
     end
   end)
@@ -259,8 +281,7 @@ describe("submit_machine properties", function()
     local sm = require("lookout.core.submit_machine")
     for _, from in ipairs(STATES) do
       for _, event in ipairs(EVENT_KINDS) do
-        local s = gen_state(math.random, from)
-        local got = sm.transition(s, gen_event(math.random, event, s.record and s.record.settle_until))
+        local got = sm.transition(fixed_state(from), fixed_event(event))
         if declared(from, event) then
           truthy(got.ok and vim.tbl_contains(DECLARED[event][from], got.state.kind), ("%s --%s--> not as declared"):format(from, event))
         else

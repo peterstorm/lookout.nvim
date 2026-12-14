@@ -1,8 +1,8 @@
 # Retro: lookout.nvim v1 — whole Loom run (Waves 1–13)
 
 Run: `.claude/specs/2026-12-11-lookout-nvim/spec.md`, plan `.claude/plans/2026-12-11-lookout-nvim.md`,
-worktree `lookout.nvim-v1`, branch `feat/lookout-v1`. 162 Tasks completed (131 planned + T137–T166 added,
-T150–T153 withdrawn). Final full suite: 3470 passed / 0 failed (T165 run); Wave 13 completion suite accepted
+worktree `lookout.nvim-v1`, branch `feat/lookout-v1`. 162 Tasks completed (136 planned, T1–T136, + 30 added,
+T137–T166, − 4 withdrawn, T150–T153). Final full suite: 3470 passed / 0 failed (T165 run); Wave 13 completion suite accepted
 (`project:suite`). No per-Wave retros were recorded; this whole-run retro covers every Wave from the engine's
 `helper retro-facts` digest plus the operator carry-notes kept during the run.
 
@@ -26,14 +26,15 @@ Friction digest (`helper retro-facts`):
 | 12 | 1/4 | 7 (0) | 5 | 1 | 0/0 | 13/0/2 |
 | 13 | 1/2 | 4 (1) | 4 | 2 | 0/0 | 11/1/1 |
 
-Totals: 37 Wave Gate runs for 13 Waves (24 abandoned), 51 Task reopenings, 61 plan edits, 39 retries,
+Totals: 37 Wave Gate runs for 13 Waves (24 abandoned), 51 Task reopenings, 61 plan edits, 36 retries,
 3 escalations, 3 remediations, 0 criticals, 0 agent faults. Every Wave crossed a retro threshold.
 
-Proof failure kinds across the run: `proof:new-tests-not-observed` ×19 (Wave 1),
-`red-then-green-unproven:implementation-write-missing` ×6 (T61, T69, T78, T79, T82, T89),
+Proof failure kinds across the run, counted by Task: `proof:new-tests-not-observed` ×19 (18 in Wave 1,
+plus T78), `red-then-green-unproven:implementation-write-missing` ×6 (T61, T69, T78, T79, T82, T89),
 `green-missing` ×2 (T64, T73), `untrusted-regression-tests-failed` ×2 (T137, T164),
 `regression-tests-failed` ×2 (T82, T89), `test-files-pass-unproven` ×3 (T83, T96, T148),
-`declared-artifact-not-changed` ×2 (T78, T155), `task-byte-scope-violation` ×2 (T101).
+`test-files-not-changed` ×1 (T148), `declared-artifact-not-changed` ×2 (T78, T155),
+`task-byte-scope-violation` ×2 (T5, T101).
 
 Operator-side facts (session transcript, `$CLAUDE_JOB_DIR/tmp/carry-notes.md`):
 - Contract Revisions made by operator Bash edits + `helper revise-contract` (user-authorised "Option A"):
@@ -89,7 +90,7 @@ Operator-side facts (session transcript, `$CLAUDE_JOB_DIR/tmp/carry-notes.md`):
   write path") with this evidence. Not yet filed (awaiting approval).
 
 ### HIGH: Parallel attempts in one Wave corrupt each other's evidence and contend on the graph lock
-- Evidence: W1 42 infrastructure blocks / 21 reservation reclaims; W13 T101 `task-byte-scope-violation`,
+- Evidence: W1 42 infrastructure blocks, all reservation reclaims (22 unclaimed, 20 agent-aborted); W13 T101 `task-byte-scope-violation`,
   T164 `untrusted-regression-tests-failed` (overlap with T166 and sibling ADRs); 13 of 20 W13 spawns refused
   on the `.task_graph` lock.
 - Class: any Wave dispatched wider than ~7 concurrent attempts in one worktree.
@@ -151,7 +152,9 @@ Operator-side facts (session transcript, `$CLAUDE_JOB_DIR/tmp/carry-notes.md`):
 - Prevention test: either preserve dropped items' raw bytes through merge+save, or notify once per file with
   drops. Both are product decisions the spec does not settle.
 - Fix tier: 2 (store behaviour + test) once decided.
-- Destination: project — decision needed from the user; deferred.
+- Destination: project — decision needed from the user; deferred. Until it is settled, README ("Where state
+  lives") and `doc/lookout.txt` (`lookout-dropped`) say plainly that such an item is dropped at load and erased
+  on the next write, instead of promising that two Neovims never lose each other's work.
 
 ### LOW: Guard hook false positives on mixed read/write commands
 - Evidence: refused `add-task …` + `jq` state read in one command; `sed -i 's|…|'`; `nvim … > $T/x` beside a
