@@ -425,9 +425,12 @@ function M.run(spec, cb)
     return
   end
   obj = spawned
-  vim.uv.update_time() -- the loop's cached clock may predate t0: never stop a run early
+  -- Never stop a run before its timeout: the loop's cached clock may predate the run's start, and even
+  -- refreshed it counts whole milliseconds (truncated), so a deadline of exactly timeout_ms can land up
+  -- to 1 ms early. The log still records timeout_ms, the timeout the run was armed with.
+  vim.uv.update_time()
   deadline = vim.uv.new_timer()
-  deadline:start(spec.timeout_ms, 0, function()
+  deadline:start(spec.timeout_ms + 1, 0, function()
     halt({ kind = "timed_out" })
   end)
 end
