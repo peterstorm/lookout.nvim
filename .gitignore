@@ -4,3 +4,7 @@
 .impeccable/
 tests/deps/
 .loom/completion-reports/
+
+# Loom run artifacts (review runs, engine state)
+.claude/reviews/
+.claude/state/
