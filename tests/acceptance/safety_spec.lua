@@ -557,19 +557,29 @@ local function open_review(seen, ...)
 end
 
 ---Opens the thread view from the panel's thread line; returns its reply area.
-local function open_thread(seen, panel)
-  local found = false
-  for _, line in ipairs(buf_lines(vim.api.nvim_win_get_buf(panel))) do
-    found = found or line:find("named constant", 1, true) ~= nil
+local function open_thread(_, panel)
+  -- the threads load after the panel first draws ("Threads  0 open" until then): expanding the section
+  -- before they arrive would list nothing
+  local function holds(win, pattern, plain)
+    for _, line in ipairs(buf_lines(vim.api.nvim_win_get_buf(win))) do
+      if line:find(pattern, 1, plain) then
+        return true
+      end
+    end
+    return false
   end
-  if not found then -- a collapsed Threads section: <CR> on its heading expands it
-    local before = panel_renders(seen)
-    cursor_to(panel, "hread")
+  panel = wait_for(function()
+    local win = panel_win()
+    return win and (holds(win, "named constant", true) or holds(win, "Threads%s+[1-9]%d* open")) and win
+  end, "the PR's thread to load into the panel")
+  if not holds(panel, "named constant", true) then -- a collapsed Threads section: <CR> on its heading expands it
+    vim.api.nvim_set_current_win(panel)
+    cursor_to(panel, "Threads")
     press("<CR>")
-    wait_for(function()
-      return panel_renders(seen) > before
-    end, "the panel's Threads section to expand")
-    panel = wait_for(panel_win, "the review panel")
+    panel = wait_for(function()
+      local win = panel_win()
+      return win and holds(win, "named constant", true) and win
+    end, "the panel's Threads section to expand and list the thread")
   end
   cursor_to(panel, "named constant")
   press("<CR>")

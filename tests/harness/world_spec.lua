@@ -237,6 +237,22 @@ describe("world.restart ends lookout's in-flight work", function()
     eq({}, answers)
   end)
 
+  it("spawned lists a git call lookout started while it still runs, and not a spawn the spec made", function()
+    world.git_log()
+    local answers = {}
+    run_slow_git(answers, 400)
+    local mine = vim.uv.spawn("true", {}, function() end)
+    eq(1, #world.spawned("version"), "recorded when it starts")
+    eq({}, world.git_calls("version"), "still running: the shim has logged nothing")
+    eq(1, #world.spawned(), "the spec's own spawn is not lookout's")
+    if mine then
+      mine:close()
+    end
+    truthy(vim.wait(1500 + 1000, function()
+      return #answers == 1
+    end), "the call answered")
+  end)
+
   it("restart drops the callbacks lookout scheduled and stops its timers; a spec's own still run", function()
     local ran = {}
     local function note(what)

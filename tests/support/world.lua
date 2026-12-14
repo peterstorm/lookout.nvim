@@ -263,6 +263,7 @@ local stand_ins = {
     local caller = debug.getinfo(2, "S")
     if caller and vim.startswith(caller.source, LOOKOUT_SOURCE) then
       on_exit = while_alive(lifetime, on_exit)
+      captured.spawn[#captured.spawn + 1] = { path = path, args = vim.deepcopy(options and options.args or {}) }
     end
     return originals.spawn(path, options, on_exit)
   end,
@@ -295,7 +296,7 @@ local stand_ins = {
 
 ---Installs fresh stand-ins (captures emptied, real time). reset() does this; so does requiring the world.
 function M.install()
-  captured = { notify = {}, select = {}, open = {}, hover = {} }
+  captured = { notify = {}, select = {}, open = {}, hover = {}, spawn = {} }
   clock = nil
   vim.notify = stand_ins.notify
   vim.ui.select = stand_ins.select
@@ -343,6 +344,18 @@ end
 ---@return any[][]
 function M.hovers()
   return captured.hover
+end
+
+---The processes lookout's own code spawned since the last reset, in order, each named by its
+---arguments: `sub` keeps those whose arguments hold it (a git subcommand such as "blame"). A spawn is
+---recorded when it starts, so this shows a call that is still running, which git_calls (written when
+---a call ends) cannot.
+---@param sub string?
+---@return { path: string, args: string[] }[]
+function M.spawned(sub)
+  return vim.tbl_filter(function(s)
+    return sub == nil or vim.tbl_contains(s.args, sub)
+  end, captured.spawn)
 end
 
 ---os.time() answers `t` from now on (os.time(table) stays real).

@@ -355,10 +355,14 @@ end)
 -- Private checkouts and the Session's refresh ------------------------------------------------------------------------
 
 ---Opens #142, reopens it in a private checkout (`edit` runs in it, if given), closes the review; answers
----the checkout, left on disk.
+---the checkout, left on disk. Ends with no refresh in flight: a refresh joins the one running (session.lua),
+---so a refresh the review's opening started and still running would answer the case's own
+---`:Review refresh` with GitHub's state from before the case changed it. It lands here, #142 still open,
+---so the checkout stays.
 ---@param w review_world.World
+---@param seen { n: integer }   record_refreshes()'s count
 ---@param edit fun(dir: string)?
-local function private_checkout_left(w, edit)
+local function private_checkout_left(w, seen, edit)
   open_review("142")
   review("worktree")
   local wt = wait_for("the private checkout of #142", function()
@@ -371,6 +375,8 @@ local function private_checkout_left(w, edit)
   wait_for("no review panel", function()
     return rw.panel() == nil
   end)
+  refresh(seen)
+  truthy(private_worktree(w) ~= nil, "precondition: an open PR's private checkout stays on a refresh")
   return wt
 end
 
@@ -389,7 +395,7 @@ describe("review wiring: private checkouts on refresh (FR-106)", function()
   case("FR-040: a clean private checkout of a PR that closed is removed on the Session's next refresh after its tab closed", function()
     local w = start()
     local seen = record_refreshes()
-    local wt = private_checkout_left(w)
+    local wt = private_checkout_left(w, seen)
     close_pr(w)
     refresh(seen)
     removed(w, wt)
@@ -398,7 +404,7 @@ describe("review wiring: private checkouts on refresh (FR-106)", function()
   case("FR-106: the first refresh of a Session met only by :Review refresh removes the clean private checkout of a closed PR", function()
     local w = start()
     local seen = record_refreshes()
-    local wt = private_checkout_left(w)
+    local wt = private_checkout_left(w, seen)
     set_up_again(w)
     close_pr(w)
     refresh(seen)
@@ -408,7 +414,7 @@ describe("review wiring: private checkouts on refresh (FR-106)", function()
   case("FR-106: a Session another wiring module's attach made is met too: its first refresh removes the clean private checkout of a closed PR", function()
     local w = start()
     local seen = record_refreshes()
-    local wt = private_checkout_left(w)
+    local wt = private_checkout_left(w, seen)
     local overlay = require("lookout.wiring.overlay")
     package.loaded["lookout.wiring.overlay"] = { -- world.restart unloads the stand-in
       attach = function(deps)
@@ -427,7 +433,7 @@ describe("review wiring: private checkouts kept dirty (FR-106)", function()
   case("FR-106: a private checkout of a closed PR with uncommitted changes is kept on refresh and health_deps lists it", function()
     local w = start()
     local seen = record_refreshes()
-    local wt = private_checkout_left(w, add_fix)
+    local wt = private_checkout_left(w, seen, add_fix)
     local deps = assert(require("lookout").health_deps())
     local session = assert(deps.session_for(vim.fn.getcwd()))
     eq({}, deps.kept_checkouts(session), "nothing kept while #142 is open")
@@ -444,7 +450,7 @@ describe("review wiring: private checkouts kept dirty (FR-106)", function()
   case("FR-106: a dirty private checkout of a closed PR left on disk is listed after the first refresh of a Session met only by FocusGained", function()
     local w = start()
     local seen = record_refreshes()
-    local wt = private_checkout_left(w, add_fix)
+    local wt = private_checkout_left(w, seen, add_fix)
     set_up_again(w)
     close_pr(w)
     local before = seen.n

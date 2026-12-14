@@ -1249,8 +1249,13 @@ local function held_blame(w, rel, line)
   edit(w, rel)
   vim.api.nvim_win_set_cursor(0, { line, 0 })
   delay("blame")
+  local before = #world.spawned("blame")
   press("<leader>rb")
-  settle(150)
+  -- the blame first resolves HEAD; until its git blame is running, a second press or a buffer change
+  -- would make it stale before it ever spawned, and the row would test nothing
+  truthy(vim.wait(4 * world.WAIT_MS, function()
+    return #world.spawned("blame") > before
+  end, 10), "precondition: the held git blame started")
   return vim.api.nvim_get_current_tabpage(), pending("blame")
 end
 
