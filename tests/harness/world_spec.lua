@@ -253,6 +253,32 @@ describe("world.restart ends lookout's in-flight work", function()
     end), "the call answered")
   end)
 
+  it("settle_processes waits for lookout's running git call to exit, and raises naming one that outlasts it", function()
+    world.git_log()
+    local answers = {}
+    world.slow_git({ version = 300 })
+    require("lookout.shell.process").run(
+      { exe = "git", argv = { "version" }, cwd = world.TMP, timeout_ms = 5000, op = "world_spec" },
+      function(r)
+        answers[#answers + 1] = r
+      end
+    )
+    eq(false, world.spawned("version")[1].exited)
+    world.settle_processes(50)
+    eq(true, world.spawned("version")[1].exited)
+    eq(1, #world.git_calls("version"), "it ran to its end")
+
+    world.slow_git({ version = 1500 })
+    require("lookout.shell.process").run(
+      { exe = "git", argv = { "version" }, cwd = world.TMP, timeout_ms = 5000, op = "world_spec" },
+      function() end
+    )
+    local ok, err = pcall(world.settle_processes, 50, 200)
+    eq(false, ok)
+    truthy(tostring(err):find("still running", 1, true), tostring(err))
+    world.settle_processes(50, 3000)
+  end)
+
   it("restart drops the callbacks lookout scheduled and stops its timers; a spec's own still run", function()
     local ran = {}
     local function note(what)

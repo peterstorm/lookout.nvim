@@ -476,6 +476,8 @@ end
 ---Removes every object only lookout's refs hold (refs/lookout/*, which SC-002 leaves to lookout): the
 ---PR's commits, fetched into this repository, are gone locally while the origin still serves them.
 local function forget_pr_objects(w)
+  -- lookout's work still in flight (a fetch, a ref it writes) could put the objects back after the gc
+  world.settle_processes()
   local r = w.repo
   for ref in r:query({ "for-each-ref", "--format=%(refname)", "refs/lookout/" }):gmatch("[^\n]+") do
     r:query({ "update-ref", "-d", ref })

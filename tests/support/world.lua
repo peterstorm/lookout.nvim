@@ -262,8 +262,15 @@ local stand_ins = {
   spawn = function(path, options, on_exit)
     local caller = debug.getinfo(2, "S")
     if caller and vim.startswith(caller.source, LOOKOUT_SOURCE) then
-      on_exit = while_alive(lifetime, on_exit)
-      captured.spawn[#captured.spawn + 1] = { path = path, args = vim.deepcopy(options and options.args or {}) }
+      local record = { path = path, args = vim.deepcopy(options and options.args or {}), exited = false }
+      captured.spawn[#captured.spawn + 1] = record
+      local answer = while_alive(lifetime, on_exit)
+      on_exit = function(...)
+        record.exited = true -- whether or not the lifetime that started it still answers
+        if answer then
+          return answer(...)
+        end
+      end
     end
     return originals.spawn(path, options, on_exit)
   end,
@@ -351,11 +358,38 @@ end
 ---recorded when it starts, so this shows a call that is still running, which git_calls (written when
 ---a call ends) cannot.
 ---@param sub string?
----@return { path: string, args: string[] }[]
+---@return { path: string, args: string[], exited: boolean }[]
 function M.spawned(sub)
   return vim.tbl_filter(function(s)
     return sub == nil or vim.tbl_contains(s.args, sub)
   end, captured.spawn)
+end
+
+---Waits until lookout has run no process for `quiet_ms` (every one it spawned has exited, and none
+---started since): its work in flight has landed, as far as processes show it. Raises after `ms`
+---(default WAIT_MS), naming the processes still running.
+---@param quiet_ms integer?   default 100
+---@param ms integer?
+function M.settle_processes(quiet_ms, ms)
+  quiet_ms = quiet_ms or 100
+  local function running()
+    return vim.tbl_filter(function(s)
+      return not s.exited
+    end, captured.spawn)
+  end
+  local quiet_since, seen = nil, #captured.spawn
+  local done = vim.wait(ms or M.WAIT_MS, function()
+    local now = vim.uv.hrtime() / 1e6
+    if #running() > 0 or #captured.spawn ~= seen then
+      quiet_since, seen = nil, #captured.spawn
+    elseif quiet_since == nil then
+      quiet_since = now
+    end
+    return quiet_since ~= nil and now - quiet_since >= quiet_ms
+  end, 10)
+  if not done then
+    error("lookout's processes did not settle; still running: " .. vim.inspect(running()), 2)
+  end
 end
 
 ---os.time() answers `t` from now on (os.time(table) stays real).
