@@ -19,45 +19,10 @@ local DELAYED_WAIT_MS = 2000 + world.WAIT_MS -- the NFR-001 cases delay gh and g
 
 -- Triggers: Neovim's own dispatchers ---------------------------------------------------------------------------
 
----@param event string
----@param bufnr integer?
-local function autocmd(event, bufnr)
-  vim.api.nvim_exec_autocmds(event, bufnr and { buffer = bufnr, modeline = false } or { modeline = false })
-end
-
----@param lhs string
-local function keys(lhs)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(lhs, true, false, true), "mx", false)
-end
-
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Runs the event loop until `pred` answers a value other than nil/false, or fails naming `what`.
----@param what string
----@param pred fun(): any
----@param ms integer?
----@param detail (fun(): any)?  shown on timeout
-local function wait_until(what, pred, ms, detail)
-  local got
-  local ok = vim.wait(ms or world.WAIT_MS, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error(("timed out waiting for %s%s"):format(what, detail and ("; now: " .. vim.inspect(detail())) or ""), 2)
-  end
-  return got
-end
-
----Runs the event loop for `ms` with nothing to wait for (an absence is checked after it).
----@param ms integer
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
+-- support.driver: autocommands, keys as typed (mappings applied), `:Review` through the command
+-- dispatcher, bounded waits answering the predicate's value (a timeout shows `detail()`, when given).
+local driver = require("support.driver")
+local autocmd, keys, review, wait_until, settle = driver.fire, driver.press, driver.review, driver.wait_for, driver.settle
 
 local wait_marks = ow.wait_marks
 

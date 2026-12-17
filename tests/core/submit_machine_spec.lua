@@ -7,6 +7,8 @@
 -- hydrate(existing) = unknown) and `claim_lost_none` (no record, to hydrate(nil) = idle), so every row
 -- has one destination except `unmatched`, whose destination is the reducer's settle-window guard.
 
+local sm = require("lookout.core.submit_machine")
+
 local STATES = { "idle", "recorded", "sent", "posted", "rejected", "unknown", "reconciling", "replacing" }
 
 ---event kind -> { from-state kind -> destination kind(s) }
@@ -121,12 +123,10 @@ end
 
 describe("submit_machine.hydrate", function()
   it("is idle with no live record", function()
-    local sm = require("lookout.core.submit_machine")
     eq({ kind = "idle" }, sm.hydrate(nil))
   end)
 
   it("is unknown with a live record, the same as reloading from recorded", function()
-    local sm = require("lookout.core.submit_machine")
     eq({ kind = "unknown" }, sm.hydrate(record_at(1800000000)))
     eq(sm.transition({ kind = "recorded" }, { kind = "reload" }), { ok = true, state = sm.hydrate(record_at(1800000000)) })
   end)
@@ -134,7 +134,6 @@ end)
 
 describe("submit_machine.transition", function()
   it("walks a first submission: record, send, succeed, clear", function()
-    local sm = require("lookout.core.submit_machine")
     local s = { kind = "idle" }
     for _, step in ipairs({ { "record", "recorded" }, { "send", "sent" }, { "succeed", "posted" }, { "clear", "idle" } }) do
       local got = sm.transition(s, { kind = step[1] })
@@ -144,25 +143,21 @@ describe("submit_machine.transition", function()
   end)
 
   it("settles a rejection and clears it", function()
-    local sm = require("lookout.core.submit_machine")
     eq({ ok = true, state = { kind = "rejected" } }, sm.transition({ kind = "sent" }, { kind = "reject" }))
     eq({ ok = true, state = { kind = "idle" } }, sm.transition({ kind = "rejected" }, { kind = "clear" }))
   end)
 
   it("a lost send leaves the record unknown, with no wait", function()
-    local sm = require("lookout.core.submit_machine")
     eq({ ok = true, state = { kind = "unknown" } }, sm.transition({ kind = "sent" }, { kind = "lose" }))
   end)
 
   it("reload makes recorded, sent and unknown unknown", function()
-    local sm = require("lookout.core.submit_machine")
     for _, from in ipairs({ { kind = "recorded" }, { kind = "sent" }, { kind = "unknown", wait_until = 1800000031 } }) do
       eq({ ok = true, state = { kind = "unknown" } }, sm.transition(from, { kind = "reload" }), from.kind)
     end
   end)
 
   it("retry always enters reconciling with the record, inside the wait or not", function()
-    local sm = require("lookout.core.submit_machine")
     local record = record_at(1800000031)
     for _, from in ipairs({ { kind = "unknown" }, { kind = "unknown", wait_until = 1800000031 } }) do
       eq({ ok = true, state = { kind = "reconciling", record = record } }, sm.transition(from, { kind = "retry", record = record }))
@@ -170,41 +165,35 @@ describe("submit_machine.transition", function()
   end)
 
   it("a match settles posted", function()
-    local sm = require("lookout.core.submit_machine")
     local s = { kind = "reconciling", record = record_at(1800000031) }
     eq({ ok = true, state = { kind = "posted" } }, sm.transition(s, { kind = "match" }))
   end)
 
   it("unmatched before settle_until waits until settle_until", function()
-    local sm = require("lookout.core.submit_machine")
     local record = record_at(1800000031)
     local got = sm.transition({ kind = "reconciling", record = record }, { kind = "unmatched", queried_at = 1800000030 })
     eq({ ok = true, state = { kind = "unknown", wait_until = 1800000031 } }, got)
   end)
 
   it("unmatched at settle_until enters replacing with the record", function()
-    local sm = require("lookout.core.submit_machine")
     local record = record_at(1800000031)
     local got = sm.transition({ kind = "reconciling", record = record }, { kind = "unmatched", queried_at = 1800000031 })
     eq({ ok = true, state = { kind = "replacing", record = record } }, got)
   end)
 
   it("unmatched after settle_until enters replacing with the record", function()
-    local sm = require("lookout.core.submit_machine")
     local record = record_at(1800000031)
     local got = sm.transition({ kind = "reconciling", record = record }, { kind = "unmatched", queried_at = 1800009999 })
     eq({ ok = true, state = { kind = "replacing", record = record } }, got)
   end)
 
   it("a won replace claim returns to recorded, from which send is legal", function()
-    local sm = require("lookout.core.submit_machine")
     local got = sm.transition({ kind = "replacing", record = record_at(1800000031) }, { kind = "replaced" })
     eq({ ok = true, state = { kind = "recorded" } }, got)
     eq({ ok = true, state = { kind = "sent" } }, sm.transition(got.state, { kind = "send" }))
   end)
 
   it("a lost claim with a live record goes to hydrate(existing): unknown", function()
-    local sm = require("lookout.core.submit_machine")
     local existing = record_at(1800000099)
     for _, from in ipairs({ { kind = "idle" }, { kind = "replacing", record = record_at(1800000031) } }) do
       local got = sm.transition(from, { kind = "claim_lost_record", existing = existing })
@@ -214,14 +203,12 @@ describe("submit_machine.transition", function()
   end)
 
   it("a lost claim without a record goes to hydrate(nil): idle", function()
-    local sm = require("lookout.core.submit_machine")
     for _, from in ipairs({ { kind = "idle" }, { kind = "replacing", record = record_at(1800000031) } }) do
       eq({ ok = true, state = { kind = "idle" } }, sm.transition(from, { kind = "claim_lost_none" }), from.kind)
     end
   end)
 
   it("a failed query or claim falls back to unknown", function()
-    local sm = require("lookout.core.submit_machine")
     for _, kind in ipairs({ "reconciling", "replacing" }) do
       local got = sm.transition({ kind = kind, record = record_at(1800000031) }, { kind = "reconcile_failed" })
       eq({ ok = true, state = { kind = "unknown" } }, got, kind)
@@ -229,7 +216,6 @@ describe("submit_machine.transition", function()
   end)
 
   it("s (retry) while recorded, sent, reconciling or replacing is an illegal step naming from and event", function()
-    local sm = require("lookout.core.submit_machine")
     local record = record_at(1800000031)
     for _, from in ipairs({
       { kind = "recorded" },
@@ -242,7 +228,6 @@ describe("submit_machine.transition", function()
   end)
 
   it("send is reached only from recorded", function()
-    local sm = require("lookout.core.submit_machine")
     for _, kind in ipairs(STATES) do
       local got = sm.transition(fixed_state(kind), { kind = "send" })
       eq(kind == "recorded", got.ok, kind)
@@ -250,20 +235,17 @@ describe("submit_machine.transition", function()
   end)
 
   it("an undeclared event kind or state kind is illegal", function()
-    local sm = require("lookout.core.submit_machine")
     eq({ ok = false, illegal = { from = "idle", event = "claim_lost" } }, sm.transition({ kind = "idle" }, { kind = "claim_lost" }))
     eq({ ok = false, illegal = { from = "settled", event = "clear" } }, sm.transition({ kind = "settled" }, { kind = "clear" }))
   end)
 
   it("a malformed payload is a programming error, not a step", function()
-    local sm = require("lookout.core.submit_machine")
     truthy(not pcall(sm.transition, { kind = "unknown" }, { kind = "retry" }), "retry without a record")
     truthy(not pcall(sm.transition, { kind = "reconciling", record = record_at(1) }, { kind = "unmatched" }), "unmatched without queried_at")
     truthy(not pcall(sm.transition, { kind = "idle" }, { kind = "claim_lost_record" }), "claim_lost_record without existing")
   end)
 
   it("leaves its inputs untouched", function()
-    local sm = require("lookout.core.submit_machine")
     local record = record_at(1800000031)
     local s = { kind = "reconciling", record = record }
     local e = { kind = "unmatched", queried_at = 1800000000 }
@@ -278,7 +260,6 @@ end)
 
 describe("submit_machine properties", function()
   it("over every state and event pair, accepts exactly the declared rows", function()
-    local sm = require("lookout.core.submit_machine")
     for _, from in ipairs(STATES) do
       for _, event in ipairs(EVENT_KINDS) do
         local got = sm.transition(fixed_state(from), fixed_event(event))
@@ -292,7 +273,6 @@ describe("submit_machine properties", function()
   end)
 
   it("accepts exactly the declared transitions, each to its declared destination", function()
-    local sm = require("lookout.core.submit_machine")
     local bogus_events = { "claim_lost", "submit", "settle", "", "RECORD" }
     local bogus_states = { "settled", "pending", "", "IDLE" }
     property(300, function(rand)
@@ -314,7 +294,6 @@ describe("submit_machine properties", function()
   end)
 
   it("every reachable state is a declared variant with exactly its fields", function()
-    local sm = require("lookout.core.submit_machine")
     local FIELDS = {
       idle = {},
       recorded = {},
@@ -353,7 +332,6 @@ describe("submit_machine properties", function()
   end)
 
   it("hydrate, repeated as restarts do, lands where retry is legal, and hydrate(nil) is idle", function()
-    local sm = require("lookout.core.submit_machine")
     property(function(rand)
       local restarts = {}
       for i = 1, rand(1, 6) do
@@ -377,7 +355,6 @@ describe("submit_machine properties", function()
   end)
 
   it("unmatched never yields replacing before record.settle_until", function()
-    local sm = require("lookout.core.submit_machine")
     property(500, function(rand)
       local record = gen_record(rand)
       return { record = record, queried_at = record.settle_until + rand(-3600, 3600) }
@@ -392,7 +369,6 @@ describe("submit_machine properties", function()
   end)
 
   it("replacing is entered only by unmatched at or after settle_until", function()
-    local sm = require("lookout.core.submit_machine")
     property(300, function(rand)
       local from = pick(rand, STATES)
       local s = gen_state(rand, from)
@@ -407,7 +383,6 @@ describe("submit_machine properties", function()
   end)
 
   it("from sent, reconciling and replacing every failure event is legal and leaves no state awaiting I/O", function()
-    local sm = require("lookout.core.submit_machine")
     property(function(rand)
       local from = pick(rand, vim.tbl_keys(FAILURE_EVENTS))
       return { state = gen_state(rand, from), event = gen_event(rand, pick(rand, FAILURE_EVENTS[from])) }

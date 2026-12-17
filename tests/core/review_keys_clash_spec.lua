@@ -6,12 +6,7 @@ local function rk()
   return require("lookout.core.review_keys")
 end
 
----The error `fn` raises; fails the testcase when it returns.
-local function raises(fn)
-  local ok, e = pcall(fn)
-  truthy(not ok, "expected an error")
-  return tostring(e)
-end
+local raised = require("core.support.contract").raised
 
 -- AD-17's table and the independent clash oracle over it (tests/support/clash_oracle.lua).
 local oracle = require("support.clash_oracle")
@@ -41,7 +36,7 @@ describe("review_keys clashes: three or more settings on one key", function()
   end)
 
   it("resolve refuses naming every pair, the ones config.parse refuses itself too", function()
-    local e = raises(function()
+    local e = raised(function()
       rk().resolve(rk().SPECS, { help = "c", suggest = "c" })
     end)
     eq(

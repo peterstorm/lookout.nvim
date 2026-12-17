@@ -23,6 +23,7 @@
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local text = require("lookout.core.text")
+local time = require("lookout.core.time")
 
 ---A record gh_parse dropped, for the shell to log (op names and fields, never bodies).
 ---@class lookout.GhDropped
@@ -135,39 +136,6 @@ local function one_line(s)
   return line:sub(1, cut)
 end
 
-local DAYS_IN_MONTH = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
-
----GitHub's DateTime (`YYYY-MM-DDTHH:MM:SSZ`, fractional seconds dropped) as epoch seconds; nil for
----anything else. Days from the civil date after Howard Hinnant's `days_from_civil`.
----@param v any
----@return integer?
-local function epoch(v)
-  if type(v) ~= "string" then
-    return nil
-  end
-  local stamp = "^(%d%d%d%d)-(%d%d)-(%d%d)T(%d%d):(%d%d):(%d%d)"
-  local y, mo, d, h, mi, s = v:match(stamp .. "Z$")
-  if not y then
-    y, mo, d, h, mi, s = v:match(stamp .. "%.%d+Z$")
-  end
-  if not y then
-    return nil
-  end
-  y, mo, d, h, mi, s = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s)
-  local leap = (y % 4 == 0 and y % 100 ~= 0) or y % 400 == 0
-  if mo < 1 or mo > 12 or d < 1 or d > DAYS_IN_MONTH[mo] + ((mo == 2 and leap) and 1 or 0) then
-    return nil
-  elseif h > 23 or mi > 59 or s > 60 then
-    return nil
-  end
-  local yy = mo <= 2 and y - 1 or y
-  local era = math.floor(yy / 400)
-  local yoe = yy - era * 400
-  local doy = math.floor((153 * ((mo + 9) % 12) + 2) / 5) + d - 1
-  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-  return (era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + s
-end
-
 -- Field parsers: each answers (accepted, value) -----------------------------------------------------------
 
 ---@alias lookout.GhField fun(v: any): boolean, any
@@ -222,7 +190,7 @@ function F.renamed(v)
 end
 
 function F.time(v)
-  local t = epoch(v)
+  local t = time.parse_utc(v)
   return t ~= nil, t
 end
 
@@ -569,7 +537,7 @@ local function pr_state(node)
     return { kind = "open" }
   elseif state == "MERGED" then
     local ok, by = F.actor(node.mergedBy)
-    local merged_at = epoch(node.mergedAt)
+    local merged_at = time.parse_utc(node.mergedAt)
     if ok and merged_at then
       return { kind = "merged", merged_by = by, merged_at = merged_at }
     end
@@ -578,7 +546,7 @@ local function pr_state(node)
     local events = list(at(node, "timelineItems", "nodes"))
     local event = events[#events]
     local ok, by = F.actor(at(event, "actor"))
-    local closed_at = epoch(at(event, "createdAt")) or epoch(node.closedAt)
+    local closed_at = time.parse_utc(at(event, "createdAt")) or time.parse_utc(node.closedAt)
     if ok and closed_at then
       return { kind = "closed", closed_by = by, closed_at = closed_at }
     end
@@ -775,14 +743,16 @@ local REVIEW = {
 }
 
 ---LookoutMyReviews: the reviews `login` wrote on the PR (logins compare case-insensitively). A nil
----submitted_at is a review not yet submitted (PENDING).
+---submitted_at is a review not yet submitted (PENDING). GitHub answers the newest 100; the older ones
+---it leaves out are reported, so a cut answer never reads as whole.
 ---@param stdout string
 ---@param login string
 ---@return lookout.Result  Result<GhParsed<ReviewSummary[]>>
 function M.my_reviews(stdout, login)
   assert(type(login) == "string", "my_reviews needs the viewer's login")
   local decoded = decode(stdout)
-  local nodes = at(decoded, "data", "repository", "pullRequest", "reviews", "nodes")
+  local connection = at(decoded, "data", "repository", "pullRequest", "reviews")
+  local nodes = at(connection, "nodes")
   if type(nodes) ~= "table" then
     return result.err(answer_error(decoded, OP.my_reviews, "data.repository.pullRequest.reviews"))
   end
@@ -795,6 +765,14 @@ function M.my_reviews(stdout, login)
     elseif review.author.kind == "user" and review.author.login:lower() == me then
       reviews[#reviews + 1] = review
     end
+  end
+  local total, read = at(connection, "totalCount"), #nodes
+  local number = at(decoded, "data", "repository", "pullRequest", "number")
+  if is_integer(total) and total > read then
+    local why = "%d of the viewer's %d reviews were not read: the answer holds the newest %d"
+    drop(dropped, "review", number, why:format(total - read, total, read))
+  elseif at(connection, "pageInfo", "hasPreviousPage") == true then
+    drop(dropped, "review", number, ("older reviews were not read: the answer holds the newest %d"):format(read))
   end
   return parsed(reviews, dropped)
 end
@@ -817,7 +795,7 @@ local function pr_ref_state(node)
   elseif node.state == "CLOSED" then
     return { kind = "closed" }
   elseif node.state == "MERGED" then
-    local merged_at = epoch(node.mergedAt)
+    local merged_at = time.parse_utc(node.mergedAt)
     return merged_at and { kind = "merged", at = merged_at } or nil
   end
 end

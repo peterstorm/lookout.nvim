@@ -15,6 +15,8 @@
 --                         "vim.fn[?]" for a computed index, "vim" alone for vim used as a value
 --   graph()               module → the literal modules it requires, over the whole tree
 --   reachable(g, from)    every module `from` reaches through `g`, itself excluded
+--   alias_members(src, name)  the string literals of a LuaLS `---@alias <name>` union: its own line and
+--                         each `---|` line right after it (nil when src declares no such alias)
 
 local M = {}
 
@@ -266,6 +268,30 @@ function M.reachable(g, from)
     end
   end
   return seen
+end
+
+---The string literals of the LuaLS union `---@alias <name>` in `src`, in order: those on the alias line
+---and on each `---|` continuation line right after it. nil when `src` declares no such alias.
+---@param src string
+---@param name string  e.g. "lookout.ReviewActionId"
+---@return string[]?
+function M.alias_members(src, name)
+  local lines = vim.split(src, "\n", { plain = true })
+  for i, line in ipairs(lines) do
+    local rest = line:match("^%-%-%-@alias%s+" .. vim.pesc(name) .. "(.*)$")
+    if rest and (rest == "" or rest:match("^%s")) then
+      local members, k = {}, i
+      repeat
+        for literal in rest:gmatch('"([^"]*)"') do
+          members[#members + 1] = literal
+        end
+        k = k + 1
+        rest = (lines[k] or ""):match("^%-%-%-|(.*)$")
+      until not rest
+      return members
+    end
+  end
+  return nil
 end
 
 return M

@@ -13,9 +13,11 @@
 -- file's lock.
 
 local world = require("support.world")
+local budget = require("support.budget")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local peer = require("acceptance.support.peer")
+local rd = require("acceptance.support.review_driver")
 
 local WAIT = world.WAIT_MS
 local AUTH = "src/auth.lua"
@@ -30,50 +32,16 @@ local SIGN_HL = { open = "LookoutThreadOpen", resolved = "LookoutThreadResolved"
 
 -- The seams (AD-15) ----------------------------------------------------------------------------------------
 
----The real setup (lua/lookout/init.lua).
-local function setup(w, extra)
-  require("lookout").setup(w:setup_opts(extra))
-end
-
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----`:w` in the current window (the composer's acwrite buffer).
-local function write()
-  vim.api.nvim_cmd({ cmd = "write" }, {})
-end
+-- support.driver through review_driver: `:Review` through the command dispatcher, keys through Neovim's
+-- input queue with mappings applied, every wait bounded; the comments world (start({ comments = true })),
+-- `:Review 142` and its panel, a file opened from the panel, the composer, :w and the float closed.
+local press, review, wait_for, wait_eq, settle = rd.press, rd.review, rd.wait_for, rd.wait_eq, rd.settle
+local start, open_review, open_file, draft_at = rd.start, rd.open_review, rd.open_file, rd.draft_at
+local composer, type_text, write, close_composer = rd.composer, rd.type_text, rd.write, rd.close_composer
 
 ---`:q!` in the current window.
 local function force_quit()
   vim.api.nvim_cmd({ cmd = "quit", bang = true }, {})
-end
-
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----The event loop until `pred` holds, or the testcase fails naming `what`.
-local function wait_for(what, pred, ms)
-  if not vim.wait(ms or WAIT, pred, 10) then
-    error("timed out waiting for " .. what, 2)
-  end
-end
-
-local function wait_eq(what, expected, get, ms)
-  vim.wait(ms or WAIT, function()
-    return vim.deep_equal(expected, get())
-  end, 10)
-  eq(expected, get(), what)
-end
-
----Runs the event loop for `ms` (to let anything that should not happen happen).
-local function settle(ms)
-  vim.wait(ms or 200, function()
-    return false
-  end, 10)
 end
 
 ---A 10 ms repeating timer; `stop()` answers the largest gap between ticks in ms (NFR-001).
@@ -105,17 +73,6 @@ end
 
 -- The world ---------------------------------------------------------------------------------------------------
 
----@param opts { serve: comments_world.ServeOpts?, setup: table? }?
----@return review_world.World
-local function start(opts)
-  opts = opts or {}
-  local w = cw.new()
-  cw.serve(w, opts.serve)
-  w:enter()
-  setup(w, opts.setup)
-  return w
-end
-
 ---A Neovim restart: only disk state crosses. `between` runs while no lookout is loaded (a push).
 ---@param w review_world.World
 ---@param between fun()?
@@ -127,35 +84,7 @@ local function restart(w, between)
   end
   cw.serve(w)
   w:enter()
-  setup(w)
-end
-
----Polled from right after `:Review`, before the tab exists: no panel yet is "not ready".
-local function panel_ready()
-  if rw.panel() == nil then
-    return false
-  end
-  local lines = rw.panel_lines()
-  return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
-end
-
----`:Review 142`; waits for its panel and answers the review's tab.
-local function open_review()
-  review("142")
-  wait_for("the review panel of #142", panel_ready)
-  return vim.api.nvim_get_current_tabpage()
-end
-
----<CR> on a file's panel line; waits until the pane shows it with `lines`.
-local function open_file(path, lines)
-  rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path) and vim.deep_equal(lines, rw.buf_lines(buf))
-  end)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
+  require("lookout").setup(w:setup_opts())
 end
 
 ---Scrolls a window so `line` is its top line (room below it for a composer).
@@ -211,36 +140,6 @@ local function outdated_block(tab)
 end
 
 -- The composer and the thread view ---------------------------------------------------------------------------
-
----Waits for the composer float a key opened; answers its window and buffer.
-local function composer()
-  wait_for("the composer float", function()
-    return rw.in_float() and cw.editing() ~= nil
-  end)
-  local win = vim.api.nvim_get_current_win()
-  return win, vim.api.nvim_win_get_buf(win)
-end
-
----Replaces the current buffer's text, as typed, ending in normal mode.
-local function type_text(text)
-  press("<Esc>ggcG" .. text .. "<Esc>")
-end
-
-local function close_composer()
-  if rw.in_float() then
-    vim.api.nvim_cmd({ cmd = "close" }, {})
-  end
-end
-
----c on a line of the file pane, the text typed, :w, the float closed.
-local function draft_at(line, text)
-  rw.focus(assert(rw.pane()), line)
-  press("c")
-  composer()
-  type_text(text)
-  write()
-  close_composer()
-end
 
 ---<CR> on a thread's panel entry; waits for the reply area (the current window) beside the
 ---conversation holding `needle`. Answers the reply area's buffer.
@@ -298,8 +197,8 @@ end
 
 describe("threads on their lines", function()
   it("AS-038: open, resolved and pending (my draft) threads carry gutter signs that tell them apart", function()
-    start()
-    open_review()
+    start({ comments = true })
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(45, "a draft at 45")
     wait_eq("the signs by state", { open = { 40 }, resolved = { 52 }, pending = { 45 } }, pane_signs)
@@ -323,8 +222,8 @@ describe("threads on their lines", function()
   end)
 
   it("AS-038: ]t and [t move between threads and drafts, resolved threads included", function()
-    start()
-    open_review()
+    start({ comments = true })
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(45, "a draft at 45")
     -- every sign first: ]t only moves between threads already placed (they are read after the file shows)
@@ -343,16 +242,16 @@ describe("threads on their lines", function()
   end)
 
   it("FR-050: the panel lists each thread with its state, place, author and first line", function()
-    start()
-    local tab = open_review()
+    start({ comments = true })
+    local tab = open_review("142")
     wait_eq("the Threads section", { "Threads  1 open · 1 resolved", THREAD_OPEN, THREAD_RESOLVED }, function()
       return threads_block(tab)
     end)
   end)
 
   it("AS-039: K on a thread's line shows the whole thread in a float", function()
-    start()
-    open_review()
+    start({ comments = true })
+    open_review("142")
     local win = open_file(AUTH, HEAD)
     cw.wait_signs(win, { 40, 52 })
     rw.focus(win, 40)
@@ -366,8 +265,8 @@ describe("threads on their lines", function()
   end)
 
   it("AS-039: K on a line without a thread does what the LSP hover does", function()
-    start()
-    open_review()
+    start({ comments = true })
+    open_review("142")
     local win = open_file(AUTH, HEAD)
     cw.wait_signs(win, { 40, 52 }) -- the threads placed: line 10 has none because none is there
     rw.focus(win, 10)
@@ -385,8 +284,8 @@ end)
 
 describe("the thread view", function()
   it("AS-040: <CR> on a thread in the panel opens its conversation as markdown and a reply area", function()
-    start()
-    open_review()
+    start({ comments = true })
+    open_review("142")
     local reply = open_thread(OPEN_ENTRY, OPEN_TEXT)
     local conv = assert(cw.conversation(OPEN_TEXT))
     local text = table.concat(conv.lines, "\n")
@@ -398,8 +297,8 @@ describe("the thread view", function()
   end)
 
   it("AS-040: <C-s> in the reply area posts the reply to GitHub at once", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     local reply = open_thread(OPEN_ENTRY, OPEN_TEXT)
     type_text("thanks, done")
     press("<C-s>")
@@ -417,8 +316,8 @@ describe("the thread view", function()
   end)
 
   it("AS-040: <C-r> resolves an open thread and unresolves it again", function()
-    start()
-    local tab = open_review()
+    start({ comments = true })
+    local tab = open_review("142")
     open_thread(OPEN_ENTRY, OPEN_TEXT)
     press("<C-r>")
     wait_eq("the thread resolved", { "Threads  0 open · 2 resolved", THREAD_OPEN_RESOLVED, THREAD_RESOLVED }, function()
@@ -437,8 +336,8 @@ end)
 
 describe("GitHub refuses a reply or a resolve", function()
   it("AS-041: a refused reply shows GitHub's reason once and keeps the text in the reply area and on disk", function()
-    local w = start({ serve = { reply = "locked" } })
-    open_review()
+    local w = start({ comments = true, serve = { reply = "locked" } })
+    open_review("142")
     local reply = open_thread(OPEN_ENTRY, OPEN_TEXT)
     type_text("please reconsider")
     local before = #world.notifications()
@@ -459,8 +358,8 @@ describe("GitHub refuses a reply or a resolve", function()
   end)
 
   it("AS-041: a refused reply is in the reply area again after a restart, and retrying posts it", function()
-    local w = start({ serve = { reply = "forbidden" } })
-    open_review()
+    local w = start({ comments = true, serve = { reply = "forbidden" } })
+    open_review("142")
     open_thread(OPEN_ENTRY, OPEN_TEXT)
     type_text("please reconsider")
     press("<C-s>")
@@ -469,7 +368,7 @@ describe("GitHub refuses a reply or a resolve", function()
     end)
 
     restart(w)
-    open_review()
+    open_review("142")
     local reply = open_thread(OPEN_ENTRY, OPEN_TEXT)
     wait_eq("the kept text", { "please reconsider" }, function()
       return rw.buf_lines(reply)
@@ -487,8 +386,8 @@ describe("GitHub refuses a reply or a resolve", function()
   end)
 
   it("AS-041: after a refused resolve the thread shows the state GitHub has, and GitHub's reason once", function()
-    local w = start({ serve = { resolve = "forbidden" } })
-    local tab = open_review()
+    local w = start({ comments = true, serve = { resolve = "forbidden" } })
+    local tab = open_review("142")
     open_thread(OPEN_ENTRY, OPEN_TEXT)
     eq({ "Threads  1 open · 1 resolved", THREAD_OPEN, THREAD_RESOLVED }, threads_block(tab))
     cw.thread(w, "PRRT_open").resolved = true -- someone else resolved it meanwhile
@@ -507,8 +406,8 @@ describe("GitHub refuses a reply or a resolve", function()
   end)
 
   it("FR-051: a refused resolve leaves the thread open as GitHub has it", function()
-    start({ serve = { resolve = "forbidden" } })
-    local tab = open_review()
+    start({ comments = true, serve = { resolve = "forbidden" } })
+    local tab = open_review("142")
     open_thread(OPEN_ENTRY, OPEN_TEXT)
     local before = #world.notifications()
     press("<C-r>")
@@ -523,8 +422,8 @@ describe("GitHub refuses a reply or a resolve", function()
   end)
 
   it("FR-051: NFR-001 <C-s> in the reply area and <C-r> return within 50 ms while GitHub takes 1 s and the peer holds the review file's lock", function()
-    local w = start({ serve = { delay_ms = 1000 } })
-    local tab = open_review()
+    local w = start({ comments = true, serve = { delay_ms = 1000 } })
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(45, "seed the review file")
     wait_for("the review file", function()
@@ -573,8 +472,8 @@ end)
 
 describe("the composer", function()
   it("AS-042: c opens a composer below the line, titled path:line (side), showing the line's code", function()
-    start()
-    open_review()
+    start({ comments = true })
+    open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 40)
     local line_row = vim.fn.screenpos(win, 40, 1).row
@@ -588,8 +487,8 @@ describe("the composer", function()
   end)
 
   it("AS-042: c on a visual range is titled path:first-last (side) and shows at most 5 lines of its code", function()
-    start()
-    open_review()
+    start({ comments = true })
+    open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 33)
     vim.api.nvim_win_call(win, function()
@@ -609,8 +508,8 @@ describe("the composer", function()
   end)
 
   it("AS-042: S on a visual range opens the composer prefilled as a suggestion with the selected lines", function()
-    local w = start()
-    open_review()
+    local w = start({ comments = true })
+    open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 40)
     vim.api.nvim_win_call(win, function()
@@ -641,8 +540,8 @@ describe("the composer", function()
   end)
 
   it("AS-042: C opens a file-level composer, and saving stores a file-level draft", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 40)
     press("C")
@@ -661,8 +560,8 @@ describe("the composer", function()
   end)
 
   it("AS-043: <C-s> stores the draft, and commenting again on the same line resumes it", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 40)
     press("c")
@@ -686,8 +585,8 @@ describe("the composer", function()
   end)
 
   it("AS-043: :w stores the draft, q closes keeping it, and :q! discards it", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 45)
     press("c")
@@ -723,8 +622,8 @@ describe("the composer", function()
   end)
 
   it("FR-052: a range draft is stored with its range and resumed only when the same range is selected", function()
-    local w = start()
-    open_review()
+    local w = start({ comments = true })
+    open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 33)
     press("Vjjc")
@@ -750,8 +649,8 @@ describe("the composer", function()
   end)
 
   it("FR-105: a draft is stored with the code it was written against", function()
-    local w = start()
-    open_review()
+    local w = start({ comments = true })
+    open_review("142")
     local win = open_file(AUTH, HEAD)
     to_top(win, 32)
     press("Vjc")
@@ -765,8 +664,8 @@ describe("the composer", function()
   end)
 
   it("FR-052: NFR-001 the composer's <C-s> and :w return within 50 ms while the peer holds the review file's lock", function()
-    local w = start()
-    open_review()
+    local w = start({ comments = true })
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "first")
     wait_for("the review file", function()
@@ -774,6 +673,9 @@ describe("the composer", function()
     end)
     local lock = cw.review_file(w) .. ".lock"
     local p = peer.start()
+    -- 50 and 100 ms on an idle editor, scaled with the host's load; a save that waited out the
+    -- peer's 1000 ms hold still fails under any budget (support.budget.nfr001)
+    local limits = budget.nfr001(1000)
 
     for _, case in ipairs({
       { line = 45, text = "second", save = function()
@@ -795,9 +697,9 @@ describe("the composer", function()
         return cw.draft(w, case.text) ~= nil
       end, 5)
       local gap = monitor.stop()
-      truthy(ms <= 50, ("%s returned after %.1f ms"):format(case.key, ms))
+      truthy(ms <= limits.return_ms, ("%s returned after %.1f ms (bound %d ms)"):format(case.key, ms, limits.return_ms))
       truthy(stored, case.key .. ": the draft is stored once the lock is free")
-      truthy(gap <= 100, ("%s: the longest gap between 10 ms timer ticks was %.1f ms"):format(case.key, gap))
+      truthy(gap <= limits.gap_ms, ("%s: the longest gap between 10 ms timer ticks was %.1f ms (bound %d ms)"):format(case.key, gap, limits.gap_ms))
       close_composer()
     end
   end)
@@ -807,8 +709,8 @@ end)
 
 describe("drafts after a push", function()
   it("AS-045: at R a draft whose lines a push moved follows them with a ↷ mark and no message", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "follow me")
     wait_eq("the draft", { "Pending  1 draft", "  src/auth.lua:40  follow me" }, function()
@@ -834,8 +736,8 @@ describe("drafts after a push", function()
   end)
 
   it("AS-046: at R a draft whose lines a push deleted moves to Outdated with its original code quoted", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(32, "check secure")
     wait_eq("the draft", { "Pending  1 draft", "  src/auth.lua:32  check secure" }, function()
@@ -853,8 +755,8 @@ describe("drafts after a push", function()
   end)
 
   it("FR-053: after a restart :Review relocates every draft; moved lines follow, deleted and rewritten lines go outdated", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "follow me")
     draft_at(32, "check secure")
@@ -867,7 +769,7 @@ describe("drafts after a push", function()
     restart(w, function()
       pushed = push_relocating(w)
     end)
-    tab = open_review()
+    tab = open_review("142")
     wait_for("the drafts relocated", function()
       local pending, outdated = pending_block(tab), outdated_block(tab)
       return vim.deep_equal({ "Pending  1 draft", "  src/auth.lua:42 ↷  follow me" }, pending)
@@ -885,8 +787,8 @@ describe("drafts after a push", function()
   end)
 
   it("AS-046: an outdated draft can be edited, posted as a file-level comment, or deleted", function()
-    local w = start()
-    local tab = open_review()
+    local w = start({ comments = true })
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(32, "check secure")
     draft_at(45, "v44 changes")

@@ -61,6 +61,10 @@
 
 local repo = require("lookout.core.repo")
 local review_doc = require("lookout.core.review_doc")
+local driver = require("support.driver")
+local fixtures = require("matrix.support.fixtures")
+local results = require("support.results")
+local scan = require("support.source_scan")
 local world = require("support.world")
 
 local ROOT = world.ROOT
@@ -232,18 +236,12 @@ local function session(common, dropped)
   })
 end
 
-local function answer_of(start)
-  local answer
-  start(function(r)
-    answer = r
-  end)
-  local r = await(function()
-    return answer
-  end, 8000, "the store's answer")
-  if not r.ok then
-    error("the store answered " .. vim.inspect(r.error), 2)
-  end
-  return r.value
+---The value of the store's answer to `start(cb)`, waited for up to 8 s; fails naming the answer unless
+---it is ok.
+---@param start fun(cb: fun(r: lookout.Result))
+---@return any
+local function store_value(start)
+  return results.value_of(fixtures.answer_of(start, "the store's answer", 8000), "the store's answer")
 end
 
 ---The keys of `section`'s live (not tombstoned) items, sorted.
@@ -261,19 +259,24 @@ local function live_keys(doc, section)
   return keys
 end
 
----The .tmp files left beside `file`.
+---The .tmp files left beside `file` (a whole write leaves none).
 ---@param file string
 ---@return string[]
-local function no_tmp(file)
+local function tmp_files(file)
   return vim.fn.glob(vim.fs.dirname(file) .. "/*.tmp", false, true)
 end
 
 ---Snapshots `file` as a reader sees it now: whole when its bytes decode as a JSON object, else the bytes
----join `failures`.
+---join `failures`. A file missing at that moment fails too (as "<missing file>"): a writer that unlinks
+---and recreates instead of renaming over it leaves a reader nothing to read.
 ---@param file string
 ---@param failures string[]
 local function snapshot_whole(file, failures)
   local bytes = read_bytes(file)
+  if bytes == nil then
+    failures[#failures + 1] = "<missing file>"
+    return
+  end
   local ok, parsed = pcall(vim.json.decode, bytes)
   if not ok or type(parsed) ~= "table" then
     failures[#failures + 1] = bytes
@@ -286,10 +289,10 @@ describe("persisted writes: owner", function()
     local file = review_file(common)
     local dropped = {}
     local store = session(common, dropped)
-    local base = answer_of(function(cb)
+    local base = store_value(function(cb)
       store.load(KEY, cb)
     end).loaded.doc
-    base = answer_of(function(cb)
+    base = store_value(function(cb)
       store.save(KEY, base, review_doc.apply(base, { { kind = "put_draft", draft = { kind = "file", id = "seed", path = "src/a.lua", side = "RIGHT", commit = SHA, body = "seed" } } }, { now = os.time(), rev_ids = { "seed-rev" } }), cb)
     end).doc
 
@@ -299,7 +302,7 @@ describe("persisted writes: owner", function()
     raw.drafts.planted = { rev = "p", at = 1, deleted = false, value = { kind = "file", id = "planted", path = "/abs", side = "RIGHT", commit = SHA, body = "" } }
     write_bytes(file, vim.json.encode(raw))
     local inode = assert(vim.uv.fs_stat(file)).ino -- no other writer runs until the second Neovim starts
-    base = answer_of(function(cb)
+    base = store_value(function(cb)
       store.save(KEY, base, review_doc.apply(base, { { kind = "put_draft", draft = { kind = "file", id = "here0", path = "src/a.lua", side = "RIGHT", commit = SHA, body = "here" } } }, { now = os.time(), rev_ids = { "here-edit-0" } }), cb)
     end).doc
     eq(1, #dropped, "the save's re-read went through store_parse: " .. vim.inspect(dropped))
@@ -317,7 +320,7 @@ describe("persisted writes: owner", function()
     for i = 1, M do
       local d = { kind = "file", id = "here" .. i, path = "src/a.lua", side = "RIGHT", commit = SHA, body = "here" }
       local mine = review_doc.apply(base, { { kind = "put_draft", draft = d } }, { now = os.time(), rev_ids = { "here-edit-" .. i } })
-      base = answer_of(function(cb)
+      base = store_value(function(cb)
         store.save(KEY, base, mine, cb)
       end).doc
       if i == 1 then
@@ -334,7 +337,7 @@ describe("persisted writes: owner", function()
 
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(snapshots))
 
-    local final = answer_of(function(cb)
+    local final = store_value(function(cb)
       store.load(KEY, cb)
     end).loaded.doc
     local expected = { "seed", "here0" }
@@ -346,7 +349,7 @@ describe("persisted writes: owner", function()
     end
     table.sort(expected)
     eq(expected, live_keys(final, "drafts"), "every draft of both writers merged")
-    eq({}, no_tmp(file), "no .tmp left")
+    eq({}, tmp_files(file), "no .tmp left")
     truthy(vim.uv.fs_stat(file .. ".lock"), "the lock file is kept")
   end)
 end)
@@ -489,10 +492,10 @@ local function review_state(store)
   }, function()
     return true
   end)
-  answer_of(function(cb)
+  store_value(function(cb)
     state:load(cb)
   end)
-  answer_of(function(cb)
+  store_value(function(cb)
     state:apply({ { kind = "put_draft", draft = draft("seed") } }, cb)
   end)
   return state
@@ -502,7 +505,7 @@ end
 ---@param state lookout.ReviewState
 ---@param op store_writes.StateOp
 local function run_op(state, op)
-  local value = answer_of(function(cb)
+  local value = store_value(function(cb)
     op.run(state, cb)
   end)
   if op.check then
@@ -539,9 +542,9 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
       else
         eq(inode, assert(vim.uv.fs_stat(file)).ino, op.what .. ": nothing written")
       end
-      eq({}, no_tmp(file), op.what .. ": no .tmp left")
+      eq({}, tmp_files(file), op.what .. ": no .tmp left")
     end
-    local final = answer_of(function(cb)
+    local final = store_value(function(cb)
       session(common, {}).load(KEY, cb)
     end).loaded.doc
     for section, keys in pairs(STATE_LIVE) do
@@ -575,7 +578,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
     eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's saves; stderr: " .. saver.err)
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(#STATE_OPS))
 
-    local final = answer_of(function(cb)
+    local final = store_value(function(cb)
       session(common, {}).load(KEY, cb)
     end).loaded.doc
     local drafts = vim.list_slice(STATE_LIVE.drafts)
@@ -590,7 +593,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
       end
     end
     truthy(final.drafts.sent.deleted and final.submissions.s5.deleted, "the posted settle tombstoned its record and the draft it sent")
-    eq({}, no_tmp(file), "no .tmp left")
+    eq({}, tmp_files(file), "no .tmp left")
   end)
 end)
 
@@ -613,25 +616,6 @@ local MY_REVIEWS_OP = "LookoutMyReviews"
 local SUBMIT_FIXTURE = "graphql/submit/my_reviews.json"
 local COMMIT_PRS_FIXTURE = "graphql/history/commit_prs.json"
 local REVIEWS = "reviews" -- the stand-in's server-state list of reviews that reached GitHub
-
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----The event loop until `pred` holds, or the testcase fails naming `what`.
-local function wait_for(what, pred, ms)
-  if not vim.wait(ms or WAIT, pred, 10) then
-    error("timed out waiting for " .. what, 2)
-  end
-end
-
----Runs the event loop for `ms` with nothing to wait for.
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
 
 ---How many lines of the current directory's Session's log report `id` dropped from `file`'s `section`.
 ---@param w review_world.World
@@ -671,37 +655,37 @@ end
 ---@param i integer
 ---@param op store_writes.SetupOp
 local function run_setup_op(w, file, i, op)
-  settle(150)
+  driver.settle(150)
   local planted = "planted" .. i
   plant(file, planted)
   local replaced = watch_replaced(file)
   op.act()
-  wait_for(op.what .. ": its outcome on disk", op.done)
-  wait_for(op.what .. ": re-read the file through store_parse", function()
+  await(op.done, nil, op.what .. ": its outcome on disk")
+  await(function()
     return dropped_count(w, file, "drafts", planted) > 0
-  end)
+  end, nil, op.what .. ": re-read the file through store_parse")
   truthy(replaced(), op.what .. ": the file was replaced by rename")
-  eq({}, no_tmp(file), op.what .. ": no .tmp left")
+  eq({}, tmp_files(file), op.what .. ": no .tmp left")
 end
 
 -- Comments (orchestrator/comments.lua) through ReviewState ----------------------------------------------------
 
 ---The composer float a key opened (it holds the cursor).
 local function composer()
-  wait_for("the composer float", function()
+  await(function()
     return rw.in_float() and cw.editing() ~= nil
-  end)
+  end, nil, "the composer float")
 end
 
 ---Replaces the current buffer's text, as typed, ending in normal mode.
 local function type_text(text)
-  press("<Esc>ggcG" .. text .. "<Esc>")
+  driver.press("<Esc>ggcG" .. text .. "<Esc>")
 end
 
 ---`c` on a line of the pane's file, `text` typed, :w, the composer closed.
 local function comment_at(line, text)
   rw.focus(assert(rw.pane(), "no file pane"), line)
-  press("c")
+  driver.press("c")
   composer()
   type_text(text)
   vim.api.nvim_cmd({ cmd = "write" }, {})
@@ -713,7 +697,7 @@ end
 ---`c` on a line holding a draft or note, which the composer resumes; `:q!` discards it.
 local function discard_at(line, text)
   rw.focus(assert(rw.pane(), "no file pane"), line)
-  press("c")
+  driver.press("c")
   composer()
   eq({ text }, rw.buf_lines(vim.api.nvim_get_current_buf()), "the composer resumed " .. text)
   vim.api.nvim_cmd({ cmd = "quit", bang = true }, {})
@@ -722,19 +706,19 @@ end
 ---`:Review <arg>`; waits for a panel with a Files section.
 local function open_review(arg)
   vim.api.nvim_cmd({ cmd = "Review", args = { arg } }, {})
-  wait_for("the review panel of " .. arg, function()
+  await(function()
     return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
-  end)
+  end, nil, "the review panel of " .. arg)
 end
 
 ---<CR> on a file's panel line; waits until the pane shows it.
 local function open_file(path)
   rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
+  driver.press("<CR>")
+  await(function()
     local _, buf = rw.pane()
     return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-  end)
+  end, nil, "the pane to show " .. path)
 end
 
 ---GitHub's answers to a submission: the first rejected (two threads GitHub cannot place), every later one
@@ -777,10 +761,10 @@ end
 ---`s` in the panel, a body typed into the submit view, <C-s>.
 local function submit()
   rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
-  press("s")
-  wait_for("the submit view", submit_editor)
+  driver.press("s")
+  await(submit_editor, nil, "the submit view")
   vim.api.nvim_set_current_win(assert(submit_editor()))
-  press('gg"_dGiLooks good.<Esc><C-s>')
+  driver.press('gg"_dGiLooks good.<Esc><C-s>')
 end
 
 ---The live submission records stored for the repository.
@@ -800,9 +784,9 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
     open_file(AUTH)
     eq(AUTH_HEAD, rw.buf_lines(select(2, rw.pane())), "the pane shows #142's head of " .. AUTH)
     comment_at(45, "seed draft")
-    wait_for("the review file holding the seed draft", function()
+    await(function()
       return #cw.review_files(w) == 1 and cw.draft(w, "seed draft") ~= nil
-    end)
+    end, nil, "the review file holding the seed draft")
     local file = cw.review_file(w)
     local reply_win
     ---@type store_writes.SetupOp[]
@@ -838,13 +822,13 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
         what = "a reply GitHub refuses (put_refused)",
         act = function()
           rw.focus_panel("should this be httpOnly%?$")
-          press("<CR>")
-          wait_for("the reply area", function()
+          driver.press("<CR>")
+          await(function()
             return cw.editing() ~= nil
-          end)
+          end, nil, "the reply area")
           reply_win = vim.api.nvim_get_current_win()
           type_text("please reconsider")
-          press("<C-s>")
+          driver.press("<C-s>")
         end,
         done = function()
           local r = cw.refused(w)
@@ -856,7 +840,7 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
         act = function()
           cw.serve(w, { reply = "ok", review = { responses = submissions() } })
           vim.api.nvim_set_current_win(reply_win)
-          press("<Esc><C-s>")
+          driver.press("<Esc><C-s>")
         end,
         done = function()
           return #cw.refused(w) == 0 and #cw.calls(cw.OPS.reply) == 1
@@ -866,10 +850,10 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
         what = "s rejected by GitHub (claim new, settle rejected)",
         act = function()
           vim.api.nvim_set_current_win(reply_win)
-          press("q") -- the thread view closes
-          wait_for("the thread view closed", function()
+          driver.press("q") -- the thread view closes
+          await(function()
             return cw.editing() == nil and not rw.in_float()
-          end)
+          end, nil, "the thread view closed")
           submit()
         end,
         done = function()
@@ -904,9 +888,9 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
         return v.body == body and type(v.rev) == "table"
       end)[1]
     end
-    wait_for("the review file holding the seed note", function()
+    await(function()
       return #cw.review_files(w) == 1 and note("seed note") ~= nil
-    end)
+    end, nil, "the review file holding the seed note")
     local file = cw.review_file(w)
     ---@type store_writes.SetupOp[]
     local ops = {
@@ -943,22 +927,22 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
     open_review(tostring(rw.PR))
     open_file(AUTH)
     comment_at(45, "seed draft")
-    wait_for("the review file holding the seed draft", function()
+    await(function()
       return #cw.review_files(w) == 1 and cw.draft(w, "seed draft") ~= nil
-    end)
+    end, nil, "the review file holding the seed draft")
     local file = cw.review_file(w)
-    settle(150)
+    driver.settle(150)
     local raw = vim.json.decode(read_bytes(file))
     raw.notes = "not an object"
     write_bytes(file, vim.json.encode(raw))
     comment_at(32, "next draft")
     local _, ports = require("lookout").health_deps().session_for(w.root)
     local line = ("store %s dropped the whole notes section: is not an object"):format(file)
-    wait_for("the log line naming the dropped section", function()
+    await(function()
       return vim.iter(assert(ports, "the current directory's Session").log.notes()):any(function(n)
         return n.line == line
       end)
-    end)
+    end, nil, "the log line naming the dropped section")
     truthy(cw.draft(w, "next draft"), "the rest of the file was used and written")
   end)
 end)
@@ -1012,12 +996,12 @@ end
 ---Waits for the blame float naming #120, then closes it with its own `q`, which puts the cursor back in
 ---the file.
 local function close_blame()
-  wait_for("the blame float naming #120", blame_float)
+  await(blame_float, nil, "the blame float naming #120")
   vim.api.nvim_set_current_win(assert(blame_float()))
-  press("q")
-  wait_for("the blame float closed", function()
+  driver.press("q")
+  await(function()
     return #rw.floats() == 0
-  end)
+  end, nil, "the blame float closed")
 end
 
 ---<leader>rb on line `line` of src/util.lua.
@@ -1025,7 +1009,7 @@ end
 local function press_blame(w, line)
   vim.cmd.edit(vim.fn.fnameescape(w:path(UTIL)))
   vim.api.nvim_win_set_cursor(0, { line, 0 })
-  press("<leader>rb")
+  driver.press("<leader>rb")
 end
 
 ---<leader>rb on line `line` of src/util.lua, its float awaited and closed.
@@ -1046,9 +1030,9 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     local w, shas = history_world(2)
     local file = cache_file(w)
     blame(w, 1)
-    wait_for("the first commit's PRs cached", function()
+    await(function()
       return cache_entries(file)[shas[1]] ~= nil
-    end)
+    end, nil, "the first commit's PRs cached")
 
     -- another session's entry and an entry store_parse drops, written outside the lock
     local other = string.rep("c", 40)
@@ -1058,18 +1042,18 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     write_bytes(file, vim.json.encode(raw))
     local replaced = watch_replaced(file)
     blame(w, 2)
-    wait_for("the second commit's PRs cached", function()
+    await(function()
       return cache_entries(file)[shas[2]] ~= nil
-    end)
+    end, nil, "the second commit's PRs cached")
     eq(2, dropped_count(w, file, "entries", "planted"), "the lookup's read and the put's re-read under the lock each parsed the file through store_parse")
     eq(sorted_keys({ [other] = 1, [shas[1]] = 1, [shas[2]] = 1 }), sorted_keys(cache_entries(file)), "merged with the file as it was, the dropped entry gone")
     truthy(replaced(), "the cache was replaced by rename")
-    eq({}, no_tmp(file), "no .tmp left")
+    eq({}, tmp_files(file), "no .tmp left")
 
     replaced = watch_replaced(file)
     local lookups = gh.count(rw.OPS.commit_prs)
     blame(w, 1)
-    settle(200)
+    driver.settle(200)
     eq(lookups, gh.count(rw.OPS.commit_prs), "a cached commit asks GitHub nothing")
     eq(false, replaced(), "a cached commit writes nothing")
   end)
@@ -1087,19 +1071,19 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     -- the first blame's put meets the held lock: its entry appears only after the second writer let go
     local early = false
     press_blame(w, 1)
-    wait_for("the commit's PR lookup", function()
+    await(function()
       return gh.count(rw.OPS.commit_prs) >= 1
-    end)
+    end, nil, "the commit's PR lookup")
     vim.wait(400, function()
       early = early or cache_entries(file)[shas[1]] ~= nil
       return early
     end, 10)
     write_bytes(release, "")
-    wait_for("the first commit's PRs cached", function()
+    await(function()
       local cached = cache_entries(file)[shas[1]] ~= nil
       early = early or (cached and not saver.out:find("releasing", 1, true))
       return cached
-    end, 5000)
+    end, 5000, "the first commit's PRs cached")
     eq(false, early, "the put wrote while the second writer held the cache's lock")
     close_blame()
 
@@ -1107,7 +1091,7 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     for i = 2, M do
       blame(w, i)
       snapshot_whole(file, parse_failures)
-      settle(PAUSE_MS)
+      driver.settle(PAUSE_MS)
     end
     local exit = saver.proc:wait(30000)
     eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's puts; stderr: " .. saver.err)
@@ -1119,118 +1103,42 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     end
     table.sort(expected)
     eq(expected, sorted_keys(cache_entries(file)), "every commit of both writers cached")
-    eq({}, no_tmp(file), "no .tmp left")
+    eq({}, tmp_files(file), "no .tmp left")
   end)
 end)
 
 -- The static catch-all ---------------------------------------------------------------------------------------------
 
----Lua files lookout ships, repo-relative.
----@return string[]
-local function shipped_lua()
-  local files = {}
-  for _, dir in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
-    for _, f in ipairs(vim.fn.globpath(ROOT .. "/" .. dir, "**/*.lua", false, true)) do
-      files[#files + 1] = vim.fs.normalize(f):sub(#ROOT + 2)
-    end
-  end
-  table.sort(files)
-  return files
-end
-
-local function read(rel)
-  return assert(read_bytes(ROOT .. "/" .. rel), "cannot read " .. rel)
-end
-
----The source with its comments blanked to spaces (same length and line breaks); strings are kept.
----@param src string
----@return string
-local function strip_comments(src)
-  local out, i, n = {}, 1, #src
-  while i <= n do
-    local j = src:find("[-\"'%[]", i)
-    if not j then
-      out[#out + 1] = src:sub(i)
-      break
-    end
-    out[#out + 1] = src:sub(i, j - 1)
-    local c = src:sub(j, j)
-    local long = src:match("^%[(=*)%[", c == "[" and j or j + 2)
-    if c == "-" and src:sub(j + 1, j + 1) == "-" then
-      local stop
-      if long then
-        local _, e = src:find("]" .. long .. "]", j + 4 + #long, true)
-        stop = e or n
-      else
-        stop = (src:find("\n", j, true) or n + 1) - 1
-      end
-      out[#out + 1] = (src:sub(j, stop):gsub("[^\n]", " "))
-      i = stop + 1
-    elseif c == "[" and long then
-      local _, e = src:find("]" .. long .. "]", j + 2 + #long, true)
-      e = e or n
-      out[#out + 1] = src:sub(j, e)
-      i = e + 1
-    elseif c == '"' or c == "'" then
-      local k = j + 1
-      while k <= n do
-        local d = src:sub(k, k)
-        if d == "\\" then
-          k = k + 2
-        elseif d == c or d == "\n" then
-          break
-        else
-          k = k + 1
-        end
-      end
-      out[#out + 1] = src:sub(j, k)
-      i = k + 1
-    else
-      out[#out + 1] = c
-      i = j + 1
-    end
-  end
-  return table.concat(out)
-end
-
-local function line_of(src, pos)
-  local _, breaks = src:sub(1, pos - 1):gsub("\n", "")
-  return breaks + 1
-end
-
----Each match of any of `patterns` in `code` for which `keep(match)` holds (default: all), as "line N: text".
----@param code string   source with comments blanked
----@param patterns string[]
----@param keep (fun(match: string): boolean)?
----@return string[]
-local function hits(code, patterns, keep)
-  local out = {}
-  for _, pattern in ipairs(patterns) do
-    local from = 1
-    while true do
-      local s, e = code:find(pattern, from)
-      if not s then
-        break
-      end
-      local m = code:sub(s, e)
-      if not keep or keep(m) then
-        out[#out + 1] = ("line %d: %s"):format(line_of(code, s), m)
-      end
-      from = e + 1
-    end
-  end
-  return out
-end
-
----The doors to the file system's write side, and flock.
+---The doors to the file system's write side, and flock: vim.uv's writes (creating, writing, truncating,
+---copying, linking, renaming, removing a file or directory), vim.fn's (writefile, delete, mkdir, rename),
+---Lua's os and io doors that change the disk (os.rename, os.remove, os.tmpname, io.output, io.popen,
+---which can run anything), and flock. A door reached through an alias (`local open = io.open`,
+---`local fs = vim.uv` then `fs.fs_open` is still caught by its name, `local w = vim.fn.writefile` too,
+---but `local del = vim.fn["delete"]` is not) is beyond this scan, as stale_work_spec says of async.
 local WRITE_DOORS = {
   "%f[%w_]fs_open%f[^%w_]",
   "%f[%w_]fs_write%f[^%w_]",
+  "%f[%w_]fs_ftruncate%f[^%w_]",
+  "%f[%w_]fs_copyfile%f[^%w_]",
+  "%f[%w_]fs_sendfile%f[^%w_]",
+  "%f[%w_]fs_link%f[^%w_]",
+  "%f[%w_]fs_symlink%f[^%w_]",
   "%f[%w_]fs_rename%f[^%w_]",
   "%f[%w_]fs_unlink%f[^%w_]",
+  "%f[%w_]fs_mkdir%f[^%w_]",
+  "%f[%w_]fs_mkdtemp%f[^%w_]",
+  "%f[%w_]fs_mkstemp%f[^%w_]",
+  "%f[%w_]fs_rmdir%f[^%w_]",
+  "%f[%w_]fs_chmod%f[^%w_]",
   "%f[%w_]writefile%f[^%w_]",
+  "%f[%w_]fn%s*%.%s*delete%f[^%w_]",
+  "%f[%w_]fn%s*%.%s*mkdir%f[^%w_]",
+  "%f[%w_]fn%s*%.%s*rename%f[^%w_]",
   "%f[%w_]os%s*%.%s*rename%f[^%w_]",
   "%f[%w_]os%s*%.%s*remove%f[^%w_]",
+  "%f[%w_]os%s*%.%s*tmpname%f[^%w_]",
+  "%f[%w_]io%s*%.%s*output%f[^%w_]",
+  "%f[%w_]io%s*%.%s*popen%f[^%w_]",
   "%f[%w_]flock%f[^%w_]",
 }
 
@@ -1260,10 +1168,14 @@ local function opens_for_write(call)
   return not (mode:match("^[\"']rb?[\"']$") ~= nil)
 end
 
+---Each write door in `code` (comments masked), and each io.open whose mode may write, as "line N: text".
 ---@param code string
 ---@return string[]
 local function file_writes(code)
-  return vim.list_extend(hits(code, WRITE_DOORS), hits(code, IO_OPEN, opens_for_write))
+  local writing_opens = vim.tbl_filter(function(hit)
+    return opens_for_write(hit:match("^line %d+: (.*)$"))
+  end, scan.find_all(code, IO_OPEN))
+  return vim.list_extend(scan.find_all(code, WRITE_DOORS), writing_opens)
 end
 
 ---Calls on a store value: a receiver ending in `store`, then one of the review-document methods.
@@ -1274,13 +1186,13 @@ local function store_calls(code)
   for _, method in ipairs({ "load", "save", "claim_submission", "settle_submission" }) do
     patterns[#patterns + 1] = "[%w_]*[Ss]tore%s*[%.:]%s*" .. method .. "%s*%("
   end
-  return hits(code, patterns)
+  return scan.find_all(code, patterns)
 end
 
 ---@param code string
 ---@return string[]
 local function cache_calls(code)
-  return hits(code, { "%f[%w_]commit_prs_get%s*%(", "%f[%w_]commit_prs_put%s*%(" })
+  return scan.find_all(code, { "%f[%w_]commit_prs_get%s*%(", "%f[%w_]commit_prs_put%s*%(" })
 end
 
 ---Whether an annotated type word (`T`, `T?`, `A|T|nil`) is `type_name`, possibly optional.
@@ -1316,12 +1228,12 @@ local function field_types(src, type_name)
   return found
 end
 
----Every hit of `scan` outside `allowed`, as "file line N: text"; also answers how many hits `allowed`
+---Every hit of `find` outside `allowed`, as "file line N: text"; also answers how many hits `allowed`
 ---files had.
-local function offences(scan, allowed)
+local function offences(find, allowed)
   local out, inside = {}, 0
-  for _, file in ipairs(shipped_lua()) do
-    local found = scan(strip_comments(read(file)))
+  for _, file in ipairs(scan.shipped_lua()) do
+    local found = find(scan.mask(scan.read(file)))
     if allowed[file] then
       inside = inside + #found
     else
@@ -1361,8 +1273,8 @@ describe("persisted writes: catch-all", function()
       },
     }
     local bad, seen = {}, {}
-    for _, file in ipairs(shipped_lua()) do
-      local src = read(file)
+    for _, file in ipairs(scan.shipped_lua()) do
+      local src = scan.read(file)
       for type_name, owners in pairs(allowed) do
         for _, f in ipairs(field_types(src, type_name)) do
           local where = ("%s %s"):format(file, tostring(f.owner))
@@ -1381,7 +1293,7 @@ describe("persisted writes: catch-all", function()
 
   it("catch-all scanners: flag what they name, ignore comments, read-only opens and look-alikes", function()
     local function n_writes(src)
-      return #file_writes(strip_comments(src))
+      return #file_writes(scan.mask(src))
     end
     eq(1, n_writes('local fd = io.open(p, "w")'))
     eq(1, n_writes("local fd = io.open(p, mode)"))
@@ -1395,6 +1307,29 @@ describe("persisted writes: catch-all", function()
     eq(1, n_writes('ffi.cdef("int flock(int fd, int operation);")'))
     eq(0, n_writes("-- vim.uv.fs_write(fd, data) in a comment"))
     eq(0, n_writes("local my_fs_opener = 1"))
+    for _, door in ipairs({
+      "vim.uv.fs_copyfile(a, b)",
+      "vim.uv.fs_ftruncate(fd, 0)",
+      "vim.uv.fs_sendfile(out, src, 0, n)",
+      "vim.uv.fs_link(a, b)",
+      "vim.uv.fs_symlink(a, b)",
+      "vim.uv.fs_mkdir(dir, 448)",
+      "vim.uv.fs_mkdtemp(template)",
+      "vim.uv.fs_mkstemp(template)",
+      "vim.uv.fs_rmdir(dir)",
+      "vim.uv.fs_chmod(p, 384)",
+      "vim.fn.delete(p)",
+      "vim.fn.mkdir(dir, 'p')",
+      "vim.fn.rename(a, b)",
+      "local tmp = os.tmpname()",
+      "io.output(p)",
+      "io.popen('rm ' .. p)",
+    }) do
+      eq(1, n_writes(door), door)
+    end
+    for _, read_only in ipairs({ "vim.uv.fs_stat(p)", "vim.fn.filereadable(p)", "vim.fn.deletebufline(b, 1)", "io.lines(p)", "vim.uv.fs_read(fd, n, 0)" }) do
+      eq(0, n_writes(read_only), read_only)
+    end
     eq(1, #store_calls("ports.store.save(key, base, mine, cb)"))
     eq(1, #store_calls("self.store:claim_submission(key, c, cb)"))
     eq(0, #store_calls("state:load(cb)"))

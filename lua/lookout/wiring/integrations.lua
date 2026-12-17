@@ -213,20 +213,38 @@ local function thread_selection(t)
   }
 end
 
+---The ReviewTarget kinds that review a PR: each carries `pr`, and its diff runs from the merge base.
+---@type table<lookout.ReviewTargetKind, true>
+local PR_KINDS = { open_pr = true, merged_pr = true, closed_pr = true }
+
+---Whether `target` reviews a PR, by its kind; a kind outside lookout.ReviewTarget's closed set is a
+---defect, raised.
+---@param target lookout.ReviewTarget
+---@return boolean
+local function is_pr(target)
+  local kind = target.kind
+  if PR_KINDS[kind] then
+    return true
+  elseif kind == "commit" or kind == "since_last_look" or kind == "branch" then
+    return false
+  end
+  error(("wiring/integrations: a ReviewTarget kind outside the closed set: %s"):format(tostring(kind)), 2)
+end
+
 ---The commit each side of a target shows (nil: that side is the working tree, or a root commit's missing
 ---base). Its diff runs from base to head, a PR's from their merge base. A narrowed view's object buffer
 ---shows another commit than `head`.
 ---@param target lookout.ReviewTarget
 ---@return { head: lookout.Sha?, base: lookout.Sha? }
 local function side_commits(target)
-  if target.pr then
+  if is_pr(target) then
     return { head = target.pr.head_oid, base = target.pr.base_oid }
   elseif target.kind == "commit" then
     return { head = target.sha, base = target.parent }
   elseif target.kind == "since_last_look" then
     return { head = target.to, base = target.from }
   end
-  return { base = target.merge_base }
+  return { base = target.merge_base } -- a branch, diffed against the working tree
 end
 
 ---What a target's diff is kept under: its span. Nil for a branch's, diffed against the working tree.
@@ -237,7 +255,7 @@ local function diff_key(target)
   if sides.head == nil then
     return nil
   end
-  return (target.pr and "%s...%s" or "%s..%s"):format(sides.base, sides.head)
+  return (is_pr(target) and "%s...%s" or "%s..%s"):format(sides.base, sides.head)
 end
 
 -- Shell ------------------------------------------------------------------------------------------------------
@@ -257,7 +275,7 @@ end
 ---@param target lookout.ReviewTarget
 ---@param cb lookout.Callback<lookout.FileDiff[]>
 local function read_diff(objects, target, cb)
-  if target.pr then
+  if is_pr(target) then
     local reads = objects:reads(need.pr(target.pr.number))
     return reads.merge_base(target.pr.base_oid, target.pr.head_oid, function(base)
       if not base.ok then
@@ -452,7 +470,7 @@ function M.attach(deps)
     end
     local win = vim.api.nvim_get_current_win()
     if vim.api.nvim_win_get_config(win).relative ~= "" then
-      if not (h.target.pr and vim.b[bufnr].lookout_safe) then
+      if not (is_pr(h.target) and vim.b[bufnr].lookout_safe) then
         return nil
       end
       local shown = shown_threads(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), h.state:threads())

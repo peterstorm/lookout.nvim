@@ -91,7 +91,7 @@ The groups own disjoint files:
 - s02 silent-failure-hunter-1, `docs/adr/0007-closed-error-set-13-kinds.md:74`: A background config notice must not hide a later store or lock failure; the once-per-session key gains the failing op family, and ADR-0007 is updated.
 - s02 silent-failure-hunter-2, `docs/adr/0007-closed-error-set-13-kinds.md:76`: An illegal index step from an out-of-set error is logged with its event instead of vanishing.
 - s02 architecture-tech-lead-5, `docs/adr/0007-closed-error-set-13-kinds.md:74`: Same defect as silent-failure-hunter-1 in this run; fixed together.
-- s05 silent-failure-hunter-1, `lua/lookout/init.lua:null`: An unreadable or malformed .git pointer or commondir file is logged with its cause instead of silently splitting the Session.
+- s05 silent-failure-hunter-1, `lua/lookout/init.lua`: An unreadable or malformed .git pointer or commondir file is logged with its cause instead of silently splitting the Session.
 - s06 silent-failure-hunter-1, `lua/lookout/orchestrator/review.lua:1029`: The review tab reports a failed drift read once per key like Comments does, instead of silently marking items outdated.
 - s06 silent-failure-hunter-2, `lua/lookout/orchestrator/overlay.lua:147`: A non-object_missing hunk failure is written to the ring log with its reason, so an incomplete overlay is diagnosable.
 - s06 silent-failure-hunter-3, `lua/lookout/orchestrator/comments.lua:1039`: moved to dismissed (`pr1-s06-disp-c1`); the branch is unreachable.
@@ -136,7 +136,7 @@ The groups own disjoint files:
 - s24 code-simplifier-5, `tests/shell/git_spec.lua:105`: ok_of and failed_of helpers.
 - s24 code-simplifier-6, `tests/shell/git_spec.lua:375`: One update helper.
 - s24 code-simplifier-7, `tests/shell/relay_spec.lua:482`: A basket_items helper.
-- s25 pr-test-analyzer-2, `tests/shell/thread_view_spec.lua:null`: The cases drive real cursor moves and insert mode.
+- s25 pr-test-analyzer-2, `tests/shell/thread_view_spec.lua`: The cases drive real cursor moves and insert mode.
 
 ### Group D
 
@@ -529,7 +529,7 @@ One `remediation` run against `pr1-s01` declares `defectFamily: {"kind":"not-req
 
 ## Implementation outcome
 
-**Groups.** Seven implementation groups ran, A–F plus G for integration, followed by a distill pass in apply mode. 141 accepted advisories are fixed. One accepted advisory, s06 silent-failure-hunter-3, was found unreachable and corrected to dismissed.
+**Groups.** Seven implementation groups ran, A–F plus G for integration, followed by a distill pass in apply mode. All 141 accepted advisories are fixed. s06 silent-failure-hunter-3 was first accepted, then found unreachable and moved to dismissed; it is counted under Dismissed (5), not under the 141.
 
 **Fixes beyond the advisories, all found during validation:**
 - **Neovim 0.10.4 compatibility in production code** (NFR-024):

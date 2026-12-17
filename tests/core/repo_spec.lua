@@ -27,15 +27,8 @@ local function facts(remotes, toplevel)
   }
 end
 
-local function value_of(r, what)
-  truthy(r.ok, ("%s: expected ok, got %s"):format(what or "choose", vim.inspect(r.error)))
-  return r.value
-end
-
-local function error_of(r, what)
-  truthy(not r.ok, ("%s: expected an error, got %s"):format(what or "choose", vim.inspect(r.value)))
-  return r.error
-end
+local results = require("support.results")
+local value_of, error_of = results.value_of, results.error_of
 
 local function h8(s)
   return vim.fn.sha256(s):sub(1, 8)

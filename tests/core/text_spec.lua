@@ -3,10 +3,9 @@
 --   single_line one line: every whitespace run, line breaks included, becomes one space, ends trimmed
 --   fence_for  a backtick fence longer than any backtick run in the text
 
----True when s holds a control character other than \t: C0, DEL, or a UTF-8-encoded C1 (U+0080..U+009F).
-local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
-end
+---Whether s holds a control character (C0, DEL, a UTF-8 C1); these checks pass { tab = true }, as text
+---keeps its tabs.
+local has_control = require("support.display").has_control
 
 ---True when s holds a line break single_line must remove (LF, CR, VT, FF, NEL, U+2028, U+2029).
 local function has_break(s)
@@ -96,7 +95,7 @@ describe("text.sanitize", function()
   it("property: leaves no control character but \\t", function()
     local text = require("lookout.core.text")
     property(gen_bytes, function(s)
-      truthy(not has_control(text.sanitize(s)), "control character left in " .. vim.inspect(text.sanitize(s)))
+      truthy(not has_control(text.sanitize(s), { tab = true }), "control character left in " .. vim.inspect(text.sanitize(s)))
     end)
   end)
 
@@ -171,7 +170,7 @@ describe("text.single_line", function()
     local text = require("lookout.core.text")
     property(gen_bytes, function(s)
       local line = text.single_line(text.sanitize(s))
-      truthy(not has_control(line) and not has_break(line), "unclean " .. vim.inspect(line))
+      truthy(not has_control(line, { tab = true }) and not has_break(line), "unclean " .. vim.inspect(line))
     end)
   end)
 end)

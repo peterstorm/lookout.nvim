@@ -192,10 +192,13 @@ end
 --
 -- lookout keeps each review in <git common dir>/lookout/reviews/<repo key>/<target key>.json (AD-4); its
 -- layout is CT-8's (lookout.ReviewDoc, types/store.lua): five sections, each a table of items keyed by
--- id, an item live (`deleted` false, its value in `value`) or a tombstone. `live` is the one reader of
--- that layout; drafts, refused and records are its sections' live values (lookout.Draft, RefusedReply,
--- SubmissionRecord), so a spec states no value's shape to find it. `stored` walks the whole document
--- for a value a predicate names, for what no section reader covers.
+-- id, an item live (`deleted` false, its value in `value`) or a tombstone. `items` is the one reader of
+-- that layout (every other reader here goes through it); `live` answers a section's live values across
+-- the repository's files, and drafts, refused and records are its sections' (lookout.Draft,
+-- RefusedReply, SubmissionRecord), so a spec states no value's shape to find it. A spec that rewrites a
+-- file (the store's corruption and crash cases) decodes it with document(path, { raw = true }), finds
+-- what it changes with item and live_item, and writes the document back itself. `stored` walks the whole
+-- document for a value a predicate names, for what no section reader covers.
 
 ---Every review file of the repository (not its .lock or .tmp companions).
 ---@param w review_world.World
@@ -217,12 +220,17 @@ function M.review_file(w)
   return files[1]
 end
 
+---@class comments_world.DocumentOpts
+---@field raw boolean?  keep JSON nulls and empty objects as decoded, so a document written back changes
+---                     only what the caller edited (the store spec's corruption and crash cases)
+
 ---A review file's decoded document. lookout writes a review file by rename (AD-4), so one that exists is
 ---whole: a file that cannot be read or is no JSON object is a defect, raised, never read as holding no
 ---drafts. Answers nil only for a file removed since review_files listed it.
 ---@param path string
+---@param opts comments_world.DocumentOpts?
 ---@return table?
-local function decode_file(path)
+function M.document(path, opts)
   local fd, open_err = io.open(path, "rb")
   if not fd then
     if vim.uv.fs_stat(path) == nil then
@@ -232,7 +240,8 @@ local function decode_file(path)
   end
   local text = fd:read("*a")
   fd:close()
-  local ok, doc = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
+  local decode_opts = (opts and opts.raw) and {} or { luanil = { object = true, array = true } }
+  local ok, doc = pcall(vim.json.decode, text, decode_opts)
   if not ok or type(doc) ~= "table" then
     error(("review file %s is not a JSON object: %s"):format(path, ok and type(doc) or tostring(doc)), 0)
   end
@@ -257,7 +266,7 @@ function M.stored(w, pred)
     end
   end
   for _, path in ipairs(M.review_files(w)) do
-    walk(decode_file(path))
+    walk(M.document(path))
   end
   return found
 end
@@ -267,9 +276,69 @@ end
 
 local SECTIONS = { drafts = true, viewed = true, notes = true, refused = true, submissions = true }
 
----The values of a section's live items across the repository's review files. A document whose section
----is not a table of items, or whose item is neither live with a value nor a tombstone, is a defect in
----the file, raised, never read as holding none.
+---@class comments_world.Item
+---@field deleted boolean   false: live, its value in `value`; true: a tombstone
+---@field value table?
+---@field rev any
+
+---A decoded document's items of `section`, keyed by id (none when the section is absent). A section that
+---is not a table of items, or an item neither live with a value nor a tombstone, is a defect in the
+---file, raised, never read as holding none. `where` names the document in the error (its path).
+---@param doc table
+---@param section comments_world.Section
+---@param where string?
+---@return table<string, comments_world.Item>
+function M.items(doc, section, where)
+  assert(SECTIONS[section], "no review-document section " .. tostring(section))
+  where = where or "review document"
+  local items = doc[section]
+  if items == nil or items == vim.NIL then
+    return {}
+  end
+  if type(items) ~= "table" then
+    error(("%s: section %s is not a table of items"):format(where, section), 0)
+  end
+  for key, item in pairs(items) do
+    if type(item) ~= "table" or (item.deleted ~= true and (item.deleted ~= false or type(item.value) ~= "table")) then
+      error(("%s: %s item %s is neither live nor a tombstone: %s"):format(where, section, tostring(key), vim.inspect(item)), 0)
+    end
+  end
+  return items
+end
+
+---The item of `section` stored under `id` in a decoded document, live or a tombstone; nil when none is.
+---@param doc table
+---@param section comments_world.Section
+---@param id string
+---@return comments_world.Item?
+function M.item(doc, section, id)
+  return M.items(doc, section)[id]
+end
+
+---The id and item of the one live item of `section` whose value satisfies `pred`; raises when none does,
+---or more than one.
+---@param doc table
+---@param section comments_world.Section
+---@param pred fun(value: table): boolean
+---@return string id
+---@return comments_world.Item item
+function M.live_item(doc, section, pred)
+  local found_id, found ---@type string?, comments_world.Item?
+  for id, item in pairs(M.items(doc, section)) do
+    if item.deleted == false and pred(item.value) then
+      if found_id ~= nil then
+        error(("two live %s items match: %s and %s"):format(section, found_id, id), 2)
+      end
+      found_id, found = id, item
+    end
+  end
+  if found_id == nil then
+    error(("no live %s item matches"):format(section), 2)
+  end
+  return found_id, assert(found)
+end
+
+---The values of a section's live items across the repository's review files (raises as `items` does).
 ---@param w review_world.World
 ---@param section comments_world.Section
 ---@return table[]
@@ -277,16 +346,9 @@ function M.live(w, section)
   assert(SECTIONS[section], "no review-document section " .. tostring(section))
   local found = {}
   for _, path in ipairs(M.review_files(w)) do
-    local doc = decode_file(path)
+    local doc = M.document(path)
     if doc then
-      local items = doc[section] or {}
-      if type(items) ~= "table" then
-        error(("review file %s: section %s is not a table of items"):format(path, section), 2)
-      end
-      for key, item in pairs(items) do
-        if type(item) ~= "table" or (item.deleted ~= true and (item.deleted ~= false or type(item.value) ~= "table")) then
-          error(("review file %s: %s item %s is neither live nor a tombstone: %s"):format(path, section, tostring(key), vim.inspect(item)), 2)
-        end
+      for _, item in pairs(M.items(doc, section, "review file " .. path)) do
         if item.deleted == false then
           found[#found + 1] = item.value
         end
@@ -393,18 +455,9 @@ function M.wait_signs(win, lines, ms)
   end
 end
 
----A window's title as text (chunks joined), "" without one.
----@param win integer
----@return string
-function M.title(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(c)
-      return type(c) == "table" and c[1] or tostring(c)
-    end, title))
-  end
-  return title or ""
-end
+---A window's title as text (chunks joined), "" without one: support.display's reader, the one the worlds'
+---float readers use.
+M.title = require("support.display").win_title
 
 ---Every lookout buffer shown in a window of the current tab (floats included): { win, buf, lines }.
 ---@return { win: integer, buf: integer, lines: string[] }[]

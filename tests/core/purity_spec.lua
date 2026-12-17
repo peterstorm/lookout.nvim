@@ -9,9 +9,11 @@
 --   * vim as a bare value (an alias or vim[...] would hide every field after it);
 --   * io and os, whole (os.time, os.date, os.getenv, os.execute, io.open, ...);
 --   * math.random / math.randomseed (randomness arrives as a parameter);
---   * globals that load code or reach the environment (_G, getfenv, setfenv, loadstring, loadfile,
---     dofile, print);
---   * require of ffi, of a lookout module outside lookout.core, or of a computed name.
+--   * globals that load code or reach the environment or the module system (_G, _ENV, getfenv,
+--     setfenv, load, loadstring, loadfile, dofile, print, package, debug, rawget, rawset, module,
+--     collectgarbage, jit);
+--   * require of any module outside lookout.core but the pure REQUIRE_PURE (bit), or of a computed
+--     name: the require check fails closed too, so ffi, vim.fs, luv and a module added later are flagged.
 
 ---The vim fields the core may use: pure functions of their arguments and constant values, reaching no
 ---editor state, event loop, process, file, environment or screen. vim.fs is absent as a whole: its
@@ -30,103 +32,22 @@ for _, f in ipairs({
   VIM_PURE[f] = true
 end
 
-local GLOBAL_FORBIDDEN = {
-  _G = true,
-  getfenv = true,
-  setfenv = true,
-  loadstring = true,
-  loadfile = true,
-  dofile = true,
-  print = true,
-}
-
----@class purity.Token
----@field type "name" | "string" | "op"
----@field value string
----@field line integer
-
----Lua source → tokens, comments dropped. Numbers come out as names; that is harmless here.
----@param src string
----@return purity.Token[]
-local function tokenize(src)
-  local tokens, i, line, n = {}, 1, 1, #src
-  local function push(type, value, at_line)
-    tokens[#tokens + 1] = { type = type, value = value, line = at_line }
-  end
-  ---The long bracket opening at i (`[`, `=`*, `[`): its level, or nil.
-  local function long_open(at)
-    local eqs = src:match("^%[(=*)%[", at)
-    return eqs and #eqs or nil
-  end
-  ---Skip a long bracket of `level` whose opener ends just before `from`; returns its content.
-  local function long_body(from, level)
-    local close = "]" .. ("="):rep(level) .. "]"
-    local stop = src:find(close, from, true)
-    local body = src:sub(from, (stop or n + 1) - 1)
-    local _, newlines = body:gsub("\n", "")
-    line = line + newlines
-    i = stop and stop + #close or n + 1
-    return body
-  end
-  while i <= n do
-    local c = src:sub(i, i)
-    local bracket = c == "[" and long_open(i) -- a long string's level, when one opens here
-    if c == "\n" then
-      line = line + 1
-      i = i + 1
-    elseif c:match("%s") then
-      i = i + 1
-    elseif src:sub(i, i + 1) == "--" then
-      local level = long_open(i + 2)
-      if level then
-        long_body(i + 2 + level + 2, level)
-      else
-        local eol = src:find("\n", i, true)
-        i = eol or n + 1
-      end
-    elseif bracket then
-      local at_line = line
-      push("string", long_body(i + bracket + 2, bracket), at_line)
-    elseif c == '"' or c == "'" then
-      local j, parts, at_line = i + 1, {}, line
-      while j <= n do
-        local d = src:sub(j, j)
-        if d == "\\" then
-          local e = src:sub(j + 1, j + 1)
-          if e == "\n" then
-            line = line + 1
-          end
-          parts[#parts + 1] = d .. e
-          j = j + 2
-        elseif d == c then
-          break
-        else
-          if d == "\n" then
-            line = line + 1
-          end
-          parts[#parts + 1] = d
-          j = j + 1
-        end
-      end
-      push("string", table.concat(parts), at_line)
-      i = j + 1
-    elseif c:match("[%w_]") then
-      local word = src:match("^[%w_]+", i)
-      push("name", word, line)
-      i = i + #word
-    elseif src:sub(i, i + 2) == "..." then
-      push("op", "...", line)
-      i = i + 3
-    elseif src:sub(i, i + 1) == ".." then
-      push("op", "..", line)
-      i = i + 2
-    else
-      push("op", c, line)
-      i = i + 1
-    end
-  end
-  return tokens
+---Globals that load code, reach the environment or the module system, or write to the screen.
+local GLOBAL_FORBIDDEN = {}
+for _, g in ipairs({
+  "_G", "_ENV", "getfenv", "setfenv", "load", "loadstring", "loadfile", "dofile", "print", "package",
+  "debug", "rawget", "rawset", "module", "collectgarbage", "jit",
+}) do
+  GLOBAL_FORBIDDEN[g] = true
 end
+
+---The modules outside lookout.core the core may require: LuaJIT's pure bit operations. Every other name
+---is flagged, so a module that reaches I/O (vim.fs, luv, vim.uv, ffi) cannot slip in under a new name.
+local REQUIRE_PURE = { bit = true }
+
+---The tokenizer the architecture scans read lookout's Lua with (tests/architecture/source.lua, pinned by
+---tests/architecture/source_spec.lua): comments dropped, a string one token.
+local tokenize = require("architecture.source").tokenize
 
 ---The INV-1 violations in one Lua source, as "line N: what".
 ---@param src string
@@ -160,9 +81,7 @@ local function violations(src)
       local closed = not is(nxt, "op", "(") or is(tokens[k + 3], "op", ")")
       if not is(arg, "string") or not closed then
         report(tok, "require of a computed module name")
-      elseif arg.value == "ffi" then
-        report(tok, 'require("ffi")')
-      elseif vim.startswith(arg.value, "lookout") and not vim.startswith(arg.value, "lookout.core.") then
+      elseif not REQUIRE_PURE[arg.value] and not vim.startswith(arg.value, "lookout.core.") then
         report(tok, ('require("%s") outside lookout.core'):format(arg.value))
       end
     end
@@ -253,6 +172,27 @@ describe("purity scan", function()
     flags("local v = vim; v.api.nvim_command('q')", "vim used as a value")
     flags("local api = vim['api']", "vim used as a value")
     flags("local f = rawget(vim, 'fn')", "vim used as a value")
+  end)
+
+  it("fails closed on code loading and the module system: load, package, debug, raw access", function()
+    flags("local f = load('return io')", "load")
+    flags("local m = package.loaded['lookout.shell.git']", "package")
+    flags("package.path = p", "package")
+    flags("local info = debug.getinfo(1)", "debug")
+    flags("local io2 = rawget(_G, 'io')", "rawget")
+    flags("rawset(t, k, v)", "rawset")
+    flags("local e = _ENV", "_ENV")
+    flags("module('x')", "module")
+    flags("collectgarbage()", "collectgarbage")
+    flags("local os_name = jit.os", "jit")
+  end)
+
+  it("fails closed on requires: any module outside lookout.core and the pure allowlist", function()
+    flags('local fs = require("vim.fs")', 'require("vim.fs") outside lookout.core')
+    flags("local uv = require('luv')", 'require("luv") outside lookout.core')
+    flags("local uv = require 'vim.uv'", 'require("vim.uv") outside lookout.core')
+    flags("local ok, m = pcall(require, 'lookout.core.text')", "require of a computed module name")
+    flags('local x = require("some_module_added_later")', 'require("some_module_added_later") outside lookout.core')
   end)
 
   it("flags requiring the shell, the orchestrators or a computed name", function()

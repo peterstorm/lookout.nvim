@@ -14,27 +14,22 @@ local function review_keys()
   return require("lookout.shell.review_keys")
 end
 
----A parsed Config over `opts`.
----@param opts table?
----@return lookout.Config
-local function config(opts)
-  local r = require("lookout.core.config").parse(opts)
-  assert(r.ok, vim.inspect(r.error))
-  return r.value
-end
+local view = require("support.view")
+local driver = require("support.driver")
+local config, tidy, press = view.config, view.tidy, driver.press
 
 ---The buffer-local lookout normal-mode map for `lhs` in `buf`, or nil.
 ---@param buf integer
 ---@param lhs string
 ---@return table?
 local function lookout_map(buf, lhs)
-  return vim.api.nvim_buf_call(buf, function()
-    local m = vim.fn.maparg(lhs, "n", false, true)
-    if type(m) == "table" and m.buffer == 1 and type(m.desc) == "string" and m.desc:find("^lookout: ") then
-      return m
-    end
-    return nil
-  end)
+  return require("support.keymap").lookout_map(buf, "n", lhs)
+end
+
+---The floats open now in every tab, with their buffers' lines.
+---@return support.view.Float[]
+local function floats()
+  return view.floats({ tab = "all" })
 end
 
 ---Every lookout map's lhs in `buf`, as maparg spells them back for `lhs_list`.
@@ -45,11 +40,6 @@ local function mapped(buf, lhs_list)
   return vim.tbl_filter(function(lhs)
     return lookout_map(buf, lhs) ~= nil
   end, lhs_list)
-end
-
----@param keys string
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
 end
 
 ---A buffer with `n` lines shown in the current window.
@@ -64,35 +54,6 @@ local function shown_buf(n)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.api.nvim_win_set_buf(0, buf)
   return buf
-end
-
----The floats open now, with their buffers' lines.
----@return { win: integer, buf: integer, lines: string[] }[]
-local function floats()
-  local out = {}
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      local b = vim.api.nvim_win_get_buf(w)
-      out[#out + 1] = { win = w, buf = b, lines = vim.api.nvim_buf_get_lines(b, 0, -1, false) }
-    end
-  end
-  return out
-end
-
----Closes every float `body` leaves open, failed or not: world's reset keeps the current window, which
----a float holding the cursor would be.
----@param body fun()
----@return fun()
-local function tidy(body)
-  return function()
-    local ok, e = xpcall(body, debug.traceback)
-    for _, f in ipairs(floats()) do
-      pcall(vim.api.nvim_win_close, f.win, true)
-    end
-    if not ok then
-      error(e, 0)
-    end
-  end
 end
 
 ---A port over `cfg` whose tabs review `kinds[tab]` (default open_pr for the current tab) and whose panel

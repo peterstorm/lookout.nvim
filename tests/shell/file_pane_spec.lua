@@ -55,16 +55,12 @@ for i, line in ipairs(AUTH_BASE) do
   end
 end
 
+local patch = require("support.patch")
+
 ---Runs `body` with 'diffopt' as Neovim's default has it (linematch on), restoring it after.
 ---@param body fun()
 local function with_linematch(body)
-  local saved = vim.o.diffopt
-  vim.o.diffopt = "internal,filler,closeoff,linematch:40"
-  local ok, err = xpcall(body, debug.traceback)
-  vim.o.diffopt = saved
-  if not ok then
-    error(err, 0)
-  end
+  patch.with_patched(patch.field(vim.o, "diffopt", "internal,filler,closeoff,linematch:40"), body)
 end
 
 local temp_files = {}
@@ -746,13 +742,12 @@ describe("file_pane refusals", function()
   ---Runs `fn` with nvim_open_win refusing every window, as Neovim does when there is no room.
   ---@param fn fun()
   local function without_room(fn)
-    local open_win = vim.api.nvim_open_win
-    vim.api.nvim_open_win = function()
-      error("E36: Not enough room", 0)
-    end
-    local ok, err = pcall(fn)
-    vim.api.nvim_open_win = open_win
-    assert(ok, err)
+    patch.with_patched(
+      patch.field(vim.api, "nvim_open_win", function()
+        error("E36: Not enough room", 0)
+      end),
+      fn
+    )
   end
 
   ---The pane shows `src/a.lua` inline exactly as before: its buffer, its marks, ]c on its hunks.

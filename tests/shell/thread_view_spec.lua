@@ -9,36 +9,17 @@
 
 local world = require("support.world")
 
----Closes every float in every tab, leaving a normal window current: world's reset keeps the current
----window, which must not be a float a testcase left behind.
-local function close_floats()
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      pcall(vim.api.nvim_win_close, w, true)
-    end
-  end
-end
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local close_floats, case, config = view.close_floats, view.case, view.config
+local title_of, press = display.win_title, driver.press
 
----A testcase whose floats are closed after it, failed or not.
----@param name string
----@param body fun()
-local function case(name, body)
-  it(name, function()
-    local ok, e = xpcall(body, debug.traceback)
-    close_floats()
-    if not ok then
-      error(e, 0)
-    end
-  end)
-end
-
----A parsed Config over `opts`.
----@param opts table?
----@return lookout.Config
-local function config(opts)
-  local r = require("lookout.core.config").parse(opts)
-  assert(r.ok, vim.inspect(r.error))
-  return r.value
+---The floats of tab `tab` (default the current one): { win, buf, lines }.
+---@param tab integer?
+---@return support.view.Float[]
+local function floats(tab)
+  return view.floats({ tab = tab })
 end
 
 ---A stand-in for threads.markdown: the authors and bodies, one line each.
@@ -114,31 +95,6 @@ local function recorder(tag)
   }, log
 end
 
----@param win integer
----@return string
-local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title))
-  end
-  return title or ""
-end
-
----The floats of the current tab: { win, buf }.
----@param tab integer?
----@return { win: integer, buf: integer }[]
-local function floats(tab)
-  local out = {}
-  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab or 0)) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      out[#out + 1] = { win = w, buf = vim.api.nvim_win_get_buf(w) }
-    end
-  end
-  return out
-end
-
 ---The thread view's conversation float of the current tab (a lookout markdown buffer that is no
 ---acwrite), or nil.
 ---@param tab integer?
@@ -160,11 +116,6 @@ end
 
 ---The buffer-local lookout map for `lhs` in `mode`, or nil.
 local lookout_map = require("support.keymap").lookout_map
-
----@param keys string
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
 
 ---Runs `body` against a child Neovim (embedded, over RPC) with this checkout's lookout on its path, whose
 ---source window holds lines a..d and shows a peek of thread() at line 1. Input sent to the child goes

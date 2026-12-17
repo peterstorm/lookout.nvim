@@ -21,6 +21,7 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local bench = require("support.bench")
+local bg = require("acceptance.support.bench_github")
 
 local FILE = "src/a.lua"
 local EXTRA_FILE = "notes/extra.txt"
@@ -102,15 +103,8 @@ local function answer(start, what, ms)
   return rec.one()
 end
 
----The value of an ok Result; fails naming the error otherwise.
----@param r lookout.Result
----@param what string
-local function value_of(r, what)
-  if not (type(r) == "table" and r.ok) then
-    error(("%s failed: %s"):format(what, vim.inspect(type(r) == "table" and r.error or r)), 2)
-  end
-  return r.value
-end
+---The value of an ok Result; fails naming `what` and the answer otherwise.
+local value_of = require("support.results").value_of
 
 ---True when `needle` occurs in any string inside `v` (a show answer may be text or lines).
 local function has_text(v, needle)
@@ -130,13 +124,7 @@ end
 -- Helpers: repositories -------------------------------------------------------------------------------
 
 ---Makes the working repository's origin read as GitHub while fetching from the temp bare origin.
----@param r lookout.test.Repo
----@param slug string
-local function as_github(r, slug)
-  local url = ("https://github.com/%s.git"):format(slug)
-  r:query({ "config", "remote.origin.url", url })
-  r:query({ "config", ("url.%s.insteadOf"):format(r.origin), url })
-end
+local as_github = bg.as_github
 
 local function pr_ref(n)
   return ("refs/lookout/pr/%d"):format(n)
@@ -157,14 +145,7 @@ end
 ---Every ref under refs/lookout/ in the working repository: name → OID.
 ---@param r lookout.test.Repo
 ---@return table<string, string>
-local function lookout_refs(r)
-  local refs = {}
-  for line in r:query({ "for-each-ref", "--format=%(refname) %(objectname)", "refs/lookout/" }):gmatch("[^\n]+") do
-    local name, oid = line:match("^(%S+) (%x+)$")
-    refs[name] = oid
-  end
-  return refs
-end
+local lookout_refs = require("acceptance.support.confinement").lookout_refs
 
 local function assert_missing(r, sha)
   local _, code = r:query({ "cat-file", "-e", sha .. "^{commit}" }, { allow_failure = true })
@@ -268,16 +249,9 @@ end
 
 -- Helpers: GitHub -------------------------------------------------------------------------------------
 
-local OPEN_PR = { state = "OPEN", body = "", viewerDidAuthor = false, reviewRequests = { nodes = {} } }
-
----bench.lua's node in CT-2's index shape: open, not the viewer's, each file with its GitHub changeType.
-local function index_node(_, node)
-  local files = vim.deepcopy(node.files)
-  for _, f in ipairs(files.nodes) do
-    f.changeType = f.deletions == 0 and "ADDED" or "MODIFIED"
-  end
-  return vim.tbl_extend("force", node, OPEN_PR, { files = files })
-end
+---bench.lua's node in CT-2's index shape: open, no body, not the viewer's, each file with its GitHub
+---changeType.
+local index_node = bg.index_node(vim.tbl_extend("force", bg.OPEN, { body = "" }))
 
 ---bench.lua's PR detail with GitHub's state fields: open, never merged or closed, checks passing.
 local function pr_detail(pr, body)

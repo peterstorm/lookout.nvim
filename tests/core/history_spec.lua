@@ -11,14 +11,7 @@ local D = ("d"):rep(40)
 local E = ("e"):rep(40)
 local ZERO = ("0"):rep(40)
 
----Asserts fn(...) raises a precondition message naming `name` (not a Lua runtime error).
-local function raises_precondition(name, fn, ...)
-  local ok, e = pcall(fn, ...)
-  truthy(not ok, "expected " .. name .. " to raise")
-  local message = tostring(e)
-  truthy(not message:find("attempt to", 1, true), "a Lua runtime error, not the precondition: " .. message)
-  truthy(message:find(name, 1, true), "the message names " .. name .. ": " .. message)
-end
+local raises_precondition = require("core.support.contract").raises_precondition
 
 ---`git blame --porcelain -L n,n` for one line of a committed file.
 local function porcelain(sha, extra)
@@ -64,15 +57,18 @@ local function file(path)
 end
 
 describe("parse_blame", function()
-  it("reads a committed line's commit, subject and git author", function()    eq({ kind = "commit", commit = A, summary = "Add login form", git_author = "carol" }, history.parse_blame(porcelain(A)))
+  it("reads a committed line's commit, subject and git author", function()
+    eq({ kind = "commit", commit = A, summary = "Add login form", git_author = "carol" }, history.parse_blame(porcelain(A)))
   end)
 
-  it("answers the commit lowercase, SHA-1 or SHA-256", function()    eq(A, history.parse_blame(porcelain(A:upper())).commit)
+  it("answers the commit lowercase, SHA-1 or SHA-256", function()
+    eq(A, history.parse_blame(porcelain(A:upper())).commit)
     local sha256 = ("f"):rep(64)
     eq(sha256, history.parse_blame(porcelain(sha256)).commit)
   end)
 
-  it("reads past previous and boundary lines, and keeps a subject's inner spaces", function()    local lines = porcelain(A, { "previous " .. B .. " src/user.lua", "boundary" })
+  it("reads past previous and boundary lines, and keeps a subject's inner spaces", function()
+    local lines = porcelain(A, { "previous " .. B .. " src/user.lua", "boundary" })
     lines[10] = "summary Merge pull request #120 from lookout/login"
     eq({
       kind = "commit",
@@ -82,7 +78,8 @@ describe("parse_blame", function()
     }, history.parse_blame(lines))
   end)
 
-  it("a line no commit has yet (unsaved, uncommitted, or from --contents) is uncommitted", function()    local not_committed = porcelain(ZERO)
+  it("a line no commit has yet (unsaved, uncommitted, or from --contents) is uncommitted", function()
+    local not_committed = porcelain(ZERO)
     not_committed[2], not_committed[10] = "author Not Committed Yet", "summary Version of src/user.lua from src/user.lua"
     eq({ kind = "uncommitted" }, history.parse_blame(not_committed))
     local external = porcelain(ZERO)
@@ -91,7 +88,8 @@ describe("parse_blame", function()
     eq({ kind = "uncommitted" }, history.parse_blame({ ZERO .. " 3 3 1" }), "headers do not matter for no commit")
   end)
 
-  it("answers nil for what is not one line's blame porcelain", function()    eq(nil, history.parse_blame({}), "nothing")
+  it("answers nil for what is not one line's blame porcelain", function()
+    eq(nil, history.parse_blame({}), "nothing")
     eq(nil, history.parse_blame({ "fatal: no such path src/user.lua in HEAD" }), "an error message")
     eq(nil, history.parse_blame(porcelain(A:sub(1, 12))), "an abbreviated commit")
     eq(nil, history.parse_blame(porcelain(A:sub(1, 39) .. "g")), "not hex")
@@ -108,7 +106,8 @@ describe("parse_blame", function()
     eq(nil, history.parse_blame(no_author), "a commit without its author")
   end)
 
-  it("never raises, and answers only nil or a well-formed BlameLine", function()    local pieces = { A, ZERO, "7 7 1", "author x", "summary y", "\tcode", "", " ", "summary", "author", "%", "\0" }
+  it("never raises, and answers only nil or a well-formed BlameLine", function()
+    local pieces = { A, ZERO, "7 7 1", "author x", "summary y", "\tcode", "", " ", "summary", "author", "%", "\0" }
     property(function(rand)
       local lines = {}
       for i = 1, rand(0, 6) do
@@ -135,17 +134,20 @@ describe("parse_blame", function()
 end)
 
 describe("parse_fugitive_blame_line", function()
-  it("answers the abbreviated commit a fugitiveblame line starts with", function()    eq("1a2b3c4d", history.parse_fugitive_blame_line("1a2b3c4d (carol 2025-12-11 10:00:00 +0000  3) "))
+  it("answers the abbreviated commit a fugitiveblame line starts with", function()
+    eq("1a2b3c4d", history.parse_fugitive_blame_line("1a2b3c4d (carol 2025-12-11 10:00:00 +0000  3) "))
     eq("1a2b3c4d", history.parse_fugitive_blame_line("1a2b3c4d src/user.lua (carol 2025-12-11 10:00:00 +0000 3) "))
     eq("1a2b3c4", history.parse_fugitive_blame_line("1a2b3c4 12 (carol 2025-12-11 10:00:00 +0000 3) "))
   end)
 
-  it("reads past fugitive's boundary and score markers, and answers lowercase", function()    eq("1a2b3c4", history.parse_fugitive_blame_line("^1a2b3c4 (carol 2025-12-11 10:00:00 +0000 3) "))
+  it("reads past fugitive's boundary and score markers, and answers lowercase", function()
+    eq("1a2b3c4", history.parse_fugitive_blame_line("^1a2b3c4 (carol 2025-12-11 10:00:00 +0000 3) "))
     eq("1a2b3c4", history.parse_fugitive_blame_line("*?1a2b3c4 (carol 2025-12-11 10:00:00 +0000 3) "))
     eq("1a2b3c4", history.parse_fugitive_blame_line("1A2B3C4 (carol 2025-12-11 10:00:00 +0000 3) "))
   end)
 
-  it("answers nil for an uncommitted line and for a line that is no blame line", function()    eq(nil, history.parse_fugitive_blame_line("00000000 (Not Committed Yet 2025-12-11 10:00:00 +0000 3) "))
+  it("answers nil for an uncommitted line and for a line that is no blame line", function()
+    eq(nil, history.parse_fugitive_blame_line("00000000 (Not Committed Yet 2025-12-11 10:00:00 +0000 3) "))
     eq(nil, history.parse_fugitive_blame_line(""))
     eq(nil, history.parse_fugitive_blame_line("local x = 1"))
     eq(nil, history.parse_fugitive_blame_line("abc (too short to be a commit)"))
@@ -155,22 +157,26 @@ describe("parse_fugitive_blame_line", function()
 end)
 
 describe("choose_pr", function()
-  it("chooses the PR merged into the default branch over a backport into another branch", function()    local backport, landed = merged(125, "release/1.x", 100), merged(120, "main", 200)
+  it("chooses the PR merged into the default branch over a backport into another branch", function()
+    local backport, landed = merged(125, "release/1.x", 100), merged(120, "main", 200)
     eq(landed, history.choose_pr({ backport, landed }, "main"))
     eq(backport, history.choose_pr({ backport, landed }, "release/1.x"))
   end)
 
-  it("ignores open and closed PRs, and answers nil when none merged into the branch", function()    local open = with_state(7, "main", { kind = "open" })
+  it("ignores open and closed PRs, and answers nil when none merged into the branch", function()
+    local open = with_state(7, "main", { kind = "open" })
     local closed = with_state(8, "main", { kind = "closed" })
     eq(nil, history.choose_pr({ open, closed, merged(9, "develop", 1) }, "main"))
     eq(nil, history.choose_pr({}, "main"))
   end)
 
-  it("the earliest merge wins, then the lowest number", function()    local late, early, early_high = merged(3, "main", 300), merged(5, "main", 100), merged(9, "main", 100)
+  it("the earliest merge wins, then the lowest number", function()
+    local late, early, early_high = merged(3, "main", 300), merged(5, "main", 100), merged(9, "main", 100)
     eq(early, history.choose_pr({ late, early_high, early }, "main"))
   end)
 
-  it("answers the same PR in any order, one that merged into the branch, merged no later than any other", function()    local bases = { "main", "release/1.x" }
+  it("answers the same PR in any order, one that merged into the branch, merged no later than any other", function()
+    local bases = { "main", "release/1.x" }
     property(function(rand)
       local prs = {}
       for i = 1, rand(0, 6) do
@@ -202,7 +208,8 @@ describe("choose_pr", function()
 end)
 
 describe("group", function()
-  it("groups a catch-up's first-parent log by merged PR, oldest first, a direct push as its own group", function()    local pr120, pr121 = merged(120, "main", 100), merged(121, "main", 200)
+  it("groups a catch-up's first-parent log by merged PR, oldest first, a direct push as its own group", function()
+    local pr120, pr121 = merged(120, "main", 100), merged(121, "main", 200)
     local commits = {
       commit(D, { C }, "Trim the old module"),
       commit(C, { B, E }, "Merge pull request #121 from lookout/util"),
@@ -224,7 +231,8 @@ describe("group", function()
     }, groups)
   end)
 
-  it("a commit GitHub ties only to a PR into another branch, or to an unmerged PR, is a direct push", function()    local commits = { commit(B, { A }, "Fix release"), commit(A, { E }, "Start login") }
+  it("a commit GitHub ties only to a PR into another branch, or to an unmerged PR, is a direct push", function()
+    local commits = { commit(B, { A }, "Fix release"), commit(A, { E }, "Start login") }
     eq({
       { kind = "direct", commit = A, subject = "Start login", files = {} },
       { kind = "direct", commit = B, subject = "Fix release", files = {} },
@@ -234,7 +242,8 @@ describe("group", function()
     }, { [A] = {}, [B] = {} }, "main"))
   end)
 
-  it("lists each group's files in path order and leaves its inputs alone", function()    local files = { file("src/z.lua"), file("a.lua"), file("src/b.lua") }
+  it("lists each group's files in path order and leaves its inputs alone", function()
+    local files = { file("src/z.lua"), file("a.lua"), file("src/b.lua") }
     local commits = { commit(A, { E }, "Touch files") }
     local before = vim.deepcopy({ commits, files })
     local groups = history.group(commits, { [A] = {} }, { [A] = files }, "main")
@@ -248,14 +257,16 @@ describe("group", function()
     eq({}, history.group({}, {}, {}, "main"))
   end)
 
-  it("raises for a commit whose PRs or files the caller did not read", function()    local commits = { commit(A, { E }, "x") }
+  it("raises for a commit whose PRs or files the caller did not read", function()
+    local commits = { commit(A, { E }, "x") }
     raises_precondition("group", history.group, commits, {}, { [A] = {} }, "main")
     raises_precondition("group", history.group, commits, { [A] = {} }, {}, "main")
   end)
 end)
 
 describe("recent_merges", function()
-  it("offers the log's merge commits, newest first, each starting at its first parent", function()    local log = {
+  it("offers the log's merge commits, newest first, each starting at its first parent", function()
+    local log = {
       commit(D, { C }, "Trim the old module", 400),
       commit(C, { B, E }, "Merge pull request #121 from lookout/util", 300),
       commit(B, { A, E }, "Merge pull request #120 from lookout/login", 200),
@@ -270,19 +281,22 @@ describe("recent_merges", function()
     eq({}, history.recent_merges({ commit(A, { E }, "no merge") }, 5))
   end)
 
-  it("raises for a limit that is not a count", function()    raises_precondition("recent_merges", history.recent_merges, {}, -1)
+  it("raises for a limit that is not a count", function()
+    raises_precondition("recent_merges", history.recent_merges, {}, -1)
     raises_precondition("recent_merges", history.recent_merges, {}, 1.5)
   end)
 end)
 
 describe("last_look_ref", function()
-  it("names the branch's last-look ref under refs/lookout/", function()    local path = require("lookout.core.path")
+  it("names the branch's last-look ref under refs/lookout/", function()
+    local path = require("lookout.core.path")
     eq("refs/lookout/last-look/main", history.last_look_ref("main"))
     eq("refs/lookout/last-look/feature/login", history.last_look_ref("feature/login"))
     truthy(path.ref_name(history.last_look_ref("feature/login")).ok, "a ref lookout may write")
   end)
 
-  it("raises for no branch", function()    raises_precondition("last_look_ref", history.last_look_ref, "")
+  it("raises for no branch", function()
+    raises_precondition("last_look_ref", history.last_look_ref, "")
     raises_precondition("last_look_ref", history.last_look_ref, nil)
   end)
 end)

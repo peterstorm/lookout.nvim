@@ -30,6 +30,8 @@ local Repo = {}
 Repo.__index = Repo
 
 local registered = {} ---@type lookout.test.Repo[]
+---Whether the after-each check that runs `check` is installed (support.world arms it at load).
+local armed = false
 local SHIM = "/tests/support/bin/git"
 local BASE_DATE = 1765411200 -- 2025-12-11T00:00:00Z
 local IDENTITY = { name = "Lookout Test", email = "test@lookout.invalid" }
@@ -219,13 +221,20 @@ function M.assert_unchanged(r, before)
   end
 end
 
----Snapshots and registers a repository for the after-each check.
+---Called by support.world once its after-each cleanup, which runs `check`, is installed. The world
+---depends on this module, never the reverse: registering asks only that the world armed the check.
+function M.arm()
+  armed = true
+end
+
+---Snapshots and registers a repository for the after-each check. Raises unless support.world armed the
+---check, so no repository is registered that nothing would check (load support.world in the spec).
 ---@param r lookout.test.Repo
 ---@return lookout.test.Repo
 function M.register(r)
-  -- The check runs from support.world's after-each cleanup (after its restart): loading the world here
-  -- means no repository is registered without it, and the world raises outside tests/run.lua.
-  require("support.world")
+  if not armed then
+    error("support.repo: registering a repository needs support.world loaded (its after-each cleanup runs the SC-002 check)", 2)
+  end
   r.registered = true
   r._snapshot = M.state_snapshot(r)
   registered[#registered + 1] = r

@@ -6,6 +6,7 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local health_report = require("support.health")
+local results = require("support.results")
 
 local function health()
   return require("lookout.health")
@@ -16,6 +17,7 @@ local UPSTREAM = { host = "github.com", owner = "acme", name = "upstream" }
 local SHA = ("ab"):rep(20)
 local NOW = 1765411200
 local V = vim.version.parse -- every version fact is a vim.Version, as shell/gh and shell/git answer it
+local ok, err = results.ok, results.err
 
 local function index(shown, total)
   local prs = {}
@@ -23,14 +25,6 @@ local function index(shown, total)
     prs[i] = { number = i, head_oid = SHA }
   end
   return { prs = prs, shown = shown, total_open = total }
-end
-
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
 end
 
 local function chosen(state, choice, kept)
@@ -575,9 +569,9 @@ local GH_VERSION = { stdout = "gh version 2.63.0 (2024-11-27)\nhttps://github.co
 local CONFIG = { max_prs = 200, ttl_s = 120, timeouts = { gh_ms = 5000, fetch_ms = 5000, git_ms = 5000, submit_ms = 5000 } }
 
 ---A Session stand-in that chose origin's repository `chosen_after_ms` (default 0) after it was made:
----until then facts() raises and index_state() is empty, as the real one before for_dir chose.
+---until then choice() is pending and index_state() is empty, as the real one before for_dir chose.
 local function session(state, chosen_after_ms)
-  local choice = { reason = "origin", repo = REPO, fetch = { kind = "remote", remote = "origin" } }
+  local github = { reason = "origin", repo = REPO, fetch = { kind = "remote", remote = "origin" } }
   local ready_at = vim.uv.now() + (chosen_after_ms or 0)
   local s = {}
   function s:index_state()
@@ -586,11 +580,11 @@ local function session(state, chosen_after_ms)
     end
     return state
   end
-  function s:facts()
+  function s:choice()
     if vim.uv.now() >= ready_at then
-      return { toplevel = "/x", github = choice }
+      return { kind = "chosen", facts = { toplevel = "/x", github = github } }
     end
-    error("session: facts() before for_dir chose the repository", 2)
+    return { kind = "pending" }
   end
   return s
 end
@@ -608,6 +602,13 @@ local function stand_in_lookout(deps)
       return full
     end,
   }
+end
+
+---Stands lookout in with CONFIG and a Session whose index is empty.
+local function stand_in_empty_session()
+  stand_in_lookout({ config = CONFIG, session_for = function()
+    return session({ kind = "empty" })
+  end })
 end
 
 ---Runs `:checkhealth lookout` and answers the report buffer's lines once complete (support.health).
@@ -691,8 +692,8 @@ describe(":checkhealth lookout", function()
       index_state = function()
         return { kind = "off", reason = { kind = "no_github_remote", remotes = { "origin" } } }
       end,
-      facts = function()
-        error("session: facts() before for_dir chose the repository", 2)
+      choice = function()
+        return { kind = "failed", error = { kind = "no_github_remote", remotes = { "origin" } } }
       end,
     }
     stand_in_lookout({ config = CONFIG, session_for = function()
@@ -705,13 +706,13 @@ describe(":checkhealth lookout", function()
     expect_line(checkhealth(), "WARNING", "no session")
   end)
 
-  it("reports a Session whose facts() fails for another reason than an unmade choice at once, as an error naming it", function()
+  it("reports a Session whose choice() raises, a defect, at once, as an error naming it", function()
     gh.scenario({ responses = { [""] = GH_VERSION } })
     local broken = {
       index_state = function()
         return { kind = "empty" }
       end,
-      facts = function()
+      choice = function()
         error("session: the facts table is gone", 2)
       end,
     }
@@ -754,9 +755,7 @@ describe(":checkhealth lookout", function()
     gh.scenario({ responses = { [""] = GH_VERSION } })
     world.use_deps({ "relay.nvim" })
     require("relay").setup({ replies = { enabled = false } })
-    stand_in_lookout({ config = CONFIG, session_for = function()
-      return session({ kind = "empty" })
-    end })
+    stand_in_empty_session()
     local lines = checkhealth()
     expect_line(lines, "OK", "relay.nvim: active")
     local leader = vim.fn.keytrans(vim.g.mapleader or "\\")
@@ -767,9 +766,7 @@ describe(":checkhealth lookout", function()
 
   it("reports telescope.nvim as active once it loads, and as not active without it", function()
     gh.scenario({ responses = { [""] = GH_VERSION } })
-    stand_in_lookout({ config = CONFIG, session_for = function()
-      return session({ kind = "empty" })
-    end })
+    stand_in_empty_session()
     expect_line(checkhealth(), "", "telescope.nvim: not active")
     world.use_deps({ "plenary.nvim", "telescope.nvim" })
     expect_line(checkhealth(), "OK", "telescope.nvim: active")
@@ -777,9 +774,7 @@ describe(":checkhealth lookout", function()
 
   it("reports a telescope.nvim that raises while it loads as a warning naming its error, as shell/optional_plugin detects it", function()
     gh.scenario({ responses = { [""] = GH_VERSION } })
-    stand_in_lookout({ config = CONFIG, session_for = function()
-      return session({ kind = "empty" })
-    end })
+    stand_in_empty_session()
     package.loaded.telescope = nil
     package.preload.telescope = function()
       error("telescope/init.lua:9: boom from the stand-in", 0)
@@ -800,17 +795,13 @@ describe(":checkhealth lookout", function()
     local path = vim.env.PATH
     vim.env.PATH = bin
     local ok_run, lines = pcall(function()
-      stand_in_lookout({ config = CONFIG, session_for = function()
-        return session({ kind = "empty" })
-      end })
+      stand_in_empty_session()
       return checkhealth()
     end)
     vim.env.PATH = path
     truthy(ok_run, lines)
     expect_line(lines, "ERROR", "gh")
-    truthy(vim.iter(lines):any(function(l)
-      return l:find("https://cli.github.com", 1, true) ~= nil
-    end), table.concat(lines, "\n"))
+    expect_line(lines, "", "https://cli.github.com") -- a host name: its case carries no meaning
   end)
 
   it("without setup reports one error advising setup() and still reports the GitHub CLI", function()
@@ -821,6 +812,8 @@ describe(":checkhealth lookout", function()
       return l:find("ERROR", 1, true) ~= nil
     end, lines)
     eq(1, #errors, table.concat(lines, "\n"))
+    -- Matched with its case (line_with ignores case): Lua's require is case-sensitive, so the advice
+    -- must name the module exactly.
     truthy(vim.iter(lines):any(function(l)
       return l:find('require("lookout").setup', 1, true) ~= nil
     end), table.concat(lines, "\n"))

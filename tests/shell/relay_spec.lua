@@ -30,10 +30,24 @@ local function relay_item()
   return require("lookout.core.relay_item")
 end
 
----Presses `keys` as a user would, mappings applied.
----@param keys string
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+local press = require("support.driver").press
+
+---The `n`th vim.ui.select relay opened (world's capturing stand-in), once it is open.
+---@param n integer
+---@param what string
+---@return lookout.test.Select
+local function picker(n, what)
+  return await(function()
+    return world.selects()[n]
+  end, nil, what)
+end
+
+---Runs `body` with vim.ui.input answering through `answer(opts, on_confirm)`, restored however it ends.
+---@param answer fun(opts: table, on_confirm: fun(text: string?))
+---@param body fun()
+local function with_input(answer, body)
+  local patch = require("support.patch")
+  patch.with_patched(patch.field(vim.ui, "input", answer), body)
 end
 
 ---Deletes relay's global maps after the testcase: world removes what sourcing relay's plugin/ files
@@ -407,9 +421,7 @@ describe("relay's ask key in an attached buffer", function()
     local source = object_source()
     shell_relay().attach(b, source)
     press("3GV5G<leader>aa")
-    local ask = await(function()
-      return world.selects()[1]
-    end, nil, "the question picker")
+    local ask = picker(1, "the question picker")
     local questions = require("relay").defaults.questions
     eq(#questions + 1, #ask.items, "relay's default questions, then the typed one")
     eq(questions, vim.list_slice(ask.items, 1, #questions))
@@ -426,17 +438,13 @@ describe("relay's ask key in an attached buffer", function()
     local b = review_buffer()
     local source = object_source()
     shell_relay().attach(b, source)
-    local input = vim.ui.input
     local prompts = {}
-    vim.ui.input = function(opts, on_confirm)
+    with_input(function(opts, on_confirm)
       prompts[#prompts + 1] = opts.prompt
       on_confirm("Why is secure off?")
-    end
-    local ok, err = pcall(function()
+    end, function()
       press("<leader>aA")
-      local ask = await(function()
-        return world.selects()[1]
-      end, nil, "the question picker")
+      local ask = picker(1, "the question picker")
       ask.choose(#ask.items)
       local d = delivered(deliveries)
       eq(1, #prompts, "one question asked")
@@ -444,38 +452,28 @@ describe("relay's ask key in an attached buffer", function()
       eq("Why is secure off?", d.question)
       eq(relay_item().items(source({ first = 1, last = #LINES })), d.items)
     end)
-    vim.ui.input = input
-    assert(ok, err)
   end)
 
   it("a dismissed picker, a dismissed input and a blank question send nothing", function()
     local deliveries = use_relay()
     local b = review_buffer()
     shell_relay().attach(b, object_source())
-    local input = vim.ui.input
     local answers = { nil, "   " }
     local asked = 0
-    vim.ui.input = function(_, on_confirm)
+    with_input(function(_, on_confirm)
       asked = asked + 1
       on_confirm(answers[asked])
-    end
-    local ok, err = pcall(function()
+    end, function()
       press("<leader>aa")
-      await(function()
-        return world.selects()[1]
-      end, nil, "the first picker").cancel()
+      picker(1, "the first picker").cancel()
       for i = 2, 3 do
         press("<leader>aa")
-        local ask = await(function()
-          return world.selects()[i]
-        end, nil, "picker " .. i)
+        local ask = picker(i, "picker " .. i)
         ask.choose(#ask.items)
       end
       eq(2, asked, "the typed choice asked twice")
       nothing_delivered(deliveries)
     end)
-    vim.ui.input = input
-    assert(ok, err)
   end)
 end)
 

@@ -11,15 +11,8 @@ local A = "0123456789abcdef0123456789abcdef01234567"
 local B = string.rep("ab", 32)
 local C = string.rep("c", 40)
 
-local function value_of(r, what)
-  truthy(r.ok, ("%s: expected ok, got %s"):format(what or "need", vim.inspect(r.error)))
-  return r.value
-end
-
-local function error_of(r, what)
-  truthy(not r.ok, ("%s: expected an error, got %s"):format(what or "need", vim.inspect(r.value)))
-  return r.error
-end
+local results = require("support.results")
+local value_of, error_of = results.value_of, results.error_of
 
 ---Asserts `fn(module)` raises the PR-number defect; the module loads outside the guarded call, so a
 ---missing module fails the test instead of passing it.

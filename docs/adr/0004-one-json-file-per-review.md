@@ -59,3 +59,4 @@ The plugin runs inside Neovim's event loop. It has `vim.uv` file primitives and 
 - On a filesystem or crash where the directory fsync did not persist, the rename may be undone after power loss and the previous document reappear. NFR-020's old-or-new still holds, but the last save can be lost without a notice.
 - Tombstones grow the file for 30 days, and every save rewrites the whole review file.
 - A lock held past 2 s fails the save with `local_failed`. The edit stays in memory and is retried on the next save; it is not queued.
+- "Never overwrites a file it could not read" holds per file, not per item. An item that fails to parse is dropped at load (ADR-0026), and since every save is built from the parsed document, the next write by any session erases it from the file. Only `:Lookout log` shows the drop, and the session that wrote the item is not told.

@@ -6,41 +6,15 @@
 
 require("support.world")
 
----Closes every float, leaving a normal window current: world's reset keeps the current window, which
----must not be a float a testcase left behind.
-local function close_floats()
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      pcall(vim.api.nvim_win_close, w, true)
-    end
-  end
-end
-
----A testcase whose floats are closed after it, failed or not.
----@param name string
----@param body fun()
-local function case(name, body)
-  it(name, function()
-    local ok, e = xpcall(body, debug.traceback)
-    close_floats()
-    if not ok then
-      error(e, 0)
-    end
-  end)
-end
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local case, config = view.case, view.config
+local title_of, press = display.win_title, driver.press
 
 ---@return table
 local function composer()
   return require("lookout.shell.composer")
-end
-
----A parsed Config over `opts`.
----@param opts table?
----@return lookout.Config
-local function config(opts)
-  local r = require("lookout.core.config").parse(opts)
-  assert(r.ok, vim.inspect(r.error))
-  return r.value
 end
 
 ---A ComposerModel for a line draft on src/auth.lua:40 (RIGHT); `over` replaces fields.
@@ -90,18 +64,6 @@ local function source_window()
   return vim.api.nvim_get_current_win()
 end
 
----@param win integer
----@return string
-local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title))
-  end
-  return title or ""
-end
-
 ---Every virtual line drawn in `buf`, as text.
 ---@param buf integer
 ---@return string[]
@@ -119,11 +81,6 @@ end
 
 ---The buffer-local lookout map for `lhs` in `mode`, or nil.
 local lookout_map = require("support.keymap").lookout_map
-
----@param keys string
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
 
 ---@param cmd string
 ---@param bang boolean?

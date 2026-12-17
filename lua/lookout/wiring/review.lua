@@ -260,7 +260,7 @@ local function with_twins(keys, cfg, target_kind)
   return port, ranged
 end
 
----What the pane of a review tab shows: the file and the buffers it is in.
+---What the pane of a review tab shows: the file and the buffers it is in (read by `place`).
 ---@class lookout.wiring.review.Shown
 ---@field file lookout.PaneFile
 ---@field bufs lookout.file_pane.Buffers
@@ -335,18 +335,6 @@ function M.attach(deps)
           fire(tab, "file")
         end
         return bufs
-      end,
-      -- the port declares it (types/review.lua); Review takes the cursor from the key press instead
-      cursor = function(tab)
-        local win = vim.api.nvim_tabpage_get_win(tab)
-        local buf, line = vim.api.nvim_win_get_buf(win), vim.api.nvim_win_get_cursor(win)[1]
-        local s = tabs[tab] and tabs[tab].shown
-        if s and buf == s.bufs.head then
-          return { buf_kind = s.file.kind, line = line, path = s.file.path }
-        elseif s and buf == s.bufs.base then
-          return { buf_kind = "object", line = line, path = s.file.path }
-        end
-        return { buf_kind = "panel", line = line }
       end,
       goto_worktree = function(abs, line)
         vim.api.nvim_cmd({ cmd = "tabedit", args = { abs }, magic = { file = false } }, {})

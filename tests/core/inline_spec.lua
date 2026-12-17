@@ -27,13 +27,8 @@ end
 local NOTHING = { virt_lines = {}, added = {}, words = {}, folds = {}, hunks = {} }
 
 ---Lines over a small alphabet, so duplicates are common and the diff has real choices to make.
-local function random_lines(rand, max_len)
-  local lines = {}
-  for i = 1, rand(0, max_len) do
-    lines[i] = ({ "a", "b", "local x = 1", "local x = 2", "end", "" })[rand(1, 6)]
-  end
-  return lines
-end
+local gen = require("support.gen")
+local ASSIGNMENTS = gen.ALPHABETS.assignments
 
 ---A random edit of `old`: lines kept, replaced, deleted, inserted, and lines edited word by word.
 local function edited(rand, old)
@@ -54,9 +49,12 @@ end
 
 local function random_case(rand)
   if rand(1, 2) == 1 then
-    return { base = random_lines(rand, 30), head = random_lines(rand, 30) }
+    return {
+      base = gen.random_lines(rand, { max = 30, alphabet = ASSIGNMENTS }),
+      head = gen.random_lines(rand, { max = 30, alphabet = ASSIGNMENTS }),
+    }
   end
-  local base = random_lines(rand, 40)
+  local base = gen.random_lines(rand, { max = 40, alphabet = ASSIGNMENTS })
   return { base = base, head = edited(rand, base) }
 end
 
@@ -370,7 +368,7 @@ describe("inline.render", function()
   it("draws nothing but folds for a file against itself", function()
     local inline = require("lookout.core.inline")
     property(function(rand)
-      return random_lines(rand, 30)
+      return gen.random_lines(rand, { max = 30, alphabet = ASSIGNMENTS })
     end, function(lines)
       local folds = #lines > 0 and { R(1, #lines) } or {}
       eq({ virt_lines = {}, added = {}, words = {}, folds = folds, hunks = {} }, inline.render(lines, lines))

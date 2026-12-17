@@ -59,7 +59,7 @@ Three problems follow. Every fake world for a review test had to provide all 10 
 - Not every key rule is in `decide`:
   - `gx` (and `<CR>` on the target's line) builds its URL in `Review:dispatch`, because `DecideCtx` carries no repository. `decide` never emits `open_url` today.
   - Repeated `<CR>` on the file already shown walks that file's changes through `to_next_change` in the shell.
-  - Both rules are tested only through `tests/orchestrator/review_spec.lua`.
+  - Both rules are tested only through `tests/orchestrator/review_dispatch_spec.lua`.
 - `review.lua` requires `orchestrator/branch_review` directly for its pure functions. That is one of only two orchestrator-to-orchestrator requires.
 - **Departures from the plan:**
   - `TargetsPorts` has five fields. The plan named `gh`, `git` and `catch_up`. The build added `session` (`TargetsSessionPort`: `default_branch`, `open_prs`) for the default target, and `config`.

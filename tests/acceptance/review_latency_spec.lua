@@ -30,6 +30,8 @@
 local world = require("support.world")
 local bench = require("support.bench")
 local rw = require("acceptance.support.review_world")
+local bg = require("acceptance.support.bench_github")
+local driver = require("support.driver")
 
 local SLUG = "lookout/bench"
 local URL = "https://github.com/" .. SLUG
@@ -55,27 +57,8 @@ end
 
 -- The benchmark world as GitHub --------------------------------------------------------------------------
 
----Makes the working repository's origin read as GitHub while fetching from the bench's bare origin.
----@param r lookout.test.Repo
-local function as_github(r)
-  local remote = URL .. ".git"
-  r:query({ "config", "remote.origin.url", remote })
-  r:query({ "config", ("url.%s.insteadOf"):format(r.origin), remote })
-end
-
 ---bench.lua's index node in CT-5's index shape: open, not the viewer's, each file with its changeType.
-local function index_node(_, node)
-  local files = vim.deepcopy(node.files)
-  for _, f in ipairs(files.nodes) do
-    f.changeType = f.deletions == 0 and "ADDED" or "MODIFIED"
-  end
-  return vim.tbl_extend("force", node, {
-    state = "OPEN",
-    viewerDidAuthor = false,
-    reviewRequests = { nodes = {} },
-    files = files,
-  })
-end
+local index_node = bg.index_node(bg.OPEN)
 
 ---A benchmark PR's detail in pr_detail.json's shape: review_world's builder over bench's values.
 ---@param pr lookout.bench.Pr
@@ -127,10 +110,7 @@ end
 
 -- Driving the editor ----------------------------------------------------------------------------------
 
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
+local review = driver.review
 
 ---The benchmark world served as GitHub, cwd = its working tree (a user starting Neovim there), the real
 ---setup, then one untimed refresh so the index is cached and every head is at its OID.
@@ -139,7 +119,7 @@ local function start()
   local L = lookout()
   local w = bench.world()
   local root = assert(vim.uv.fs_realpath(w.repo.dir))
-  as_github(w.repo)
+  bg.as_github(w.repo, SLUG)
   serve(w)
   vim.fn.chdir(root)
   L.setup({ repos = { [root] = SLUG } })
@@ -191,46 +171,48 @@ local function lines_of(content)
   return lines
 end
 
----The inline diff of a file whose base and head differ in one hunk (FR-033): the base lines between the
----common prefix and suffix are deleted, drawn as virtual lines above the hunk's first head line; the head
----lines past the ones that replace them are added; the unchanged run before the hunk is folded. The
----probes are the head lines checked: line 1 (unchanged, so neither added nor folded open) against both,
----the inserted lines for `added` (how a replacing line is highlighted is CT-5's to say, not this
----file's), and every hunk line for `folded`.
----@param base string
----@param head string
----@return { probes: { added: integer[], folded: integer[] }, want: table }
-local function inline_expectation(base, head)
-  local b, h = lines_of(base), lines_of(head)
-  local p = 0
-  while p < #b and p < #h and b[p + 1] == h[p + 1] do
-    p = p + 1
-  end
-  local q = 0
-  while q < #b - p and q < #h - p and b[#b - q] == h[#h - q] do
-    q = q + 1
-  end
-  local deleted = vim.list_slice(b, p + 1, #b - q)
-  local added, probes = {}, { added = { 1 }, folded = { 1 } }
-  for row = p + 1, #h - q do
-    probes.folded[#probes.folded + 1] = row
-    if row > p + #deleted then
-      added[#added + 1] = row
-      probes.added[#probes.added + 1] = row
-    end
-  end
-  return {
-    probes = probes,
-    want = { deleted = { { at = p + 1, lines = deleted } }, added = added, folded = { 1 } },
-  }
-end
+---The golden inline diff of bench.WIDE_PR's first file, src/big.lua (FR-033), spelled out rather than
+---derived, so a slip lookout and a diff computed here shared would not pass unnoticed. bench.lua's PR k
+---rewrites main's lines k*300+1 .. k*300+10 ("benchmark" becomes "pr<k>") and inserts three lines after
+---them; for k = 5 that is one hunk: main's lines 1501-1510 deleted, drawn as virtual lines above head
+---line 1501; head lines 1511-1513 (the inserted ones) added; the unchanged run before the hunk folded,
+---from line 1. The probes are the head lines checked: line 1 (unchanged, so neither added nor folded
+---open) against both, the inserted lines for `added` (how a replacing line is highlighted is CT-5's to
+---say, not this file's), and every hunk line, 1501-1513, for `folded`.
+local BIG_INLINE = {
+  probes = {
+    added = { 1, 1511, 1512, 1513 },
+    folded = { 1, 1501, 1502, 1503, 1504, 1505, 1506, 1507, 1508, 1509, 1510, 1511, 1512, 1513 },
+  },
+  want = {
+    deleted = {
+      {
+        at = 1501,
+        lines = {
+          "local v1501 = 1501 -- benchmark line 1501",
+          "local v1502 = 1502 -- benchmark line 1502",
+          "local v1503 = 1503 -- benchmark line 1503",
+          "local v1504 = 1504 -- benchmark line 1504",
+          "local v1505 = 1505 -- benchmark line 1505",
+          "local v1506 = 1506 -- benchmark line 1506",
+          "local v1507 = 1507 -- benchmark line 1507",
+          "local v1508 = 1508 -- benchmark line 1508",
+          "local v1509 = 1509 -- benchmark line 1509",
+          "local v1510 = 1510 -- benchmark line 1510",
+        },
+      },
+    },
+    added = { 1511, 1512, 1513 },
+    folded = { 1 },
+  },
+}
 
 ---What a correct review of the benchmark PR shows: its header, its paths in order, and its first file
----(the 2,000-line src/big.lua) in the pane with the head's line count and its inline diff marks.
----@param model lookout.bench.Model
----@param pr lookout.bench.Pr
+---(the 2,000-line src/big.lua) in the pane with the head's line count and its golden inline diff marks.
+---@param pr lookout.bench.Pr  bench.WIDE_PR, the PR BIG_INLINE is the golden of
 ---@return { probes: { added: integer[], folded: integer[] }, view: table }
-local function expected_view(model, pr)
+local function expected_view(pr)
+  assert(pr.number == bench.WIDE_PR, "BIG_INLINE is the golden of bench.WIDE_PR only")
   local content = {}
   for _, f in ipairs(pr.files) do
     content[f.path] = f.content
@@ -238,7 +220,8 @@ local function expected_view(model, pr)
   local paths = vim.tbl_keys(content)
   table.sort(paths)
   local first = paths[1]
-  local inline = inline_expectation(model.base[first], content[first])
+  assert(first == bench.BIG, "BIG_INLINE is the golden of " .. bench.BIG .. ", not " .. first)
+  local inline = BIG_INLINE
   return {
     probes = inline.probes,
     view = {
@@ -313,7 +296,7 @@ end
 local function review_sample(model, what, budget_ms, wrong)
   local pr = model.prs[bench.WIDE_PR]
   local log = event_log()
-  local expected = expected_view(model, pr)
+  local expected = expected_view(pr)
   local want = expected.view
   local function note(i, warmup, msg)
     wrong[#wrong + 1] = ("%s %d: %s"):format(warmup and "warm-up" or "sample", i, msg)

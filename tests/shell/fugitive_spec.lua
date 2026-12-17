@@ -9,8 +9,6 @@
 local world = require("support.world")
 local repo = require("support.repo")
 
-local ROOT = world.ROOT
-
 vim.o.modeline = true -- Neovim's default, so an applied modeline would show
 
 ---@return table
@@ -25,10 +23,14 @@ local function parse(line)
   return line:match("^%^?(%x+)%s")
 end
 
----Presses `lhs` in normal mode, as a user would.
+local press = require("support.driver").press
+
+---lookout's normal-mode map of `lhs` in buffer `b`, or nil.
+---@param b integer
 ---@param lhs string
-local function press(lhs)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(lhs, true, false, true), "mx", false)
+---@return table?
+local function our_map(b, lhs)
+  return require("support.keymap").lookout_map(b, "n", lhs)
 end
 
 ---A shown buffer with filetype fugitiveblame and these lines, the cursor on `row`.
@@ -42,20 +44,6 @@ local function blame_buffer(lines, row)
   vim.bo[b].filetype = "fugitiveblame"
   vim.api.nvim_win_set_cursor(0, { row or 1, 0 })
   return b
-end
-
----lookout's normal-mode map of `lhs` in buffer `b`, or nil.
----@param b integer
----@param lhs string
----@return table?
-local function our_map(b, lhs)
-  local m = vim.api.nvim_buf_call(b, function()
-    return vim.fn.maparg(lhs, "n", false, true)
-  end)
-  if type(m) == "table" and m.buffer == 1 and type(m.desc) == "string" and m.desc:find("^lookout") then
-    return m
-  end
-  return nil
 end
 
 ---A hook capturing every pick.
@@ -95,15 +83,13 @@ local function with_exists(answers, fn, functions)
     saved[name] = rawget(vim.fn, name)
     rawset(vim.fn, name, f)
   end
-  local ok, err = xpcall(fn, debug.traceback)
-  vim.fn.exists = exists
-  vim.g.loaded_fugitive = loaded
-  for name in pairs(functions or {}) do
-    rawset(vim.fn, name, saved[name])
-  end
-  if not ok then
-    error(err, 0)
-  end
+  require("support.patch").restoring(function()
+    vim.fn.exists = exists
+    vim.g.loaded_fugitive = loaded
+    for name in pairs(functions or {}) do
+      rawset(vim.fn, name, saved[name])
+    end
+  end, fn)
 end
 
 ---A repository with src/auth.lua committed: the repo and the commit.
@@ -413,18 +399,5 @@ describe("fugitive.attach_blame", function()
     truthy(vim.startswith(one, picks[2].rev), ("line 1 is %s's: %s"):format(one, picks[2].rev))
     -- by real path on both sides: fugitive may resolve the macOS /var → /private/var symlink
     eq(vim.uv.fs_realpath(r.dir .. "/.git"), vim.uv.fs_realpath(picks[1].git_dir))
-  end)
-end)
-
-describe("fugitive's boundaries", function()
-  it("neither requires lookout.shell.git nor runs a process: fugitive reads, Review already read", function()
-    local f = assert(io.open(ROOT .. "/lua/lookout/shell/fugitive.lua", "rb"))
-    local src = f:read("*a")
-    f:close()
-    eq(nil, src:find("lookout.shell.git", 1, true))
-    eq(nil, src:find("lookout.shell.process", 1, true))
-    eq(nil, src:find("process.run", 1, true))
-    eq(nil, src:find("vim.system", 1, true))
-    eq(nil, src:find("jobstart", 1, true))
   end)
 end)

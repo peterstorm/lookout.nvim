@@ -865,7 +865,9 @@ function M.new(objects, ports)
   end
 
   ---addPullRequestReview of `plan`, whose record a won claim stored. Posted and rejected settle; any other
-  ---failure (a timeout, a lost connection) leaves the outcome unknown and the record live.
+  ---failure leaves the outcome unknown and the record live, so the next s reconciles. A failure that is
+  ---not submit_unknown itself (gh missing, an auth failure, a spawn error) is named after the unknown
+  ---line and written to the log, so an environment problem reads as one and not only as "may have posted".
   ---@param t lookout.comments.Tab
   ---@param plan lookout.SubmitPlan
   ---@param record lookout.SubmissionRecord
@@ -889,7 +891,13 @@ function M.new(objects, ports)
       return
     end
     step(t, { kind = "lose" })
-    notify(result.describe({ kind = "submit_unknown", pr = record.pr }), WARN)
+    local unknown = result.describe({ kind = "submit_unknown", pr = record.pr })
+    if r.error.kind == "submit_unknown" then
+      return notify(unknown, WARN)
+    end
+    local cause = result.reason(r.error)
+    ports.log(("submit of the review on PR #%d: outcome unknown, the cause: %s"):format(record.pr, cause))
+    notify(("%s; the cause: %s"):format(unknown, cause), WARN)
   end
 
   ---A lost claim: another session's live record won (unknown, named with its window), or none is live

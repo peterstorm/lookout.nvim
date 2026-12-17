@@ -1,4 +1,4 @@
--- core/anchor: the lines a draft, note or viewed mark is attached to, and where they are after a drift
+-- core/anchor: the lines a draft or note is attached to, and where they are after a drift
 -- (FR-053, AD-6). Pure. Relocation goes through drift.translate_range and is never stored: an anchor
 -- with any changed or deleted line is outdated, never re-placed on different code.
 

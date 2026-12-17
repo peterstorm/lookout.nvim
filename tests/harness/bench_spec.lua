@@ -82,6 +82,7 @@ describe("bench.measure", function()
     local dispatched = 0
     local c = clocked()
     local r = bench.measure({
+      load = 1,
       label = "event",
       budget_ms = 200,
       event = "LookoutBenchHarness",
@@ -115,6 +116,7 @@ describe("bench.measure", function()
   it("times callback-style calls to done(), subtracting a configured pause", function()
     local c = clocked()
     local r = bench.measure({
+      load = 1,
       label = "done",
       budget_ms = 100,
       subtract_ms = 30,
@@ -134,6 +136,7 @@ describe("bench.measure", function()
     local calls = 0
     local t0 = vim.uv.hrtime()
     local r = bench.measure({
+      load = 1,
       label = "never answers",
       budget_ms = 10,
       dispatch = function()
@@ -155,6 +158,7 @@ describe("bench.measure", function()
   it("fails a breached p95 with the p95 and every sample", function()
     local i = 0
     local r = bench.measure({
+      load = 1,
       label = "slow once",
       budget_ms = 15,
       warmups = 0,
@@ -171,6 +175,7 @@ describe("bench.measure", function()
     bench.assert_budget(r)
     i = 0
     local r2 = bench.measure({
+      load = 1,
       label = "slow twice at the end",
       budget_ms = 15,
       warmups = 0,
@@ -187,6 +192,39 @@ describe("bench.measure", function()
     local ok, e = pcall(bench.assert_budget, r2)
     eq(false, ok)
     truthy(tostring(e):find("^.-slow twice at the end: p95 %d+%.%d ms, budget 15 ms; samples %(ms%): "), e)
+  end)
+
+  it("judges against the budget times the host-load factor, and names both when they differ", function()
+    local r = bench.measure({
+      label = "loaded",
+      budget_ms = 10,
+      load = 3,
+      warmups = 0,
+      samples = 5,
+      dispatch = function(done)
+        vim.defer_fn(done, 15) -- over the declared 10 ms, well under the 30 ms a 3x load allows
+      end,
+    })
+    eq({ 10, 30, false, {} }, { r.budget_ms, r.limit_ms, r.breached, r.capped })
+    local r2 = bench.measure({
+      label = "too slow even loaded",
+      budget_ms = 10,
+      load = 3,
+      warmups = 0,
+      dispatch = function() end,
+    })
+    eq({ 60, 60 }, r2.samples, "each sample capped at twice the scaled limit")
+    local ok, e = pcall(bench.assert_budget, r2)
+    eq(false, ok)
+    truthy(tostring(e):find("budget 10 ms (30 ms on this host's load); samples (ms): >60.0, >60.0", 1, true), e)
+    eq(false, (pcall(bench.measure, { budget_ms = 10, load = 0.5, dispatch = function() end })), "a load under 1 is refused")
+  end)
+
+  it("defaults the load factor to support.budget.load()", function()
+    local r = bench.measure({ budget_ms = 50, warmups = 0, samples = 1, dispatch = function(done)
+      done()
+    end })
+    eq(50 * require("support.budget").load(), r.limit_ms)
   end)
 end)
 

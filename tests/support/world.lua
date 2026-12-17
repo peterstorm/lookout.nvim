@@ -744,5 +744,6 @@ M.install()
 -- Fails closed: loaded any other way, the specs would run without SC-002 and the per-testcase cleanup.
 assert(_G.after_each_check, "support.world: run specs through tests/run.lua (nvim -l tests/run.lua <specs>), whose after_each_check runs world.cleanup")
 _G.after_each_check(M.cleanup)
+repo.arm()
 
 return M

@@ -90,12 +90,7 @@ local function answer(start, what)
   return answers[1]
 end
 
----@param r lookout.Result
----@param what string
-local function value_of(r, what)
-  truthy(type(r) == "table" and r.ok == true, what .. " answered " .. vim.inspect(r))
-  return r.value
-end
+local value_of = require("support.results").value_of
 
 ---The timeout each run logged after the first `since` entries was armed with, by op.
 ---@param p table  SessionPorts
@@ -143,23 +138,7 @@ local function sorted_keys(t)
   return keys
 end
 
----Runs `fn` with every git command answering `stdout` and exiting 0: the shim runs a stand-in in place
----of the real git (LOOKOUT_REAL_GIT), which drains its stdin first.
----@param stdout string
----@param fn fun()
-local function with_git_answering(stdout, fn)
-  local dir = world.tmpdir("fake-git")
-  vim.fn.writefile(vim.split(stdout, "\n", { plain = true }), dir .. "/stdout", "b")
-  vim.fn.writefile({ "#!/bin/sh", "cat >/dev/null", ("cat '%s/stdout'"):format(dir) }, dir .. "/git")
-  assert(vim.uv.fs_chmod(dir .. "/git", tonumber("755", 8)))
-  local before = vim.env.LOOKOUT_REAL_GIT
-  vim.env.LOOKOUT_REAL_GIT = dir .. "/git"
-  local done, e = xpcall(fn, debug.traceback)
-  vim.env.LOOKOUT_REAL_GIT = before
-  if not done then
-    error(e, 0)
-  end
-end
+local with_git_answering = require("support.fake_git").with_git_answering
 
 ---Fails unless `fn` raises an error whose message holds `needle`.
 local function raises(needle, fn)
@@ -352,6 +331,32 @@ describe("shell/ports session_ports", function()
       end, files))
     end)
     eq({ 'git diff dropped section 2 (diff --git "unclosed[31m): names no path' }, vim.tbl_map(function(n)
+      return n.line
+    end, p.log.notes()))
+  end)
+
+  it("AD-8, AD-12: a hunk git's diff cuts short reaches the log by its line number, never its text", function()
+    local SHA = ("ab"):rep(20)
+    local p = ports().session_ports(config())
+    p.bind_dir(world.tmpdir("ports-git-cut"))
+    local diff = table.concat({
+      "diff --git a/x b/x",
+      "--- a/x",
+      "+++ b/x",
+      "@@ -1,3 +1,3 @@ secret_function()",
+      "-a",
+      "+b",
+      "+a secret body line",
+    }, "\n")
+    with_git_answering(diff, function()
+      local files = value_of(answer(function(cb)
+        p.git.diff(SHA, SHA, {}, 0, cb)
+      end, "git.diff"), "git.diff")
+      eq({ "x" }, vim.tbl_map(function(f)
+        return f.path
+      end, files))
+    end)
+    eq({ "git diff section 1 (diff --git a/x b/x) line 4: hunk cut short" }, vim.tbl_map(function(n)
       return n.line
     end, p.log.notes()))
   end)

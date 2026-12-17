@@ -285,7 +285,6 @@
 ---@field set_label fun(tab: integer, label: string)                  review_core.summary
 ---@field draw_panel fun(tab: integer, lines: lookout.PanelLine[], cursor: integer?)
 ---@field show_file fun(tab: integer, file: lookout.PaneFile, layout: "inline"|"split", line: integer?): { head: integer, base: integer? }?   the buffers shown (nil: nothing shown), so Review can attach keys to them
----@field cursor fun(tab: integer): { buf_kind: lookout.ReviewBufKind, line: integer, path: lookout.RepoPath? }
 ---@field goto_worktree fun(abs: string, line: integer)
 ---@field panel_buf fun(tab: integer): integer?                       the panel's buffer (nil: the tab is gone)
 ---@field snapshot fun(root: string, bufnr: integer): lookout.BufferSnapshot?   shell/buffers.snapshot: a branch review's edited lines

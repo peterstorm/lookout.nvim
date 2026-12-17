@@ -35,10 +35,10 @@ local M = {}
 ---The GitHub repository of the current directory's Session (FR-076).
 ---@alias lookout.health.Repository
 ---| { kind: "chosen", choice: lookout.RepoChoice, state: lookout.IndexState, kept: string[] }   -- kept: the private checkouts kept dirty (FR-106)
----| { kind: "unchosen", error: lookout.Error }      -- the choice failed: LC-2 switched off or failing
+---| { kind: "unchosen", error: lookout.Error }      -- the Session's choice() failed
 ---| { kind: "pending", waited_ms: integer }         -- the choice had not finished when the check gave up
 ---| { kind: "no_session", dir: string }             -- health_deps' session_for answered none for dir
----| { kind: "unreadable", detail: string }          -- the Session's facts() raised other than "not chosen yet"
+---| { kind: "unreadable", detail: string }          -- the Session's choice() raised, which only a defect does
 
 ---Whether setup ran; only then is there a Session to ask about the repository.
 ---@alias lookout.health.Setup
@@ -514,28 +514,25 @@ local function load_setup()
   return deps and { kind = "ready", deps = deps } or { kind = "not_run" }
 end
 
----What session.lua's facts() raises while for_dir has not chosen: the Session's own "not chosen yet".
-local NOT_CHOSEN = "facts() before for_dir chose the repository"
-
----The Session's repository once its choice settled, else nil. Only facts()' not-chosen raise means the
----choice is still running; any other raise is answered at once, as unreadable.
+---The Session's repository once its choice settled, else nil while it is pending. choice() is total, so
+---a raise from it is a defect, answered at once as unreadable.
 ---@param deps lookout.HealthDeps
 ---@param session lookout.Session
 ---@return lookout.health.Repository?
 local function settled(deps, session)
-  local chosen, facts = pcall(session.facts, session)
-  if not chosen and not tostring(facts):find(NOT_CHOSEN, 1, true) then
-    return { kind = "unreadable", detail = tostring(facts) }
+  local read, choice = pcall(session.choice, session)
+  if not read then
+    return { kind = "unreadable", detail = tostring(choice) }
   end
-  local state = session:index_state()
-  if chosen then
-    return { kind = "chosen", choice = facts.github, state = state, kept = deps.kept_checkouts(session) }
-  elseif state.kind == "off" then
-    return { kind = "unchosen", error = state.reason }
-  elseif state.kind == "failing" then
-    return { kind = "unchosen", error = state.error }
+  ---@cast choice lookout.SessionChoice
+  if choice.kind == "chosen" then
+    return { kind = "chosen", choice = choice.facts.github, state = session:index_state(), kept = deps.kept_checkouts(session) }
+  elseif choice.kind == "failed" then
+    return { kind = "unchosen", error = choice.error }
+  elseif choice.kind == "pending" then
+    return nil
   end
-  return nil
+  error(("health: a Session choice outside pending, chosen and failed: %s"):format(vim.inspect(choice)))
 end
 
 ---The repository of `dir`'s Session, waiting up to `ms` for its choice.

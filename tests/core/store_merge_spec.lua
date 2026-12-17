@@ -5,66 +5,13 @@
 local store_merge = require("lookout.core.store_merge")
 local review_doc = require("lookout.core.review_doc")
 
-local KEY = { kind = "pr", n = 7 }
-local SHA = string.rep("a", 40)
-local SECTIONS = { "drafts", "viewed", "notes", "refused", "submissions" }
+local fx = require("core.support.review_doc")
+local KEY, SHA, SECTIONS, stamp = fx.KEY, fx.SHA, fx.SECTIONS, fx.stamp
+local file_draft, line_draft, range_draft, suggestion = fx.file_draft, fx.line_draft, fx.range_draft, fx.suggestion
+local file_note, lines_note, viewed, refused, record = fx.file_note, fx.lines_note, fx.viewed, fx.refused, fx.record
+local assert_well_formed, fresh_revs = fx.assert_well_formed, fx.fresh_revs
 local DAY = 86400
 local NOW = 100 * DAY
-
-local function stamp(now, ...)
-  return { now = now, rev_ids = { ... } }
-end
-
-local function file_draft(id, body)
-  return { kind = "file", id = id, path = "src/a.lua", side = "RIGHT", commit = SHA, body = body or ("body of " .. id) }
-end
-
-local function line_draft(id, path, line)
-  return { kind = "line", id = id, path = path, side = "RIGHT", commit = SHA, line = line, snapshot = { "x" }, body = "b" }
-end
-
-local function range_draft(id, path, first, last)
-  local r = { first = first, last = last }
-  return { kind = "range", id = id, path = path, side = "LEFT", commit = SHA, range = r, snapshot = { "x", "y" }, body = "b" }
-end
-
-local function suggestion(id, path, first, last)
-  local r = { first = first, last = last }
-  return { kind = "suggestion", id = id, path = path, commit = SHA, range = r, snapshot = { "x" }, replacement = { "y" }, body = "" }
-end
-
-local function viewed(path, blob)
-  return { path = path, blob = blob or SHA }
-end
-
-local function file_note(id, path)
-  return { kind = "file", id = id, path = path, rev = { kind = "worktree" }, body = "note " .. id }
-end
-
-local function lines_note(id, path, first, last)
-  local r = { first = first, last = last }
-  return { kind = "lines", id = id, path = path, rev = { kind = "worktree" }, range = r, snapshot = { "x" }, body = "n" }
-end
-
-local function refused(id)
-  return { id = id, thread_id = "T_" .. id, action = "reply", text = "text " .. id, reason = "rate limited" }
-end
-
-local function record(id)
-  return {
-    id = id,
-    login = "octo",
-    pr = 7,
-    commit = SHA,
-    event = "COMMENT",
-    body = "",
-    inline_count = 0,
-    draft_revs = {},
-    fingerprint = "fp-" .. id,
-    started_at = 1000,
-    settle_until = 1061,
-  }
-end
 
 ---`doc` after one apply of `changes` at `now`, change i taking rev `revs[i]`.
 local function edit(doc, now, changes, revs)
@@ -472,29 +419,11 @@ local function gen_change(rand)
   return { kind = "put_refused", refused = refused(id) }
 end
 
-local rev_counter = 0
-local function fresh_revs(tag, n)
-  local ids = {}
-  for i = 1, n do
-    rev_counter = rev_counter + 1
-    ids[i] = tag .. rev_counter
-  end
-  return ids
-end
-
-local function gen_changes(rand, max)
-  local changes = {}
-  for i = 1, rand(0, max) do
-    changes[i] = gen_change(rand)
-  end
-  return changes
-end
-
 ---One to three batches of changes: a session's edits between two saves, each batch its own apply.
 local function gen_batches(rand)
   local batches = {}
   for i = 1, rand(1, 3) do
-    batches[i] = gen_changes(rand, 5)
+    batches[i] = fx.gen_changes(rand, 5, gen_change)
   end
   return batches
 end
@@ -510,7 +439,7 @@ end
 ---A random stored base, two sessions' edits of it made concurrently (each loaded the base), and a
 ---third session's batches for edits made after loading what the first stored.
 local function gen_concurrent(rand)
-  local seed = gen_changes(rand, 10)
+  local seed = fx.gen_changes(rand, 10, gen_change)
   local base = edit(review_doc.empty(KEY), 1, seed, fresh_revs("b", #seed))
   return {
     base = base,
@@ -585,18 +514,6 @@ local function lost_ids(entries, doc)
     out[i] = { section = e.section, id = e.id }
   end
   return out
-end
-
----Every item is live with a value or a tombstone without one, and names a prev_rev other than its own.
-local function assert_well_formed(doc)
-  for _, section in ipairs(SECTIONS) do
-    for k, item in pairs(doc[section]) do
-      local where = section .. "/" .. k
-      truthy(type(item.rev) == "string", where .. " rev")
-      truthy(item.prev_rev ~= item.rev, where .. ": prev_rev is never its own rev")
-      truthy(item.deleted == (item.value == nil), where .. ": a tombstone has no value, a live item has one")
-    end
-  end
 end
 
 describe("store_merge properties", function()

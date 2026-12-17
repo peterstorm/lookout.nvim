@@ -94,5 +94,5 @@ All of these are configurable.
 
 **Question:** What does the user see when GitHub refuses a thread reply or resolve toggle, and what happens to the reply text? (AS-041, FR-051)
 **Answer:** "Reason shown, reply kept durably": one message with GitHub's reason. The reply text stays in the reply area and is persisted like a draft, so it survives restarts. After a refused toggle, the thread shows the resolved state GitHub actually has.
-**Updated:** AS-041, FR-051, FR-071 (12th error kind: reply or resolve refused), FR-100, SC-008 (12 kinds)
+**Updated:** AS-041, FR-051, FR-071 (12th error kind: reply or resolve refused), FR-100, SC-008 (12 kinds). Later amended to 13 kinds, with "local operation failed" added (see the spec's Change Log, 2026-12-11).
 **Rationale:** Typed text is never lost, which matches the spec's no-lost-work stance for drafts.

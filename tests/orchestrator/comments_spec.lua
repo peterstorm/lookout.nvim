@@ -18,18 +18,8 @@ local submit_core = require("lookout.core.submit")
 local target_core = require("lookout.core.target")
 local text = require("lookout.core.text")
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
-
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 local BASE, MB, OLD, HEAD, COMMIT, GONE = sha(0xb), sha(0xa), sha(0xc), sha(0xd), sha(0xe), sha(0x99)
 local NOW = 1700000000
@@ -171,36 +161,30 @@ local function gate()
 end
 
 local function fake_objects()
-  local o = {
-    needs = {},
-    files = {
-      [OLD] = { [PATH] = OLD_LINES },
-      [MB] = { [PATH] = OLD_LINES },
-      [HEAD] = { [PATH] = HEAD_LINES },
-      [COMMIT] = { [PATH] = OLD_LINES },
-    },
-    bases = { [BASE .. "|" .. HEAD] = MB, [BASE .. "|" .. OLD] = MB },
-    diffs = { [MB .. "|" .. HEAD] = DIFF },
+  local o = require("orchestrator.support.object_store").new()
+  o.files = {
+    [OLD] = { [PATH] = OLD_LINES },
+    [MB] = { [PATH] = OLD_LINES },
+    [HEAD] = { [PATH] = HEAD_LINES },
+    [COMMIT] = { [PATH] = OLD_LINES },
   }
-  function o:reads(n)
-    o.needs[#o.needs + 1] = n
-    return {
-      show = function(rev, path, cb)
-        local lines = o.files[rev] and o.files[rev][path]
-        cb(lines and ok(vim.deepcopy(lines)) or err({ kind = "local_failed", op = "show", detail = rev .. ":" .. path }))
-      end,
-      merge_base = function(a, b, cb)
-        local m = o.bases[a .. "|" .. b]
-        cb(m and ok(m) or err({ kind = "local_failed", op = "merge_base", detail = a .. " " .. b }))
-      end,
-      diff = function(base, head, _, _, cb)
-        cb(ok(vim.deepcopy(o.diffs[base .. "|" .. (head or "worktree")] or {})))
-      end,
-    }
-  end
+  o.bases = { [BASE .. "|" .. HEAD] = MB, [BASE .. "|" .. OLD] = MB }
+  o.diffs = { [MB .. "|" .. HEAD] = DIFF }
+  o.answers = {
+    show = function(rev, path)
+      local lines = o.files[rev] and o.files[rev][path]
+      return lines and ok(vim.deepcopy(lines)) or err({ kind = "local_failed", op = "show", detail = rev .. ":" .. path })
+    end,
+    merge_base = function(a, b)
+      local m = o.bases[a .. "|" .. b]
+      return m and ok(m) or err({ kind = "local_failed", op = "merge_base", detail = a .. " " .. b })
+    end,
+    diff = function(base, head)
+      return ok(vim.deepcopy(o.diffs[base .. "|" .. (head or "worktree")] or {}))
+    end,
+  }
   return o
 end
-
 ---One review file per key, shared by every session: saves merge as shell/store does, claims and settles
 ---run core/review_doc on the file.
 local function fake_store(s)
@@ -336,6 +320,9 @@ local function fake_gh(s)
     log("submit", { plan = plan, records = s.store.live({ kind = "pr", n = plan.pr }, "submissions") })
     s.g.run("submit", function()
       local outcome = table.remove(gh.submits, 1) or (gh.decide and gh.decide()) or "posted"
+      if type(outcome) == "table" then -- an error gh answered before or without GitHub's answer
+        return cb(err(outcome))
+      end
       if outcome == "posted" or outcome == "lands" then
         gh.reviews[#gh.reviews + 1] = {
           id = "PRR_" .. (#gh.reviews + 1),
@@ -377,7 +364,7 @@ end
 local function session(s)
   s.sessions = s.sessions + 1
   local me = s.sessions
-  local n = { s = s, notified = {}, hovers = 0, work = 0, ids = 0, composers = {}, shown = {}, peeks = {}, submits = {}, signs = {} }
+  local n = { s = s, notified = {}, logged = {}, hovers = 0, work = 0, ids = 0, composers = {}, shown = {}, peeks = {}, submits = {}, signs = {} }
   n.view = {
     composer = {
       open = function(model, at, on)
@@ -417,6 +404,9 @@ local function session(s)
     end,
     notify = function(msg)
       n.notified[#n.notified + 1] = msg
+    end,
+    log = function(line)
+      n.logged[#n.logged + 1] = line
     end,
     now = function()
       return s.now
@@ -1071,6 +1061,36 @@ describe("submission", function()
     eq({ 0, 0, 1, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions"), #s.gh.reviews, n.work })
   end)
 
+  it("AS-051: a submit failing for another cause than an unknown outcome names and logs that cause, and keeps the drafts and the record", function()
+    for _, cause in ipairs({
+      { kind = "gh_missing" },
+      { kind = "gh_unauthenticated", host = "github.com" },
+      { kind = "local_failed", op = "submit", detail = "spawn failed: ENOENT" },
+    }) do
+      local s = shared()
+      seed_three(s)
+      s.gh.submits = { cause }
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      submit(n, tab)
+      eq({ unknown_line(nil) .. "; the cause: " .. result.reason(cause) }, n.notified, cause.kind)
+      eq(1, #n.logged, cause.kind)
+      truthy(n.logged[1]:find(("PR #%d"):format(PR), 1, true), n.logged[1])
+      truthy(n.logged[1]:find(result.reason(cause), 1, true), n.logged[1])
+      eq({ 3, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") }, "the record stays live: the next s reconciles")
+    end
+  end)
+
+  it("AS-051: an unknown outcome gh answered as such shows the unknown line alone and logs nothing", function()
+    local s = shared()
+    seed_three(s)
+    s.gh.submits = { "lost" }
+    local n = session(s)
+    submit(n, open_tab(n, pr_target()))
+    eq({ unknown_line(nil) }, n.notified)
+    eq({}, n.logged)
+  end)
+
   it("AS-051: an unmatched check inside the window posts nothing and names settle_until; past it, s checks, then replaces and posts the same review once", function()
     local s = shared()
     seed_three(s)
@@ -1299,8 +1319,20 @@ describe("submission", function()
       for i = 1, 30 do
         steps[i] = { op = OPS[rand(#OPS)], who = rand(2), x = rand(), y = rand() }
       end
-      return steps
-    end, function(steps)
+      -- The outcomes picked for timed-out and finally drained submits come from the case too, so a printed
+      -- failing case replays on its own.
+      local draws = {}
+      for i = 1, 60 do
+        draws[i] = rand()
+      end
+      return { steps = steps, draws = draws }
+    end, function(case)
+      local steps, drawn = case.steps, 0
+      ---The case's next draw in [0, 1), cycling.
+      local function draw()
+        drawn = drawn % #case.draws + 1
+        return case.draws[drawn]
+      end
       local s = shared()
       seed_three(s)
       local versions = { a = "draft at 3", b = "draft at 8", c = "draft at 12" }
@@ -1319,7 +1351,7 @@ describe("submission", function()
       local function time_out_sends(until_now)
         s.g.release("submit", function(h)
           if h.meta.called_at + CONFIG.timeouts.submit_ms / 1000 < until_now then
-            pick = math.random(2) + 1 -- lost or lands
+            pick = 2 + math.floor(draw() * 2) -- lost or lands
             return true
           end
           return false
@@ -1369,7 +1401,7 @@ describe("submission", function()
         end
       end
       for _ = 1, 50 do
-        pick = math.random(#OUTCOMES)
+        pick = 1 + math.floor(draw() * #OUTCOMES)
         if not s.g.release_one() then
           break
         end

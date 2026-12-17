@@ -101,12 +101,14 @@ local function range_draft(id, path, range, opts)
   }
 end
 
-local function suggestion_draft(id, path, range, replacement, body)
+---A suggestion draft (always RIGHT), written at `commit` (default HEAD).
+local function suggestion_draft(id, path, range, replacement, body, commit)
   return {
     kind = "suggestion",
     id = id,
     path = path,
-    commit = HEAD,
+    side = "RIGHT",
+    commit = commit or HEAD,
     range = range,
     snapshot = { "old code" },
     replacement = replacement,
@@ -557,6 +559,8 @@ describe("submit.plan", function()
       { "the wrong side", line_draft("d1", "docs/new.md", 1, { side = "LEFT" }) },
       { "a file outside the diff", line_draft("d1", "src/b.lua", 1) },
       { "a draft written at another commit", line_draft("d1", "src/a.lua", 4, { commit = OLDER }) },
+      -- the same suggestion at HEAD goes inline ("gives an inline suggestion GitHub's suggestion block")
+      { "a suggestion written at another commit", suggestion_draft("d1", "src/a.lua", R(4, 4), { "new4()" }, "", OLDER) },
       { "a file draft on a file outside the diff", file_draft("d1", "src/b.lua") },
     }
     for _, case in ipairs(cases) do
@@ -739,6 +743,22 @@ describe("submit.plan fingerprint", function()
       fingerprint({ line_draft("d1", "src/a.lua", 1) }) ~= fingerprint({ line_draft("d1", "docs/new.md", 1) }),
       "thread path left the fingerprint unchanged"
     )
+  end)
+
+  it("changes with a suggestion's replacement lines alone", function()
+    local function suggesting(replacement)
+      return fingerprint({ suggestion_draft("s1", "src/a.lua", R(23, 24), replacement, "Call them.") })
+    end
+    local base = suggesting({ "new23()", "new24()" })
+    for name, replacement in pairs({
+      one_line_changed = { "new23()", "other24()" },
+      a_line_fewer = { "new23()" },
+      a_line_more = { "new23()", "new24()", "new25()" },
+      none = {},
+    }) do
+      truthy(suggesting(replacement) ~= base, name .. " left the fingerprint unchanged")
+    end
+    eq(base, suggesting({ "new23()", "new24()" }), "the same replacement fingerprints alike")
   end)
 
   it("property: two plans fingerprint alike iff their login, PR, commit, event, body and inline threads are equal", function()

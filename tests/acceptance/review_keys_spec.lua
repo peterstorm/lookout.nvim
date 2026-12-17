@@ -12,100 +12,14 @@ local world = require("support.world")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local rd = require("acceptance.support.review_driver")
 
-local WAIT = world.WAIT_MS
 local HEAD = rw.lines("head", "src/auth.lua")
 
----The real setup (lua/lookout/init.lua).
-local function setup(w, extra)
-  require("lookout").setup(w:setup_opts(extra))
-end
-
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
-local function wait_for(what, pred, ms)
-  if not vim.wait(ms or WAIT, pred, 10) then
-    error("timed out waiting for " .. what, 2)
-  end
-end
-
-local function wait_eq(what, expected, get, ms)
-  vim.wait(ms or WAIT, function()
-    return vim.deep_equal(expected, get())
-  end, 10)
-  eq(expected, get(), what)
-end
-
-local function settle(ms)
-  vim.wait(ms or 200, function()
-    return false
-  end, 10)
-end
-
----@param opts { checkout: table?, threads: boolean?, serve: table?, setup: table? }?
----@return review_world.World
-local function start(opts)
-  opts = opts or {}
-  local w = rw.new()
-  if opts.checkout then
-    w:checkout(opts.checkout)
-  end
-  if opts.threads then
-    w:with_threads()
-  end
-  w:serve(opts.serve)
-  w:enter()
-  setup(w, opts.setup)
-  return w
-end
-
----Polled from right after `:Review`, before the tab exists: no panel yet is "not ready".
-local function panel_ready()
-  if rw.panel() == nil then
-    return false
-  end
-  local lines = rw.panel_lines()
-  return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
-end
-
-local function open_review(...)
-  review(...)
-  wait_for("the review panel of #142", panel_ready)
-end
-
-local function pane_shows(path)
-  local _, buf = rw.pane()
-  return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-end
-
----<CR> on a file's panel line; waits until the pane shows it (with `lines`, when given).
-local function open_file(path, lines)
-  rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return pane_shows(path) and (lines == nil or vim.deep_equal(lines, rw.buf_lines(assert(buf))))
-  end)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
-end
-
-local function compose(text)
-  wait_for("the composer float", rw.in_float)
-  press("<Esc>ggcG" .. text .. "<Esc>")
-  vim.api.nvim_cmd({ cmd = "write" }, {})
-  if rw.in_float() then
-    vim.api.nvim_cmd({ cmd = "close" }, {})
-  end
-end
+-- The production-path driver (support.driver through review_driver): `:Review` through Neovim's command
+-- dispatcher, keys through Neovim's input queue with mappings applied, every wait bounded.
+local press, review, wait_for, wait_eq, settle = rd.press, rd.review, rd.wait_for, rd.wait_eq, rd.settle
+local start, open_review, open_file, compose, pane_shows = rd.start, rd.open_review, rd.open_file, rd.compose, rd.pane_shows
 
 local function cursor_line()
   return vim.api.nvim_win_get_cursor(0)[1]
@@ -286,6 +200,60 @@ describe("hunk, file and thread motions", function()
     eq(45, cursor_line(), "]t to the draft")
     press("[t")
     eq(40, cursor_line(), "[t back to the thread")
+  end)
+
+  ---Presses `lhs` in the current window and expects the cursor to stay on `line`, with no error or message.
+  local function stays(lhs, line, what)
+    press(lhs)
+    settle(300)
+    eq(line, cursor_line(), what)
+    eq("", vim.v.errmsg, lhs .. ": no error")
+    eq({}, world.notifications(), lhs .. ": no message")
+  end
+
+  it("FR-037: ]c past the last hunk and [c before the first leave the cursor where it is, with no error or message", function()
+    start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    settle(300) -- the pane places its cursor after it shows the file: let that land before moving it
+    vim.v.errmsg = ""
+    rw.focus(win, 47) -- the last hunk (head line 47 added)
+    stays("]c", 47, "]c on the last hunk")
+    rw.focus(win, 55) -- after the last hunk
+    stays("]c", 55, "]c after the last hunk")
+    rw.focus(win, 1) -- the first hunk (head lines 1-2 added)
+    stays("[c", 1, "[c on the first hunk")
+    rw.focus(win, 20)
+    press("[c")
+    eq(1, cursor_line(), "[c from line 20 reaches the first hunk, so the boundary above is the file's first hunk")
+  end)
+
+  it("FR-037: ]t past the last thread and [t before the first leave the cursor where it is, with no error or message", function()
+    start({ threads = true })
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    cw.wait_signs(win, { 40, 52 }) -- the open thread at 40, the resolved one at 52
+    settle(300) -- the pane places its cursor after it shows the file: let that land before moving it
+    vim.v.errmsg = ""
+    rw.focus(win, 52)
+    stays("]t", 52, "]t on the last thread")
+    rw.focus(win, 60)
+    stays("]t", 60, "]t after the last thread")
+    rw.focus(win, 40)
+    stays("[t", 40, "[t on the first thread")
+    rw.focus(win, 10)
+    stays("[t", 10, "[t before the first thread")
+  end)
+
+  it("FR-037: ]t and [t in a file with no thread or draft leave the cursor where it is, with no error or message", function()
+    start()
+    open_review("142")
+    local win = open_file("src/auth.lua", HEAD)
+    settle(300) -- the pane places its cursor after it shows the file: let that land before moving it
+    vim.v.errmsg = ""
+    rw.focus(win, 30)
+    stays("]t", 30, "]t with no thread")
+    stays("[t", 30, "[t with no thread")
   end)
 end)
 

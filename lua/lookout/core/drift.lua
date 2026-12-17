@@ -1,7 +1,7 @@
 -- core/drift: the single line-translation primitive (AD-6, FR-053, SC-001). Pure.
 --
 -- A drift is a line-index diff of two line lists (histogram). Every line translation in lookout goes
--- through translate_range / translate_line: overlay mapping, draft, note and viewed-mark relocation,
+-- through translate_range / translate_line: overlay mapping, draft and note relocation,
 -- gF, branch-review relocation. This is the only module that calls Neovim's diff function
 -- (vim.text.diff, or vim.diff on Neovim 0.10; tests/matrix/drift_translation_spec.lua holds it to that).
 

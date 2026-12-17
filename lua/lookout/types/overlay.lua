@@ -349,10 +349,17 @@
 ---@class lookout.SetupPorts : lookout.SessionPorts
 ---@field gh lookout.GhPort
 
+---Where a Session's repository choice stands (FR-076). Session:choice() answers it at any time.
+---@alias lookout.SessionChoice
+---| { kind: "pending" }                             -- for_dir has not answered yet
+---| { kind: "chosen", facts: lookout.RepoFacts }   -- what facts() answers; objects() answers too
+---| { kind: "failed", error: lookout.Error }       -- the last choice failed (or raised) and none is chosen; the next refresh that goes chooses again
+
 ---@class lookout.Session
----@field facts fun(self: lookout.Session): lookout.RepoFacts
+---@field choice fun(self: lookout.Session): lookout.SessionChoice   total: never raises
+---@field facts fun(self: lookout.Session): lookout.RepoFacts         raises before a repository is chosen
 ---@field index_state fun(self: lookout.Session): lookout.IndexState
----@field objects fun(self: lookout.Session): lookout.ObjectStore
+---@field objects fun(self: lookout.Session): lookout.ObjectStore     raises before a repository is chosen
 ---@field refresh fun(self: lookout.Session, reason: lookout.RefreshReason, cb: lookout.Callback<lookout.IndexState>?)  returns at once; joins a running refresh; answers the state it left
 ---@field on_refreshed fun(self: lookout.Session, fn: fun(state: lookout.IndexState)): fun()       returns unsubscribe
 

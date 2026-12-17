@@ -2,7 +2,7 @@
 
 **Spec ID:** 2026-12-11-lookout-nvim
 **Created:** 2026-12-11
-**Status:** Draft
+**Status:** Implemented (v1, PR #1)
 **Owner:** Peter Storm
 
 > **Provenance.** This spec comes from the settled design document
@@ -524,3 +524,4 @@ Known risks and mitigation thoughts (not solutions):
 | 2026-12-11 | Initial draft from the settled design document; interview unavailable, open points marked | specify-agent |
 | 2026-12-11 | Resolved all 11 clarification markers with the user (see `clarifications/log.md`); US16 moved to P1; closed-PR target and a 12th error kind added | clarify-agent |
 | 2026-12-11 | FR-071 and SC-008 amended to 13 error kinds: "local operation failed" added for failed local writes, reference moves, lock waits and local git commands, which no other kind covered. Decided by the user at the plan-alignment checkpoint ("Amend spec to 13 kinds") | architecture-agent |
+| 2026-12-17 | Status set from Draft to Implemented: every clarification is resolved and v1 is built on PR #1 | review-and-fix (PR #1 round 2) |

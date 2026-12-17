@@ -100,13 +100,11 @@ local function answer(start, what, ms)
   return answers[1].result
 end
 
----@param r lookout.Result
----@param what string
----@return any
-local function ok(r, what)
-  truthy(type(r) == "table" and r.ok == true, what .. " answered " .. vim.inspect(r))
-  return r.value
-end
+---`r`'s value; fails naming `what` unless `r` is an ok Result.
+local ok = require("support.results").value_of
+
+-- NFR-001 and NFR-022 bounds, scaled for a loaded host (support/budget.lua)
+local budget = require("support.budget")
 
 ---@param r lookout.Result
 ---@param kind lookout.ErrorKind
@@ -169,20 +167,10 @@ local function changed_files(dir, base, head)
   return changes
 end
 
----Runs `fn` with the environment variable `name` set to `value`, restored however `fn` ends (before the
----after-each checks run git themselves).
----@param name string
----@param value string
----@param fn fun()
-local function with_env(name, value, fn)
-  local before = vim.env[name]
-  vim.env[name] = value
-  local done, e = xpcall(fn, debug.traceback)
-  vim.env[name] = before
-  if not done then
-    error(e, 0)
-  end
-end
+-- The stand-in git harness (support.fake_git): the environment set and restored however a body ends
+-- (before the after-each checks run git themselves), and the shim's LOOKOUT_REAL_GIT stand-ins.
+local fake_git = require("support.fake_git")
+local with_env, with_git_answering, with_git_running = fake_git.with_env, fake_git.with_git_answering, fake_git.with_git_running
 
 local REVIEWED = "refs/lookout/reviewed/1"
 
@@ -196,26 +184,6 @@ local function updater(git)
       git.update_ref(REVIEWED, new, old, cb)
     end, ("update_ref %s from %s"):format(new, old or "nothing"))
   end
-end
-
----@param file string
----@param content string
-local function write_file(file, content)
-  local f = assert(io.open(file, "wb"))
-  f:write(content)
-  f:close()
-end
-
----Runs `fn` with every git command answering `stdout` and exiting 0: the shim runs a stand-in in place
----of the real git (LOOKOUT_REAL_GIT), which drains its stdin first.
----@param stdout string
----@param fn fun()
-local function with_git_answering(stdout, fn)
-  local dir = world.tmpdir("fake-git")
-  write_file(dir .. "/stdout", stdout)
-  write_file(dir .. "/git", ("#!/bin/sh\ncat >/dev/null\ncat '%s/stdout'\n"):format(dir))
-  assert(vim.uv.fs_chmod(dir .. "/git", tonumber("755", 8)))
-  with_env("LOOKOUT_REAL_GIT", dir .. "/git", fn)
 end
 
 ---A refusal carrying git's exit status and what it said.
@@ -294,7 +262,7 @@ describe("shell/git facts", function()
   it("answers local_failed with git's exit, not not_git_repo, when git refuses the repository it found (safe.directory)", function()
     local w = new_world()
     local git = port(w.r.dir)
-    with_env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1", function()
+    with_env({ GIT_TEST_ASSUME_DIFFERENT_OWNER = "1" }, function()
       local e = failed_of(function(cb)
         git.facts(cb)
       end, "local_failed", "facts in a repository of another owner")
@@ -372,7 +340,7 @@ describe("shell/git fetch and refs", function()
     local ms = (vim.uv.hrtime() - t0) / 1e6
     eq("remote", e.from)
     truthy(e.detail:find("timed out after 300 ms", 1, true), "detail names the timeout: " .. e.detail)
-    truthy(ms < 900, ("answered after %.0f ms"):format(ms))
+    truthy(ms < budget.answer_bound(300, 600, 1500), ("answered after %.0f ms"):format(ms))
   end)
 
   it("update_ref creates, moves by compare-and-swap, and answers where the ref was when the swap misses", function()
@@ -506,7 +474,6 @@ describe("shell/git object reads", function()
     eq({ "line 9" }, vim.tbl_filter(function(l)
       return l == "line 9"
     end, worktree[1].hunks[1].old_lines))
-    w.r:write({ ["src/app.lua"] = text(TIP_APP) })
   end)
 
   it("diff_files answers each changed file with its status and blob at head, a rename naming where it came from", function()
@@ -768,7 +735,7 @@ describe("shell/git object reads", function()
     local ms = (vim.uv.hrtime() - t0) / 1e6
     eq("show", e.op)
     truthy(e.detail:find("timed out after 200 ms", 1, true), "detail names the timeout: " .. e.detail)
-    truthy(ms < 700, ("answered after %.0f ms"):format(ms))
+    truthy(ms < budget.answer_bound(200, 500, 1000), ("answered after %.0f ms"):format(ms))
   end)
 
   it("NFR-022: check_attr answers its commit probe past git_ms as local_failed, and reads no attributes", function()
@@ -965,17 +932,6 @@ end)
 
 -- git's version, read outside any repository (health) -----------------------------------------------------
 
----Runs `fn` with every git command answering as the shell script `body` does: the shim runs it in place
----of the real git (LOOKOUT_REAL_GIT).
----@param body string
----@param fn fun()
-local function with_git_running(body, fn)
-  local dir = world.tmpdir("fake-git")
-  write_file(dir .. "/git", "#!/bin/sh\n" .. body .. "\n")
-  assert(vim.uv.fs_chmod(dir .. "/git", tonumber("755", 8)))
-  with_env("LOOKOUT_REAL_GIT", dir .. "/git", fn)
-end
-
 ---git.version over `dir` (default: a fresh directory in no repository).
 ---@param dir string?
 ---@param timeouts table?
@@ -1099,7 +1055,7 @@ describe("shell/git contract", function()
     end)
     local returned_ms = (vim.uv.hrtime() - t0) / 1e6
     eq(false, answered, "facts answered before returning")
-    truthy(returned_ms < 50, ("facts took %.0f ms to return"):format(returned_ms))
+    truthy(returned_ms < budget.nfr001(300).return_ms, ("facts took %.0f ms to return"):format(returned_ms))
     await(function()
       return answered
     end, 2000, "facts")

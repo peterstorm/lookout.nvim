@@ -5,33 +5,17 @@
 
 local MODULE = "lookout.orchestrator.object_store"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
-local function err(e)
-  return { ok = false, error = e }
-end
+local objects_support = require("orchestrator.support.object_store")
 
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
-
-local FACTS = {
-  toplevel = "/repo",
-  common_dir = "/repo/.git",
-  head = { kind = "branch", name = "main" },
-  remotes = {},
-  remote_heads = {},
-  github = { reason = "origin", repo = { host = "github.com", owner = "o", name = "r" }, fetch = { kind = "remote", remote = "origin" } },
-  default_branch = "main",
-}
+local FACTS = objects_support.facts("/repo")
 
 local READ_METHODS = { "show", "diff", "diff_files", "log", "merge_base", "rev_list_count", "is_ancestor", "check_attr", "blame_line" }
 
 ---How many arguments each read takes before its callback (lookout.ObjectReads).
-local ARITY = { show = 2, diff = 4, diff_files = 2, log = 2, merge_base = 2, rev_list_count = 2, is_ancestor = 2, check_attr = 2, blame_line = 4 }
+local ARITY = objects_support.ARITY
 
 ---A fake GitPort over an in-memory repository: local refs and objects, and the objects origin serves.
 ---Fetches are held until the test lands them (`land`, `drain`), or land at once with `auto`; every
@@ -177,13 +161,7 @@ local function store(git, facts)
   return objects, backgrounds, logged
 end
 
----A callback recording every answer it gets.
-local function answers()
-  local got = {}
-  return got, function(r)
-    got[#got + 1] = r
-  end
-end
+local answers = require("orchestrator.support.answers").collect
 
 local function need()
   return require("lookout.core.object_need")

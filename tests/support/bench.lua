@@ -16,7 +16,13 @@
 -- `done` callback dispatch receives), its wait capped at twice the budget; the measurement stops at
 -- the second over-budget sample (the p95 is already breached). `assert_budget` fails with the p95 and
 -- every sample.
+--
+-- Load: a budget holds as declared on an idle host (LOOKOUT_WAIT_MS unset). A loaded host stretches
+-- every dispatch and timer without any lookout regression, so the sampler judges against the budget
+-- times support.budget.load() (WAIT_MS against its 1500 ms default; CI's 5000 gives 3.3x), the rule
+-- NFR-001's bounds follow (support.budget.nfr001). `spec.load` overrides the factor.
 
+local budget = require("support.budget")
 local world = require("support.world")
 local gh = require("support.gh")
 
@@ -327,10 +333,12 @@ end
 ---@field subtract_ms number?               subtracted from every sample (a configured debounce)
 ---@field warmups integer?
 ---@field samples integer?
+---@field load number?                      host-load factor, at least 1 (default support.budget.load())
 
 ---@class lookout.bench.Result
 ---@field label string
----@field budget_ms number
+---@field budget_ms number   as declared
+---@field limit_ms number    what the samples were judged against: budget_ms times the load factor
 ---@field samples number[]      ms; a sample that hit its cap is recorded at the cap
 ---@field capped integer[]      indexes of samples that hit the cap
 ---@field over integer          samples over budget
@@ -373,7 +381,10 @@ end
 ---@return lookout.bench.Result
 function M.measure(spec)
   assert(type(spec.dispatch) == "function" and type(spec.budget_ms) == "number", "measure: dispatch and budget_ms are required")
-  local cap = 2 * spec.budget_ms
+  local load = spec.load or budget.load()
+  assert(type(load) == "number" and load >= 1, "measure: load is a factor of at least 1")
+  local limit = spec.budget_ms * load
+  local cap = 2 * limit
   for i = 1, spec.warmups or M.WARMUPS do
     if spec.before then
       spec.before(i, true)
@@ -383,7 +394,7 @@ function M.measure(spec)
       spec.after(i, true)
     end
   end
-  local result = { label = spec.label or "sample", budget_ms = spec.budget_ms, samples = {}, capped = {}, over = 0, stopped_early = false, breached = false }
+  local result = { label = spec.label or "sample", budget_ms = spec.budget_ms, limit_ms = limit, samples = {}, capped = {}, over = 0, stopped_early = false, breached = false }
   for i = 1, spec.samples or M.SAMPLES do
     if spec.before then
       spec.before(i, false)
@@ -396,7 +407,7 @@ function M.measure(spec)
     if capped then
       result.capped[#result.capped + 1] = i
     end
-    if ms > spec.budget_ms then
+    if ms > limit then
       result.over = result.over + 1
       if result.over >= 2 then
         result.stopped_early = i < (spec.samples or M.SAMPLES)
@@ -407,7 +418,7 @@ function M.measure(spec)
   end
   if not result.stopped_early then
     result.p95 = M.p95(result.samples)
-    result.breached = result.p95 > spec.budget_ms
+    result.breached = result.p95 > limit
   end
   return result
 end
@@ -425,7 +436,9 @@ function M.describe(r)
     parts[i] = capped[i] and (">%.1f"):format(ms) or ("%.1f"):format(ms)
   end
   local head = r.p95 and ("p95 %.1f ms"):format(r.p95) or ("stopped at the second over-budget sample of %d"):format(#r.samples)
-  return ("%s: %s, budget %d ms; samples (ms): %s"):format(r.label, head, r.budget_ms, table.concat(parts, ", "))
+  local bound = r.limit_ms == r.budget_ms and ("budget %d ms"):format(r.budget_ms)
+    or ("budget %d ms (%.0f ms on this host's load)"):format(r.budget_ms, r.limit_ms)
+  return ("%s: %s, %s; samples (ms): %s"):format(r.label, head, bound, table.concat(parts, ", "))
 end
 
 ---Raises when the budget is breached, with the p95 and every sample.

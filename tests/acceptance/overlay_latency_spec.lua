@@ -27,9 +27,10 @@ local world = require("support.world")
 local gh = require("support.gh")
 local bench = require("support.bench")
 local ow = require("acceptance.support.overlay_world")
+local bg = require("acceptance.support.bench_github")
+local driver = require("support.driver")
 
 local SLUG = "lookout/bench"
-local REMOTE_URL = ("git@github.com:%s.git"):format(SLUG)
 local NOW = 1765497600 -- 2025-12-12T00:00:00Z, after every benchmark PR's updatedAt; fixed, so no TTL expires
 local VIEWER = "octocat" -- authors no benchmark PR: every mark is "open"
 local EDIT_PAUSE_MS = 150 -- config.debounce_ms's default (FR-009)
@@ -68,33 +69,11 @@ end
 
 -- Triggers: Neovim's own dispatchers and loop ---------------------------------------------------------------------
 
----@param event string
----@param bufnr integer
-local function autocmd(event, bufnr)
-  vim.api.nvim_exec_autocmds(event, { buffer = bufnr, modeline = false })
-end
+-- support.driver: autocommands, `:Review` through the command dispatcher, bounded waits (5 ms polls).
+local autocmd, wait_until, settle = driver.fire, driver.wait_for, driver.settle
 
 local function review_refresh()
-  vim.api.nvim_cmd({ cmd = "Review", args = { "refresh" } }, {})
-end
-
----Runs the event loop until `pred` holds, or fails naming `what` and what `detail` shows then.
----@param what string
----@param pred fun(): boolean
----@param ms integer?
----@param detail (fun(): any)?
-local function wait_until(what, pred, ms, detail)
-  if not vim.wait(ms or world.WAIT_MS, pred, 5) then
-    error(("timed out waiting for %s%s"):format(what, detail and ("; now: " .. vim.inspect(detail())) or ""), 2)
-  end
-end
-
----Runs the event loop for `ms` with nothing to wait for.
----@param ms integer
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 5)
+  driver.review("refresh")
 end
 
 ---Shows `bufnr` in the current window without running autocmds (the specs dispatch them).
@@ -177,34 +156,7 @@ end
 
 -- Shell: the benchmark world --------------------------------------------------------------------------------------
 
----Makes origin read as GitHub (CT-2's way): a core.sshCommand beside the repository runs the real
----`git upload-pack` on the bare origin for every fetch.
----@param r lookout.test.Repo
-local function as_github(r)
-  local ssh = r.root .. "/github-ssh"
-  local fd = assert(io.open(ssh, "wb"))
-  fd:write(table.concat({
-    "#!/bin/sh",
-    "# Stand-in ssh for " .. REMOTE_URL .. ": serves the bare origin beside this script.",
-    ("exec %s upload-pack \"$(dirname \"$0\")/origin.git\""):format(vim.fn.shellescape(vim.env.LOOKOUT_REAL_GIT)),
-    "",
-  }, "\n"))
-  fd:close()
-  assert(vim.uv.fs_chmod(ssh, 493)) -- 0755
-  r:query({ "config", "core.sshCommand", ssh })
-  r:query({ "config", "ssh.variant", "simple" })
-  r:query({ "remote", "set-url", "origin", REMOTE_URL })
-end
-
----bench.lua's index node in CT-2's shape (tests/fixtures/graphql/overlay/index.json): not the viewer's,
----each file with its GitHub changeType.
-local function index_node(_, node)
-  local files = vim.deepcopy(node.files)
-  for _, f in ipairs(files.nodes) do
-    f.changeType = f.deletions == 0 and "ADDED" or "MODIFIED"
-  end
-  return vim.tbl_extend("force", node, { viewerDidAuthor = false, files = files })
-end
+local index_node = bg.index_node()
 
 local NO_OPEN_PRS = {
   data = { repository = { pullRequests = { totalCount = 0, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = {} } } },
@@ -233,7 +185,7 @@ end
 ---@return BenchCase
 local function bench_case(first_empty)
   local w = bench.world()
-  as_github(w.repo)
+  bg.as_github_ssh(w.repo, SLUG) -- CT-2's way: the overlay reads the ssh remote
   serve(w, first_empty)
   world.set_time(NOW)
   vim.cmd("noautocmd cd " .. vim.fn.fnameescape(w.repo.dir))

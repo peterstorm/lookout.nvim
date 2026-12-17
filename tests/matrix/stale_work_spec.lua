@@ -57,7 +57,11 @@
 --                branch_review, interdiff) names view, safe_buf, nvim_buf_, nvim_win_ or
 --                nvim_exec_autocmds, or requires a lookout.shell. module: it has no path to the screen.
 
-local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
+local driver = require("support.driver")
+local fixtures = require("matrix.support.fixtures")
+local scan = require("support.source_scan")
+
+local ROOT = scan.ROOT
 
 ---The named exemptions: they draw nothing and hand each result to a caller that checks its own token.
 local EXEMPT = {
@@ -72,83 +76,6 @@ local EXEMPT = {
 }
 
 -- Static analysis of Lua source --------------------------------------------------------------------
-
-local function read(path)
-  local fd = assert(io.open(path, "rb"), "cannot read " .. path)
-  local text = fd:read("*a")
-  fd:close()
-  return text
-end
-
-local function blank(s)
-  return (s:gsub("[^\n]", " "))
-end
-
----The source with comments (and, unless kept, string bodies) blanked to spaces: the same length and
----the same line breaks, so a position in the result is a position in the source.
----@param src string
----@param keep { strings: boolean?, annotations: boolean? }
----@return string
-local function mask(src, keep)
-  local out, i, n = {}, 1, #src
-  while i <= n do
-    local j = src:find("[-\"'%[]", i)
-    if not j then
-      out[#out + 1] = src:sub(i)
-      break
-    end
-    out[#out + 1] = src:sub(i, j - 1)
-    i = j
-    local c = src:sub(i, i)
-    local long = src:match("^%[(=*)%[", c == "[" and i or i + 2)
-    if c == "-" and src:sub(i + 1, i + 1) ~= "-" then
-      out[#out + 1] = c
-      i = i + 1
-    elseif c == "-" then -- a comment: long, a ---@ annotation, or to the end of the line
-      local stop
-      if long then
-        local _, e = src:find("]" .. long .. "]", i + 4 + #long, true)
-        stop = e or n
-      else
-        stop = (src:find("\n", i, true) or n + 1) - 1
-      end
-      local text = src:sub(i, stop)
-      out[#out + 1] = (keep.annotations and not long and text:match("^%-%-%-@")) and text or blank(text)
-      i = stop + 1
-    elseif c == "[" and long then -- a long string
-      local open = #long + 2
-      local _, e = src:find("]" .. long .. "]", i + open, true)
-      e = e or n
-      local body = src:sub(i + open, e - open)
-      out[#out + 1] = src:sub(i, i + open - 1) .. (keep.strings and body or blank(body)) .. src:sub(e - open + 1, e)
-      i = e + 1
-    elseif c == "[" then
-      out[#out + 1] = c
-      i = i + 1
-    else -- a quoted string
-      local k = i + 1
-      while k <= n do
-        local d = src:sub(k, k)
-        if d == "\\" then
-          k = k + 2
-        elseif d == c or d == "\n" then
-          break
-        else
-          k = k + 1
-        end
-      end
-      local body = src:sub(i + 1, k - 1)
-      out[#out + 1] = c .. (keep.strings and body or blank(body)) .. src:sub(k, k)
-      i = k + 1
-    end
-  end
-  return table.concat(out)
-end
-
-local function line_of(text, pos)
-  local _, breaks = text:sub(1, pos - 1):gsub("\n", "")
-  return breaks + 1
-end
 
 local function closing_paren(code, open)
   local depth = 0
@@ -211,7 +138,7 @@ end
 local function shared_token_fields()
   local names = {}
   for _, path in ipairs(vim.fn.globpath(ROOT .. "/lua/lookout/types", "*.lua", false, true)) do
-    for name in pairs(annotated_tokens(read(path))) do
+    for name in pairs(annotated_tokens(scan.read(path))) do
       names[name] = true
     end
   end
@@ -223,8 +150,8 @@ end
 ---@param shared table<string, true>  token field names declared in types/
 ---@return string[]
 local function token_violations(src, shared)
-  local code = mask(src, {})
-  local with_strings = mask(src, { strings = true })
+  local code = scan.mask(src, { strings = true })
+  local with_strings = scan.mask(src)
   local violations = {}
 
   local aliases, bindings = {}, {}
@@ -247,12 +174,12 @@ local function token_violations(src, shared)
       local binding_at = code:sub(1, at - 1):match("()local%s+$")
       if not (binding_at and bindings[binding_at]) then
         if not member then
-          violations[#violations + 1] = ("line %d: uses %s other than as %s.<member>"):format(line_of(code, at), alias, alias)
+          violations[#violations + 1] = ("line %d: uses %s other than as %s.<member>"):format(scan.line_of(code, at), alias, alias)
         elseif member == "await" or member == "all" then
           if code:sub(paren, paren) == "(" then
             awaits[#awaits + 1] = paren
           else
-            violations[#violations + 1] = ("line %d: takes %s.%s without calling it"):format(line_of(code, at), alias, member)
+            violations[#violations + 1] = ("line %d: takes %s.%s without calling it"):format(scan.line_of(code, at), alias, member)
           end
         end
       end
@@ -278,7 +205,7 @@ local function token_violations(src, shared)
       checked = checked or window:find("%f[%w_]" .. name .. "%s*%(%s*%)") ~= nil
     end
     if not checked then
-      violations[#violations + 1] = ("line %d: no token call right after this await"):format(line_of(code, open))
+      violations[#violations + 1] = ("line %d: no token call right after this await"):format(scan.line_of(code, open))
     end
   end
   return violations
@@ -288,11 +215,11 @@ end
 ---@param src string
 ---@return string[]
 local function screen_violations(src)
-  local text = mask(src, { strings = true, annotations = true })
+  local text = scan.mask(src, { annotations = true })
   local violations = {}
   local function flag(at, what)
     if at then
-      violations[#violations + 1] = ("line %d: names %s"):format(line_of(text, at), what)
+      violations[#violations + 1] = ("line %d: names %s"):format(scan.line_of(text, at), what)
     end
   end
   flag(text:find("%f[%w]view%f[^%l]"), "a view")
@@ -427,7 +354,7 @@ describe("stale work", function()
     for _, path in ipairs(orchestrators()) do
       local name = vim.fs.basename(path)
       if not EXEMPT[name] then
-        for _, v in ipairs(token_violations(read(path), shared)) do
+        for _, v in ipairs(token_violations(scan.read(path), shared)) do
           failures[#failures + 1] = ("orchestrator/%s %s"):format(name, v)
         end
       end
@@ -440,7 +367,7 @@ describe("stale work", function()
     for _, path in ipairs(orchestrators()) do
       local name = vim.fs.basename(path)
       if EXEMPT[name] then
-        for _, v in ipairs(screen_violations(read(path))) do
+        for _, v in ipairs(screen_violations(scan.read(path))) do
           failures[#failures + 1] = ("orchestrator/%s %s"):format(name, v)
         end
       end
@@ -453,27 +380,14 @@ end)
 
 local world = require("support.world")
 
----Runs the event loop for `ms` with nothing to wait for (an absence is checked after it).
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
-
 -- The overlay row: Overlay over a Session built as setup builds it ----------------------------------
 
 describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
   local ow = require("acceptance.support.overlay_world")
 
-  ---Answers what `start(cb)` called back with, running the event loop until it did.
+  ---Answers what `start(cb)` called back with, running the event loop (up to 4 * WAIT_MS) until it did.
   local function answer_of(start, what)
-    local got
-    start(function(r)
-      got = r
-    end)
-    return await(function()
-      return got
-    end, 4 * world.WAIT_MS, what)
+    return fixtures.answer_of(start, what, 4 * world.WAIT_MS)
   end
 
   ---The shim's completed `git diff` calls naming `path`.
@@ -556,7 +470,7 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
     world.slow_git({ diff = 800 })
     local auth = open(w.repo, ow.AUTH)
     w.overlay:buf_enter(auth)
-    settle(150)
+    driver.settle(150)
     eq({}, diffs_of(ow.AUTH), "precondition: the left buffer's diff has not answered yet")
     w.overlay:buf_leave(auth) -- BufLeave mid-await
 
@@ -568,7 +482,7 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
     await(function()
       return #w.calls_for(third) > 0
     end, nil, "the entered buffer's draw")
-    settle(300)
+    driver.settle(300)
 
     eq({}, w.calls_for(auth), "the left buffer's work reached the view")
     eq({ marks = {}, labels = {} }, ow.view(auth), "nothing drawn into the left buffer")
@@ -583,13 +497,13 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
     world.slow_git({ diff = 800 })
     local auth = open(w.repo, ow.AUTH)
     w.overlay:buf_enter(auth)
-    settle(150)
+    driver.settle(150)
     w.overlay:buf_leave(auth)
     w.overlay:buf_enter(auth) -- a new load, whose token is the only live one
     await(function()
       return #w.calls_for(auth) > 0
     end, 4 * world.WAIT_MS, "the latest load's draw")
-    settle(300)
+    driver.settle(300)
     eq({ "draw" }, w.calls_for(auth), "one draw: the first load's late answer is dropped")
     eq(1, w.events.count("LookoutOverlayChanged", auth), "one LookoutOverlayChanged: the latest load's")
     eq({ [40] = { "exact:open" }, [41] = { "exact:open" } }, ow.marks(auth))
@@ -644,14 +558,6 @@ local DEMO = { host = "github.com", owner = "lookout", name = "demo" }
 local KEY = { kind = "pr", n = rw.PR }
 local REVIEWED_REF = "refs/lookout/reviewed/" .. rw.PR
 local SUBMIT_OP = "LookoutAddPullRequestReview"
-
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
 
 ---@class stale_work.ViewRecord
 ---@field calls string[]          each call that reached the screen since arm, as "<view>.<function>"
@@ -736,7 +642,7 @@ end
 ---`:Review 142`, its panel and its first file; answers the review tab.
 ---@return integer
 local function open_review()
-  review(tostring(rw.PR))
+  driver.review(tostring(rw.PR))
   await(function()
     return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/auth.lua") ~= nil
   end, 2 * world.WAIT_MS, "the review panel of #142")
@@ -819,7 +725,7 @@ end
 ---@param tab integer
 local function close(tab)
   vim.api.nvim_set_current_tabpage(tab)
-  review("close")
+  driver.review("close")
   await(function()
     return not vim.api.nvim_tabpage_is_valid(tab)
   end, nil, "the review tab to close")
@@ -859,9 +765,9 @@ local function run_case(c, stales)
     if answered then
       await(answered, 4 * world.WAIT_MS, "the delayed answer")
     else
-      settle(SLOW)
+      driver.settle(SLOW)
     end
-    settle(c.then_ms or 400)
+    driver.settle(c.then_ms or 400)
     return since()
   end, debug.traceback)
   if release then
@@ -905,7 +811,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the panel and the first file",
       begin = function()
         delay("for-each-ref")
-        review(tostring(rw.PR))
+        driver.review(tostring(rw.PR))
         local tab = review_tab(4 * world.WAIT_MS)
         eq({ "" }, rw.panel_lines(tab), "precondition: the panel is not drawn yet")
         return tab, pending("for-each-ref", REVIEWED_REF)
@@ -919,7 +825,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         w:serve({ detail_delay_ms = SLOW })
         local before = gh.count(rw.OPS.detail)
         rw.focus_panel("^#142")
-        press("R")
+        driver.press("R")
         await(function()
           return gh.count(rw.OPS.detail) > before
         end, 4 * world.WAIT_MS, "R's PR read to start")
@@ -933,8 +839,8 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         local tab = open_review()
         delay("show")
         rw.focus_file("src/user.lua")
-        press("<CR>")
-        settle(150)
+        driver.press("<CR>")
+        driver.settle(150)
         return tab, pending("show")
       end,
     },
@@ -945,8 +851,8 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         local tab = open_review()
         delay("diff")
         rw.focus(assert(rw.pane()), 40)
-        press("gF")
-        settle(150)
+        driver.press("gF")
+        driver.settle(150)
         return tab, pending("diff")
       end,
     },
@@ -956,14 +862,14 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab = open_review()
         rw.focus_panel("^▸ Commits")
-        press("<CR>") -- the section unfolds: a redraw, no read
+        driver.press("<CR>") -- the section unfolds: a redraw, no read
         await(function()
           return rw.find(rw.panel_lines(), "Harden session cookie") ~= nil
         end, nil, "the commit list")
         delay("diff")
         rw.focus_panel("Harden session cookie")
-        press("<CR>")
-        settle(150)
+        driver.press("<CR>")
+        driver.settle(150)
         return tab, pending("diff")
       end,
     },
@@ -974,8 +880,8 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         local tab = open_review()
         delay("update-ref")
         rw.focus_file("src/auth.lua")
-        press("<Space>")
-        settle(150)
+        driver.press("<Space>")
+        driver.settle(150)
         return tab, pending("update-ref", REVIEWED_REF)
       end,
     },
@@ -986,9 +892,9 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         local tab = open_review()
         local release = hold_lock(review_lock(w.git_dir, DEMO, KEY))
         rw.focus_file("src/user.lua")
-        press("<Space>") -- the viewed mark's save waits for the lock
+        driver.press("<Space>") -- the viewed mark's save waits for the lock
         vim.api.nvim_exec_autocmds("FocusGained", { modeline = false }) -- the reload queues behind it
-        settle(150)
+        driver.settle(150)
         return tab, nil, release
       end,
       stored = function(w)
@@ -1020,8 +926,8 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab = open_review()
         delay("worktree")
-        review("worktree")
-        settle(150)
+        driver.review("worktree")
+        driver.settle(150)
         return tab, pending("worktree", "add")
       end,
       then_ms = 2 * SLOW + 400, -- the reopen reads `git worktree list` next, delayed as well
@@ -1043,8 +949,8 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         end, nil, "the ↻ line")
         delay("diff")
         rw.focus(assert(rw.panel()), 1)
-        press("i")
-        settle(150)
+        driver.press("i")
+        driver.settle(150)
         return tab, pending("diff")
       end,
     },
@@ -1060,12 +966,12 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         return w
       end,
       begin = function(w)
-        review()
+        driver.review()
         await(function()
           return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/util.lua") ~= nil
         end, 2 * world.WAIT_MS, "the branch review's panel")
         rw.focus_file("src/util.lua")
-        press("<CR>")
+        driver.press("<CR>")
         local buf = await(function()
           local _, b = rw.pane()
           return b and vim.endswith(vim.api.nvim_buf_get_name(b), "/src/util.lua") and b
@@ -1074,7 +980,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         delay("show")
         vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "-- edited" })
         vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf, modeline = false })
-        settle(300) -- the 150 ms debounce, then BranchReview's read of the merge base's file
+        driver.settle(300) -- the 150 ms debounce, then BranchReview's read of the merge base's file
         return tab, pending("show", w.repo:rev("main") .. ":src/util.lua")
       end,
     },
@@ -1086,7 +992,7 @@ end)
 ---<CR> on the open thread's panel entry; answers once its reply area is the current window.
 local function open_thread()
   rw.focus_panel("should this be httpOnly%?$")
-  press("<CR>")
+  driver.press("<CR>")
   return await(function()
     return cw.editing()
   end, nil, "the thread view's reply area")
@@ -1140,7 +1046,7 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       world = comments_world({ threads_ms = SLOW }),
       begin = function()
         local before = gh.count(cw.OPS.threads)
-        review(tostring(rw.PR))
+        driver.review(tostring(rw.PR))
         local tab = review_tab(4 * world.WAIT_MS)
         await(function()
           return gh.count(cw.OPS.threads) > before
@@ -1160,9 +1066,9 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
         local tab = open_review()
         local head = w:pr().head
         rw.focus(assert(rw.pane()), 40)
-        press("c")
+        driver.press("c")
         await(cw.editing, nil, "the composer")
-        press("<Esc>ggcGfollow me<Esc>")
+        driver.press("<Esc>ggcGfollow me<Esc>")
         vim.api.nvim_cmd({ cmd = "write" }, {})
         if rw.in_float() then
           vim.api.nvim_cmd({ cmd = "close" }, {})
@@ -1176,7 +1082,7 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
         cw.serve(w)
         delay("show")
         rw.focus_panel("^#142")
-        press("R")
+        driver.press("R")
         -- the drift reads the draft's file at its commit, then at the pushed head: the second is held
         await(function()
           return #completed("show", head .. ":src/auth.lua") > 0
@@ -1192,9 +1098,9 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       begin = function()
         local tab = open_review()
         open_thread()
-        press("<Esc>ggcGplease reconsider<Esc>")
+        driver.press("<Esc>ggcGplease reconsider<Esc>")
         local before = gh.count(cw.OPS.reply)
-        press("<C-s>")
+        driver.press("<C-s>")
         await(function()
           return gh.count(cw.OPS.reply) > before
         end, nil, "the reply to be sent")
@@ -1211,7 +1117,7 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       begin = function()
         local tab = open_review()
         rw.focus(assert(rw.panel()), 1)
-        press("s")
+        driver.press("s")
         local editor = await(function()
           for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
             local buf = vim.api.nvim_win_get_buf(win)
@@ -1221,9 +1127,9 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
           end
         end, nil, "the submit view's body editor")
         vim.api.nvim_set_current_win(editor)
-        press('gg"_dGiOverall this reads well.<Esc>')
+        driver.press('gg"_dGiOverall this reads well.<Esc>')
         local before = gh.count(SUBMIT_OP)
-        press("<C-s>")
+        driver.press("<C-s>")
         await(function()
           return gh.count(SUBMIT_OP) > before
         end, nil, "the review to be sent")
@@ -1250,7 +1156,7 @@ local function held_blame(w, rel, line)
   vim.api.nvim_win_set_cursor(0, { line, 0 })
   delay("blame")
   local before = #world.spawned("blame")
-  press("<leader>rb")
+  driver.press("<leader>rb")
   -- the blame first resolves HEAD; until its git blame is running, a second press or a buffer change
   -- would make it stale before it ever spawned, and the row would test nothing
   truthy(vim.wait(4 * world.WAIT_MS, function()
@@ -1278,7 +1184,7 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
       shows = "the catch-up's panel",
       begin = function(w)
         delay("diff") -- History's catch-up reads each commit's diff too: the tab opens after those
-        review("since", w.initial)
+        driver.review("since", w.initial)
         local tab = review_tab(4 * world.WAIT_MS)
         eq({ "" }, rw.panel_lines(tab), "precondition: the panel is not drawn yet")
         return tab
@@ -1297,12 +1203,12 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
     local tab = held_blame(w, "src/user.lua", 3) -- line 3 last changed by "Tune u3"
     local since = watch(tab, view)
     vim.api.nvim_win_set_cursor(0, { 1, 0 }) -- line 1 last changed by the base commit
-    press("<leader>rb")
+    driver.press("<leader>rb")
     local both = vim.wait(4 * world.WAIT_MS, function()
       return #completed("blame") >= 2
     end, 10)
     truthy(both, "timed out waiting for both blames to answer; git calls: " .. vim.inspect(world.git_calls()) .. "; messages: " .. vim.inspect(world.notifications()))
-    settle(400)
+    driver.settle(400)
     local seen = since()
     eq({ "peek.blame" }, seen.view, "one float: the newer blame's")
     eq({}, seen.messages)
@@ -1374,7 +1280,7 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
       state:reload(function(r)
         answers.reload = r
       end)
-      settle(150)
+      driver.settle(150)
       eq({}, answers, "precondition: the save waits for the lock")
       between()
     end, debug.traceback)
@@ -1385,7 +1291,7 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
     await(function()
       return answers.apply and answers.reload
     end, 4 * world.WAIT_MS, "both store answers")
-    settle(100)
+    driver.settle(100)
     return answers
   end
 

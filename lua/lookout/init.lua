@@ -67,8 +67,9 @@ local target = require("lookout.core.target")
 
 local M = {}
 
----The wiring modules, attached in this order. A phase installs its module; one not installed yet is not
----attached.
+---The wiring modules, attached in this order. Each is part of lookout: one that cannot be loaded
+---(missing, renamed, a broken install) raises at setup, naming it, so lookout never starts without its
+---feature.
 local WIRING = {
   "lookout.wiring.overlay",
   "lookout.wiring.review",
@@ -345,19 +346,6 @@ local function when_settled(entry, fn)
 end
 
 -- Shell: wiring ------------------------------------------------------------------------------------------------
-
----A wiring module, or nil when it is not installed; any other load failure is raised.
----@param name string
----@return lookout.Wiring?
-local function installed(name)
-  local loaded, mod = pcall(require, name)
-  if loaded then
-    return mod
-  elseif vim.startswith(tostring(mod), ("module '%s' not found"):format(name)) then
-    return nil
-  end
-  error(mod, 0)
-end
 
 ---Why a second registration of `key` is refused: two wiring modules claiming one name is a wiring defect.
 ---@param what string
@@ -636,10 +624,8 @@ local function build(cfg)
   }
 
   for _, name in ipairs(WIRING) do
-    local wiring = installed(name)
-    if wiring then
-      wiring.attach(deps)
-    end
+    local wiring = require(name) ---@type lookout.Wiring
+    wiring.attach(deps)
   end
   attaching = false
 

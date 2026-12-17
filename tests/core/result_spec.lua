@@ -41,11 +41,8 @@ local EVERY = {
   { kind = "local_failed", op = "save_review", detail = "lock wait ran out" },
 }
 
----True when s holds a control character, \t included: C0, DEL, or a UTF-8-encoded C1 (U+0080..U+009F).
----A described line holds none: each field's whitespace, tabs included, collapses to single spaces.
-local function has_control(s)
-  return s:find("[%z\1-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
-end
+---Whether s holds a control character, a tab included (C0, DEL, or a UTF-8-encoded C1).
+local has_control = require("support.display").has_control
 
 local function contains(haystack, needle)
   return haystack:find(needle, 1, true) ~= nil
@@ -317,6 +314,20 @@ describe("result.describe", function()
     local result = require("lookout.core.result")
     truthy(not pcall(result.describe, { kind = "nope" }))
     truthy(not pcall(result.describe, {}))
+  end)
+end)
+
+describe("result.reason", function()
+  it("is describe's line without the lookout prefix, for every kind", function()
+    local result = require("lookout.core.result")
+    for _, e in ipairs(EVERY) do
+      eq(result.describe(e), "lookout: " .. result.reason(e), e.kind)
+    end
+  end)
+
+  it("refuses a kind outside the closed set", function()
+    local result = require("lookout.core.result")
+    truthy(not pcall(result.reason, { kind = "nope" }))
   end)
 end)
 

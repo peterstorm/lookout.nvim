@@ -56,7 +56,7 @@ describe("target.parse", function()
     end
   end)
 
-  it("a number of 1 to 6 digits, or #<number>, is a PR, blanks around it ignored", function()
+  it("a bare number of 1 to 6 digits, or #<number> up to GitHub's Int, is a PR, blanks around it ignored", function()
     local cases = {
       ["142"] = pr(142),
       ["#142"] = pr(142),
@@ -215,8 +215,7 @@ describe("target.parse", function()
       if pick == 1 then
         return full(hex(rand, rand(1, 2) == 1 and 40 or 64))
       elseif pick == 2 then
-        local h = hex(rand, rand(7, 39))
-        return short(h)
+        return short(hex(rand, rand(7, 39)))
       end
       return short(({ "main", "release/1.x", "v2.0.1", "feature_x", "origin/main" })[rand(1, 5)])
     end

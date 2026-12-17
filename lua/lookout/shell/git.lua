@@ -474,9 +474,10 @@ function M.version(cwd, timeouts, cb)
   end)
 end
 
----Where a port reports the `diff --git` sections core/hunks.parse could not read (a section naming no
----path): called only with a non-empty list, with the op that read them (setup: the log ring, as gh's
----on_dropped). A dropped section is left out of the answer, never partly trusted.
+---Where a port reports what core/hunks.parse read but could not show: called only with a non-empty
+---list, with the op that read them (setup: the log ring, as gh's on_dropped). A section naming no path
+---is left out of the answer, never partly trusted; a hunk cut short keeps the lines it has, and an
+---unreadable `@@` line or a line no hunk holds is skipped, its file kept.
 ---@alias lookout.GitOnDropped fun(op: string, dropped: lookout.hunks.Dropped[])
 
 ---The GitPort over the repository holding `cwd`, each command armed with its kind's timeout

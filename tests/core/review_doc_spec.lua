@@ -4,45 +4,10 @@
 
 local review_doc = require("lookout.core.review_doc")
 
-local KEY = { kind = "pr", n = 7 }
-local SHA = string.rep("a", 40)
-local SECTIONS = { "drafts", "viewed", "notes", "refused", "submissions" }
-
-local function stamp(now, ...)
-  return { now = now, rev_ids = { ... } }
-end
-
-local function draft(id, body)
-  return { kind = "file", id = id, path = "src/a.lua", side = "RIGHT", commit = SHA, body = body or ("body of " .. id) }
-end
-
-local function viewed(path, blob)
-  return { path = path, blob = blob or SHA }
-end
-
-local function note(id, body)
-  return { kind = "file", id = id, path = "src/a.lua", rev = { kind = "worktree" }, body = body or ("note " .. id) }
-end
-
-local function refused(id)
-  return { id = id, thread_id = "T_" .. id, action = "reply", text = "text " .. id, reason = "rate limited" }
-end
-
-local function record(id, draft_revs)
-  return {
-    id = id,
-    login = "octo",
-    pr = 7,
-    commit = SHA,
-    event = "COMMENT",
-    body = "",
-    inline_count = vim.tbl_count(draft_revs),
-    draft_revs = draft_revs,
-    fingerprint = "fp-" .. id,
-    started_at = 1000,
-    settle_until = 1061,
-  }
-end
+local fx = require("core.support.review_doc")
+local KEY, SHA, SECTIONS, stamp = fx.KEY, fx.SHA, fx.SECTIONS, fx.stamp
+local draft, file_note, viewed, refused, record = fx.file_draft, fx.file_note, fx.viewed, fx.refused, fx.record
+local assert_well_formed, fresh_revs = fx.assert_well_formed, fx.fresh_revs
 
 ---A document holding the given drafts, each written by its own apply (rev "d-<id>").
 local function doc_with_drafts(ids)
@@ -77,28 +42,6 @@ local function live_records(doc)
   return out
 end
 
----Every item is a live item with a value under its own key, or a tombstone without one.
-local function assert_well_formed(doc)
-  eq(1, doc.schema, "schema")
-  for _, section in ipairs(SECTIONS) do
-    truthy(type(doc[section]) == "table", "section " .. section)
-    for k, item in pairs(doc[section]) do
-      local where = section .. "[" .. tostring(k) .. "]"
-      truthy(type(item.rev) == "string", where .. " has no rev")
-      truthy(type(item.at) == "number", where .. " has no at")
-      truthy(item.prev_rev == nil or type(item.prev_rev) == "string", where .. " prev_rev")
-      truthy(item.prev_rev ~= item.rev, where .. ": prev_rev names the rev it replaced, never its own")
-      if item.deleted == true then
-        eq(nil, item.value, where .. ": a tombstone carries no value")
-      else
-        eq(false, item.deleted, where .. " deleted flag")
-        truthy(item.value ~= nil, where .. ": a live item carries a value")
-        eq(k, review_doc.key_of(section, item.value), where .. " key")
-      end
-    end
-  end
-end
-
 describe("review_doc.empty", function()
   it("is schema 1 with the key and five empty sections", function()
     eq(
@@ -116,7 +59,7 @@ end)
 describe("review_doc.key_of", function()
   it("keys a draft, note, refused reply and submission record by id", function()
     eq("d1", review_doc.key_of("drafts", draft("d1")))
-    eq("n1", review_doc.key_of("notes", note("n1")))
+    eq("n1", review_doc.key_of("notes", file_note("n1")))
     eq("x1", review_doc.key_of("refused", refused("x1")))
     eq("s1", review_doc.key_of("submissions", record("s1", {})))
   end)
@@ -188,14 +131,14 @@ describe("review_doc.apply", function()
     local changes = {
       { kind = "put_draft", draft = draft("d1") },
       { kind = "put_viewed", viewed = viewed("lua/v.lua") },
-      { kind = "put_note", note = note("n1") },
+      { kind = "put_note", note = file_note("n1") },
       { kind = "put_refused", refused = refused("x1") },
     }
     local doc = review_doc.apply(review_doc.empty(KEY), changes, stamp(1, "a", "b", "c", "d"))
     eq({
       drafts = { d1 = draft("d1") },
       viewed = { ["lua/v.lua"] = viewed("lua/v.lua") },
-      notes = { n1 = note("n1") },
+      notes = { n1 = file_note("n1") },
       refused = { x1 = refused("x1") },
       submissions = {},
     }, live_values(doc))
@@ -258,7 +201,7 @@ describe("review_doc.apply", function()
     local puts = {
       put_draft = { "draft", "id", draft("d1") },
       put_viewed = { "viewed", "path", viewed("lua/v.lua") },
-      put_note = { "note", "id", note("n1") },
+      put_note = { "note", "id", file_note("n1") },
       put_refused = { "refused", "id", refused("x1") },
     }
     for kind, spec in pairs(puts) do
@@ -480,7 +423,7 @@ local function gen_change(rand)
   elseif pick == 4 then
     return { kind = "delete_viewed", path = path }
   elseif pick == 5 then
-    return { kind = "put_note", note = note(id, body) }
+    return { kind = "put_note", note = file_note(id, nil, body) }
   elseif pick == 6 then
     return { kind = "delete_note", id = id }
   elseif pick == 7 then
@@ -509,30 +452,12 @@ local function target_of(change)
   return section, change.path or change.id, nil
 end
 
-local rev_counter = 0
-local function fresh_revs(n)
-  local ids = {}
-  for i = 1, n do
-    rev_counter = rev_counter + 1
-    ids[i] = "g" .. rev_counter
-  end
-  return ids
-end
-
-local function gen_changes(rand, max)
-  local changes = {}
-  for i = 1, rand(0, max) do
-    changes[i] = gen_change(rand)
-  end
-  return changes
-end
-
 ---A document reached through apply from empty, plus a change list to apply to it.
 local function gen_doc_and_changes(rand)
-  local seed = gen_changes(rand, 12)
-  local doc = review_doc.apply(review_doc.empty(KEY), seed, { now = 1, rev_ids = fresh_revs(#seed) })
-  local changes = gen_changes(rand, 8)
-  return { doc = doc, changes = changes, stamp = { now = 2, rev_ids = fresh_revs(#changes) } }
+  local seed = fx.gen_changes(rand, 12, gen_change)
+  local doc = review_doc.apply(review_doc.empty(KEY), seed, { now = 1, rev_ids = fresh_revs("g", #seed) })
+  local changes = fx.gen_changes(rand, 8, gen_change)
+  return { doc = doc, changes = changes, stamp = { now = 2, rev_ids = fresh_revs("g", #changes) } }
 end
 
 describe("review_doc properties", function()
@@ -632,8 +557,8 @@ describe("review_doc properties", function()
       local c = gen_doc_and_changes(rand)
       return { doc = c.doc, change = gen_change(rand) }
     end, function(c)
-      local once = review_doc.apply(c.doc, { c.change }, { now = 3, rev_ids = fresh_revs(1) })
-      eq(once, review_doc.apply(once, { c.change }, { now = 4, rev_ids = fresh_revs(1) }))
+      local once = review_doc.apply(c.doc, { c.change }, { now = 3, rev_ids = fresh_revs("g", 1) })
+      eq(once, review_doc.apply(once, { c.change }, { now = 4, rev_ids = fresh_revs("g", 1) }))
     end)
   end)
 
@@ -700,13 +625,13 @@ describe("review_doc properties", function()
       vim.tbl_map(function(id)
         return { kind = "put_draft", draft = draft(id) }
       end, DRAFT_IDS),
-      { now = 1, rev_ids = fresh_revs(#DRAFT_IDS) }
+      { now = 1, rev_ids = fresh_revs("g", #DRAFT_IDS) }
     )
     local seen = {}
     remember_revs(doc, seen)
     for t = 1, rand(5, 25) do
       local step = gen_step(rand, doc, seen)
-      local st = { now = 100 + t, rev_ids = fresh_revs(step.changes and #step.changes or 1) }
+      local st = { now = 100 + t, rev_ids = fresh_revs("g", step.changes and #step.changes or 1) }
       local before = doc
       if step.kind == "claim" then
         local out = review_doc.claim(doc, step.claim, st)

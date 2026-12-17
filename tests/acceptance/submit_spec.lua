@@ -20,43 +20,21 @@
 -- stand-in, set near the real time so that GitHub's submittedAt (the stand-in's real clock) falls inside
 -- the 5-minute skew match allows.
 --
--- The second session (AD-5's two-session cases) is this file run as `nvim --headless -l
--- tests/acceptance/submit_spec.lua` by Peer.start below: a second Neovim with lookout's real `setup`,
--- sharing the repository, its review file and the stand-in gh's server state. It reads one JSON command
--- per line from a commands file and answers one JSON event per line in an events file; the spec side
--- polls the events with vim.wait, and an after-each check kills every peer a testcase left running.
-
-local SCRIPT = debug.getinfo(1, "S").source:sub(2)
-local ROOT = vim.fs.normalize(vim.fn.fnamemodify(SCRIPT, ":p:h:h:h"))
-local PEER = _G.describe == nil -- run with `nvim -l` (no runner globals): this process is the peer
-
-if PEER then
-  package.path = table.concat({ ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua", ROOT .. "/tests/?.lua", package.path }, ";")
-  vim.opt.rtp:prepend(ROOT)
-  vim.cmd("filetype on")
-  ---tests/run.lua's fixture(): the worlds read fixtures when required.
-  function _G.fixture(name)
-    local fd = assert(io.open(ROOT .. "/tests/fixtures/" .. name, "rb"), "no fixture " .. name)
-    local text = fd:read("*a")
-    fd:close()
-    return vim.json.decode(text)
-  end
-  ---support.world registers its per-testcase cleanup (restart, the SC-002 check, reset) with the runner
-  ---and refuses to load without one. The peer runs no testcase: the parent's runner owns that cleanup and
-  ---check for the world both share, so here the registration is accepted and never run.
-  function _G.after_each_check()
-    return function() end
-  end
-end
+-- The second session (AD-5's two-session cases) is support/submit_peer.lua: a second Neovim with
+-- lookout's real `setup`, sharing the repository, its review file and the stand-in gh's server state,
+-- driving the review through support/submit_view.lua as these testcases do. Its header gives its commands.
 
 local world = require("support.world")
 local gh = require("support.gh")
+local driver = require("support.driver")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local rd = require("acceptance.support.review_driver")
+local sv = require("acceptance.support.submit_view")
+local submit_peer = require("acceptance.support.submit_peer")
 
-local WAIT = PEER and world.WAIT_MS * 4 or world.WAIT_MS
-local PEER_WAIT = world.WAIT_MS * 4 -- one peer command
-local PEER_START_MS = world.WAIT_MS * 10 -- a peer Neovim starting, setting up and opening #142
+local WAIT = world.WAIT_MS
+local PEER_WAIT = submit_peer.WAIT_MS -- one peer command
 local PR = rw.PR
 local AUTH = "src/auth.lua"
 local HEAD = rw.lines("head", AUTH)
@@ -85,19 +63,20 @@ local DRAFTS = {
 }
 local INLINE = 2
 
--- The seams (AD-15), shared by both sessions ------------------------------------------------------------------
+-- The seams (AD-15) ----------------------------------------------------------------------------------------------
+--
+-- support.driver through review_driver and submit_view (the review tab and the submit view, as the submit
+-- peer drives them too): keys through Neovim's input queue with mappings applied, `:Review` through the
+-- command dispatcher, every wait bounded.
 
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
+local press, wait_for, wait_eq, settle, type_text = rd.press, rd.wait_for, rd.wait_eq, rd.settle, rd.type_text
+local messages = driver.messages
+local open_review, open_file, draft_at = sv.open_review, sv.open_file, sv.draft_at
+local pending, pending_header, drafts_header, press_s = sv.pending, sv.pending_header, sv.drafts_header, sv.press_s
+local submit_view, open_submit, events_of, section = sv.submit_view, sv.open_submit, sv.events_of, sv.section
+local type_body, next_event, confirm = sv.type_body, sv.next_event, sv.confirm
 
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----The real setup (lua/lookout/init.lua) with this world's repository and CT-7's submit timeout.
+---The real setup's options (lua/lookout/init.lua) with this world's repository and CT-7's submit timeout.
 local function setup_opts(w, extra)
   return w:setup_opts(vim.tbl_deep_extend("force", { timeouts = TIMEOUTS }, extra or {}))
 end
@@ -106,414 +85,16 @@ local function setup(w, extra)
   require("lookout").setup(setup_opts(w, extra))
 end
 
----The event loop until `pred` answers a value (returned), or the testcase fails naming `what`.
-local function wait_for(what, pred, ms)
-  local got
-  vim.wait(ms or WAIT, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if got == nil or got == false then
-    error(("timed out after %d ms waiting for %s"):format(ms or WAIT, what), 2)
-  end
-  return got
-end
+-- The second session (support/submit_peer.lua) -------------------------------------------------------------------
 
-local function wait_eq(what, expected, get, ms)
-  vim.wait(ms or WAIT, function()
-    return vim.deep_equal(expected, get())
-  end, 10)
-  eq(expected, get(), what)
-end
-
----Runs the event loop for `ms` (to let anything that should not happen happen).
-local function settle(ms)
-  vim.wait(ms or 300, function()
-    return false
-  end, 10)
-end
-
-local function messages()
-  return vim.tbl_map(function(n)
-    return n.msg
-  end, world.notifications())
-end
-
--- The review tab -------------------------------------------------------------------------------------------------
-
----Polled from right after `:Review`, before the tab exists: no panel yet is "not ready".
-local function panel_ready()
-  return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
-end
-
----`:Review 142`; waits for its panel and answers the review's tab.
-local function open_review()
-  review(tostring(PR))
-  wait_for("the review panel of #142", panel_ready)
-  return vim.api.nvim_get_current_tabpage()
-end
-
----The panel's Pending section: its header and entries; nil while the panel has none.
-local function pending(tab)
-  if rw.panel(tab) == nil then
-    return nil
-  end
-  local lines = rw.panel_lines(tab)
-  local first = rw.section(lines, "Pending")
-  if first == nil then
-    return nil
-  end
-  local block = { lines[first] }
-  for i = first + 1, #lines do
-    if not vim.startswith(lines[i], "  ") then
-      break
-    end
-    block[#block + 1] = lines[i]
-  end
-  return block
-end
-
-local function pending_header(tab)
-  local block = pending(tab)
-  return block and block[1]
-end
-
-local function drafts_header(n)
-  return ("Pending  %d draft%s"):format(n, n == 1 and "" or "s")
-end
-
----<CR> on a file's panel line; waits until the pane shows it with `lines`.
-local function open_file(path, lines)
-  rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path) and vim.deep_equal(lines, rw.buf_lines(buf))
-  end)
-end
-
----Replaces the current buffer's text, as typed, ending in normal mode.
-local function type_text(text)
-  press("<Esc>ggcG" .. text .. "<Esc>")
-end
-
----c (or V…c on a range) on the file pane's line, the text typed, :w, the composer closed.
----@param d { line: integer, last: integer?, body: string }
-local function draft_at(d)
-  rw.focus(assert(rw.pane(), "no file pane"), d.line)
-  if d.last then
-    vim.cmd("normal! zR") -- the unchanged runs' folds (FR-033) open, so each j moves one line
-  end
-  press(d.last and ("V" .. ("j"):rep(d.last - d.line) .. "c") or "c")
-  wait_for("the composer float", function()
-    return rw.in_float() and cw.editing() ~= nil
-  end)
-  type_text(d.body)
-  vim.api.nvim_cmd({ cmd = "write" }, {})
-  if rw.in_float() then
-    vim.api.nvim_cmd({ cmd = "close" }, {})
-  end
-end
-
----Focuses the panel's first line and presses `s`.
-local function press_s()
-  rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
-  press("s")
-end
-
--- The submit view (types/submit.lua, "On screen: the submit view") -------------------------------------------------
-
----@class submit.View
----@field summary { win: integer, buf: integer }   the read-only float holding the "Event: " line
----@field editor { win: integer, buf: integer }    the body editor (acwrite)
-
----The current tab's submit view, or nil while it is not open.
----@return submit.View?
-local function submit_view()
-  local summary, editor
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local buf = vim.api.nvim_win_get_buf(win)
-    if rw.is_safe(buf) then
-      if vim.bo[buf].buftype == "acwrite" then
-        editor = editor or { win = win, buf = buf }
-      elseif vim.api.nvim_win_get_config(win).relative ~= "" and rw.find(rw.buf_lines(buf), "^Event: ") then
-        summary = summary or { win = win, buf = buf }
-      end
-    end
-  end
-  return summary and editor and { summary = summary, editor = editor } or nil
-end
-
----`s` in the panel; waits for the submit view.
----@return submit.View
-local function open_submit()
-  press_s()
-  return wait_for("the submit view (a lookout float with an Event: line, and the body editor)", submit_view)
-end
-
----The offered event labels in order and the chosen one, from the summary's "Event: " line.
----@param view submit.View
----@return { labels: string[], chosen: string? }
-local function events_of(view)
-  local lines = rw.buf_lines(view.summary.buf)
-  local line = lines[assert(rw.find(lines, "^Event: "), "no Event: line")]
-  local out = { labels = {} }
-  for part in vim.gsplit(line:sub(#"Event: " + 1), "  ", { plain = true }) do
-    local chosen = part:match("^%[(.+)%]$")
-    out.labels[#out.labels + 1] = chosen or part
-    out.chosen = chosen or out.chosen
-  end
-  return out
-end
-
----A summary section ("Inline", "Into the body"): its count, its entry lines and their quoted code.
----@param view submit.View
----@param name string
----@return { count: integer, entries: string[], quoted: string[] }?
-local function section(view, name)
-  local lines = rw.buf_lines(view.summary.buf)
-  for i, line in ipairs(lines) do
-    local n = line:match("^" .. vim.pesc(name) .. "  (%d+)$")
-    if n then
-      local out = { count = tonumber(n), entries = {}, quoted = {} }
-      for j = i + 1, #lines do
-        if vim.startswith(lines[j], "    > ") then
-          out.quoted[#out.quoted + 1] = lines[j]:sub(#"    > " + 1)
-        elseif vim.startswith(lines[j], "  ") then
-          out.entries[#out.entries + 1] = lines[j]
-        else
-          break
-        end
-      end
-      return out
-    end
-  end
-  return nil
-end
-
----Types the review body into the view's editor.
-local function type_body(view, text)
-  vim.api.nvim_set_current_win(view.editor.win)
-  press('gg"_dGi' .. text .. "<Esc>")
-end
-
----<Tab> (keys.views.submit.next_event) in the body editor.
-local function next_event(view)
-  vim.api.nvim_set_current_win(view.editor.win)
-  press("<Tab>")
-end
-
----<C-s> (keys.views.submit.confirm) in the body editor.
-local function confirm(view)
-  vim.api.nvim_set_current_win(view.editor.win)
-  press("<C-s>")
-end
-
--- The peer process --------------------------------------------------------------------------------------------------
-
-local function run_peer()
-  local dir = assert(vim.env.LOOKOUT_SUBMIT_PEER_DIR, "LOOKOUT_SUBMIT_PEER_DIR is not set")
-  local commands, events = dir .. "/commands.jsonl", dir .. "/events.jsonl"
-
-  local function emit(event)
-    local fd = assert(io.open(events, "ab"))
-    fd:write(vim.json.encode(event), "\n")
-    fd:close()
-  end
-
-  local offset = 0
-  local function next_command()
-    local fd = io.open(commands, "rb")
-    if not fd then
-      return nil
-    end
-    local text = fd:read("*a")
-    fd:close()
-    local nl = text:find("\n", offset + 1, true)
-    if not nl then
-      return nil
-    end
-    local line = text:sub(offset + 1, nl - 1)
-    offset = nl
-    return vim.json.decode(line)
-  end
-
-  local handlers = {
-    setup = function(c)
-      if type(c.at) == "number" then
-        world.set_time(c.at)
-      end
-      vim.fn.chdir(c.root)
-      vim.cmd.edit(vim.fn.fnameescape(c.root .. "/README.md"))
-      require("lookout").setup(c.opts)
-    end,
-    time = function(c)
-      world.set_time(c.at)
-    end,
-    review = function()
-      open_review()
-    end,
-    open_file = function()
-      open_file(AUTH, HEAD)
-    end,
-    open_submit = function(c)
-      type_body(open_submit(), c.body)
-    end,
-    confirm = function()
-      confirm(assert(submit_view(), "no submit view is open"))
-    end,
-    press_s = function()
-      press_s()
-    end,
-    edit_draft = function(c)
-      draft_at({ line = c.line, body = c.body })
-    end,
-    state = function()
-      return { pending = pending_header() or vim.NIL, notifications = messages() }
-    end,
-  }
-
-  emit({ seq = 0, event = "done" })
-  local deadline = vim.uv.now() + 10 * 60 * 1000 -- never outlive a run whose spec side died
-  while vim.uv.now() < deadline do
-    local c = next_command()
-    if c == nil then
-      vim.wait(10)
-    elseif c.op == "quit" then
-      return
-    else
-      local ok, value = pcall(function()
-        return assert(handlers[c.op], "unknown peer op " .. tostring(c.op))(c)
-      end)
-      emit(ok and { seq = c.seq, event = "done", value = value } or { seq = c.seq, event = "error", message = tostring(value) })
-    end
-  end
-end
-
-if PEER then
-  run_peer()
-  return
-end
-
--- The peer, spec side -------------------------------------------------------------------------------------------------
-
-local function write_file(path, text, mode)
-  local fd = assert(io.open(path, mode or "wb"), "cannot write " .. path)
-  fd:write(text)
-  fd:close()
-end
-
----@class submit.Peer
----@field proc vim.SystemObj
----@field commands string
----@field events_path string
----@field seq integer
----@field stderr string[]
-local Peer = {}
-Peer.__index = Peer
-
-local running = {} ---@type table<submit.Peer, true>
-
----Every event the peer has answered, in order: whole lines only (one being written is read next time).
----@return table[]
-function Peer:events()
-  local fd = io.open(self.events_path, "rb")
-  local text = fd and fd:read("*a") or ""
-  if fd then
-    fd:close()
-  end
-  local out = {}
-  for line in text:gmatch("([^\n]*)\n") do
-    out[#out + 1] = vim.json.decode(line)
-  end
-  return out
-end
-
----Sends a command without waiting; answers its sequence number for await().
----@param op string
----@param args table?
----@return integer
-function Peer:send(op, args)
-  self.seq = self.seq + 1
-  write_file(self.commands, vim.json.encode(vim.tbl_extend("force", args or {}, { op = op, seq = self.seq })) .. "\n", "ab")
-  return self.seq
-end
-
----Waits for the peer's answer to command `seq`; raises on its error, its exit or a timeout.
----@return any value
-function Peer:await(seq, what, ms)
-  local found
-  vim.wait(ms or PEER_WAIT, function()
-    for _, e in ipairs(self:events()) do
-      if e.seq == seq then
-        found = e
-        return true
-      end
-    end
-    return self.proc:is_closing()
-  end, 10)
-  if found == nil then
-    error(("peer: %s: %s; its stderr: %s"):format(what, self.proc:is_closing() and "it exited" or "timed out", table.concat(self.stderr)), 2)
-  elseif found.event == "error" then
-    error(("peer: %s: %s"):format(what, found.message), 2)
-  end
-  return found.value
-end
-
----Sends a command and waits for its answer.
-function Peer:call(op, args, ms)
-  return self:await(self:send(op, args), op, ms)
-end
-
----The peer's Pending header and every line it notified.
----@return { pending: string?, notifications: string[] }
-function Peer:state()
-  local s = self:call("state")
-  return { pending = s.pending ~= vim.NIL and s.pending or nil, notifications = s.notifications or {} }
-end
-
-function Peer:stop()
-  running[self] = nil
-  if not self.proc:is_closing() then
-    self.proc:kill("sigkill")
-  end
-end
-
----Starts a second Neovim in the world's repository (the same environment: HOME, PATH, the stand-in gh's
----scenario, log and server state), runs setup with `opts.setup` at clock `opts.at`, and opens #142.
+---Starts the submit peer in the world's repository at clock `opts.at`, set up with `opts.setup` over CT-7's
+---timeouts, #142 open.
 ---@param w review_world.World
 ---@param opts { at: integer?, setup: table? }?
----@return submit.Peer
-function Peer.start(w, opts)
+---@return acceptance.SubmitPeer
+local function start_peer(w, opts)
   opts = opts or {}
-  local dir = world.tmpdir("submit-peer")
-  local p = setmetatable({ commands = dir .. "/commands.jsonl", events_path = dir .. "/events.jsonl", seq = 0, stderr = {} }, Peer)
-  write_file(p.commands, "")
-  write_file(p.events_path, "")
-  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", SCRIPT }, {
-    cwd = w.root,
-    env = { LOOKOUT_SUBMIT_PEER_DIR = dir },
-    stdin = true,
-    stdout = false,
-    stderr = function(_, data)
-      if data then
-        p.stderr[#p.stderr + 1] = data
-      end
-    end,
-  })
-  running[p] = true
-  p:await(0, "the peer Neovim to start", PEER_START_MS)
-  p:call("setup", { root = w.root, at = opts.at, opts = setup_opts(w, opts.setup) }, PEER_START_MS)
-  p:call("review", nil, PEER_START_MS)
-  return p
-end
-
-if _G.after_each_check then
-  _G.after_each_check(function()
-    for p in pairs(running) do
-      p:stop()
-    end
-  end)
+  return submit_peer.start(w, { at = opts.at, opts = setup_opts(w, opts.setup) })
 end
 
 -- The stand-in gh as GitHub's server ------------------------------------------------------------------------------------
@@ -787,7 +368,7 @@ describe("the submit view", function()
       wait_eq("0 pending", drafts_header(0), function()
         return pending_header(tab)
       end, WAIT + DELAY_MS)
-      settle()
+      settle(300)
       local sent = cw.calls(OPS.submit)
       eq(1, #sent, "one addPullRequestReview")
       local v = sent[1].variables
@@ -855,7 +436,7 @@ describe("events on PRs that cannot be approved", function()
       local call = wait_for("the addPullRequestReview call", function()
         return cw.calls(OPS.submit)[1]
       end)
-      settle()
+      settle(300)
       eq(1, #cw.calls(OPS.submit), "one addPullRequestReview")
       eq("COMMENT", call.variables.event)
     end)
@@ -942,7 +523,7 @@ describe("GitHub rejects the review", function()
     local tab = seed_drafts(w)
     submit()
     wait_for("one line naming both threads' reasons", rejection_line)
-    settle()
+    settle(300)
     eq(1, #vim.tbl_filter(function(m)
       return m:find(REASONS[1], 1, true) ~= nil
     end, messages()), "one line")
@@ -1081,7 +662,7 @@ describe("an unknown outcome", function()
     wait_eq("0 pending", drafts_header(0), function()
       return pending_header(tab)
     end)
-    settle()
+    settle(300)
     eq({ OPS.my_reviews }, ops_since(before), "one check, nothing posted")
     eq(1, #gh.list(REVIEWS), "one review on GitHub")
     eq(0, #cw.drafts(w), "the drafts marked submitted")
@@ -1103,7 +684,7 @@ describe("an unknown outcome", function()
     wait_eq("0 pending", drafts_header(0), function()
       return pending_header(tab)
     end)
-    settle()
+    settle(300)
     eq({ OPS.my_reviews }, ops_since(before), "one check, nothing posted")
     eq(1, #gh.list(REVIEWS), "one review on GitHub")
     eq(0, #records(w), "the record cleared")
@@ -1126,7 +707,7 @@ describe("an unknown outcome", function()
     wait_for("submit_unknown naming settle_until", function()
       return vim.tbl_contains(vim.list_slice(messages(), shown + 1), line)
     end)
-    settle()
+    settle(300)
     eq({ OPS.my_reviews }, ops_since(before), "one check, nothing posted inside the window")
     eq(3, #cw.drafts(w), "the drafts kept")
     eq(drafts_header(3), pending_header(tab), "the drafts pending")
@@ -1138,7 +719,7 @@ describe("an unknown outcome", function()
     wait_eq("0 pending", drafts_header(0), function()
       return pending_header(tab)
     end)
-    settle()
+    settle(300)
     eq({ OPS.my_reviews, OPS.submit }, ops_since(before), "a check, then one post")
     eq(1, #gh.list(REVIEWS), "one review on GitHub")
     eq(0, #records(w), "the record cleared")
@@ -1167,7 +748,7 @@ describe("an unknown outcome", function()
     wait_for("submit_unknown naming the stored settle_until", function()
       return vim.tbl_contains(messages(), line)
     end)
-    settle()
+    settle(300)
     eq({ OPS.my_reviews }, ops_since(before), "inside the stored window: a check, nothing posted")
 
     world.set_time(T + 3 + 30)
@@ -1208,7 +789,7 @@ describe("an unknown outcome", function()
         wait_eq("0 pending", drafts_header(0), function()
           return pending_header(tab)
         end)
-        settle()
+        settle(300)
         local ops = ops_since(before)
         eq(OPS.my_reviews, ops[1], "the check comes first: " .. table.concat(ops, ", "))
         eq(landed and { OPS.my_reviews } or { OPS.my_reviews, OPS.submit }, ops)
@@ -1227,7 +808,7 @@ describe("two sessions over one review", function()
     local T = os.time()
     local w = start({ at = T, submits = { { kind = "posted", delay_ms = SLOW_MS, repeats = true } } })
     seed_drafts(w)
-    local p = Peer.start(w, { at = T })
+    local p = start_peer(w, { at = T })
     p:call("open_submit", { body = "From the peer." })
     local view = open_submit()
     type_body(view, BODY)
@@ -1253,7 +834,7 @@ describe("two sessions over one review", function()
     submit()
     wait_unknown(T)
     world.set_time(T + 40)
-    local p = Peer.start(w, { at = T + 40 })
+    local p = start_peer(w, { at = T + 40 })
     local before = #gh.calls()
     local seq = p:send("press_s")
     press_s()
@@ -1279,7 +860,7 @@ describe("two sessions over one review", function()
     -- starts, before the peer posts) and every later call at once.
     serve(w, { submits = { { kind = "posted", repeats = true } }, my_reviews = { mine({ delay_ms = LATE_MS, once = true }), mine() } })
     world.set_time(T + 40)
-    local p = Peer.start(w, { at = T + 40 })
+    local p = start_peer(w, { at = T + 40 })
     eq(0, #cw.calls(OPS.my_reviews), "premise: opening the review queries no review of mine")
     press_s()
     wait_for("this session's check", function()
@@ -1303,7 +884,7 @@ describe("two sessions over one review", function()
     local tab = seed_drafts(w)
     local view = open_submit()
     type_body(view, "From a stale tab.")
-    local p = Peer.start(w, { at = T })
+    local p = start_peer(w, { at = T })
     p:call("open_submit", { body = "From the peer." })
     p:call("confirm")
     wait_for("the peer's review posted and settled", function()
@@ -1345,7 +926,7 @@ describe("two sessions over one review", function()
     local T = os.time()
     local w = start({ at = T, submits = { { kind = "posted", delay_ms = SLOW_MS, repeats = true } } })
     local tab = seed_drafts(w)
-    local p = Peer.start(w, { at = T })
+    local p = start_peer(w, { at = T })
     p:call("open_file")
     submit()
     local call = wait_for("the addPullRequestReview call", function()

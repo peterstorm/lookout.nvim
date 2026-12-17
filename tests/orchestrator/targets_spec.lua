@@ -6,18 +6,8 @@
 
 local MODULE = "lookout.orchestrator.targets"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
-
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 local FACTS = {
   toplevel = "/repo",
@@ -365,6 +355,19 @@ describe("resolve a PR", function()
     eq(err(w.git.fail.fetch), w.resolve({ kind = "pr", number = 142 }))
     eq(false, w.objects:pinned(142))
     eq({}, w.backgrounds, "a user action's failure is answered, not passed to background")
+  end)
+
+  it("answers a merged or closed PR's failed fetch and leaves it unpinned; its reviewed ref is dropped all the same", function()
+    for _, state in ipairs({ MERGED, CLOSED }) do
+      local w = world()
+      w.pr(7, state)
+      w.git.refs[reviewed_ref(7)] = sha(5)
+      w.git.fail.fetch = { kind = "fetch_failed", from = "remote", op = "fetch", detail = "connection reset" }
+      eq(err(w.git.fail.fetch), w.resolve({ kind = "pr", number = 7 }), state.kind)
+      eq(false, w.objects:pinned(7), state.kind .. ": unpinned")
+      eq(nil, w.git.refs[reviewed_ref(7)], state.kind .. ": a merged or closed PR never reads its reviewed ref again")
+      eq({}, w.backgrounds, state.kind .. ": a user action's failure is answered, not passed to background")
+    end
   end)
 
   it("still answers a merged PR when dropping its reviewed ref fails; the ObjectStore noticed that failure once", function()

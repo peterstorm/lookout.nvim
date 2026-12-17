@@ -29,11 +29,7 @@ local function golden(rest)
   return vim.list_extend(vim.list_slice(G, 1), rest)
 end
 
----The built command, failing the test on a refusal.
-local function value_of(r, what)
-  truthy(type(r) == "table" and r.ok, ("%s: expected ok, got %s"):format(what, vim.inspect(r)))
-  return r.value
-end
+local value_of = require("support.results").value_of
 
 ---Asserts `r` is local_failed{op = "gitcmd.<op>"} with a string detail; answers the detail.
 local function refused(op, r, what)

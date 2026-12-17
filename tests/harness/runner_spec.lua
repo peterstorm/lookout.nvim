@@ -247,7 +247,8 @@ it("not checked", function() eq(4, #seen) end)
     local both = child.case(junit, "already failing").failure
     truthy(both:find("own failure", 1, true) and not both:find("after-each", 1, true), both)
     eq(nil, child.case(junit, "saw every case").failure)
-    eq(nil, child.case(junit, "not checked").failure, child.case(junit, "not checked").failure)
+    local not_checked = truthy(child.case(junit, "not checked"), "the junit report holds the case \"not checked\"")
+    eq(nil, not_checked.failure, not_checked.failure)
   end)
 
   it("--all collects tests/**/*_spec.lua outside tests/deps and tests/support", function()

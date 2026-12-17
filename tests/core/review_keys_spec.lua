@@ -49,12 +49,7 @@ local function spec_of(id)
   end
 end
 
----The error `fn` raises; fails the testcase when it returns.
-local function raises(fn)
-  local ok, e = pcall(fn)
-  truthy(not ok, "expected an error")
-  return tostring(e)
-end
+local raised = require("core.support.contract").raised
 
 local function contains(haystack, needle)
   return haystack:find(needle, 1, true) ~= nil
@@ -118,21 +113,7 @@ describe("review_keys.SPECS", function()
     end
   end)
 
-  it("ACTIONS is the ReviewActionId alias of types/review.lua", function()
-    local here = debug.getinfo(1, "S").source:sub(2)
-    local root = vim.fn.fnamemodify(here, ":p:h:h:h")
-    local src = table.concat(vim.fn.readfile(root .. "/lua/lookout/types/review.lua"), "\n")
-    local alias = src:match("%-%-%-@alias lookout%.ReviewActionId\n(.-)\n\n")
-    truthy(alias, "the alias in types/review.lua")
-    local declared = {}
-    for id in alias:gmatch('"([%w_]+)"') do
-      declared[#declared + 1] = id
-    end
-    local actions = vim.deepcopy(rk().ACTIONS)
-    table.sort(declared)
-    table.sort(actions)
-    eq(declared, actions)
-  end)
+  -- That ACTIONS is types/review.lua's ReviewActionId alias is a source scan: tests/architecture/type_aliases_spec.lua.
 
   it("agrees with core/config: keys takes every action, keys.worktree exactly those with a worktree lhs", function()
     local keys = {}
@@ -214,14 +195,14 @@ describe("review_keys.resolve", function()
   end)
 
   it("refuses a spec with a worktree lhs but no worktree buffer", function()
-    local e = raises(function()
+    local e = raised(function()
       rk().resolve(specs_with({ { id = "help", lhs = "g?", desc = "help", buffers = { "panel" }, worktree_lhs = "<leader>r?" } }), {})
     end)
     truthy(contains(e, "help") and contains(e, "worktree"), e)
   end)
 
   it("refuses an action id named worktree: keys.worktree is the worktree-buffer table", function()
-    local e = raises(function()
+    local e = raised(function()
       rk().resolve(specs_with({ { id = "worktree", lhs = "W", desc = "w", buffers = { "panel" } } }), {})
     end)
     truthy(contains(e, "worktree"), e)
@@ -244,7 +225,7 @@ describe("review_keys.resolve", function()
       },
     }
     for _, d in ipairs(defects) do
-      local e = raises(function()
+      local e = raised(function()
         rk().resolve(specs_with({ d.spec }), {})
       end)
       for _, name in ipairs(d.names) do
@@ -254,32 +235,32 @@ describe("review_keys.resolve", function()
   end)
 
   it("names a buffers defect as buffers and a targets defect as targets, not the other", function()
-    local buffers = raises(function()
+    local buffers = raised(function()
       rk().resolve(specs_with({ { id = "help", lhs = "g?", desc = "help", buffers = { "float" }, targets = { "tag" } } }), {})
     end)
     truthy(contains(buffers, "buffers") and not contains(buffers, "targets"), buffers)
-    local targets = raises(function()
+    local targets = raised(function()
       rk().resolve(specs_with({ { id = "help", lhs = "g?", desc = "help", buffers = { "panel" }, targets = { "tag" } } }), {})
     end)
     truthy(contains(targets, "targets") and not contains(targets, "buffers"), targets)
   end)
 
   it("refuses specs whose defaults share an lhs in a buffer kind, in any notation", function()
-    local e = raises(function()
+    local e = raised(function()
       rk().resolve(specs_with({ { id = "help", lhs = "]C", desc = "help", buffers = { "panel" } }, { id = "open", lhs = "<cr>", desc = "o", buffers = { "panel" } }, { id = "widen", lhs = "<CR>", desc = "w", buffers = { "panel" } } }), {})
     end)
     truthy(contains(e, "open") and contains(e, "widen"), e)
   end)
 
   it("refuses a keys.worktree entry for an action without a worktree lhs", function()
-    local e = raises(function()
+    local e = raised(function()
       rk().resolve(rk().SPECS, { worktree = { next_hunk = "]h" } })
     end)
     truthy(contains(e, "keys.worktree.next_hunk"), e)
   end)
 
   it("raises on a clash a parsed Config cannot hold, naming both settings", function()
-    local e = raises(function()
+    local e = raised(function()
       rk().resolve(rk().SPECS, { next_hunk = "]f" })
     end)
     truthy(contains(e, "keys.next_hunk") and contains(e, "keys.next_file"), e)
@@ -340,12 +321,12 @@ describe("review_keys.conflicts", function()
 
   it("refuses spec defects as resolve does, with resolve's message", function()
     local defective = specs_with({ { id = "worktree", lhs = "W", desc = "w", buffers = { "panel" } } })
-    local e = raises(function()
+    local e = raised(function()
       rk().conflicts(defective, {})
     end)
     truthy(contains(e, "spec 3 (worktree)") and contains(e, "keys.worktree"), e)
     eq(
-      raises(function()
+      raised(function()
         rk().resolve(defective, {})
       end),
       e
@@ -581,7 +562,7 @@ describe("review_keys.help_lines", function()
   end)
 
   it("refuses a target kind outside the closed set", function()
-    raises(function()
+    raised(function()
       rk().help_lines(rk().resolve(rk().SPECS, {}), all_registered(), "tag")
     end)
   end)

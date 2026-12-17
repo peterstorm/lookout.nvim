@@ -19,25 +19,32 @@ local function picker()
   return port, notes
 end
 
----Runs `body` with `loaders` in package.preload, each module unloaded first; afterwards, failed or not,
----puts the previous loaders back and unloads the modules again.
----@param loaders table<string, function>
----@param body fun()
-local function with_preload(loaders, body)
-  local saved = {}
-  for name, loader in pairs(loaders) do
-    saved[name] = package.preload[name]
-    package.preload[name] = loader
-    package.loaded[name] = nil
-  end
-  local ok, e = xpcall(body, debug.traceback)
-  for name in pairs(loaders) do
-    package.preload[name] = saved[name]
-    package.loaded[name] = nil
-  end
-  if not ok then
-    error(e, 0)
-  end
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local with_preload = require("support.preload").with_preload
+local settle = driver.settle
+
+---@param what string
+---@param pred fun(): any
+---@return any
+local function wait_until(what, pred)
+  return driver.wait_for(what, pred)
+end
+
+---Every float in every tab: window, title, buffer and lines.
+---@return { win: integer, title: string, buf: integer, lines: string[] }[]
+local function floats()
+  return vim.tbl_map(function(f)
+    return { win = f.win, title = vim.trim(display.win_title(f.win)), buf = f.buf, lines = f.lines }
+  end, view.floats({ tab = "all" }))
+end
+
+---A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
+---@param s string
+---@return boolean
+local function has_control(s)
+  return display.has_control(s, { tab = true })
 end
 
 ---A PickerEntry for PR `n` titled `title` (default "pr <n>"), its text the full picker label.
@@ -68,53 +75,6 @@ local function recorder()
   return r
 end
 
----@param what string
----@param pred fun(): any
----@return any
-local function wait_until(what, pred)
-  local got
-  local ok = vim.wait(world.WAIT_MS, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error("timed out waiting for " .. what, 2)
-  end
-  return got
-end
-
----@param ms integer
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
-
----@param win integer
----@return string
-local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title))
-  end
-  return title or ""
-end
-
----Every float: window, title, buffer and lines.
----@return { win: integer, title: string, buf: integer, lines: string[] }[]
-local function floats()
-  local out = {}
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      local b = vim.api.nvim_win_get_buf(w)
-      out[#out + 1] = { win = w, title = vim.trim(title_of(w)), buf = b, lines = vim.api.nvim_buf_get_lines(b, 0, -1, false) }
-    end
-  end
-  return out
-end
-
 ---The native pick's preview float, or nil.
 local function preview_float()
   for _, f in ipairs(floats()) do
@@ -125,33 +85,24 @@ local function preview_float()
   return nil
 end
 
----A control character other than `\t`: C0, DEL, or a UTF-8 C1.
-local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
-end
-
 ---@param sel lookout.test.Select
 ---@return string[]
 local function select_texts(sel)
   return vim.tbl_map(sel.opts.format_item, sel.items)
 end
 
----A screen wide enough for telescope's previewer (hidden below 120 columns), restored by `body`'s end.
+---A screen wide enough for telescope's previewer (hidden below 120 columns). After `body`, failed or not,
+---every float is closed, Insert mode left and the screen size restored.
 ---@param body fun()
 ---@return fun()
 local function wide(body)
   return function()
     local columns, lines = vim.o.columns, vim.o.lines
     vim.o.columns, vim.o.lines = 200, 50
-    local ok, e = xpcall(body, debug.traceback)
-    for _, f in ipairs(floats()) do
-      pcall(vim.api.nvim_win_close, f.win, true)
-    end
-    vim.cmd("stopinsert")
-    vim.o.columns, vim.o.lines = columns, lines
-    if not ok then
-      error(e, 0)
-    end
+    view.tidy(body, function()
+      vim.cmd("stopinsert")
+      vim.o.columns, vim.o.lines = columns, lines
+    end)()
   end
 end
 

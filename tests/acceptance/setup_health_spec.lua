@@ -59,6 +59,8 @@ local gh = require("support.gh")
 local health = require("support.health")
 local ow = require("acceptance.support.overlay_world")
 local rw = require("acceptance.support.review_world")
+local rd = require("acceptance.support.review_driver")
+local driver = require("support.driver")
 
 local WAIT = world.WAIT_MS
 local HEALTH_WAIT_MS = 3 * WAIT -- the report runs gh and git processes
@@ -285,47 +287,9 @@ end
 
 -- Dispatching and waiting -------------------------------------------------------------------------------------
 
----@param event string
----@param bufnr integer?
-local function autocmd(event, bufnr)
-  vim.api.nvim_exec_autocmds(event, bufnr and { buffer = bufnr, modeline = false } or { modeline = false })
-end
-
----Keys as typed, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Runs the event loop until `pred` answers a value other than nil/false (returned), or fails naming `what`.
-local function wait_for(what, pred, ms, detail)
-  local got
-  local ok = vim.wait(ms or WAIT, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error(("timed out waiting for %s%s"):format(what, detail and ("; now: " .. vim.inspect(detail())) or ""), 2)
-  end
-  return got
-end
-
----Runs the event loop for `ms` with nothing to wait for (an absence is checked after it).
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
-
-local function messages()
-  return vim.tbl_map(function(n)
-    return n.msg
-  end, world.notifications())
-end
+-- support.driver: autocommands, keys as typed (mappings applied), `:Review` through the command
+-- dispatcher, bounded waits, and the captured notifications.
+local autocmd, press, review, wait_for, settle, messages = driver.fire, driver.press, driver.review, driver.wait_for, driver.settle, driver.messages
 
 ---`:Review refresh`, then waits for its outcome (one more LookoutRefreshed in ow.record_events' `seen`).
 ---@param seen lookout.test.OverlayEvents
@@ -680,32 +644,7 @@ local function review_case(opts)
   return w
 end
 
-local function panel_ready()
-  if rw.panel() == nil then
-    return false
-  end
-  local lines = rw.panel_lines()
-  return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
-end
-
-local function open_review(...)
-  review(...)
-  wait_for("the review panel of #142", panel_ready, WAIT * 2)
-end
-
----Opens a file into the pane with `open_lhs` on its panel line; waits until the pane shows it.
-local function open_file(path, open_lhs, lines)
-  rw.focus_file(path)
-  press(open_lhs or REVIEW_DEFAULTS.open)
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil
-      and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-      and (lines == nil or vim.deep_equal(lines, rw.buf_lines(buf)))
-  end, WAIT * 2)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
-end
+local open_review, open_file = rd.open_review, rd.open_file
 
 ---Closes the current review tab with `close_lhs` in its panel.
 local function close_review(close_lhs)
@@ -753,7 +692,7 @@ end
 
 ---Opens src/auth.lua of the review's checkout and writes an uncommitted line to it with :write.
 local function write_uncommitted_change()
-  local _, buf = open_file("src/auth.lua", nil, REVIEW_HEAD)
+  local _, buf = open_file("src/auth.lua", REVIEW_HEAD, { ms = 2 * WAIT })
   vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "-- my unfinished fix" })
   vim.api.nvim_buf_call(buf, function()
     vim.api.nvim_cmd({ cmd = "write" }, {})
@@ -812,7 +751,7 @@ local function open_submit_view()
 end
 
 local function open_composer()
-  local win = open_file("src/auth.lua", nil, REVIEW_HEAD)
+  local win = open_file("src/auth.lua", REVIEW_HEAD, { ms = 2 * WAIT })
   return open_view("the composer", function()
     rw.focus(win, 45)
     press(REVIEW_DEFAULTS.comment)
@@ -909,7 +848,26 @@ describe("health report", function()
     expect_entry(report, { "ok" }, mentions("octocat"), "the logged-in account")
   end)
 
+  it("AS-077: a gh whose --version and auth status answer nothing readable is named in two errors with advice; the rest of the report still runs and no OK entry claims gh", function()
+    fake_git_version("2.40.0") -- the host's git adds no warning of its own
+    local garbled = { stdout = "this is not what gh prints\n", repeats = true }
+    overlay_case({ responses = { [""] = garbled, version = garbled, ["auth status"] = garbled } })
+    local report = health_report()
+    expect_entry(report, { "error" }, function(e)
+      return mentions("gh --version failed")(e) and advises("gh --version")(e)
+    end, "the unreadable gh --version")
+    expect_entry(report, { "error" }, function(e)
+      return mentions("gh auth status failed")(e) and advises("gh auth status")(e)
+    end, "the unreadable gh auth status")
+    eq(nil, find_entry(report, { "ok" }, mentions("GitHub CLI")), "no OK entry claims the GitHub CLI")
+    eq(nil, find_entry(report, { "ok" }, mentions("logged in")), "no OK entry claims a logged-in account")
+    expect_entry(report, { "ok" }, mentions("lookout/overlay"), "the GitHub repository in use")
+    expect_entry(report, { "ok" }, mentions(version_text(vim.version())), "the Neovim version")
+    expect_entry(report, { "ok" }, mentions("2.40.0"), "git 2.40.0")
+  end)
+
   it("AS-078: a correct setup reports OK for the GitHub CLI, its authentication, the GitHub remote and the Neovim version, the optional integrations as not active, and no error or warning", function()
+    fake_git_version("2.40.0") -- the host's git adds no warning of its own
     local c = overlay_case({ prs = { 142 } })
     autocmd("BufEnter", c.buf)
     wait_marks(c.buf, OVERLAY_MARKS_142)
@@ -928,6 +886,7 @@ describe("health report", function()
   end)
 
   it("AS-078: with relay.nvim and vim-fugitive loaded, the health check reports both integrations active", function()
+    fake_git_version("2.40.0") -- the host's git adds no warning of its own
     local c = overlay_case({ prs = { 142 }, deps = { "relay.nvim", "vim-fugitive" } })
     autocmd("BufEnter", c.buf)
     wait_marks(c.buf, OVERLAY_MARKS_142)
@@ -1078,7 +1037,7 @@ describe("private checkouts of closed PRs", function()
     local w = review_case()
     local seen = ow.record_events()
     local wt = open_private(w)
-    local _, buf = open_file("src/auth.lua", nil, REVIEW_HEAD)
+    local _, buf = open_file("src/auth.lua", REVIEW_HEAD, { ms = 2 * WAIT })
 
     close_pr(w)
     refresh(seen)
@@ -1145,7 +1104,7 @@ describe("review-tab keys", function()
     open_review("142")
     local _, panel_buf = rw.panel()
     panel_buf = assert(panel_buf)
-    local win, buf = open_file("src/auth.lua", REVIEW_REMAP.open, REVIEW_HEAD)
+    local win, buf = open_file("src/auth.lua", REVIEW_HEAD, { key = REVIEW_REMAP.open, ms = 2 * WAIT })
 
     for _, id in ipairs(PANEL_ONLY) do
       truthy(lookout_map(panel_buf, REVIEW_REMAP[id]) ~= nil, ("%s mapped under %s in the panel"):format(id, REVIEW_REMAP[id]))
@@ -1204,7 +1163,7 @@ describe("review-tab keys", function()
     keys.open = REVIEW_REMAP.open
     review_case({ setup = { keys = keys } })
     open_review("142")
-    local _, buf = open_file("src/auth.lua", REVIEW_REMAP.open, REVIEW_HEAD)
+    local _, buf = open_file("src/auth.lua", REVIEW_HEAD, { key = REVIEW_REMAP.open, ms = 2 * WAIT })
     eq({}, buffer_lookout_maps(buf), "the file pane's lookout maps")
     expect_keys("file pane", { buf }, nil, REVIEW_DEFAULTS)
   end)
@@ -1212,7 +1171,7 @@ describe("review-tab keys", function()
   it("FR-075: keys.worktree remaps the checked-out file keys: the new lhs act, <leader>rc, <leader>rS, <leader>rC and <leader>rt are unmapped and c, S, C and t stay Vim's", function()
     review_case({ checkout = {}, setup = { keys = { worktree = WORKTREE_REMAP } } })
     open_review()
-    local win, buf = open_file("src/auth.lua", nil, REVIEW_HEAD)
+    local win, buf = open_file("src/auth.lua", REVIEW_HEAD, { ms = 2 * WAIT })
     expect_keys("checked-out file", { buf }, WORKTREE_REMAP, WORKTREE_DEFAULTS)
     for _, lhs in ipairs({ "c", "S", "C", "t" }) do
       eq(nil, lookout_map(buf, lhs), lhs .. " left to Vim")
@@ -1236,7 +1195,7 @@ describe("review-tab keys", function()
   it("FR-075: keys.worktree set to false unmaps the checked-out file keys and c keeps Vim's meaning", function()
     review_case({ checkout = {}, setup = { keys = { worktree = all_false(WORKTREE_DEFAULTS) } } })
     open_review()
-    local win, buf = open_file("src/auth.lua", nil, REVIEW_HEAD)
+    local win, buf = open_file("src/auth.lua", REVIEW_HEAD, { ms = 2 * WAIT })
     expect_keys("checked-out file", { buf }, nil, WORKTREE_DEFAULTS)
     for _, lhs in ipairs({ "c", "S", "C", "t" }) do
       eq(nil, lookout_map(buf, lhs), lhs .. " left to Vim")

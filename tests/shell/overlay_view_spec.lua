@@ -136,9 +136,13 @@ local OV_SIGNS = {
 table.sort(OV_SIGNS)
 local OV_LABELS = { "2:#142 alice · refactor auth +1", "6:#160 adds 12 lines" }
 
+local display = require("support.display")
+
 ---A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
+---@param s string
+---@return boolean
 local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
+  return display.has_control(s, { tab = true })
 end
 
 describe("overlay_view.draw", function()

@@ -93,23 +93,44 @@ if type(required_as) ~= "string" then
 end
 
 -- The spec side -------------------------------------------------------------------------------------------------
+--
+-- Every second Neovim the acceptance specs start is a peer process (spawn): this file's lock peer, the
+-- store peer (support/store_peer.lua) and the submit peer (support/submit_peer.lua). spawn owns the
+-- process's lifecycle for all of them: the same Neovim binary and environment, stdout split into lines,
+-- stderr and the exit kept, kill, and one after-each sweep that kills every peer a testcase left running.
+-- Each peer adds only its own commands and events on top (a class whose __index falls back to Process).
 
 local M = {}
 
----@class acceptance.Peer
+---@class acceptance.PeerProcess
 ---@field proc vim.SystemObj
----@field lines string[]   stdout lines received so far (filled from the process's callback)
----@field partial string
-local Peer = {}
-Peer.__index = Peer
+---@field lines string[]              stdout lines received so far (filled from the process's callback)
+---@field partial string              the stdout text after the last newline
+---@field stderr string               everything the process wrote to stderr
+---@field exit vim.SystemCompleted?   set once the process has exited
+---@field killed boolean              kill() was asked: an exit is expected
+local Process = {}
+Process.__index = Process
+M.Process = Process
 
-local running = {} ---@type table<acceptance.Peer, true>
+local running = {} ---@type table<acceptance.PeerProcess, true>
 
----Starts a peer Neovim (the same binary as this one, the same environment: HOME, PATH, the stand-in gh).
----@return acceptance.Peer
-function M.start()
-  local p = setmetatable({ lines = {}, partial = "" }, Peer)
-  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", SCRIPT }, {
+---@class acceptance.SpawnOpts
+---@field cwd string?
+---@field env table<string, string>?   added to the inherited environment
+
+---Starts `nvim --headless -l <script>` (this Neovim's binary, its environment: HOME, PATH, the stand-in
+---gh) as a peer whose metatable is `class` (default Process; a peer's class falls back to Process).
+---@param script string
+---@param class table?
+---@param opts acceptance.SpawnOpts?
+---@return acceptance.PeerProcess
+function M.spawn(script, class, opts)
+  opts = opts or {}
+  local p = setmetatable({ lines = {}, partial = "", stderr = "", killed = false }, class or Process)
+  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", script }, {
+    cwd = opts.cwd,
+    env = opts.env,
     stdin = true,
     stdout = function(_, data)
       if data then
@@ -122,14 +143,51 @@ function M.start()
         p.partial = text:sub(last)
       end
     end,
-  })
+    stderr = function(_, data)
+      if data then
+        p.stderr = p.stderr .. data
+      end
+    end,
+  }, function(done)
+    p.exit = done
+  end)
   running[p] = true
   return p
 end
 
+---Writes `cmd` to the peer's stdin as one JSON line.
 ---@param cmd table
-function Peer:send(cmd)
+function Process:send(cmd)
   self.proc:write(vim.json.encode(cmd) .. "\n")
+end
+
+---SIGKILL (the kernel frees any lock the peer held); returns at once.
+function Process:kill()
+  self.killed = true
+  running[self] = nil
+  if not self.proc:is_closing() then
+    self.proc:kill("sigkill")
+  end
+end
+
+if _G.after_each_check then
+  _G.after_each_check(function()
+    for p in pairs(running) do
+      p:kill()
+    end
+  end)
+end
+
+-- The lock peer (this file) ------------------------------------------------------------------------------------
+
+---@class acceptance.Peer: acceptance.PeerProcess
+local Peer = setmetatable({}, { __index = Process })
+Peer.__index = Peer
+
+---Starts a lock peer Neovim (this file).
+---@return acceptance.Peer
+function M.start()
+  return M.spawn(SCRIPT, Peer) --[[@as acceptance.Peer]]
 end
 
 ---Locks `path` with flock(LOCK_EX), creating the file when missing; `ms` releases it after that long,
@@ -181,19 +239,6 @@ function Peer:released()
 end
 
 ---Kills the peer (the kernel frees any lock it held).
-function Peer:stop()
-  running[self] = nil
-  if not self.proc:is_closing() then
-    self.proc:kill("sigkill")
-  end
-end
-
-if _G.after_each_check then
-  _G.after_each_check(function()
-    for p in pairs(running) do
-      p:stop()
-    end
-  end)
-end
+Peer.stop = Process.kill
 
 return M

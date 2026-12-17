@@ -23,7 +23,9 @@
 --              against; `permitted = true` never appears there. Comments are not scanned; string
 --              contents are.
 
-local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
+local driver = require("support.driver")
+local scan = require("support.source_scan")
+
 local OWNER = "lua/lookout/core/submit.lua"
 local VOCABULARY = "lua/lookout/core/review_event.lua"
 
@@ -89,55 +91,6 @@ local ROWS = {
 
 -- Static scan ----------------------------------------------------------------------------------------
 
----Lua source with every comment removed; code and string contents stay. A line comment keeps its line
----break, so line numbers survive.
----@param src string
----@return string
-local function strip_comments(src)
-  local out, i, n = {}, 1, #src
-  while i <= n do
-    local j = src:find("[-\"'%[]", i)
-    if not j then
-      out[#out + 1] = src:sub(i)
-      break
-    end
-    out[#out + 1] = src:sub(i, j - 1)
-    local c = src:sub(j, j)
-    if c == "-" and src:sub(j + 1, j + 1) == "-" then
-      local level = src:match("^%[(=*)%[", j + 2)
-      if level then
-        local _, e = src:find("]" .. level .. "]", j + 4 + #level, true)
-        i = (e or n) + 1
-      else
-        i = src:find("\n", j, true) or n + 1
-      end
-    elseif c == "\"" or c == "'" then
-      local k = j + 1
-      while k <= n do
-        local ch = src:sub(k, k)
-        if ch == "\\" then
-          k = k + 2
-        elseif ch == c or ch == "\n" then
-          break
-        else
-          k = k + 1
-        end
-      end
-      out[#out + 1] = src:sub(j, k)
-      i = k + 1
-    elseif c == "[" and src:match("^%[=*%[", j) then
-      local level = src:match("^%[(=*)%[", j)
-      local _, e = src:find("]" .. level .. "]", j + 2 + #level, true)
-      out[#out + 1] = src:sub(j, e or n)
-      i = (e or n) + 1
-    else
-      out[#out + 1] = c
-      i = j + 1
-    end
-  end
-  return table.concat(out)
-end
-
 ---The owned literals: the two events as whole words (GitHub's states APPROVED and CHANGES_REQUESTED
 ---are other words) and a `permitted` field set to true, by name or by string key.
 local PERMITTED_TRUE = "%f[%w_]permitted[\"']?%s*%]?%s*=%s*true%f[^%w_]"
@@ -148,32 +101,13 @@ local OWNED_LITERALS = {
 }
 
 local function holds_owned_literal(src)
-  local code = strip_comments(src)
+  local code = scan.mask(src)
   for _, pattern in ipairs(OWNED_LITERALS) do
     if code:find(pattern) then
       return true
     end
   end
   return false
-end
-
----Lua files lookout ships, repo-relative.
-local function shipped_lua()
-  local files = {}
-  for _, dir in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
-    for _, f in ipairs(vim.fn.globpath(ROOT .. "/" .. dir, "**/*.lua", false, true)) do
-      files[#files + 1] = vim.fs.normalize(f):sub(#ROOT + 2)
-    end
-  end
-  table.sort(files)
-  return files
-end
-
-local function read(rel)
-  local fd = assert(io.open(ROOT .. "/" .. rel, "rb"))
-  local text = fd:read("*a")
-  fd:close()
-  return text
 end
 
 ---A plan's event built by hand, a copy of an issued Approve, and an issued Comment changed to Approve
@@ -230,11 +164,6 @@ describe("owner: core/submit", function()
     eq("COMMENT", submit.plan({}, {}, own, "", at).event.event)
   end)
 end)
-
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
 
 describe("sibling: core/gh_mutation", function()
   local AT = { login = VIEWER, pr = 142, pr_id = "PR_kwDOLookout142", commit = HEAD }
@@ -339,7 +268,7 @@ describe("sibling: shell/submit_view", function()
         end,
         cancel = function() end,
       })
-      press("<Esc><Tab><Tab><C-s>")
+      driver.press("<Esc><Tab><Tab><C-s>")
     end)
     close_floats()
     assert(ok, e)
@@ -443,7 +372,7 @@ describe("through setup", function()
   ---`s` on the panel's first line; waits for the submit view.
   local function open_submit()
     rw.focus(assert(rw.panel(), "no review panel"), 1)
-    press("s")
+    driver.press("s")
     return await(submit_view, nil, "the submit view")
   end
 
@@ -494,7 +423,7 @@ describe("through setup", function()
       eq(want, event_line(v))
       for _ = 1, #case.offers do
         vim.api.nvim_set_current_win(v.editor)
-        press("<Tab>")
+        driver.press("<Tab>")
       end
       eq(want, event_line(v), "<Tab> walks the offered events only, wrapping")
     end)
@@ -508,9 +437,9 @@ describe("through setup", function()
     open_review()
     local v = open_submit()
     vim.api.nvim_set_current_win(v.editor)
-    press("<Tab><Tab>")
+    driver.press("<Tab><Tab>")
     eq("Event: Comment  Approve  [Request changes]", event_line(v))
-    press("<C-s>")
+    driver.press("<C-s>")
     local call = await(function()
       return cw.calls(OPS.submit)[1]
     end, nil, "the addPullRequestReview call")
@@ -527,17 +456,17 @@ describe("through setup", function()
     setup(w)
     local tab = open_review()
     rw.focus_file("src/auth.lua")
-    press("<CR>")
+    driver.press("<CR>")
     local pane = await(function()
       local win, buf = rw.pane()
       return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/src/auth.lua") and win
     end, nil, "the pane to show src/auth.lua")
     rw.focus(pane, 45)
-    press("c")
+    driver.press("c")
     await(function()
       return rw.in_float() and cw.editing() ~= nil
     end, nil, "the composer")
-    press("<Esc>ggcGkeep me<Esc>")
+    driver.press("<Esc>ggcGkeep me<Esc>")
     vim.api.nvim_cmd({ cmd = "write" }, {})
     vim.api.nvim_cmd({ cmd = "close" }, {})
     await(function()
@@ -545,9 +474,9 @@ describe("through setup", function()
     end, nil, "the draft stored")
     local v = open_submit()
     vim.api.nvim_set_current_win(v.editor)
-    press("<Tab>")
+    driver.press("<Tab>")
     eq("Event: Comment  [Approve]  Request changes", event_line(v))
-    press("<C-s>")
+    driver.press("<C-s>")
     local function records()
       return cw.stored(w, function(x)
         return type(x.settle_until) == "number" and type(x.fingerprint) == "string" and type(x.draft_revs) == "table"
@@ -574,7 +503,7 @@ describe("through setup", function()
     local merged = open_review()
     local before = #world.notifications()
     rw.focus(assert(rw.panel(), "no review panel"), 1)
-    press("s")
+    driver.press("s")
     local said = await(function()
       local shown = vim.list_slice(world.notifications(), before + 1)
       return #shown > 0 and shown
@@ -626,14 +555,14 @@ describe("catch-all", function()
   end)
 
   it("APPROVE, REQUEST_CHANGES and permitted = true appear only in core/submit.lua outside types/, the event names also in core/review_event.lua", function()
-    local files = shipped_lua()
+    local files = scan.shipped_lua()
     for _, rel in ipairs({ OWNER, VOCABULARY }) do
       truthy(vim.tbl_contains(files, rel), "the scan did not find " .. rel)
-      truthy(holds_owned_literal(read(rel)), rel .. " no longer holds the owned literals")
+      truthy(holds_owned_literal(scan.read(rel)), rel .. " no longer holds the owned literals")
     end
-    eq(nil, strip_comments(read(VOCABULARY)):find(PERMITTED_TRUE), VOCABULARY .. " builds a PermittedEvent")
+    eq(nil, scan.mask(scan.read(VOCABULARY)):find(PERMITTED_TRUE), VOCABULARY .. " builds a PermittedEvent")
     local offenders = vim.tbl_filter(function(rel)
-      return rel ~= OWNER and rel ~= VOCABULARY and not vim.startswith(rel, "lua/lookout/types/") and holds_owned_literal(read(rel))
+      return rel ~= OWNER and rel ~= VOCABULARY and not vim.startswith(rel, "lua/lookout/types/") and holds_owned_literal(scan.read(rel))
     end, files)
     eq({}, offenders)
   end)

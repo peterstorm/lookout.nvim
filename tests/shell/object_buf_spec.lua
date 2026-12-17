@@ -16,11 +16,13 @@ local KEY = "github.com_lookout_demo-1a2b3c4d"
 
 vim.o.modeline = true -- Neovim's default, so an applied modeline would show
 
+local display = require("support.display")
+
 ---A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
 ---@param s string
 ---@return boolean
 local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
+  return display.has_control(s, { tab = true })
 end
 
 ---Makes Neovim process `buf`'s modelines, as entering it would.

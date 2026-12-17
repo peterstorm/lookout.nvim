@@ -18,17 +18,8 @@ end
 local SHA1 = "0123456789abcdef0123456789abcdef01234567"
 local SHA256 = string.rep("ab", 32)
 
----The parsed value, failing the test on an error.
-local function value_of(r, what)
-  truthy(r.ok, ("%s: expected ok, got %s"):format(what or "parse", vim.inspect(r.error)))
-  return r.value
-end
-
----The error of a rejected parse, failing the test on a success.
-local function error_of(r, what)
-  truthy(not r.ok, ("%s: expected an error, got %s"):format(what or "parse", vim.inspect(r.value)))
-  return r.error
-end
+local results = require("support.results")
+local value_of, error_of = results.value_of, results.error_of
 
 ---Asserts the parser rejects every input with local_failed{op = "path.<name>"}.
 local function rejects(name, inputs)
@@ -47,9 +38,8 @@ local function accepts(name, inputs)
   end
 end
 
-local function has_control(s)
-  return s:find("[%z\1-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
-end
+---Whether s holds a control character, a tab included (C0, DEL, or a UTF-8-encoded C1).
+local has_control = require("support.display").has_control
 
 local function segments(s)
   return vim.split(s, "/", { plain = true })
@@ -233,9 +223,7 @@ describe("path.repo_path", function()
   end)
 
   it("property: every generated repository path parses to itself (idempotent)", function()
-    property(function(rand)
-      return valid_repo_path(rand)
-    end, function(p)
+    property(valid_repo_path, function(p)
       local once = value_of(path().repo_path(p))
       eq(p, once)
       eq(once, value_of(path().repo_path(once)))
@@ -243,9 +231,7 @@ describe("path.repo_path", function()
   end)
 
   it("property: an accepted path holds no control character, traversal, absolute root or option segment", function()
-    property(300, function(rand)
-      return hostile(rand)
-    end, function(s)
+    property(300, hostile, function(s)
       local r = path().repo_path(s)
       if r.ok then
         local p = r.value
@@ -314,9 +300,7 @@ describe("path.ref_name", function()
   end)
 
   it("property: every generated ref under refs/lookout/ parses to itself (idempotent)", function()
-    property(function(rand)
-      return valid_ref_name(rand)
-    end, function(ref)
+    property(valid_ref_name, function(ref)
       eq(ref, value_of(path().ref_name(ref)))
     end)
   end)
@@ -470,9 +454,7 @@ describe("path.remote_name", function()
   end)
 
   it("property: an accepted name is [A-Za-z0-9._/-] without a leading - or /, and re-parses to itself", function()
-    property(300, function(rand)
-      return hostile(rand)
-    end, function(s)
+    property(300, hostile, function(s)
       local r = path().remote_name(s)
       if r.ok then
         local name = r.value

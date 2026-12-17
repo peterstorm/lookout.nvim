@@ -10,41 +10,27 @@ require("support.world")
 
 local HEAD = ("a"):rep(40)
 
----Closes every float, leaving a normal window current: world's reset keeps the current window, which
----must not be a float a testcase left behind.
-local function close_floats()
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      pcall(vim.api.nvim_win_close, w, true)
-    end
-  end
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local close_floats, case, config = view.close_floats, view.case, view.config
+local title_of, press = display.win_title, driver.press
+
+---Lets scheduled callbacks (WinClosed handlers, buffer wipes) run.
+local function settle()
+  driver.settle(30)
 end
 
----A testcase whose floats are closed after it, failed or not.
----@param name string
----@param body fun()
-local function case(name, body)
-  it(name, function()
-    local ok, e = xpcall(body, debug.traceback)
-    close_floats()
-    if not ok then
-      error(e, 0)
-    end
-  end)
+---A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
+---@param s string
+---@return boolean
+local function has_control(s)
+  return display.has_control(s, { tab = true })
 end
 
 ---@return table
 local function submit_view()
   return require("lookout.shell.submit_view")
-end
-
----A parsed Config over `opts`.
----@param opts table?
----@return lookout.Config
-local function config(opts)
-  local r = require("lookout.core.config").parse(opts)
-  assert(r.ok, vim.inspect(r.error))
-  return r.value
 end
 
 ---@return integer
@@ -194,23 +180,6 @@ local function event_line(view)
   return lines(view.summary.buf)[1]
 end
 
----@param win integer
----@return string
-local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title))
-  end
-  return title or ""
-end
-
----@param keys string
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
 ---Types `body` into the editor, replacing what it holds, and leaves normal mode.
 ---@param view submit_view_spec.View
 ---@param body string
@@ -228,20 +197,6 @@ local function await_closed(view)
   await(function()
     return not vim.api.nvim_win_is_valid(view.summary.win) and not vim.api.nvim_win_is_valid(view.editor.win)
   end, nil, "the submit view closed")
-end
-
----Lets scheduled callbacks (WinClosed handlers, buffer wipes) run.
-local function settle()
-  vim.wait(30, function()
-    return false
-  end)
-end
-
----A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
----@param s string
----@return boolean
-local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
 end
 
 -- Opening ---------------------------------------------------------------------------------------------------

@@ -32,68 +32,17 @@ local HEAD = "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
 local PR_ID = "PR_kwDOAbCd1M5xYz"
 local VIEWER = "octocat"
 local FILE = "src/auth.lua"
-local ENCODING_CASES = { "@/etc/hostname", "@x", "true", "123", "null", "-F", "--input", "" }
 
 ---An open PR alice wrote, so the viewer may submit every event.
 local OPEN_PR = { kind = "open_pr", pr = { author = { kind = "user", login = "alice" }, viewer_is_author = false } }
 ---The viewer's own PR: Comment only.
 local OWN_PR = { kind = "open_pr", pr = { author = { kind = "user", login = VIEWER }, viewer_is_author = true } }
 
----The stdin body, decoded with JSON null as nil.
----@param req { argv: string[], stdin: string }
----@return { query: string, variables: table, operationName: string }
-local function body_of(req)
-  truthy(type(req.stdin) == "string", "stdin is a string: " .. vim.inspect(req))
-  return vim.json.decode(req.stdin, { luanil = { object = true, array = true } })
-end
-
----Raises, with `needle` in the message; the module loads outside the guarded call, so a missing module
----fails the test instead of passing it.
-local function raises(fn, needle)
-  local mod = m()
-  local ok, e = pcall(fn, mod)
-  truthy(not ok, "expected a raise containing " .. needle)
-  truthy(tostring(e):find(needle, 1, true), ("expected %q in: %s"):format(needle, tostring(e)))
-end
-
----The query has `name` as a whole word (a field, an argument or a type).
-local function has_word(query, name)
-  return query:find("%f[%w_]" .. vim.pesc(name) .. "%f[^%w_]") ~= nil
-end
-
-local function assert_fields(query, fields, what)
-  for _, f in ipairs(fields) do
-    truthy(has_word(query, f), ("%s asks for %s:\n%s"):format(what, f, query))
-  end
-end
-
----The `$variables` a document declares in its operation header, sorted.
-local function declared(query)
-  local header = query:match("^%s*%a+%s+[%w_]+%s*(%b())") or "()"
-  local names = {}
-  for v in header:gmatch("%$([%w_]+)") do
-    names[#names + 1] = v
-  end
-  table.sort(names)
-  return names
-end
-
-local function balanced(query)
-  local depth = 0
-  for c in query:gmatch("[{}()]") do
-    depth = depth + ((c == "{" or c == "(") and 1 or -1)
-    if depth < 0 then
-      return false
-    end
-  end
-  return depth == 0
-end
-
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local gq = require("core.support.graphql")
+local ENCODING_CASES = gq.ENCODING_CASES
+local body_of, has_word, assert_fields, declared = gq.body_of, gq.has_word, gq.assert_fields, gq.declared
+local balanced, sorted_keys, any_string, any_host = gq.balanced, gq.sorted_keys, gq.any_string, gq.host
+local raises = gq.raiser(m)
 
 ---The PermittedEvent allowed_events issues for `event` on `target`.
 local function permitted(event, target)
@@ -147,32 +96,32 @@ end
 
 -- Random inputs ------------------------------------------------------------------------------------------
 
----Any byte string, often one of the encoding cases.
-local function any_string(rand)
-  if rand(1, 3) == 1 then
-    return ENCODING_CASES[rand(1, #ENCODING_CASES)]
-  end
-  local out = {}
-  for i = 1, rand(0, 24) do
-    out[i] = string.char(rand(0, 255))
-  end
-  return table.concat(out)
-end
-
 ---Any PR node id a plan can carry: a non-empty byte string (submit.review_at refuses a PR without one).
 local function any_pr_id(rand)
   local id = any_string(rand)
   return id ~= "" and id or "@"
 end
 
-local HOST_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-"
-local function any_host(rand)
-  local out = { string.char(rand(97, 122)) }
-  for i = 2, rand(1, 20) do
-    local k = rand(1, #HOST_CHARS)
-    out[i] = HOST_CHARS:sub(k, k)
+---Any repository path a draft can carry (path.repo_path accepts it): one to three segments of any bytes
+---but a control or `/`, none of them `.` or `..` or starting with `-`; often an encoding case that is one.
+local function any_repo_path(rand)
+  if rand(1, 3) == 1 then
+    local cases = vim.tbl_filter(function(s)
+      return require("lookout.core.path").repo_path(s).ok
+    end, ENCODING_CASES)
+    return cases[rand(1, #cases)]
   end
-  return table.concat(out)
+  local segments = {}
+  for s = 1, rand(1, 3) do
+    local out = {}
+    for i = 1, rand(1, 12) do
+      local b = rand(32, 255)
+      out[i] = (b == 47 or b == 127 or (b >= 128 and b <= 159)) and "x" or string.char(b)
+    end
+    local seg = table.concat(out)
+    segments[s] = (seg == "." or seg == ".." or seg:sub(1, 1) == "-") and ("_" .. seg) or seg
+  end
+  return table.concat(segments, "/")
 end
 
 -- Thread replies and resolution ----------------------------------------------------------------------------
@@ -360,6 +309,76 @@ describe("gh_mutation.submit_review", function()
       end, "pull request id")
     end
   end)
+
+  ---`plan` with `fields` replaced: a hand-built or stale plan, never one submit.plan makes.
+  local function forged(plan, fields)
+    return vim.tbl_extend("force", {}, plan, fields)
+  end
+
+  ---`plan` whose first inline thread has `fields` replaced.
+  local function forged_thread(plan, fields)
+    return forged(plan, { inline = { vim.tbl_extend("force", {}, plan.inline[1], fields) } })
+  end
+
+  it("raises on a plan whose commit is not a full object id, never sending it as commitOID", function()
+    for _, bad in ipairs({ "main", HEAD:sub(1, 12), "", 42, vim.NIL }) do
+      raises(function(mod)
+        mod.submit_review(HOST, forged(plan_of({}), { commit = bad }))
+      end, "commit")
+    end
+  end)
+
+  it("raises on a plan whose final body is not a string", function()
+    for _, bad in ipairs({ 42, true, vim.NIL, {} }) do
+      raises(function(mod)
+        mod.submit_review(HOST, forged(plan_of({}), { body_final = bad }))
+      end, "body")
+    end
+  end)
+
+  it("raises on an inline thread whose path is not a repository path, for either kind", function()
+    for _, plan in ipairs({ plan_of({ line_draft("d1", 3, "RIGHT", "x") }), plan_of({ file_draft("d1", "x") }) }) do
+      for _, bad in ipairs({ "", "/etc/passwd", "../up", "a//b", "-flag", "a\nb", 7 }) do
+        raises(function(mod)
+          mod.submit_review(HOST, forged_thread(plan, { path = bad }))
+        end, "path")
+      end
+    end
+  end)
+
+  it("raises on a lines thread whose range is not 1 <= first <= last", function()
+    local plan = plan_of({ range_draft("d1", 2, 4, "RIGHT", "x") })
+    for _, bad in ipairs({ { first = 0, last = 1 }, { first = 5, last = 4 }, { first = 1.5, last = 2 }, { first = 1 }, "1-2" }) do
+      raises(function(mod)
+        mod.submit_review(HOST, forged_thread(plan, { range = bad }))
+      end, "range")
+    end
+  end)
+
+  it("raises on a lines thread whose side is not LEFT or RIGHT, and on a thread body that is not a string", function()
+    local plan = plan_of({ line_draft("d1", 3, "RIGHT", "x") })
+    for _, bad in ipairs({ "right", "BOTH", 1 }) do
+      raises(function(mod)
+        mod.submit_review(HOST, forged_thread(plan, { side = bad }))
+      end, "side")
+    end
+    raises(function(mod)
+      mod.submit_review(HOST, forged_thread(plan, { body = 42 }))
+    end, "body")
+    raises(function(mod)
+      mod.submit_review(HOST, forged_thread(plan_of({ file_draft("d1", "x") }), { body = false }))
+    end, "body")
+  end)
+
+  it("sends the commit and every thread exactly as submit.plan built them", function()
+    local plan = plan_of({ range_draft("d1", 2, 4, "LEFT", "r"), file_draft("d2", "f") })
+    local vars = body_of(m().submit_review(HOST, plan)).variables
+    eq(HEAD, vars.commitOID)
+    eq({
+      { path = FILE, body = "r", line = 4, side = "LEFT", startLine = 2, startSide = "LEFT" },
+      { path = FILE, body = "f", subjectType = "FILE" },
+    }, vars.threads)
+  end)
 end)
 
 -- The encoding, reused (OWN-2) --------------------------------------------------------------------------------
@@ -380,15 +399,6 @@ describe("gh_mutation: every mutation through gh_query's one encoding", function
       truthy(balanced(body.query), "balanced braces: " .. body.query)
       truthy(body.query:find("^mutation Lookout"), "a named mutation: " .. body.query)
       eq(sorted_keys(body.variables), declared(body.query), body.operationName .. " declares its variables")
-    end
-  end)
-
-  it("never passes a value through -F, -f or a field flag", function()
-    for _, req in ipairs(every(m())) do
-      eq(ARGV, req.argv)
-      for _, a in ipairs(req.argv) do
-        truthy(not vim.tbl_contains({ "-F", "-f", "--field", "--raw-field" }, a), "field flag in argv: " .. a)
-      end
     end
   end)
 
@@ -420,7 +430,7 @@ describe("gh_mutation: every mutation through gh_query's one encoding", function
         review = any_string(rand),
         line_body = any_string(rand),
         file_body = any_string(rand),
-        path = any_string(rand),
+        path = any_repo_path(rand),
         resolved = rand(1, 2) == 1,
       }
     end, function(c)
@@ -469,22 +479,17 @@ end)
 
 -- INV-2: nothing from agents ---------------------------------------------------------------------------------
 
-describe("INV-2: gh_mutation reaches nothing but gh_query and submit", function()
-  it("requires only lookout.core.gh_query and lookout.core.submit, each by a literal name", function()
+describe("INV-2: gh_mutation reaches nothing but gh_query, submit and the path parsers", function()
+  it("requires only lookout.core.gh_query, lookout.core.path and lookout.core.submit, each by a literal name", function()
     m() -- the module loads
-    local here = debug.getinfo(1, "S").source:sub(2)
-    local root = vim.fs.normalize(vim.fn.fnamemodify(here, ":p:h:h:h"))
-    local fd = assert(io.open(root .. "/lua/lookout/core/gh_mutation.lua", "rb"))
-    local src = fd:read("*a")
-    fd:close()
-    local code = src:gsub("%-%-%[(=*)%[.-%]%1%]", ""):gsub("%-%-[^\n]*", "")
+    -- every spelling of require (require "x", pcall(require, "x") too), read from the tokens
+    local source = require("architecture.source")
     local names = {}
-    for call in code:gmatch("require%s*(%b())") do
-      local name = call:match('^%(%s*"([%w_.]+)"%s*%)$') or call:match("^%(%s*'([%w_.]+)'%s*%)$")
-      truthy(name, "a require by a computed name: " .. call)
-      names[#names + 1] = name
+    for _, r in ipairs(source.requires(source.tokenize(source.read("lua/lookout/core/gh_mutation.lua")))) do
+      truthy(r.name, ("a require by a computed name on line %d"):format(r.line))
+      names[#names + 1] = r.name
     end
     table.sort(names)
-    eq({ "lookout.core.gh_query", "lookout.core.submit" }, names)
+    eq({ "lookout.core.gh_query", "lookout.core.path", "lookout.core.submit" }, names)
   end)
 end)

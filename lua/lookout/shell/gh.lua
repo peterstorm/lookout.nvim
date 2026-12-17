@@ -22,7 +22,10 @@
 --   * a review whose outcome is not known — past timeouts.submit_ms, a non-zero exit without GitHub's
 --     `errors` (a lost connection), `errors` holding INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT (GitHub may
 --     have posted it), an answer that does not show the posted review — is submit_unknown{pr} (LC-1's
---     lose: the record is kept and the next submit reconciles first).
+--     lose: the record is kept and the next submit reconciles first);
+--   * a reply or resolve whose outcome is not known — the same endings, when they answer fetch_failed —
+--     is fetch_failed whose detail ends saying GitHub may have done it ("the reply may have been posted:
+--     check the thread before sending it again"), as the closed set has no unknown-outcome kind for them.
 -- auth_status answers fetch_failed{op = "auth_status"} when gh's report names no account it can read.
 -- open_prs takes the viewer's login (for review_requested) from that same `gh auth status` read, run
 -- beside the first index page, so a refresh runs no GraphQL query but the index's; an auth failure is
@@ -76,15 +79,21 @@ local OP = {
 ---@field op string
 ---@field action "reply" | "resolve" | "unresolve"
 ---@field field string
+---@field unknown string  what a fetch_failed whose outcome is unknown adds to its detail: GitHub may have done it
 
 ---@type lookout.gh.ThreadMutation
-local REPLY = { op = OP.reply, action = "reply", field = "addPullRequestReviewThreadReply" }
+local REPLY = {
+  op = OP.reply,
+  action = "reply",
+  field = "addPullRequestReviewThreadReply",
+  unknown = "the reply may have been posted: check the thread before sending it again",
+}
 
 ---set_resolved's mutation, by the state asked for.
 ---@type table<boolean, lookout.gh.ThreadMutation>
 local TOGGLE = {
-  [true] = { op = OP.resolve, action = "resolve", field = "resolveReviewThread" },
-  [false] = { op = OP.unresolve, action = "unresolve", field = "unresolveReviewThread" },
+  [true] = { op = OP.resolve, action = "resolve", field = "resolveReviewThread", unknown = "the thread may have been resolved" },
+  [false] = { op = OP.unresolve, action = "unresolve", field = "unresolveReviewThread", unknown = "the thread may have been unresolved" },
 }
 
 ---GitHub's GraphQL error types that say it did not decide to refuse: a mutation answered with one was
@@ -536,8 +545,24 @@ function M.new(binding, timeouts)
     return r
   end
 
+  ---A failure of `m` whose outcome is unknown: a fetch_failed says in its detail that GitHub may have done
+  ---it (the closed set has no unknown-outcome kind for a thread mutation, ADR-0007); any other error
+  ---(logged out, rate limited) says GitHub did not, and is answered as it is.
+  ---@param m lookout.gh.ThreadMutation
+  ---@param r lookout.Err
+  ---@return lookout.Err
+  local function maybe_done(m, r)
+    if r.error.kind ~= "fetch_failed" then
+      return r
+    end
+    return fetch_failed(m.op, ("%s; %s"):format(r.error.detail, m.unknown))
+  end
+
   ---Inside a flow: a reply or resolve mutation, armed with gh_ms: `answer(payload)` of what GitHub
-  ---answered in data.<m.field>, reply_refused{m.action} when GitHub refuses it.
+  ---answered in data.<m.field>, reply_refused{m.action} when GitHub refuses it. A run that never started
+  ---and a rate limit GitHub did not take are answered as they are; a timeout, a non-zero exit without
+  ---GitHub's errors (a lost connection), a transient GitHub error and an answer `answer` cannot read
+  ---leave the outcome unknown, and their fetch_failed says so (maybe_done).
   ---@param m lookout.gh.ThreadMutation
   ---@param req lookout.GhRequest
   ---@param answer fun(payload: any): lookout.Result
@@ -549,14 +574,17 @@ function M.new(binding, timeouts)
     end
     local ending = mutation_ending(r.value)
     if ending.kind == "timed_out" then
-      return timed_out(m.op, timeouts.gh_ms)
-    elseif ending.kind == "failed" or ending.kind == "rate_limited" or ending.kind == "undecided" then
+      return maybe_done(m, timed_out(m.op, timeouts.gh_ms))
+    elseif ending.kind == "rate_limited" then
       return failed(ending.out, { op = m.op, host = host })
+    elseif ending.kind == "failed" or ending.kind == "undecided" then
+      return maybe_done(m, failed(ending.out, { op = m.op, host = host }))
     elseif ending.kind == "refused" then
       local reason = message_of(ending.errors[1]) or ("GitHub refused to " .. m.action .. " the thread")
       return result.err({ kind = "reply_refused", action = m.action, reason = reason })
     end
-    return answer(at(ending.decoded, "data", m.field))
+    local answered = answer(at(ending.decoded, "data", m.field))
+    return answered.ok and answered or maybe_done(m, answered)
   end
 
   ---@type lookout.GhPort

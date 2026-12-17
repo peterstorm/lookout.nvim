@@ -76,6 +76,7 @@ function M.attach(deps)
       hover = deps.ui.hover,
       new_id = shared.random_id,
       notify = deps.notify,
+      log = parts.ports.log,
       now = deps.now,
       config = cfg,
     })

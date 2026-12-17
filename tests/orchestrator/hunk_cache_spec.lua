@@ -6,18 +6,8 @@
 
 local MODULE = "lookout.orchestrator.hunk_cache"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
-
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 local HEAD = sha(1)
 local MERGE_BASE = sha(2)
@@ -48,66 +38,32 @@ end
 
 ---A fake Session: facts() names `s.head`, objects():reads(need) records the need and every read. By
 ---default merge_base answers MERGE_BASE, diff one modified FileDiff for its first path (renamed from its
----second when it names two), diff_files no change, show BASE_LINES; `s.answers[name]` overrides one. While `s.hold` is set, answers wait for `s.release()`.
+---second when it names two), diff_files no change, show BASE_LINES; `s.answers[name]` overrides one. While
+---`s.hold` is set, answers wait for `s.release()`. `s` is the fake ObjectStore itself (orchestrator.support.object_store).
 local function fake_session()
-  local s = {
-    head = { kind = "branch", name = "main", oid = HEAD },
-    needs = {},
-    calls = {}, ---@type { name: string, args: any[] }[]
-    answers = {},
-    hold = false,
-    held = {},
-  }
-  local defaults = {
-    merge_base = function()
-      return ok(MERGE_BASE)
-    end,
-    diff = function(_, _, paths)
-      return ok({ { path = paths[1], old_path = paths[2], status = paths[2] and "R" or "M", binary = false, hunks = { hunk() } } })
-    end,
-    diff_files = function()
-      return ok({})
-    end,
-    show = function()
-      return ok(vim.deepcopy(BASE_LINES))
-    end,
-  }
-  local function read(name, arity)
-    return function(...)
-      local args = { ... }
-      local cb = args[arity + 1]
-      s.calls[#s.calls + 1] = { name = name, args = vim.list_slice(args, 1, arity) }
-      local r = (s.answers[name] or defaults[name])(unpack(args, 1, arity))
-      if s.hold then
-        s.held[#s.held + 1] = function()
-          cb(r)
-        end
-      else
-        cb(r)
-      end
-    end
-  end
-  function s.release()
-    while #s.held > 0 do
-      table.remove(s.held, 1)()
-    end
-  end
-  local objects = {}
-  function objects:reads(need)
-    s.needs[#s.needs + 1] = need
-    return { merge_base = read("merge_base", 2), diff = read("diff", 4), diff_files = read("diff_files", 2), show = read("show", 2) }
-  end
+  local s = require("orchestrator.support.object_store").new({
+    defaults = {
+      merge_base = function()
+        return ok(MERGE_BASE)
+      end,
+      diff = function(_, _, paths)
+        return ok({ { path = paths[1], old_path = paths[2], status = paths[2] and "R" or "M", binary = false, hunks = { hunk() } } })
+      end,
+      diff_files = function()
+        return ok({})
+      end,
+      show = function()
+        return ok(vim.deepcopy(BASE_LINES))
+      end,
+    },
+  })
+  s.head = { kind = "branch", name = "main", oid = HEAD }
   s.session = {}
   function s.session:facts()
     return { head = s.head }
   end
   function s.session:objects()
-    return objects
-  end
-  function s.count(name)
-    return #vim.tbl_filter(function(c)
-      return c.name == name
-    end, s.calls)
+    return s
   end
   return s
 end
@@ -316,6 +272,30 @@ describe("hunk_cache:hunks", function()
       eq(err(failure), hunks_of(cache, summary(7, sha(70))), name)
       s.answers[name] = nil
       eq(true, hunks_of(cache, summary(7, sha(70))).ok, name .. " read again")
+      eq(2, s.count("merge_base"), name)
+    end
+  end)
+
+  it("answers every caller joined on a key the shared read's failure, and caches nothing", function()
+    for _, name in ipairs({ "merge_base", "diff", "show" }) do
+      local s = fake_session()
+      s.hold = true
+      local failure = { kind = "local_failed", op = name, detail = "timed out after 200 ms" }
+      s.answers[name] = err(failure)
+      local cache = require(MODULE).new(s.session)
+      local got = {}
+      for _ = 1, 3 do
+        cache:hunks(summary(7, sha(70)), PATH, function(r)
+          got[#got + 1] = r
+        end)
+      end
+      eq({}, got, name .. ": nothing answers before the read does")
+      s.release()
+      eq({ err(failure), err(failure), err(failure) }, got, name .. ": each joined caller")
+      eq(1, s.count(name), name .. ": one shared read")
+      s.hold = false
+      s.answers[name] = nil
+      eq(true, hunks_of(cache, summary(7, sha(70))).ok, name .. ": the next call reads again")
       eq(2, s.count("merge_base"), name)
     end
   end)

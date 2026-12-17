@@ -38,7 +38,8 @@ local INDEX_OP = "LookoutOpenPrs"
 
 local DELAY_MS = 1000 -- the stand-in's or the shim's delay in the non-blocking cases
 -- NFR-001: a call returns within RETURN_MS, and the repeating TICK_MS timer never goes GAP_MS without
--- firing while it is in flight (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua)
+-- firing while it is in flight (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua;
+-- 50 ms and 100 ms on an idle editor, the bounds the testcase titles name)
 local LIMITS = require("support.budget").nfr001(DELAY_MS)
 local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
 local TICK_MS = 10
@@ -110,12 +111,8 @@ local function index_page(head, base)
   }
 end
 
----Waits on the event loop until `pred` holds; fails the testcase naming `what` otherwise.
-local function wait_until(ms, pred, what)
-  if not vim.wait(ms, pred, 5) then
-    error(("timed out after %d ms waiting for %s"):format(ms, what), 2)
-  end
-end
+---Waits on the event loop until `pred` holds (support.driver: bounded, failing the testcase naming `what`).
+local wait_for = require("support.driver").wait_for
 
 ---A Config from `config.parse`, with `timeouts` (partial) over the defaults; nil: `parse({})`.
 local function config_with(timeouts)
@@ -151,9 +148,9 @@ local function new_world(timeouts, index_delay_ms)
   local session = Session.for_dir(r.dir, session_ports, function(res)
     opened = res
   end)
-  wait_until(world.WAIT_MS, function()
+  wait_for("Session.for_dir's answer", function()
     return opened ~= nil
-  end, "Session.for_dir's answer")
+  end, world.WAIT_MS)
   truthy(type(opened) == "table" and opened.ok == true, "Session.for_dir answered " .. vim.inspect(opened))
   truthy(session, "Session.for_dir returned no Session")
   return { repo = r, ports = session_ports, session = session, head = head, base = base }
@@ -294,7 +291,7 @@ local function hunks(w)
 end
 
 ---A call that must succeed before the case under test (undelayed).
-local function settled(w, call, what)
+local function settled(call, what)
   local o = observe(call, world.WAIT_MS)
   return assert_ok(only_answer(o, what, world.WAIT_MS), what)
 end
@@ -332,16 +329,16 @@ end
 
 ---One manual refresh answering ok, and its changed-head fetch done: PR #7 is indexed and its head is local.
 local function refreshed(w)
-  settled(w, refresh(w), "session:refresh(\"manual\")")
-  wait_until(world.WAIT_MS, function()
+  settled(refresh(w), "session:refresh(\"manual\")")
+  wait_for("the refresh's changed-head fetch", function()
     return #world.git_calls("fetch") > 0
-  end, "the refresh's changed-head fetch")
+  end, world.WAIT_MS)
 end
 
 ---One manual refresh (its changed-head fetch included) and one object read, each answering ok.
 local function refresh_fetch_and_read(w)
   refreshed(w)
-  settled(w, show_at_head(w), "objects:reads(need.pr(7)).show")
+  settled(show_at_head(w), "objects:reads(need.pr(7)).show")
 end
 
 ---FR-074 under NFR-022: with the shim delaying `delays` past `git_ms`, `call` answers once with
@@ -408,7 +405,7 @@ describe("CT-16 adapter timeouts", function()
   it("FR-074: NFR-022 with git_ms = 200 and the shim delaying show 1000 ms, objects:reads(need.pr(n)).show answers once with local_failed naming the timeout within 600 ms, and runs no git fetch: a timeout is not a missing object", function()
     local git_ms = 200
     local w = new_world({ git_ms = git_ms })
-    settled(w, fetch_pr(w), "objects:fetch_pr")
+    settled(fetch_pr(w), "objects:fetch_pr")
     assert_local_timeout_without_refetch(w, git_ms, { show = 1000 }, show_at_head(w), "objects:reads(need.pr(7)).show")
   end)
 
@@ -428,7 +425,7 @@ describe("CT-16 adapter timeouts", function()
 end)
 
 describe("CT-16 non-blocking calls", function()
-  it("FR-103: NFR-001 with the stand-in gh delaying the index 1000 ms, session:refresh(\"manual\") returns within 50 ms, a 10 ms timer fires with no gap over 100 ms while it waits, and its callback runs once outside a fast event", function()
+  it("FR-103: NFR-001 with the stand-in gh delaying the index 1000 ms, session:refresh(\"manual\") returns within the NFR-001 return bound (50 ms on an idle editor), a 10 ms timer fires with no gap over the NFR-001 gap bound (100 ms on an idle editor) while it waits, and its callback runs once outside a fast event", function()
     local w = new_world(nil, DELAY_MS)
     local cap = DELAY_MS + world.WAIT_MS
     local o = observe(refresh(w), cap)
@@ -436,7 +433,7 @@ describe("CT-16 non-blocking calls", function()
     assert_ok(o.answers[1].result, "session:refresh(\"manual\")")
   end)
 
-  it("FR-103: NFR-001 with the shim delaying fetch 1000 ms, objects:fetch_pr returns within 50 ms, a 10 ms timer fires with no gap over 100 ms while it waits, and its callback runs once outside a fast event", function()
+  it("FR-103: NFR-001 with the shim delaying fetch 1000 ms, objects:fetch_pr returns within the NFR-001 return bound (50 ms on an idle editor), a 10 ms timer fires with no gap over the NFR-001 gap bound (100 ms on an idle editor) while it waits, and its callback runs once outside a fast event", function()
     local w = new_world(nil)
     world.slow_git({ fetch = DELAY_MS })
     local cap = DELAY_MS + world.WAIT_MS
@@ -445,9 +442,9 @@ describe("CT-16 non-blocking calls", function()
     assert_ok(o.answers[1].result, "objects:fetch_pr")
   end)
 
-  it("FR-074: NFR-001 with the shim delaying show 1000 ms, objects:reads(need.pr(n)).show returns within 50 ms, a 10 ms timer fires with no gap over 100 ms while it waits, and its callback runs once outside a fast event", function()
+  it("FR-074: NFR-001 with the shim delaying show 1000 ms, objects:reads(need.pr(n)).show returns within the NFR-001 return bound (50 ms on an idle editor), a 10 ms timer fires with no gap over the NFR-001 gap bound (100 ms on an idle editor) while it waits, and its callback runs once outside a fast event", function()
     local w = new_world(nil)
-    settled(w, fetch_pr(w), "objects:fetch_pr")
+    settled(fetch_pr(w), "objects:fetch_pr")
     world.slow_git({ show = DELAY_MS })
     local cap = DELAY_MS + world.WAIT_MS
     local o = observe(show_at_head(w), cap)
@@ -455,7 +452,7 @@ describe("CT-16 non-blocking calls", function()
     assert_ok(o.answers[1].result, "objects:reads(need.pr(7)).show")
   end)
 
-  it("FR-074: NFR-001 with the shim delaying merge-base, diff and show 1000 ms, hunk_cache:hunks returns within 50 ms, a 10 ms timer fires with no gap over 100 ms while it waits, and its callback runs once outside a fast event", function()
+  it("FR-074: NFR-001 with the shim delaying merge-base, diff and show 1000 ms, hunk_cache:hunks returns within the NFR-001 return bound (50 ms on an idle editor), a 10 ms timer fires with no gap over the NFR-001 gap bound (100 ms on an idle editor) while it waits, and its callback runs once outside a fast event", function()
     local w = new_world(nil)
     refreshed(w)
     world.slow_git({ ["merge-base"] = DELAY_MS, diff = DELAY_MS, show = DELAY_MS })

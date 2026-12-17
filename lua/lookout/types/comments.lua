@@ -360,6 +360,7 @@
 ---@field hover fun()              the LSP hover K falls back to (vim.lsp.buf.hover, looked up at call time)
 ---@field new_id fun(): string     a fresh random id for a draft (a refused reply takes its thread's id)
 ---@field notify lookout.NotifyFn
+---@field log lookout.LogPort      the Session's log: the cause of a submission whose outcome is unknown
 ---@field now fun(): integer
 ---@field config lookout.Config
 

@@ -37,6 +37,7 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local display = require("support.display")
 
 local M = {}
 
@@ -447,6 +448,83 @@ function M.commit_prs_body(nodes)
   return { data = { repository = { object = { __typename = "Commit", associatedPullRequests = { nodes = nodes } } } } }
 end
 
+---The GraphQL variable LookoutCommitPrs names its commit in (core/gh_query.lua's commit → PRs read): the
+---stand-in keys a commit's answer on it.
+M.COMMIT_VAR = "oid"
+
+---@class review_world.CommitAnswer
+---@field oid string        the commit
+---@field nodes table[]?    its associated PRs (commit_pr_node values)
+---@field body table?       a whole answer instead (a fixture's)
+
+---The stand-in's LookoutCommitPrs answers (World:serve's responses[OPS.commit_prs]): each listed commit's
+---PRs keyed on COMMIT_VAR, then `others` (default none) for every other commit.
+---@param commits review_world.CommitAnswer[]
+---@param others table[]?   the PRs every other commit is associated with
+---@return table[]
+function M.commit_prs_answers(commits, others)
+  local out = {}
+  for _, c in ipairs(commits) do
+    out[#out + 1] = { stdout = c.body or M.commit_prs_body(assert(c.nodes, "a commit answer needs nodes or a body")), when = { [M.COMMIT_VAR] = c.oid }, repeats = true }
+  end
+  out[#out + 1] = { stdout = M.commit_prs_body(others or {}), repeats = true }
+  return out
+end
+
+---@class review_world.ThreadComment
+---@field id integer          its databaseId (its node id is "PRRC_<id>")
+---@field author string|userdata   a login, or vim.NIL for a deleted account
+---@field body string
+---@field created_at integer  epoch seconds
+---@field url string?         default: #142's discussion_r<id>
+
+---@class review_world.ThreadAnswer
+---@field id string
+---@field path string
+---@field line integer        on the PR's head (RIGHT)
+---@field resolved boolean
+---@field comments review_world.ThreadComment[]   oldest first
+
+---GitHub's LookoutReviewThreads answer for `threads`: one page, every thread a LINE thread on the head
+---side. The one builder of that shape (World:serve answers the model's threads through it).
+---@param threads review_world.ThreadAnswer[]
+---@return table
+function M.threads_answer(threads)
+  local nodes = {}
+  for i, t in ipairs(threads) do
+    local comments = {}
+    for k, c in ipairs(t.comments) do
+      comments[k] = {
+        id = "PRRC_" .. c.id,
+        databaseId = c.id,
+        author = actor(c.author),
+        body = c.body,
+        createdAt = iso(c.created_at),
+        url = c.url or ("%s/pull/%d#discussion_r%d"):format(M.URL, M.PR, c.id),
+      }
+    end
+    nodes[i] = {
+      id = t.id,
+      isResolved = t.resolved,
+      isOutdated = false,
+      subjectType = "LINE", -- GitHub always answers it; gh_parse drops a thread without one
+      path = t.path,
+      line = t.line,
+      originalLine = t.line,
+      startLine = vim.NIL,
+      diffSide = "RIGHT",
+      comments = { totalCount = #comments, nodes = comments },
+    }
+  end
+  return {
+    data = {
+      repository = {
+        pullRequest = { reviewThreads = { totalCount = #nodes, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = nodes } },
+      },
+    },
+  }
+end
+
 ---The PR's GraphQL node id (PrCore.id, addPullRequestReview's pullRequestId): distinct per PR number.
 ---@param pr { number: integer }
 ---@return string
@@ -454,13 +532,19 @@ local function node_id(pr)
   return "PR_kwDO" .. pr.number
 end
 
+---A PR's node in the index answer (LookoutOpenPrs), from the model's fields, `overrides` over it (a
+---GraphQL field the model does not carry, e.g. reviewRequests or viewerLatestReviewRequest). The one
+---builder of that shape: World:serve answers the model's open PRs through it; a spec answering an index
+---of its own builds its nodes here.
 ---@param pr review_world.Pr
-local function index_node(pr)
+---@param overrides table?   GraphQL fields over the node
+---@return table
+function M.index_node(pr, overrides)
   local files = {}
   for i, f in ipairs(pr.files) do
     files[i] = { path = f.path, additions = f.additions, deletions = f.deletions, changeType = f.change_type }
   end
-  return {
+  local node = {
     id = node_id(pr),
     number = pr.number,
     title = pr.title,
@@ -476,6 +560,27 @@ local function index_node(pr)
     baseRefOid = pr.base,
     updatedAt = iso(pr.updated_at),
     files = { totalCount = #files, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = files },
+  }
+  return overrides and vim.tbl_extend("force", node, overrides) or node
+end
+
+---One index page answer (LookoutOpenPrs): `nodes` (index_node values), of `opts.total` open PRs (default
+---#nodes), with a next page after `opts.cursor` when `opts.has_next`.
+---@param nodes table[]
+---@param opts { total: integer?, has_next: boolean?, cursor: string? }?
+---@return table
+function M.index_page(nodes, opts)
+  opts = opts or {}
+  return {
+    data = {
+      repository = {
+        pullRequests = {
+          totalCount = opts.total or #nodes,
+          pageInfo = { hasNextPage = opts.has_next == true, endCursor = opts.cursor or vim.NIL },
+          nodes = nodes,
+        },
+      },
+    },
   }
 end
 
@@ -514,40 +619,15 @@ end
 
 ---@param pr review_world.Pr
 local function threads_body(pr)
-  local nodes = {}
-  for i, t in ipairs(pr.threads) do
-    nodes[i] = {
+  return M.threads_answer(vim.tbl_map(function(t)
+    return {
       id = t.id,
-      isResolved = t.resolved,
-      isOutdated = false,
-      subjectType = "LINE",
       path = t.path,
       line = t.line,
-      originalLine = t.line,
-      startLine = vim.NIL,
-      diffSide = "RIGHT",
-      comments = {
-        totalCount = 1,
-        nodes = {
-          {
-            id = "PRRC_" .. t.database_id,
-            databaseId = t.database_id,
-            author = actor(t.author),
-            body = t.body,
-            createdAt = iso(BASE_TIME + 600),
-            url = t.url,
-          },
-        },
-      },
+      resolved = t.resolved,
+      comments = { { id = t.database_id, author = t.author, body = t.body, created_at = BASE_TIME + 600, url = t.url } },
     }
-  end
-  return {
-    data = {
-      repository = {
-        pullRequest = { reviewThreads = { totalCount = #nodes, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = nodes } },
-      },
-    },
-  }
+  end, pr.threads))
 end
 
 local function not_found(n)
@@ -585,7 +665,7 @@ function World:serve(opts)
   local open = {}
   for _, n in ipairs(numbers) do
     if self.prs[n].state == "OPEN" then
-      open[#open + 1] = index_node(self.prs[n])
+      open[#open + 1] = M.index_node(self.prs[n])
     end
   end
   local details = opts.details or numbers
@@ -605,17 +685,7 @@ function World:serve(opts)
   end
   local responses = {
     [M.OPS.index] = {
-      {
-        stdout = {
-          data = {
-            repository = {
-              pullRequests = { totalCount = #open, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = open },
-            },
-          },
-        },
-        repeats = true,
-        delay_ms = opts.index_delay_ms,
-      },
+      { stdout = M.index_page(open), repeats = true, delay_ms = opts.index_delay_ms },
     },
     [M.OPS.detail] = detail,
     [M.OPS.threads] = threads,
@@ -860,44 +930,39 @@ function M.panel_cursor()
   return win and vim.api.nvim_win_get_cursor(win)[1]
 end
 
----The current tab's floating windows with their buffers' lines.
----@return { win: integer, buf: integer, lines: string[], safe: boolean }[]
-function M.floats()
+---@class review_world.Float
+---@field win integer
+---@field buf integer
+---@field title string      the float's title as one string ("" when untitled; support.display.win_title)
+---@field lines string[]    its buffer's lines
+---@field safe boolean      its buffer is a lookout buffer
+
+---The floating windows of the current tab (every tab's with `opts.all_tabs`), each with its title and
+---its buffer's lines. The one float reader of the worlds: overlay_world.floats is its every-tab view.
+---@param opts { all_tabs: boolean? }?
+---@return review_world.Float[]
+function M.floats(opts)
+  local wins = (opts and opts.all_tabs) and vim.api.nvim_list_wins() or vim.api.nvim_tabpage_list_wins(0)
   local out = {}
-  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+  for _, w in ipairs(wins) do
     if vim.api.nvim_win_get_config(w).relative ~= "" then
       local buf = vim.api.nvim_win_get_buf(w)
-      out[#out + 1] = { win = w, buf = buf, lines = M.buf_lines(buf), safe = M.is_safe(buf) }
+      out[#out + 1] = { win = w, buf = buf, title = display.win_title(w), lines = M.buf_lines(buf), safe = M.is_safe(buf) }
     end
   end
   return out
-end
-
----A float window's title as one string ("" when untitled): Neovim answers a title set as a string as
----a list of [text, highlight] chunks.
----@param win integer
----@return string
-local function float_title(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(chunk)
-      return type(chunk) == "table" and chunk[1] or chunk
-    end, title))
-  end
-  return title or ""
 end
 
 ---The first float whose text, its title then its buffer's lines, contains `needle` (plain), or nil.
 ---Its `lines` are that text, the title first when the float has one: what the user reads in it (the
 ---blame card puts "#<n> <title>" in the title, shell/peek).
 ---@param needle string
----@return { win: integer, buf: integer, lines: string[], safe: boolean }?
+---@return review_world.Float?
 function M.float_with(needle)
   for _, f in ipairs(M.floats()) do
-    local title = float_title(f.win)
-    local lines = title == "" and f.lines or vim.list_extend({ title }, f.lines)
+    local lines = f.title == "" and f.lines or vim.list_extend({ f.title }, f.lines)
     if table.concat(lines, "\n"):find(needle, 1, true) then
-      return { win = f.win, buf = f.buf, lines = lines, safe = f.safe }
+      return { win = f.win, buf = f.buf, title = f.title, lines = lines, safe = f.safe }
     end
   end
   return nil
@@ -1173,6 +1238,24 @@ function M.observe()
     opened = #world.opened(),
     hovers = #world.hovers(),
   }
+end
+
+---The texts a vim.ui.select call (support.world's stand-in, world.selects()) shows for its items: each
+---item's format_item text when the call gave one, else the item itself when it is a string, else its
+---`text` field, else vim.inspect of it. The one reader of a select's texts (history and overlay views).
+---@param sel lookout.test.Select
+---@return string[]
+function M.select_texts(sel)
+  return vim.tbl_map(function(item)
+    if sel.opts.format_item then
+      return sel.opts.format_item(item)
+    elseif type(item) == "string" then
+      return item
+    elseif type(item) == "table" and type(item.text) == "string" then
+      return item.text
+    end
+    return vim.inspect(item)
+  end, sel.items)
 end
 
 return M

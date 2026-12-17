@@ -200,16 +200,13 @@ end
 ---@param n integer
 ---@return string
 function M.head(n)
-  local heads = assert(built, "call ow.repo() first").heads
-  local sha = assert(heads[n], "no PR " .. n)
-  return sha
+  return assert(assert(built, "call ow.repo() first").heads[n], "no PR " .. n)
 end
 
 ---main's SHA in the origin, the base of every PR.
 ---@return string
 function M.base()
-  local b = assert(built, "call ow.repo() first")
-  return b.base
+  return assert(built, "call ow.repo() first").base
 end
 
 -- Shell: the stand-in gh ------------------------------------------------------------------------------------------
@@ -315,11 +312,14 @@ local function lookout_namespaces()
   return ids
 end
 
+---Every lookout extmark in `bufnr`. A buffer that no longer exists raises: an absence check
+---(eq({}, ow.marks(buf))) must look at a buffer that is there, never pass because it is gone. No lookout
+---namespace yet is a real answer (lookout drew nothing anywhere) and reads as no marks.
 local function lookout_extmarks(bufnr)
-  local all = {}
   if not vim.api.nvim_buf_is_valid(bufnr) then
-    return all
+    error(("buffer %s does not exist: no marks to read"):format(tostring(bufnr)), 3)
   end
+  local all = {}
   for _, ns in ipairs(lookout_namespaces()) do
     for _, m in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })) do
       all[#all + 1] = { line = m[2] + 1, details = m[4] }
@@ -424,23 +424,13 @@ function M.style_highlights(kind)
   return { open = hl("Open"), draft = hl("Draft"), mine = hl("Mine") }
 end
 
----Every floating window: its title (chunks joined) and its buffer's lines.
+---Every floating window of every tab: its title (chunks joined) and its buffer's lines. review_world's
+---float reader across all tabs, in this world's shape.
 ---@return { win: integer, title: string, lines: string[] }[]
 function M.floats()
-  local out = {}
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    local cfg = vim.api.nvim_win_get_config(w)
-    if cfg.relative and cfg.relative ~= "" then
-      local title = cfg.title
-      if type(title) == "table" then
-        title = table.concat(vim.tbl_map(function(c)
-          return type(c) == "table" and c[1] or tostring(c)
-        end, title))
-      end
-      out[#out + 1] = { win = w, title = title or "", lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(w), 0, -1, false) }
-    end
-  end
-  return out
+  return vim.tbl_map(function(f)
+    return { win = f.win, title = f.title, lines = f.lines }
+  end, require("acceptance.support.review_world").floats({ all_tabs = true }))
 end
 
 ---@class lookout.test.OverlayEvents

@@ -264,7 +264,7 @@
 ---@field writer string               who this session is across restarts: setup passes the checkout's toplevel (GitFacts.toplevel)
 ---@field rev_id fun(): string        a fresh random revision id
 ---@field now fun(): integer          epoch seconds, looked up at call time
----@field on_lost fun(lines: string[])                               one describe_lost line per newly lost item (setup: notify.line each)
+---@field on_lost fun(lines: string[])                               the store's notification lines (setup: notify.line each): one describe_lost line per newly lost item, and the once-only local_failed line for a review file that is not this review's document (store.load) or a saved-revs file read only in part (store.saved_revs)
 ---@field on_dropped fun(path: string, dropped: lookout.Dropped[])  items the parser left out of a file (setup: the log ring)
 
 ---Durable review state and the commit-prs cache (AD-4). Every function returns at once and answers its

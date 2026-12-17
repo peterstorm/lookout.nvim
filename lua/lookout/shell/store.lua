@@ -23,9 +23,12 @@
 -- never overwritten: each write to it answers local_failed naming it and the cause. A load of one that is
 -- not this review's document announces that refusal as one line, local_failed{op = "store.load"} through
 -- result.describe (FR-101), once until a load finds the file readable or refused for another cause. It
--- goes through on_lost, the one notification line StoreOpts gives the store (types/store.lua declares
--- on_lost for lost-edit lines only, and no channel for this one: a deviation, kept to that callback's
--- signature). A saved-revs write that fails is retried by the next load or save of that review. Lost
+-- goes through on_lost, the one notification channel StoreOpts gives the store (types/store.lua). A
+-- saved-revs file that is not JSON or holds a malformed section or rev is read for what it
+-- holds; its drops go to on_dropped, and on_lost announces once, as one local_failed{op =
+-- "store.saved_revs"} line naming the file, that lost-edit detection (NFR-023) is weakened for that
+-- review; the load then rewrites the file whole, so a later read has nothing to announce. A saved-revs
+-- write that fails is retried by the next load or save of that review. Lost
 -- edits are looked for on every load and on the re-read inside every save; each is announced once through
 -- on_lost, and the writer's saved rev for it becomes the winner's. Two Neovims of one writer (one
 -- checkout) keep their saved revs apart in memory; the last to write the file wins, which can repeat or
@@ -404,6 +407,10 @@ function M.new(opts)
       saved, dropped = parse_saved(decode(bytes.value))
     end
     report_dropped(path, dropped)
+    if #dropped > 0 then -- read once per review per store: saved_by_key answers every later call
+      local detail = ("%s is unreadable in part, so an edit another session made while this one was closed may not be named as lost"):format(path)
+      opts.on_lost({ result.describe({ kind = "local_failed", op = "store.saved_revs", detail = detail }) })
+    end
     saved_by_key[ks] = saved
     on_disk_by_key[ks] = #dropped == 0 and saved or nil -- a file with drops is rewritten whole
     return result.ok(saved)

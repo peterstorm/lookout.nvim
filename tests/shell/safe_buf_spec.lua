@@ -5,11 +5,14 @@
 
 local safe_buf = require("lookout.shell.safe_buf")
 
+local display = require("support.display")
+local close_floats = require("support.view").close_floats
+
 ---A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
 ---@param s string
 ---@return boolean
 local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
+  return display.has_control(s, { tab = true })
 end
 
 ---Makes Neovim process `buf`'s modelines, as entering it would: `:doautocmd BufEnter` with the buffer
@@ -36,15 +39,6 @@ end
 local function wipe(buf)
   if vim.api.nvim_buf_is_valid(buf) then
     vim.api.nvim_buf_delete(buf, { force = true })
-  end
-end
-
----Closes every float, leaving the current tab's first normal window current.
-local function close_floats()
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(win).relative ~= "" then
-      vim.api.nvim_win_close(win, true)
-    end
   end
 end
 

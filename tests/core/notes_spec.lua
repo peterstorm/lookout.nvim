@@ -16,31 +16,9 @@ local function file_note(id, path, body)
   return { kind = "file", id = id, path = path, rev = { kind = "worktree" }, body = body }
 end
 
----Lines over a small alphabet, so repeats are common and the diff has real choices to make.
-local function random_lines(rand, max_len)
-  local lines = {}
-  for i = 1, rand(1, max_len) do
-    lines[i] = ({ "a", "b", "end", "", "}" })[rand(1, 5)]
-  end
-  return lines
-end
-
----A random edit of lines: kept, rewritten, deleted, with lines inserted between them.
-local function random_edit(rand, lines)
-  local out = {}
-  for _, line in ipairs(lines) do
-    local roll = rand(1, 10)
-    if roll <= 6 then
-      out[#out + 1] = line
-    elseif roll <= 8 then
-      out[#out + 1] = "local " .. rand(1, 3)
-    end
-    if rand(1, 6) == 1 then
-      out[#out + 1] = "inserted"
-    end
-  end
-  return out
-end
+---Random lines over a small alphabet (repeats are common, so the diff has real choices to make) and
+---random edits of them: support.gen.
+local gen = require("support.gen")
 
 ---The DraftDrift of a note written on the content loaded, of a drift, and of a drift that could not be read.
 local AT_HEAD, UNREADABLE = { kind = "head" }, { kind = "unreadable" }
@@ -103,9 +81,9 @@ describe("place", function()
     local drift = require("lookout.core.drift")
     local seen = {}
     property(function(rand)
-      local old = random_lines(rand, 14)
+      local old = gen.random_lines(rand, { min = 1, max = 14 })
       local first = rand(1, #old)
-      return { old = old, new = random_edit(rand, old), range = R(first, rand(first, math.min(#old, first + 4))) }
+      return { old = old, new = gen.random_edit(rand, old), range = R(first, rand(first, math.min(#old, first + 4))) }
     end, function(c)
       local a = anchor.capture(c.old, c.range)
       local n = lines_note("n", "f.lua", a.range, a.snapshot, "body")

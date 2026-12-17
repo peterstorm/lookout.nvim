@@ -3,6 +3,7 @@
 local child = require("harness.child")
 
 local CHILD_SPEC = [[
+require("support.world") -- its after-each cleanup runs the SC-002 check
 local repo = require("support.repo")
 
 local function raw_git(r, args) -- bypasses the helpers, so nothing re-snapshots

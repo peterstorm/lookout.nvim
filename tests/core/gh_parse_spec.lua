@@ -20,15 +20,8 @@ local function stdout_of(name)
   return vim.json.encode(fixture(name))
 end
 
-local function value_of(r, what)
-  truthy(type(r) == "table" and r.ok, ("%s: expected ok, got %s"):format(what or "parse", vim.inspect(r and r.error)))
-  return r.value
-end
-
-local function error_of(r, what)
-  truthy(type(r) == "table" and r.ok == false, ("%s: expected an error, got %s"):format(what or "parse", vim.inspect(r)))
-  return r.error
-end
+local results = require("support.results")
+local value_of, error_of = results.value_of, results.error_of
 
 ---The fields each error kind gh_parse builds must carry (T7's deferred advisory: kinds are parsed at
 ---the gh boundary with every field their describe line reads).
@@ -649,6 +642,24 @@ describe("gh_parse.my_reviews", function()
     eq({ "review" }, dropped_records(parsed.dropped))
   end)
 
+  it("reports the older reviews a cut-short answer leaves out, and keeps the newest it holds", function()
+    local d = fixture("gh/my_reviews.json")
+    d.data.repository.pullRequest.reviews.totalCount = 150
+    d.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage = true
+    local parsed = value_of(gh().my_reviews(vim.json.encode(d), "bob"))
+    eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000003", "PRR_kwDOHx7Yk86A000004" }, ids(parsed.value))
+    eq({ { record = "review", id = "#142", reason = "147 of the viewer's 150 reviews were not read: the answer holds the newest 3" } }, parsed.dropped)
+  end)
+
+  it("reports a cut-short answer whose totalCount is missing by hasPreviousPage alone", function()
+    local d = fixture("gh/my_reviews.json")
+    d.data.repository.pullRequest.reviews.totalCount = nil
+    d.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage = true
+    local parsed = value_of(gh().my_reviews(vim.json.encode(d), "bob"))
+    eq(3, #parsed.value)
+    eq({ { record = "review", id = "#142", reason = "older reviews were not read: the answer holds the newest 3" } }, parsed.dropped)
+  end)
+
   it("drops a null review node with a reason and keeps every review after it", function()
     local d = fixture("gh/my_reviews.json")
     d.data.repository.pullRequest.reviews.nodes[2] = vim.NIL
@@ -1078,7 +1089,9 @@ local function slots(t, out)
   return out
 end
 
----A recorded answer with one value replaced by a random one (or removed).
+---A recorded answer with one to three values replaced by random ones (or removed), as JSON text. Every
+---mutation encodes (a removal leaves at most three holes, far below cjson's sparse-array limit), so an
+---encode failure is a generator defect and raises instead of quietly testing "{}".
 local function mutated(rand, name)
   local d = fixture(name)
   for _ = 1, rand(1, 3) do
@@ -1087,7 +1100,10 @@ local function mutated(rand, name)
     slot[1][slot[2]] = rand(1, 5) == 1 and nil or json_value(rand, 2)
   end
   local ok, text = pcall(vim.json.encode, d)
-  return ok and text or "{}"
+  if not ok then
+    error(("mutated %s does not encode (%s): %s"):format(name, tostring(text), vim.inspect(d)), 2)
+  end
+  return text
 end
 
 local PARSERS = {

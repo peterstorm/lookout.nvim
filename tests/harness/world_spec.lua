@@ -205,12 +205,13 @@ local function wall_ms()
   return s * 1000 + math.floor(us / 1000)
 end
 
----Starts `git version` through lookout's process.run, the shim sleeping 1500 ms first; `answers` collects
----what run calls back.
+---Starts `git version` through lookout's process.run, the shim sleeping `delay_ms` (default 1500) first;
+---`answers` collects what run calls back.
 ---@param answers table[]
 ---@param timeout_ms integer
-local function run_slow_git(answers, timeout_ms)
-  world.slow_git({ version = 1500 })
+---@param delay_ms integer?
+local function run_slow_git(answers, timeout_ms, delay_ms)
+  world.slow_git({ version = delay_ms or 1500 })
   require("lookout.shell.process").run(
     { exe = "git", argv = { "version" }, cwd = world.TMP, timeout_ms = timeout_ms, op = "world_spec" },
     function(r)
@@ -255,24 +256,13 @@ describe("world.restart ends lookout's in-flight work", function()
 
   it("settle_processes waits for lookout's running git call to exit, and raises naming one that outlasts it", function()
     world.git_log()
-    local answers = {}
-    world.slow_git({ version = 300 })
-    require("lookout.shell.process").run(
-      { exe = "git", argv = { "version" }, cwd = world.TMP, timeout_ms = 5000, op = "world_spec" },
-      function(r)
-        answers[#answers + 1] = r
-      end
-    )
+    run_slow_git({}, 5000, 300)
     eq(false, world.spawned("version")[1].exited)
     world.settle_processes(50)
     eq(true, world.spawned("version")[1].exited)
     eq(1, #world.git_calls("version"), "it ran to its end")
 
-    world.slow_git({ version = 1500 })
-    require("lookout.shell.process").run(
-      { exe = "git", argv = { "version" }, cwd = world.TMP, timeout_ms = 5000, op = "world_spec" },
-      function() end
-    )
+    run_slow_git({}, 5000)
     local ok, err = pcall(world.settle_processes, 50, 200)
     eq(false, ok)
     truthy(tostring(err):find("still running", 1, true), tostring(err))

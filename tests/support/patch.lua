@@ -11,19 +11,36 @@ local M = {}
 ---A patch: applies a change to shared state and answers the function that undoes it.
 ---@alias support.patch.Patch fun(): fun()
 
----Runs `body` with `patch` applied and answers what `body` answered. The patch is undone before any
----error from `body` is re-raised, unchanged.
+---Every value of a call, trailing nils included.
+---@return { n: integer, [integer]: any }
+local function pack(...)
+  return { n = select("#", ...), ... }
+end
+
+---Runs `body` with `patch` applied and answers what `body` answered (every value, trailing nils
+---included). The patch is undone before any error from `body` is re-raised, unchanged.
 ---@param patch support.patch.Patch
 ---@param body fun(): ...
 ---@return ...
 function M.with_patched(patch, body)
   local restore = patch()
-  local out = { pcall(body) }
+  local out = pack(pcall(body))
   restore()
   if not out[1] then
     error(out[2], 0)
   end
-  return unpack(out, 2, table.maxn(out))
+  return unpack(out, 2, out.n)
+end
+
+---Runs `body`, then `restore` however `body` ended, and only then re-raises `body`'s error, unchanged:
+---a hand-made save-and-undo (a stand-in installed and removed by the caller) gets with_patched's rule.
+---@param restore fun()
+---@param body fun(): ...
+---@return ...
+function M.restoring(restore, body)
+  return M.with_patched(function()
+    return restore
+  end, body)
 end
 
 ---A patch setting `holder[key]` to `value`; undoing it puts the old value back.

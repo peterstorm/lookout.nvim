@@ -9,8 +9,10 @@
 -- object read and no fetch (AD-22), and no shell module (an exempt orchestrator draws nothing). A choice
 -- that fails is answered and drives LC-2 (a quiet error switches it off, a loud one fails it, shown
 -- through `background`); the next refresh that goes chooses again, so origin is never assumed in the
--- place of a parent that could not be read. facts() and objects() before a choice are the caller's
--- defect, raised.
+-- place of a parent that could not be read. choice() answers where the choice stands at any time and
+-- never raises: pending until for_dir answers, chosen once a repository is, else failed with the last
+-- choice's error (a choice that raised included) until a refresh chooses again. facts() and objects()
+-- before a choice are the caller's defect, raised.
 --
 -- refresh(reason, cb) returns at once. While one runs, every trigger joins it and gets its answer.
 -- Otherwise index_machine.decide says: skip (answers the state), gated (a manual trigger answers
@@ -126,6 +128,7 @@ function M.for_dir(cwd, ports, cb)
   local state = { kind = "empty" } ---@type lookout.IndexState
   local facts ---@type lookout.RepoFacts?
   local objects ---@type lookout.ObjectStore?
+  local choice_failure ---@type lookout.Error?  why the last choice failed, while none is chosen
   local flight ---@type lookout.session.Flight?
   local listeners = {} ---@type { fn: fun(state: lookout.IndexState) }[]  one entry per subscription
   local session = {} ---@type lookout.Session
@@ -176,6 +179,7 @@ function M.for_dir(cwd, ports, cb)
       return choice
     end
     ports.bind_repo(choice.value.repo)
+    choice_failure = nil
     facts = repo_facts(got.value, choice.value)
     objects = object_store.new(facts, { git = ports.git, background = ports.background, log = ports.log })
     return result.ok(nil)
@@ -257,6 +261,14 @@ function M.for_dir(cwd, ports, cb)
     end
   end
 
+  ---After a flow that may have chosen: an answer that failed while none is chosen is the choice's.
+  ---@param answer lookout.Result
+  local function note_choice(answer)
+    if not answer.ok and not facts then
+      choice_failure = answer.error
+    end
+  end
+
   -- Triggers that arrive while for_dir chooses wait for its answer, then go through refresh as usual.
   local choosing = true
   local deferred = {} ---@type { reason: lookout.RefreshReason, cb: lookout.Callback<lookout.IndexState> }[]
@@ -279,6 +291,7 @@ function M.for_dir(cwd, ports, cb)
         return go(decision.reset)
       end, function(outcome)
         flight = nil
+        note_choice(outcome.answer)
         if not outcome.answer.ok and not outcome.shown then
           show(outcome.answer.error, f.manual)
         end
@@ -317,6 +330,14 @@ function M.for_dir(cwd, ports, cb)
     return state
   end
 
+  function session:choice()
+    if facts then
+      return { kind = "chosen", facts = facts }
+    end
+    return choice_failure and { kind = "failed", error = choice_failure } or { kind = "pending" }
+  end
+
+
   function session:facts()
     return facts or error("session: facts() before for_dir chose the repository", 2)
   end
@@ -330,6 +351,7 @@ function M.for_dir(cwd, ports, cb)
     return chosen.ok and { answer = result.ok(session), shown = false } or failed(chosen.error, false)
   end, function(outcome)
     choosing = false
+    note_choice(outcome.answer)
     if not outcome.answer.ok and not outcome.shown then
       show(outcome.answer.error, false)
     end

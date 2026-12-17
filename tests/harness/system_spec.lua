@@ -46,4 +46,34 @@ describe("support.system", function()
     eq(false, ok)
     truthy(tostring(e):find("support-system-no-such-command could not start", 1, true), tostring(e))
   end)
+  it("raises naming the stream when a pipe read fails, instead of answering the partial output", function()
+    local patch = require("support.patch")
+    -- every uv pipe shares one method table: its read_start, wrapped, turns the first data a pipe
+    -- delivers into a read error, as libuv reports ECONNRESET
+    local probe = assert(vim.uv.new_pipe(false))
+    local methods = debug.getmetatable(probe).__index
+    probe:close()
+    local real = methods.read_start
+    local injected = false
+    local ok, e = pcall(patch.with_patched, patch.field(methods, "read_start", function(pipe, cb)
+      return real(pipe, function(err, data)
+        if data and not injected then
+          injected = true
+          return cb("ECONNRESET: connection reset by peer", nil)
+        end
+        return cb(err, data)
+      end)
+    end), function()
+      return system.run({ "sh", "-c", "printf partial" }):wait(5000)
+    end)
+    eq(true, injected, "the read error was delivered")
+    eq(false, ok, "wait raised")
+    truthy(tostring(e):find("support.system: sh: stdout read failed: ECONNRESET", 1, true), tostring(e))
+    eq("partial", system.run({ "sh", "-c", "printf partial" }):wait().stdout, "read_start is restored")
+  end)
+
+  it("answers a process that exits without reading the stdin it was given", function()
+    local r = system.run({ "sh", "-c", "exit 0" }, { stdin = string.rep("x", 1024 * 1024) }):wait(5000)
+    eq(0, r.code)
+  end)
 end)

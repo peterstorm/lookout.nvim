@@ -8,18 +8,8 @@
 
 local MODULE = "lookout.orchestrator.history"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
-
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 local DEFAULT = "main"
 local HEAD = sha(100)
@@ -229,13 +219,7 @@ local function count(w, name)
   return #(w.calls[name] or {})
 end
 
----A callback that collects its answers.
-local function collector()
-  local got = {}
-  return got, function(r)
-    got[#got + 1] = r
-  end
-end
+local collector = require("orchestrator.support.answers").collect
 
 ---A buffer snapshot of src/user.lua (`no_path`: a buffer that is not a file of the repository).
 local function snapshot(opts)
@@ -985,15 +969,7 @@ describe("history in a temp repository", function()
   local repo = require("support.repo")
   local WAIT = support.WAIT_MS * 4
 
-  local FACTS = {
-    toplevel = "/unused",
-    common_dir = "/unused/.git",
-    head = { kind = "branch", name = "main" },
-    remotes = {},
-    remote_heads = {},
-    github = { reason = "origin", repo = { host = "github.com", owner = "o", name = "r" }, fetch = { kind = "remote", remote = "origin" } },
-    default_branch = "main",
-  }
+  local FACTS = require("orchestrator.support.object_store").facts("/unused")
 
   ---main: initial, then #120 (src/user.lua on branch login, merged with a merge commit), then a direct push.
   local function build()

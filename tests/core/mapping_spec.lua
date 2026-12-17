@@ -21,44 +21,11 @@ local function addition(k)
   return { old_start = k, old_count = 0, new_start = k + 1, new_count = 1, old_lines = {}, new_lines = { "pr" } }
 end
 
----Asserts fn(...) raises a precondition message naming map_hunk (not a Lua runtime error).
-local function raises_precondition(fn, ...)
-  local ok, e = pcall(fn, ...)
-  truthy(not ok, "expected map_hunk to raise")
-  local message = tostring(e)
-  truthy(not message:find("attempt to", 1, true), "a Lua runtime error, not the precondition: " .. message)
-  truthy(message:find("map_hunk", 1, true), "the message names map_hunk: " .. message)
-end
+local raises_precondition = require("core.support.contract").raises_precondition
 
----Lines over a small alphabet, so repeats are common and the diff has real choices to make.
-local function random_lines(rand, min_len, max_len)
-  local lines = {}
-  for i = 1, rand(min_len, max_len) do
-    lines[i] = ({ "a", "b", "end", "", "}" })[rand(1, 5)]
-  end
-  return lines
-end
-
----A random local edit of base: lines kept, rewritten, deleted, with lines inserted between them; never
----empty, as a Neovim buffer always has a line.
-local function random_edit(rand, base)
-  local out = {}
-  for _, line in ipairs(base) do
-    local roll = rand(1, 10)
-    if roll <= 6 then
-      out[#out + 1] = line
-    elseif roll <= 8 then
-      out[#out + 1] = "local " .. rand(1, 3)
-    end
-    if rand(1, 6) == 1 then
-      out[#out + 1] = "inserted"
-    end
-  end
-  if #out == 0 then
-    out[1] = ""
-  end
-  return out
-end
+---Random lines over a small alphabet (repeats are common, so the diff has real choices to make) and
+---random local edits of them, never empty as a Neovim buffer always has a line: support.gen.
+local gen = require("support.gen")
 
 ---Every hunk shape over base: each modification range of up to 4 lines and each pure addition.
 local function all_hunks(base)
@@ -148,8 +115,8 @@ describe("map_hunk preconditions", function()
   it("raises for a drift onto an empty buffer", function()
     local mapping = require("lookout.core.mapping")
     local drift = require("lookout.core.drift")
-    raises_precondition(mapping.map_hunk, change({ "a" }, 1, 1), drift.compute({ "a" }, {}))
-    raises_precondition(mapping.map_hunk, addition(0), drift.compute({ "a" }, {}))
+    raises_precondition("map_hunk", mapping.map_hunk, change({ "a" }, 1, 1), drift.compute({ "a" }, {}))
+    raises_precondition("map_hunk", mapping.map_hunk, addition(0), drift.compute({ "a" }, {}))
   end)
 
   it("raises for a hunk whose old lines run past the drift's old side", function()
@@ -157,17 +124,17 @@ describe("map_hunk preconditions", function()
     local drift = require("lookout.core.drift")
     local base = { "a", "b", "c" }
     eq({ kind = "exact", range = R(2, 3) }, mapping.map_hunk(change(base, 2, 3), drift.identity(3)))
-    raises_precondition(mapping.map_hunk, change(base, 2, 3), drift.identity(2))
+    raises_precondition("map_hunk", mapping.map_hunk, change(base, 2, 3), drift.identity(2))
     eq({ kind = "insert", after = 3 }, mapping.map_hunk(addition(3), drift.identity(3)))
-    raises_precondition(mapping.map_hunk, addition(4), drift.identity(3))
-    raises_precondition(mapping.map_hunk, addition(-1), drift.identity(3))
+    raises_precondition("map_hunk", mapping.map_hunk, addition(4), drift.identity(3))
+    raises_precondition("map_hunk", mapping.map_hunk, addition(-1), drift.identity(3))
   end)
 
   it("raises for a modification that starts above the first line", function()
     local mapping = require("lookout.core.mapping")
     local drift = require("lookout.core.drift")
     local h = { old_start = 0, old_count = 1, new_start = 1, new_count = 1, old_lines = { "a" }, new_lines = { "x" } }
-    raises_precondition(mapping.map_hunk, h, drift.identity(3))
+    raises_precondition("map_hunk", mapping.map_hunk, h, drift.identity(3))
   end)
 end)
 
@@ -177,8 +144,8 @@ describe("map_hunk laws", function()
     local drift = require("lookout.core.drift")
     local exact = 0
     property(function(rand)
-      local base = random_lines(rand, 1, 14)
-      return { base = base, buffer = random_edit(rand, base) }
+      local base = gen.random_lines(rand, { min = 1, max = 14 })
+      return { base = base, buffer = gen.random_edit(rand, base, { non_empty = true }) }
     end, function(c)
       local d = drift.compute(c.base, c.buffer)
       for _, h in ipairs(all_hunks(c.base)) do
@@ -197,8 +164,8 @@ describe("map_hunk laws", function()
     local drift = require("lookout.core.drift")
     local seen = {}
     property(function(rand)
-      local base = random_lines(rand, 0, 14)
-      return { base = base, buffer = random_edit(rand, base) }
+      local base = gen.random_lines(rand, { min = 0, max = 14 })
+      return { base = base, buffer = gen.random_edit(rand, base, { non_empty = true }) }
     end, function(c)
       local d, len = drift.compute(c.base, c.buffer), #c.buffer
       for _, h in ipairs(all_hunks(c.base)) do

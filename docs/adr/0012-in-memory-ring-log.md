@@ -50,4 +50,4 @@ There is also a test force. NFR-022 sets per-kind timeouts (30 s gh, 120 s `git 
 
 **Departures from the plan, as built:**
 - There is a second, separate bounded ring. A Session's `LogPort` (`shell/ports.lua`) is callable with a line and keeps `{at, line}` notes, sanitized and at most `log.CAPACITY`, for records the parsers drop (for example a gh record that `gh_parse` refused, named by op and id, never by body). `:Lookout log` merges these notes with the process runs by time. The plan had a single ring of process entries. Notes belong to one Session, while runs are process-wide.
-- ADR-0008 lists exit codes among the fields that may be logged, but an entry does not carry the code. A non-zero exit is logged as `failed` with no kind, and health calls it a "non-zero exit" with its duration.
+- An entry carries no exit code. A non-zero exit is logged as `failed` with no kind, and health calls it a "non-zero exit" with its duration.

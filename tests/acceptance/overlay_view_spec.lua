@@ -67,47 +67,16 @@ local FOUR = {
 
 -- Triggers: Neovim's own dispatchers ---------------------------------------------------------------------------
 
----@param event string
----@param bufnr integer
-local function autocmd(event, bufnr)
-  vim.api.nvim_exec_autocmds(event, { buffer = bufnr, modeline = false })
-end
-
----@param lhs string
-local function keys(lhs)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(lhs, true, false, true), "mx", false)
-end
+-- support.driver: autocommands, keys as typed (mappings applied), bounded waits answering the
+-- predicate's value (a timeout shows `detail()`, when given).
+local driver = require("support.driver")
+local autocmd, keys, wait_until, settle = driver.fire, driver.press, driver.wait_for, driver.settle
 
 ---Keys typed into telescope's prompt in Insert mode (see the header).
 ---@param lhs string
 local function prompt_keys(lhs)
   vim.api.nvim_feedkeys("", "x", false)
   keys("A" .. lhs)
-end
-
----Runs the event loop until `pred` answers a value other than nil/false, or fails naming `what`.
----@param what string
----@param pred fun(): any
----@param ms integer?
----@param detail (fun(): any)?  shown on timeout
-local function wait_until(what, pred, ms, detail)
-  local got
-  local ok = vim.wait(ms or world.WAIT_MS, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error(("timed out waiting for %s%s"):format(what, detail and ("; now: " .. vim.inspect(detail())) or ""), 2)
-  end
-  return got
-end
-
----Runs the event loop for `ms` with nothing to wait for (an absence is checked after it).
----@param ms integer
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
 end
 
 -- Stand-ins for this testcase's OS and screen boundaries -------------------------------------------------------
@@ -534,13 +503,7 @@ local function preview_float()
   return nil
 end
 
----@param sel lookout.test.Select
----@return string[]
-local function select_texts(sel)
-  return vim.tbl_map(function(item)
-    return sel.opts.format_item and sel.opts.format_item(item) or tostring(item)
-  end, sel.items)
-end
+local select_texts = rw.select_texts
 
 ---The preview float's sections: each heading line "<i>. #<n> …" with the lines under it.
 ---@param lines string[]

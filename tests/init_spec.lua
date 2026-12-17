@@ -7,6 +7,7 @@
 -- nvim_exec_autocmds, commands with nvim_cmd, the loop runs through vim.wait; real git runs behind the
 -- shim, vim.notify, vim.ui.*, vim.lsp.buf.hover and os.time are the world's stand-ins.
 
+local driver = require("support.driver")
 local world = require("support.world")
 local repo = require("support.repo")
 local gh = require("support.gh")
@@ -67,12 +68,6 @@ local function deps_of(log)
   return truthy(log[1], "no wiring module was attached").deps
 end
 
-local function messages()
-  return vim.tbl_map(function(n)
-    return n.msg
-  end, world.notifications())
-end
-
 local function lookout_autocmds()
   local ok, list = pcall(vim.api.nvim_get_autocmds, { group = "lookout" })
   return ok and list or {}
@@ -82,14 +77,6 @@ local function scratch()
   local b = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(b)
   return b
-end
-
-local function fire(event, bufnr)
-  vim.api.nvim_exec_autocmds(event, bufnr and { buffer = bufnr } or {})
-end
-
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
 end
 
 local function lookout_cmd(...)
@@ -109,8 +96,8 @@ end
 ---The Session's chosen repository once its choice settled (raises on timeout).
 local function chosen(session)
   return await(function()
-    local ok, facts = pcall(session.facts, session)
-    return ok and facts.github.repo
+    local choice = session:choice()
+    return choice.kind == "chosen" and choice.facts.github.repo
   end, nil, "the Session's repository choice")
 end
 
@@ -136,7 +123,7 @@ describe("setup", function()
       eq(expected, a.deps.config, a.name .. "'s config")
       eq(group, a.deps.augroup, a.name .. "'s augroup")
     end
-    eq({}, messages(), "a valid config notifies nothing")
+    eq({}, driver.messages(), "a valid config notifies nothing")
   end)
 
   it("attaches the stand-ins even over wiring modules an earlier spec left loaded", function()
@@ -157,7 +144,7 @@ describe("setup", function()
   it("with an invalid config shows one clean line naming each problem and runs with the defaults", function()
     local log = stand_in_wiring()
     lookout().setup({ max_prs = 0, bogus = true })
-    local msgs = messages()
+    local msgs = driver.messages()
     eq(1, #msgs, vim.inspect(msgs))
     truthy(has(msgs[1], "max_prs") and has(msgs[1], "bogus"), msgs[1])
     eq(nil, msgs[1]:find("\n", 1, true), "one line")
@@ -196,7 +183,7 @@ describe("setup", function()
     lookout().setup({ max_prs = 11 })
     eq(10, #log, "every module attached again")
     eq(11, log[#log].deps.config.max_prs)
-    fire("BufEnter", vim.api.nvim_create_buf(true, false))
+    driver.fire("BufEnter", vim.api.nvim_create_buf(true, false))
     eq(1, calls, "one BufEnter handler")
   end)
 
@@ -210,18 +197,16 @@ describe("setup", function()
     truthy(has(tostring(e), "boom in review wiring"), tostring(e))
   end)
 
-  it("attaches only the wiring modules installed so far: one require finds nowhere is skipped", function()
-    local log = stand_in_wiring()
+  it("raises at setup when a wiring module is missing, naming it, never starting without its feature", function()
+    stand_in_wiring()
     package.preload["lookout.wiring.integrations"] = nil
     local l = lookout()
     local loaders = package.loaders
     package.loaders = { loaders[1] } -- preload only: the module is not installed
     local ok, e = pcall(l.setup, {})
     package.loaders = loaders
-    truthy(ok, tostring(e))
-    eq({ "overlay", "review", "comments", "history" }, vim.tbl_map(function(a)
-      return a.name
-    end, log))
+    eq(false, ok, "setup started without lookout.wiring.integrations")
+    truthy(has(tostring(e), "lookout.wiring.integrations"), tostring(e))
   end)
 
   it("seals registration when attach ends: a late registration raises and registers nothing", function()
@@ -259,8 +244,8 @@ describe("setup", function()
       eq(false, ok, name .. " after attach")
       truthy(has(tostring(e), "during attach"), tostring(e))
     end
-    fire("BufEnter", scratch())
-    fire("FocusGained")
+    driver.fire("BufEnter", scratch())
+    driver.fire("FocusGained")
     lookout_cmd("late")
     eq("", lookout().overlay_status())
     eq(false, ran, "no late handler runs")
@@ -268,24 +253,22 @@ describe("setup", function()
   end)
 
   it("binds notify.line, notify.background, on_lost and late-bound os.time, vim.ui.* and vim.lsp.buf.hover", function()
-    local deps = deps_of((function()
-      local log = stand_in_wiring()
-      lookout().setup({})
-      return log
-    end)())
+    local log = stand_in_wiring()
+    lookout().setup({})
+    local deps = deps_of(log)
     deps.notify("a\nb\027c", vim.log.levels.WARN)
-    eq("a bc", messages()[1], "one line, the control character stripped")
+    eq("a bc", driver.messages()[1], "one line, the control character stripped")
     local e = { kind = "fetch_failed", from = "github", op = "index", detail = "x" }
     deps.background(e)
     deps.background(e)
-    eq(2, #messages(), "background: once per kind")
+    eq(2, #driver.messages(), "background: once per kind")
     deps.on_lost({ "lost one", "lost\ntwo" })
-    eq({ "lost one", "lost two" }, vim.list_slice(messages(), 3))
+    eq({ "lost one", "lost two" }, vim.list_slice(driver.messages(), 3))
 
     world.set_time(1234)
     eq(1234, deps.now())
     local selected, opened, hovered
-    local select, open, hover = vim.ui.select, vim.ui.open, vim.lsp.buf.hover
+    local real_select, real_open, real_hover = vim.ui.select, vim.ui.open, vim.lsp.buf.hover
     vim.ui.select = function(items)
       selected = items
     end
@@ -298,7 +281,7 @@ describe("setup", function()
     deps.ui.select({ "x" }, {}, function() end)
     deps.ui.open("https://github.com/lookout/init")
     deps.ui.hover()
-    vim.ui.select, vim.ui.open, vim.lsp.buf.hover = select, open, hover
+    vim.ui.select, vim.ui.open, vim.lsp.buf.hover = real_select, real_open, real_hover
     eq({ "x" }, selected)
     eq("https://github.com/lookout/init", opened)
     eq(true, hovered)
@@ -348,7 +331,7 @@ describe("the Session registry", function()
     eq("not_git_repo", wait_off(s).reason.kind)
     eq(true, s == session_for(plain), "kept")
     eq(nil, session_for(plain .. "/missing"), "no such directory")
-    eq({}, messages(), "quiet")
+    eq({}, driver.messages(), "quiet")
   end)
 
   it("hands wiring modules the same registry, with each Session's own ports", function()
@@ -472,10 +455,10 @@ describe("autocmd slots", function()
     })
     lookout().setup({})
     local b = scratch()
-    fire("TextChanged", b)
+    driver.fire("TextChanged", b)
     vim.wait(60)
     local last = vim.uv.hrtime()
-    fire("TextChangedI", b)
+    driver.fire("TextChangedI", b)
     eq({}, calls, "the autocmd returned before its handlers ran")
     vim.wait(DEBOUNCE_MS - 40)
     eq({}, calls, "still within the quiet period")
@@ -501,8 +484,8 @@ describe("autocmd slots", function()
     })
     lookout().setup({ debounce_ms = 20 })
     local a, b = scratch(), scratch()
-    fire("TextChanged", a)
-    fire("TextChanged", b)
+    driver.fire("TextChanged", a)
+    driver.fire("TextChanged", b)
     await(function()
       return #seen == 2
     end, 500, "both buffers")
@@ -525,7 +508,7 @@ describe("autocmd slots", function()
       end,
     })
     lookout().setup({})
-    fire("FocusGained")
+    driver.fire("FocusGained")
     eq({ "session_refresh", "review_reload" }, calls)
   end)
 
@@ -547,8 +530,8 @@ describe("autocmd slots", function()
     })
     lookout().setup({})
     local b = vim.api.nvim_create_buf(true, false)
-    fire("BufEnter", b)
-    fire("BufLeave", b)
+    driver.fire("BufEnter", b)
+    driver.fire("BufLeave", b)
     eq({ { "overlay enter", b }, { "review enter", b }, { "overlay leave", b } }, calls)
   end)
 
@@ -557,11 +540,11 @@ describe("autocmd slots", function()
     lookout().setup({})
     local b = scratch()
     for _, event in ipairs({ "BufEnter", "BufLeave", "TextChanged", "TextChangedI" }) do
-      fire(event, b)
+      driver.fire(event, b)
     end
-    fire("FocusGained")
+    driver.fire("FocusGained")
     vim.wait(DEBOUNCE_MS + 30)
-    eq({}, messages())
+    eq({}, driver.messages())
   end)
 end)
 
@@ -580,7 +563,7 @@ describe(":Review dispatch", function()
     local r, opts = github_repo()
     vim.api.nvim_set_current_dir(r.dir)
     lookout().setup(opts)
-    review("refresh")
+    driver.review("refresh")
     await(function()
       return #got == 1
     end, nil, "the refresh handler")
@@ -602,7 +585,7 @@ describe(":Review dispatch", function()
     local r, opts = github_repo()
     vim.api.nvim_set_current_dir(r.dir)
     lookout().setup(opts)
-    review("https://github.com/lookout/init/pull/142")
+    driver.review("https://github.com/lookout/init/pull/142")
     await(function()
       return #got == 1
     end, nil, "the open handler")
@@ -625,17 +608,17 @@ describe(":Review dispatch", function()
     vim.api.nvim_set_current_dir(plain)
     lookout().setup({})
     wait_off(lookout().health_deps().session_for(plain)) -- not_git_repo: the choice failed
-    review("https://github.com/lookout/init/pull/142")
+    driver.review("https://github.com/lookout/init/pull/142")
     local msg = await(function()
-      return messages()[1]
+      return driver.messages()[1]
     end, nil, "the usage line")
     truthy(has(msg, ":Review ["), msg)
-    review("refresh")
+    driver.review("refresh")
     await(function()
       return #got == 1
     end, nil, "the refresh handler")
     eq({ { kind = "refresh" } }, got, "the PR URL reached no handler")
-    eq(1, #messages(), vim.inspect(messages()))
+    eq(1, #driver.messages(), vim.inspect(driver.messages()))
   end)
 
   it("accepts a PR URL of the repository a later refresh chose after the first choice failed", function()
@@ -665,9 +648,9 @@ describe(":Review dispatch", function()
     await(function()
       return s:index_state().kind == "failing"
     end, nil, "the failed fork-parent read")
-    review("https://github.com/lookout/init/pull/142")
+    driver.review("https://github.com/lookout/init/pull/142")
     await(function()
-      return vim.iter(messages()):any(function(m)
+      return vim.iter(driver.messages()):any(function(m)
         return has(m, ":Review [")
       end)
     end, nil, "the usage line while no repository is chosen")
@@ -680,7 +663,7 @@ describe(":Review dispatch", function()
     eq("fresh", await(function()
       return refreshed
     end, nil, "the refresh that chose").value.kind)
-    review("https://github.com/lookout/init/pull/142")
+    driver.review("https://github.com/lookout/init/pull/142")
     await(function()
       return #got == 1
     end, nil, "the open handler")
@@ -698,12 +681,12 @@ describe(":Review dispatch", function()
     })
     vim.api.nvim_set_current_dir(world.tmpdir("init-review-plain"))
     lookout().setup({})
-    review("frobnicate")
+    driver.review("frobnicate")
     local msg = await(function()
-      return messages()[1]
+      return driver.messages()[1]
     end, nil, "the usage line")
     vim.wait(50)
-    eq(1, #messages(), vim.inspect(messages()))
+    eq(1, #driver.messages(), vim.inspect(driver.messages()))
     truthy(has(msg, ":Review [") and has(msg, "since") and has(msg, "worktree"), msg)
     eq(false, called)
   end)
@@ -712,9 +695,9 @@ describe(":Review dispatch", function()
     stand_in_wiring()
     vim.api.nvim_set_current_dir(world.tmpdir("init-review-unhandled"))
     lookout().setup({})
-    review("close")
+    driver.review("close")
     local msg = await(function()
-      return messages()[1]
+      return driver.messages()[1]
     end, nil, "the line")
     truthy(has(msg, ":Review close"), msg)
   end)
@@ -752,7 +735,7 @@ describe(":Lookout dispatch", function()
     lookout().setup({})
     lookout_cmd("log")
     eq(1, ran)
-    eq({}, messages())
+    eq({}, driver.messages())
   end)
 
   it("shows one usage line naming the subcommands for an unknown or missing one", function()
@@ -764,7 +747,7 @@ describe(":Lookout dispatch", function()
     lookout().setup({})
     lookout_cmd("frob")
     lookout_cmd()
-    local msgs = messages()
+    local msgs = driver.messages()
     eq(2, #msgs, vim.inspect(msgs))
     for _, m in ipairs(msgs) do
       truthy(has(m, ":Lookout") and has(m, "log"), m)
@@ -1106,11 +1089,11 @@ describe("deps.chosen", function()
       ran = true
     end)
     local msg = await(function()
-      return messages()[1]
+      return driver.messages()[1]
     end, nil, "the failure line")
     truthy(has(msg:lower(), "git"), msg)
     vim.wait(50)
-    eq(1, #messages(), vim.inspect(messages()))
+    eq(1, #driver.messages(), vim.inspect(driver.messages()))
     eq(false, ran)
   end)
 end)

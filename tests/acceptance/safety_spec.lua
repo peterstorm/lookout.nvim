@@ -43,6 +43,10 @@
 local world = require("support.world")
 local repo = require("support.repo")
 local gh = require("support.gh")
+local driver = require("support.driver")
+local closed = require("acceptance.support.closed_set")
+local confinement = require("acceptance.support.confinement")
+local nb = require("acceptance.support.nonblocking")
 
 local PR = 7
 local FILE = "src/auth.lua"
@@ -74,11 +78,9 @@ local OPS = {
 local TIMEOUTS = { gh_ms = 300, fetch_ms = 400, git_ms = 200, submit_ms = 500 } -- CT-10's short timeouts
 local DELAY_MS = 1000 -- a delayed process in the non-blocking cases
 local LATE_MS = 1500 -- a delayed process past its kind's timeout
--- NFR-001: a dispatch returns within RETURN_MS, and the repeating TICK_MS timer never goes GAP_MS
+-- NFR-001: a dispatch returns within LIMITS.return_ms, and nonblocking's 10 ms timer never goes LIMITS.gap_ms
 -- without firing while lookout works (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua)
 local LIMITS = require("support.budget").nfr001(DELAY_MS)
-local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
-local TICK_MS = 10
 local SETTLE_MS = 300 -- after an outcome: long enough for a further line or call to show up
 local QUIET_MS = 500 -- a quiet error has no outcome to wait for: the time it gets to break silence
 
@@ -378,44 +380,11 @@ end
 
 -- Waiting --------------------------------------------------------------------------------------------------
 
----Runs the event loop until `pred` returns a value other than nil/false; fails naming `what` otherwise.
-local function wait_for(pred, what, ms)
-  local got
-  vim.wait(ms or world.WAIT_MS, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 5)
-  if got == nil or got == false then
-    error(("timed out after %d ms waiting for %s"):format(ms or world.WAIT_MS, what), 2)
-  end
-  return got
-end
-
----Runs the event loop for `ms` with nothing to wait for (a quiet outcome, or a further line).
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 5)
-end
-
-local function wall_ms()
-  local sec, usec = vim.uv.gettimeofday()
-  return sec * 1000 + usec / 1000
-end
+-- support.driver: bounded waits answering the predicate's value (wait_for(what, pred, ms)), `:Review`
+-- through the command dispatcher, keys as typed (mode "mx"), autocommands with modelines off.
+local wait_for, settle, review, press = driver.wait_for, driver.settle, driver.review, driver.press
 
 -- Dispatching -----------------------------------------------------------------------------------------------
-
----`:Review <args>` through Neovim's command dispatcher.
----@param ... string
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Keys as typed, mappings applied (mode "mx": remap, run until the typeahead is empty).
----@param keys string
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.keycode(keys), "mx", false)
-end
 
 ---Opens a file of the repository in the current window (its BufEnter runs lookout's handler).
 local function edit(w, rel)
@@ -424,11 +393,11 @@ local function edit(w, rel)
 end
 
 local function buf_enter(buf)
-  vim.api.nvim_exec_autocmds("BufEnter", { buffer = buf, modeline = false })
+  driver.fire("BufEnter", buf)
 end
 
 local function focus_gained()
-  vim.api.nvim_exec_autocmds("FocusGained", { modeline = false })
+  driver.fire("FocusGained")
 end
 
 -- Observing lookout's User events ------------------------------------------------------------------------------
@@ -552,16 +521,16 @@ end
 local function open_review(seen, ...)
   local before = panel_renders(seen)
   review(...)
-  wait_for(function()
+  wait_for((":Review %s's panel (LookoutReviewChanged what = panel)"):format(table.concat({ ... }, " ")), function()
     return panel_renders(seen) > before
-  end, (":Review %s's panel (LookoutReviewChanged what = panel)"):format(table.concat({ ... }, " ")))
-  return wait_for(panel_win, "the review panel listing " .. FILE)
+  end)
+  return wait_for("the review panel listing " .. FILE, panel_win)
 end
 
 ---Opens the thread view from the panel's thread line; returns its reply area.
-local function open_thread(_, panel)
-  -- the threads load after the panel first draws ("Threads  0 open" until then): expanding the section
-  -- before they arrive would list nothing
+local function open_thread()
+  -- the threads load after the panel first draws ("Threads  0 open · 0 resolved" until then): expanding
+  -- the section before they arrive would list nothing
   local function holds(win, pattern, plain)
     for _, line in ipairs(buf_lines(vim.api.nvim_win_get_buf(win))) do
       if line:find(pattern, 1, plain) then
@@ -570,28 +539,36 @@ local function open_thread(_, panel)
     end
     return false
   end
-  panel = wait_for(function()
+  local function counted(win)
+    for _, line in ipairs(buf_lines(vim.api.nvim_win_get_buf(win))) do
+      local open, resolved = line:match("Threads%s+(%d+) open · (%d+) resolved")
+      if open and tonumber(open) + tonumber(resolved) > 0 then
+        return true
+      end
+    end
+    return false
+  end
+  local panel = wait_for("the PR's thread to load into the panel", function()
     local win = panel_win()
-    return win and (holds(win, "named constant", true) or holds(win, "Threads%s+[1-9]%d* open")) and win
-  end, "the PR's thread to load into the panel")
+    return win and (holds(win, "named constant", true) or counted(win)) and win
+  end)
   if not holds(panel, "named constant", true) then -- a collapsed Threads section: <CR> on its heading expands it
     vim.api.nvim_set_current_win(panel)
     cursor_to(panel, "Threads")
     press("<CR>")
-    panel = wait_for(function()
+    panel = wait_for("the panel's Threads section to expand and list the thread", function()
       local win = panel_win()
       return win and holds(win, "named constant", true) and win
-    end, "the panel's Threads section to expand and list the thread")
+    end)
   end
   cursor_to(panel, "named constant")
   press("<CR>")
-  return wait_for(editor_win, "the thread view's reply area (an acwrite lookout buffer)")
+  return wait_for("the thread view's reply area (an acwrite lookout buffer)", editor_win)
 end
 
 ---Replaces the text of the editor window with `text`, typed as a user types it.
 local function type_text(win, text)
-  vim.api.nvim_set_current_win(win)
-  press('gg"_dGi' .. text .. "<Esc>")
+  require("acceptance.support.review_driver").type_text(text, { win = win })
 end
 
 ---Opens the submit view from the panel and types `text` into its body editor: one <C-s> confirms it
@@ -599,7 +576,7 @@ end
 local function compose_submission(panel, text)
   vim.api.nvim_set_current_win(panel)
   press("s")
-  type_text(wait_for(editor_win, "the submit view's body editor"), text)
+  type_text(wait_for("the submit view's body editor", editor_win), text)
 end
 
 ---Submits a review of `text` from the panel through the submit view.
@@ -610,7 +587,8 @@ end
 
 ---Opens #7's review and its thread view, and types `text` into the reply area: one <C-s> posts it.
 local function compose_reply(seen, text)
-  type_text(open_thread(seen, open_review(seen, tostring(PR))), text)
+  open_review(seen, tostring(PR))
+  type_text(open_thread(), text)
 end
 
 ---Replies `text` in #7's thread through the thread view's reply area.
@@ -638,103 +616,10 @@ end
 
 -- Notifications ------------------------------------------------------------------------------------------------
 
----Every captured vim.notify message.
-local function messages()
-  return vim.tbl_map(function(n)
-    return n.msg
-  end, world.notifications())
-end
+local messages = driver.messages
 
----A wildcard field of a kind template: any text (or none).
-local ANY = setmetatable({}, {
-  __tostring = function()
-    return "ANY"
-  end,
-})
-
----Every concrete error a template stands for: each ANY becomes a marker, or the empty string.
-local function alternatives(v, markers)
-  if v == ANY then
-    markers[#markers + 1] = ("ZZWILD%sZZ"):format(string.char(64 + #markers + 1))
-    return { markers[#markers], "" }
-  end
-  if type(v) ~= "table" then
-    return { v }
-  end
-  local keys = vim.tbl_keys(v)
-  table.sort(keys, function(a, b)
-    return tostring(a) < tostring(b)
-  end)
-  local alts = { {} }
-  for _, k in ipairs(keys) do
-    local next_alts = {}
-    for _, sub in ipairs(alternatives(v[k], markers)) do
-      for _, a in ipairs(alts) do
-        local c = vim.deepcopy(a)
-        c[k] = sub
-        next_alts[#next_alts + 1] = c
-      end
-    end
-    alts = next_alts
-  end
-  return alts
-end
-
-local function digits_any(s)
-  return (s:gsub("%d+", "#"))
-end
-
----True when `line` is result.describe of an error the template stands for: equal outside the ANY
----fields, with any digits wherever describe prints a number.
-local function matches_kind(line, template)
-  local describe = load_module("lookout.core.result").describe
-  local markers = {}
-  for _, e in ipairs(alternatives(template, markers)) do
-    local pat = vim.pesc(digits_any(describe(e)))
-    for _, m in ipairs(markers) do
-      pat = pat:gsub(m, ".-")
-    end
-    if digits_any(line):match("^" .. pat .. "$") then
-      return true
-    end
-  end
-  return false
-end
-
----FR-071's closed set as templates: a failure's line is one of these (SC-008).
-local KINDS = {
-  { kind = "not_git_repo", cwd = ANY },
-  { kind = "no_github_remote", remotes = {} },
-  { kind = "no_github_remote", remotes = { ANY } },
-  { kind = "gh_missing" },
-  { kind = "gh_unauthenticated", host = ANY },
-  { kind = "rate_limited", reset_at = 0 },
-  { kind = "fetch_failed", from = "github", op = ANY, detail = ANY },
-  { kind = "fetch_failed", from = "remote", op = ANY, detail = ANY },
-  { kind = "pr_not_found", number = 1 },
-  { kind = "object_missing", sha = ANY },
-  { kind = "object_missing", sha = ANY, pr = 1 },
-  { kind = "submit_rejected", per_thread = {}, reason = ANY },
-  { kind = "submit_rejected", per_thread = { { draft_id = ANY, reason = ANY } }, reason = ANY },
-  { kind = "submit_rejected", per_thread = { { draft_id = ANY, reason = ANY }, { draft_id = ANY, reason = ANY } }, reason = ANY },
-  { kind = "submit_unknown", pr = 1 },
-  { kind = "submit_unknown", pr = 1, retry_after = 0 },
-  { kind = "worktree_failed", detail = ANY },
-  { kind = "reply_refused", action = "reply", reason = ANY },
-  { kind = "reply_refused", action = "resolve", reason = ANY },
-  { kind = "reply_refused", action = "unresolve", reason = ANY },
-  { kind = "local_failed", op = ANY, detail = ANY },
-}
-
----The kind of the closed set whose line `line` is, or nil.
-local function kind_of(line)
-  for _, t in ipairs(KINDS) do
-    if matches_kind(line, t) then
-      return t.kind
-    end
-  end
-  return nil
-end
+-- FR-071's closed set (support/closed_set.lua): kind templates, the line matcher, the set check.
+local ANY, KINDS, matches_kind, kind_of, alternatives = closed.ANY, closed.KINDS, closed.matches_kind, closed.kind_of, closed.alternatives
 
 ---@class ct10.Alias
 ---@field types string[]     the `lookout.*` type names it lists
@@ -782,22 +667,7 @@ local function sorted(list)
   return out
 end
 
----One human line: no line break and no control character but `\t` (C1 included).
-local function assert_one_clean_line(msg)
-  truthy(type(msg) == "string" and msg ~= "", "a notification is a non-empty string: " .. vim.inspect(msg))
-  truthy(not msg:gsub("\t", ""):find("%c"), "a notification holds a line break or control character: " .. vim.inspect(msg))
-  truthy(not msg:find("\194[\128-\159]"), "a notification holds a C1 control character: " .. vim.inspect(msg))
-end
-
----Every notification so far is one clean line, and every warning or error is a line of the closed set.
-local function assert_closed_set()
-  for _, n in ipairs(world.notifications()) do
-    assert_one_clean_line(n.msg)
-    if (n.level or vim.log.levels.INFO) >= vim.log.levels.WARN then
-      truthy(kind_of(n.msg), "a failure line outside FR-071's 13 kinds: " .. vim.inspect(n.msg))
-    end
-  end
-end
+local assert_closed_set = closed.assert_closed_set
 
 ---The lines so far that are lines of `template`'s kind.
 local function lines_of(template)
@@ -809,9 +679,9 @@ end
 ---Waits for the first line of `template`'s kind, lets a further line arrive, and asserts that the
 ---failure reached the user as exactly one line, drawn from the closed set. Returns that line.
 local function expect_one_line(template, what)
-  local found = wait_for(function()
+  local found = wait_for(("a %s line (%s); notifications so far: %s"):format(template.kind, what, vim.inspect(messages())), function()
     return lines_of(template)[1]
-  end, ("a %s line (%s); notifications so far: %s"):format(template.kind, what, vim.inspect(messages())))
+  end)
   settle(SETTLE_MS)
   eq(1, #lines_of(template), ("%s lines after %s; notifications: %s"):format(template.kind, what, vim.inspect(messages())))
   assert_closed_set()
@@ -821,9 +691,9 @@ end
 ---The line for an error whose every field the scenario fixes: result.describe(e), exactly once.
 local function expect_exact_line(e, what)
   local line = load_module("lookout.core.result").describe(e)
-  wait_for(function()
+  wait_for(("the line %q (%s); notifications so far: %s"):format(line, what, vim.inspect(messages())), function()
     return vim.tbl_contains(messages(), line)
-  end, ("the line %q (%s); notifications so far: %s"):format(line, what, vim.inspect(messages())))
+  end)
   settle(SETTLE_MS)
   eq(1, #vim.tbl_filter(function(m)
     return m == line
@@ -858,269 +728,13 @@ end
 
 -- Repository confinement (FR-070, NFR-011, SC-002) -------------------------------------------------------------------
 
-local UNREADABLE = "unreadable:"
+-- support/confinement.lua: the baseline taken before lookout runs, the check after it, and the git policy.
+local files_under, UNREADABLE = confinement.files_under, confinement.UNREADABLE
+local baseline, assert_confined = confinement.baseline, confinement.assert_confined
 
----A file this process cannot open, as files_under records it: the open error, then the size and the
----change time, so a file rewritten while unreadable still differs between two records (a confinement
----check never passes because a file could not be read).
----@param abs string
----@param err string?
----@return string
-local function unreadable(abs, err)
-  local st = vim.uv.fs_lstat(abs)
-  local stamp = st and ("size %d ctime %d.%09d mtime %d.%09d mode %o"):format(st.size, st.ctime.sec, st.ctime.nsec, st.mtime.sec, st.mtime.nsec, st.mode)
-    or "gone"
-  return ("%s%s %s"):format(UNREADABLE, tostring(err), stamp)
-end
-
----Every file under `dir`: relative path → content digest; a directory `skip(rel)` names is one entry, a
----link is its target's name and a file that cannot be opened is recorded by `unreadable`.
-local function files_under(dir, skip)
-  local out = {}
-  local function visit(rel)
-    local fs = vim.uv.fs_scandir(rel == "" and dir or (dir .. "/" .. rel))
-    while fs do
-      local name, kind = vim.uv.fs_scandir_next(fs)
-      if not name then
-        break
-      end
-      local child = rel == "" and name or (rel .. "/" .. name)
-      local abs = dir .. "/" .. child
-      if kind == "directory" then
-        if skip and skip(child) then
-          out[child .. "/"] = "dir"
-        else
-          visit(child)
-        end
-      elseif kind == "link" then
-        out[child] = "link " .. (vim.uv.fs_readlink(abs) or "?")
-      else
-        local fd, err = io.open(abs, "rb")
-        if fd then
-          -- core/sha256, not vim.fn.sha256: Neovim 0.10 hands vim.fn bytes holding NUL as a Blob (E976)
-          out[child] = require("lookout.core.sha256").hex(fd:read("*a"))
-          fd:close()
-        else
-          out[child] = unreadable(abs, err)
-        end
-      end
-    end
-  end
-  visit("")
-  return out
-end
-
-local function changed_paths(before, after)
-  local out = {}
-  for k, v in pairs(before) do
-    if after[k] ~= v then
-      out[#out + 1] = k
-    end
-  end
-  for k in pairs(after) do
-    if before[k] == nil then
-      out[#out + 1] = k
-    end
-  end
-  table.sort(out)
-  return out
-end
-
----Inside the git directory lookout writes only its state, its refs, objects, its private checkouts'
----administrative files and what a fetch writes. The index is checked by its entries (SC-002), refs by
----the snapshot.
-local GITDIR_WRITES = { "^lookout/", "^refs/lookout/", "^logs/refs/lookout/", "^objects/", "^worktrees/", "^FETCH_HEAD$", "^packed%-refs$", "^index$" }
-
----@class ct10.Baseline
----@field gitdir table<string, string>
----@field work table<string, string>
----@field origin string
-
----What lookout may not change, recorded before it runs.
----@param w ct10.World
----@return ct10.Baseline
-local function baseline(w)
-  return {
-    gitdir = files_under(w.common, function(rel)
-      return rel == "objects" or rel == "lookout"
-    end),
-    work = files_under(w.repo.dir, function(rel)
-      return rel == ".git"
-    end),
-    origin = w.repo:origin_git({ "for-each-ref", "--format=%(refname) %(objectname)" }),
-  }
-end
-
----A git call's arguments after its subcommand.
-local function args_after_sub(call)
-  for i, a in ipairs(call.argv) do
-    if a == call.sub then
-      return vim.list_slice(call.argv, i + 1)
-    end
-  end
-  return {}
-end
-
----The non-option arguments; an option named in `takes_value` consumes the next argument.
-local function positionals(args, takes_value)
-  local out, skip = {}, false
-  for _, a in ipairs(args) do
-    if skip then
-      skip = false
-    elseif a == "--" then
-      -- the rest are paths or refspecs; keep collecting them
-    elseif a:sub(1, 1) == "-" then
-      skip = takes_value[a] == true
-    else
-      out[#out + 1] = a
-    end
-  end
-  return out
-end
-
----Subcommands with no form lookout may run: each writes user-owned state (or asks for credentials).
-local FORBIDDEN_GIT = {}
-for _, sub in ipairs({
-  "checkout", "switch", "reset", "commit", "merge", "rebase", "push", "pull", "gc", "cherry-pick",
-  "revert", "restore", "clean", "am", "apply", "add", "rm", "mv", "update-index", "replace", "prune",
-  "repack", "pack-refs", "maintenance", "credential",
-}) do
-  FORBIDDEN_GIT[sub] = true
-end
-
-local function has_any(args, flags)
-  return vim.iter(args):any(function(a)
-    return vim.tbl_contains(flags, a)
-  end)
-end
-
----Subcommands that read in some forms and write in others: true when this form writes.
-local WRITES = {
-  branch = function(args)
-    return has_any(args, { "-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u", "--set-upstream-to", "--unset-upstream", "--edit-description", "-t", "--track" })
-      or (#positionals(args, {}) > 0 and not has_any(args, { "-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at" }))
-  end,
-  tag = function(args)
-    return has_any(args, { "-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "-f", "--force", "-m", "-F" })
-      or (#positionals(args, {}) > 0 and not has_any(args, { "-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "-v", "--verify" }))
-  end,
-  stash = function(args)
-    local action = positionals(args, {})[1]
-    return action ~= "list" and action ~= "show"
-  end,
-  ["symbolic-ref"] = function(args)
-    return has_any(args, { "-d", "--delete" }) or #positionals(args, { ["-m"] = true }) >= 2
-  end,
-  notes = function(args)
-    local action = positionals(args, { ["--ref"] = true })[1]
-    return action ~= nil and action ~= "list" and action ~= "show"
-  end,
-  reflog = function(args)
-    local action = positionals(args, {})[1]
-    return action == "expire" or action == "delete"
-  end,
-}
-
-local function under(path, cwd, root)
-  local abs = path:sub(1, 1) == "/" and path or (cwd .. "/" .. path)
-  abs = vim.fs.normalize(vim.fn.resolve(abs))
-  return vim.startswith(abs .. "/", root)
-end
-
----Every git command lookout ran that could write outside refs/lookout, its state and its private
----checkouts (FR-070): one line per offending call.
----@param w ct10.World
----@return string[]
-local function git_write_violations(w)
-  local out = {}
-  local worktrees = vim.fs.normalize(vim.fn.resolve(w.common .. "/lookout/worktrees")) .. "/"
-  for _, c in ipairs(world.git_calls()) do
-    local sub = c.sub or ""
-    local args = args_after_sub(c)
-    local bad
-    if FORBIDDEN_GIT[sub] then
-      bad = "a write to user-owned state"
-    elseif WRITES[sub] then
-      bad = WRITES[sub](args) and ("a %s write"):format(sub) or nil
-    elseif sub == "fetch" then
-      for _, a in ipairs(args) do
-        if a == "--prune" or a == "-p" or a == "--prune-tags" or a == "--tags" or a == "-t" or a == "--all" or a == "--update-head-ok" then
-          bad = "fetch " .. a
-        elseif a:sub(1, 1) ~= "-" and a:find(":", 1, true) then
-          local dst = a:match(":(.*)$")
-          if not vim.startswith(dst, "refs/lookout/") then
-            bad = "a fetch into " .. dst
-          end
-        end
-      end
-    elseif sub == "update-ref" then
-      local ref = positionals(args, { ["-m"] = true })[1]
-      if ref and not vim.startswith(ref, "refs/lookout/") then
-        bad = "update-ref of " .. ref
-      end
-    elseif sub == "worktree" then
-      local pos = positionals(args, { ["--reason"] = true, ["-b"] = true, ["-B"] = true, ["--orphan"] = true })
-      local action = pos[1]
-      if vim.tbl_contains(args, "-b") or vim.tbl_contains(args, "-B") or vim.tbl_contains(args, "--orphan") then
-        bad = "a worktree with a new branch"
-      elseif action == "add" or action == "remove" then
-        if not (pos[2] and under(pos[2], c.cwd, worktrees)) then
-          bad = ("worktree %s outside %s"):format(action, worktrees)
-        end
-      elseif action ~= "list" then
-        bad = "worktree " .. tostring(action)
-      end
-    elseif sub == "remote" then
-      local action = positionals(args, {})[1]
-      if action and action ~= "show" and action ~= "get-url" then
-        bad = "remote " .. action
-      end
-    elseif sub == "config" then
-      for _, a in ipairs(args) do
-        if vim.tbl_contains({ "--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "--edit", "-e" }, a) then
-          bad = "config " .. a
-        end
-      end
-      local reads = vim.iter(args):any(function(a)
-        return vim.startswith(a, "--get") or a == "-l" or a == "--list"
-      end)
-      if not bad and not reads and #positionals(args, { ["--file"] = true, ["-f"] = true, ["--type"] = true }) >= 2 then
-        bad = "config write"
-      end
-    end
-    if bad then
-      out[#out + 1] = ("%s: git %s"):format(bad, table.concat(c.argv, " "))
-    end
-  end
-  return out
-end
-
----FR-070: branches, tags, index, stash and working tree unchanged (SC-002); inside the git directory
----only lookout's own places written; the origin untouched; every git command lookout ran confined.
----@param w ct10.World
----@param before ct10.Baseline
-local function assert_confined(w, before)
-  repo.assert_unchanged(w.repo)
-  local after = baseline(w)
-  local outside = vim.tbl_filter(function(rel)
-    return not vim.iter(GITDIR_WRITES):any(function(p)
-      return rel:find(p) ~= nil
-    end)
-  end, changed_paths(before.gitdir, after.gitdir))
-  eq({}, outside, "files lookout changed in the git directory outside its own places")
-  eq({}, changed_paths(before.work, after.work), "working-tree files changed (ignored and untracked ones included)")
-  eq(before.origin, after.origin, "the origin's refs")
-  eq({}, git_write_violations(w), "git commands writing outside refs/lookout, lookout's state and its checkouts")
-end
-
----Refs under refs/lookout/: name → OID.
+---Refs under refs/lookout/ of the world's working repository: name → OID.
 local function lookout_refs(w)
-  local out = {}
-  for line in w.repo:query({ "for-each-ref", "--format=%(refname) %(objectname)", "refs/lookout/" }):gmatch("[^\n]+") do
-    local name, oid = line:match("^(%S+) (%x+)$")
-    out[name] = oid
-  end
-  return out
+  return confinement.lookout_refs(w.repo)
 end
 
 ---A working repository in the state users have mid-work: an unstaged edit, a staged new file, an
@@ -1143,58 +757,15 @@ end
 
 -- Non-blocking dispatches (NFR-001) --------------------------------------------------------------------------------
 
----@class ct10.Dispatch
----@field returned_ms number   how long the dispatch call took to return
----@field exits_at number      wall-clock ms by which the delayed process exits (at the earliest)
----@field returned_at number   wall-clock ms at which the dispatch returned
----@field gap_ms number        the longest the 10 ms timer went without firing until that process exited
-
----Runs `dispatch` with a 10 ms repeating timer going, then the event loop until the delayed process
----has exited (`exits_at()` answers its exit time, nil until known) and 50 ms more.
----@param dispatch fun()
----@param exits_at fun(): number?
----@param what string
----@return ct10.Dispatch
+---support/nonblocking.lua's observer with this file's delay: runs `dispatch` with its 10 ms timer going,
+---then the event loop until the delayed process has exited.
 local function observe(dispatch, exits_at, what)
-  local ticks = {}
-  local timer = assert(vim.uv.new_timer())
-  local t0 = vim.uv.hrtime()
-  timer:start(TICK_MS, TICK_MS, function()
-    ticks[#ticks + 1] = vim.uv.hrtime()
-  end)
-  local ok, e = pcall(dispatch)
-  local returned, returned_at = vim.uv.hrtime(), wall_ms()
-  local exit
-  if ok then
-    vim.wait(DELAY_MS + world.WAIT_MS, function()
-      exit = exits_at()
-      return exit ~= nil and wall_ms() >= exit + 50
-    end, 5)
-  end
-  local done = vim.uv.hrtime()
-  timer:stop()
-  timer:close()
-  if not ok then
-    error(e, 0)
-  end
-  truthy(exit, what .. ": the delayed process never ran")
-  local gap, last = 0, t0
-  for _, t in ipairs(ticks) do
-    if t > done then
-      break
-    end
-    gap = math.max(gap, t - last)
-    last = t
-  end
-  gap = math.max(gap, done - last)
-  return { returned_ms = (returned - t0) / 1e6, returned_at = returned_at, exits_at = exit, gap_ms = gap / 1e6 }
+  return nb.observe(dispatch, exits_at, what, { delay_ms = DELAY_MS })
 end
 
----NFR-001: the dispatch returned at once, before its process exited, and the editor kept running.
+---NFR-001 within this file's limits: returned at once, before its process exited, the editor running.
 local function assert_non_blocking(o, what)
-  truthy(o.returned_ms <= RETURN_MS, ("%s took %.1f ms to return (at most %d)"):format(what, o.returned_ms, RETURN_MS))
-  truthy(o.returned_at < o.exits_at, ("%s returned %.0f ms after its process exited"):format(what, o.returned_at - o.exits_at))
-  truthy(o.gap_ms <= GAP_MS, ("the %d ms timer went %.1f ms without firing after %s (at most %d)"):format(TICK_MS, o.gap_ms, what, GAP_MS))
+  nb.assert_non_blocking(o, what, LIMITS)
 end
 
 ---The first stand-in gh call of GraphQL operation `op`, or nil.
@@ -1279,15 +850,15 @@ describe("CT-10 repository state untouched", function()
     buf_enter(buf)
     focus_gained()
     review("refresh")
-    wait_for(function()
+    wait_for("LookoutRefreshed", function()
       return seen.refreshed > 0
-    end, "LookoutRefreshed")
-    wait_for(function()
+    end)
+    wait_for("refs/lookout/pr/7 at PR #7's head", function()
       return lookout_refs(w)["refs/lookout/pr/7"] == w.head
-    end, "refs/lookout/pr/7 at PR #7's head")
-    wait_for(function()
+    end)
+    wait_for("LookoutOverlayChanged (the overlay drawn)", function()
       return seen.overlay > 0
-    end, "LookoutOverlayChanged (the overlay drawn)")
+    end)
     settle(SETTLE_MS)
     assert_confined(w, before)
   end)
@@ -1302,13 +873,13 @@ describe("CT-10 repository state untouched", function()
     local panel = open_review(seen, tostring(PR))
     cursor_to(panel, FILE)
     press("<Space>")
-    wait_for(function()
+    wait_for("refs/lookout/reviewed/7 at the reviewed head", function()
       return lookout_refs(w)["refs/lookout/reviewed/7"] == w.head
-    end, "refs/lookout/reviewed/7 at the reviewed head")
+    end)
     review("close")
-    wait_for(function()
+    wait_for("the review tab to close", function()
       return #vim.api.nvim_list_tabpages() == tabs
-    end, "the review tab to close")
+    end)
     settle(SETTLE_MS)
     assert_confined(w, before)
   end)
@@ -1323,7 +894,7 @@ describe("CT-10 repository state untouched", function()
     local renders = panel_renders(seen)
     review("worktree")
     local root = vim.fs.normalize(vim.fn.resolve(w.common .. "/lookout/worktrees")) .. "/"
-    local checkout = wait_for(function()
+    local checkout = wait_for("a private checkout under " .. root, function()
       local entry
       for block in (w.repo:query({ "worktree", "list", "--porcelain" }) .. "\n"):gmatch("(.-)\n\n") do
         local path = block:match("^worktree ([^\n]+)")
@@ -1333,12 +904,12 @@ describe("CT-10 repository state untouched", function()
       end
       -- git worktree add registers the entry with an all-zero HEAD before the checkout writes the commit
       return entry and entry.head and not entry.head:match("^0+$") and entry or nil
-    end, "a private checkout under " .. root)
+    end)
     eq(w.head, checkout.head, "the private checkout's HEAD")
     eq(true, checkout.detached, "the private checkout is detached")
-    wait_for(function()
+    wait_for("the review reopened checked out", function()
       return panel_renders(seen) > renders
-    end, "the review reopened checked out")
+    end)
     settle(SETTLE_MS)
     assert_confined(w, before)
   end)
@@ -1351,9 +922,9 @@ describe("CT-10 repository state untouched", function()
     setup()
     open_review(seen, "since", w.since)
     review("done")
-    wait_for(function()
+    wait_for("refs/lookout/last-look/main at main's head", function()
       return lookout_refs(w)["refs/lookout/last-look/main"] == w.base
-    end, "refs/lookout/last-look/main at main's head")
+    end)
     settle(SETTLE_MS)
     assert_confined(w, before)
   end)
@@ -1365,9 +936,9 @@ describe("CT-10 repository state untouched", function()
     local seen = capture_events()
     setup()
     submit_review(open_review(seen, tostring(PR)), "Looks right; ship it after the constant.")
-    wait_for(function()
+    wait_for(OPS.submit, function()
       return gh.count(OPS.submit) > 0
-    end, OPS.submit)
+    end)
     settle(SETTLE_MS)
     eq(1, gh.count(OPS.submit), OPS.submit .. " calls")
     assert_confined(w, before)
@@ -1504,11 +1075,11 @@ describe("CT-10 loud error kinds, one line each", function()
     local describe = load_module("lookout.core.result").describe
     truthy(describe({ kind = "rate_limited", reset_at = reset + 3600 }) ~= line, "the rate_limited line names the reset time")
     review("refresh")
-    wait_for(function()
+    wait_for("the second :Review refresh's rate_limited line", function()
       return #vim.tbl_filter(function(m)
         return m == line
       end, messages()) == 2
-    end, "the second :Review refresh's rate_limited line")
+    end)
     settle(SETTLE_MS)
     eq(queries, gh.count(OPS.index), "index queries after the gated :Review refresh")
     assert_closed_set()
@@ -1612,6 +1183,37 @@ describe("CT-10 loud error kinds, one line each", function()
     truthy(line:find(reason, 1, true), "the reply_refused line names GitHub's reason: " .. line)
   end)
 
+  it("FR-071: SC-008 reply_refused: resolving a thread GitHub refuses shows one reply_refused line for resolve carrying GitHub's reason", function()
+    local reason = "Resource not accessible by integration"
+    new_world({ [OPS.resolve] = graphql_error("FORBIDDEN", reason, { "resolveReviewThread" }) })
+    local seen = capture_events()
+    setup()
+    open_review(seen, tostring(PR))
+    vim.api.nvim_set_current_win(open_thread())
+    press("<C-r>")
+    local line = expect_one_line({ kind = "reply_refused", action = "resolve", reason = ANY }, "the refused resolve")
+    truthy(line:find(reason, 1, true), "the reply_refused line names GitHub's reason: " .. line)
+  end)
+
+  it("FR-071: SC-008 reply_refused: unresolving a resolved thread GitHub refuses shows one reply_refused line for unresolve carrying GitHub's reason", function()
+    local reason = "Resource not accessible by integration"
+    local w = new_world()
+    local threads = review_threads(w)
+    local thread = threads.data.repository.pullRequest.reviewThreads.nodes[1]
+    thread.isResolved, thread.viewerCanResolve, thread.viewerCanUnresolve = true, false, true
+    rescenario(w, {
+      [OPS.threads] = answer(threads),
+      [OPS.unresolve] = graphql_error("FORBIDDEN", reason, { "unresolveReviewThread" }),
+    })
+    local seen = capture_events()
+    setup()
+    open_review(seen, tostring(PR))
+    vim.api.nvim_set_current_win(open_thread())
+    press("<C-r>")
+    local line = expect_one_line({ kind = "reply_refused", action = "unresolve", reason = ANY }, "the refused unresolve")
+    truthy(line:find(reason, 1, true), "the reply_refused line names GitHub's reason: " .. line)
+  end)
+
   it("FR-071: SC-008 local_failed: with lookout's state directory read-only, marking a file viewed shows one local_failed line", function()
     local w = new_world()
     local state = w.common .. "/lookout"
@@ -1657,9 +1259,9 @@ describe("CT-10 timeouts end to end", function()
     local seen = capture_events()
     setup({ timeouts = TIMEOUTS })
     review("refresh")
-    wait_for(function()
+    wait_for("the PR head fetched by an undelayed refresh", function()
       return seen.refreshed > 0 and lookout_refs(w)["refs/lookout/pr/7"] == w.head
-    end, "the PR head fetched by an undelayed refresh")
+    end)
     local slow = {}
     for _, sub in ipairs({ "diff", "diff-tree", "show", "log", "check-attr", "cat-file", "merge-base", "rev-list", "ls-tree" }) do
       slow[sub] = DELAY_MS
@@ -1668,9 +1270,9 @@ describe("CT-10 timeouts end to end", function()
     local before = #messages()
     review(tostring(PR))
     local template = { kind = "local_failed", op = ANY, detail = ANY }
-    local line = wait_for(function()
+    local line = wait_for(("a local_failed line; notifications so far: %s"):format(vim.inspect(messages())), function()
       return lines_of(template)[1]
-    end, ("a local_failed line; notifications so far: %s"):format(vim.inspect(messages())))
+    end)
     truthy(names_timeout(line), "the local_failed line names the timeout: " .. line)
     settle(SETTLE_MS)
     for _, m in ipairs(vim.list_slice(messages(), before + 1)) do
@@ -1703,13 +1305,13 @@ describe("CT-10 GitHub only through the user's gh", function()
     local buf = edit(w, FILE)
     buf_enter(buf)
     review("refresh")
-    wait_for(function()
+    wait_for("LookoutRefreshed", function()
       return seen.refreshed > 0
-    end, "LookoutRefreshed")
+    end)
     reply_in_thread(seen, "Thanks, fixed.")
-    wait_for(function()
+    wait_for(OPS.reply, function()
       return gh.count(OPS.reply) > 0
-    end, OPS.reply)
+    end)
     settle(SETTLE_MS)
     vim.api.nvim_cmd({ cmd = "Lookout", args = { "log" } }, {})
     settle(SETTLE_MS)
@@ -1775,9 +1377,9 @@ describe("CT-10 GitHub only through the user's gh", function()
       local seen = capture_events()
       setup()
       reply_in_thread(seen, text)
-      local call = wait_for(function()
+      local call = wait_for(OPS.reply, function()
         return first_call(OPS.reply)
-      end, OPS.reply)
+      end)
       assert_delivered_verbatim(call, text, "reply")
     end)
   end
@@ -1788,9 +1390,9 @@ describe("CT-10 GitHub only through the user's gh", function()
       local seen = capture_events()
       setup()
       submit_review(open_review(seen, tostring(PR)), text)
-      local call = wait_for(function()
+      local call = wait_for(OPS.submit, function()
         return first_call(OPS.submit)
-      end, OPS.submit)
+      end)
       assert_delivered_verbatim(call, text, "review body")
     end)
   end
@@ -1818,7 +1420,7 @@ describe("CT-10 GitHub only through the user's gh", function()
       press("<C-s>")
     end, gh_exit(OPS.reply), "<C-s> (reply)")
     assert_non_blocking(reply, "<C-s> (reply)")
-    local view = wait_for(editor_win, "the thread view after the reply")
+    local view = wait_for("the thread view after the reply", editor_win)
     vim.api.nvim_set_current_win(view)
     local resolve = observe(function()
       press("<C-r>")
@@ -1861,8 +1463,8 @@ describe("CT-10 GitHub only through the user's gh", function()
     end, git_exit("blame"), "<leader>rb")
     assert_non_blocking(o, "<leader>rb")
     truthy(vim.api.nvim_buf_is_loaded(buf), "the working file stays loaded")
-    wait_for(function()
+    wait_for("the blame answer's float", function()
       return #float_wins() > floats
-    end, "the blame answer's float")
+    end)
   end)
 end)

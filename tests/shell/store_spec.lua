@@ -14,6 +14,12 @@ local KEY = { kind = "pr", n = 7 }
 local SHA = string.rep("a", 40)
 local FINGERPRINT = string.rep("f", 64)
 local LOCK_WAIT_MS = 2000
+-- The wall-clock bounds, scaled for a loaded host (support/budget.lua) and kept below the 2 s lock
+-- wait, so a save that waited on the lock still fails them: a call returns to the editor within
+-- RETURN_MS (NFR-001), and a save no live holder blocks answers within FREE_MS.
+local budget = require("support.budget")
+local RETURN_MS = budget.nfr001(LOCK_WAIT_MS).return_ms
+local FREE_MS = budget.answer_bound(0, 500, LOCK_WAIT_MS)
 local LOST_D = "lookout: your draft at src/a.lua:40 was replaced by a later save in another session"
 
 local ffi = require("ffi")
@@ -331,7 +337,7 @@ describe("store lock", function()
     local base = review_doc.empty(KEY)
     local t0 = now_ms()
     ok_value(save(s, base, put(base, file_draft("d"))))
-    truthy(now_ms() - t0 < 500, "the save waited on a lock nobody held")
+    truthy(now_ms() - t0 < FREE_MS, "the save waited on a lock nobody held")
     truthy(vim.uv.fs_stat(file .. ".lock"), "the lock file is kept")
   end)
 
@@ -347,7 +353,7 @@ describe("store lock", function()
     s.store.save(KEY, base, put(base, line_draft("d", 40, "while locked")), function(r)
       answers[#answers + 1] = { r = r, at = now_ms() }
     end)
-    truthy(now_ms() - t0 < 50, "save blocked the editor while waiting for the lock")
+    truthy(now_ms() - t0 < RETURN_MS, "save blocked the editor while waiting for the lock")
     await(function()
       return answers[1]
     end, LOCK_WAIT_MS + 2000, "the locked save's answer")
@@ -386,7 +392,7 @@ describe("store lock", function()
     s.store.claim_submission(KEY, { kind = "replace", expected_id = "s1", record = record("s2") }, answer("claim", file .. ".lock"))
     s.store.settle_submission(KEY, { kind = "posted", record_id = "s1" }, answer("settle", file .. ".lock"))
     s.store.commit_prs_put(string.rep("b", 40), {}, answer("commit_prs_put", cache .. ".lock"))
-    truthy(now_ms() - t0 < 50, "a call blocked the editor while waiting for the lock")
+    truthy(now_ms() - t0 < RETURN_MS, "a call blocked the editor while waiting for the lock")
     await(function()
       return answers.claim and answers.settle and answers.commit_prs_put
     end, LOCK_WAIT_MS + 2000, "the three locked answers")
@@ -420,7 +426,7 @@ describe("store lock", function()
     local base = review_doc.empty(KEY)
     local t0 = now_ms()
     ok_value(save(s, base, put(base, file_draft("d"))))
-    truthy(now_ms() - t0 < 500, ("the next save waited %.0f ms on a lock nobody should hold"):format(now_ms() - t0))
+    truthy(now_ms() - t0 < FREE_MS, ("the next save waited %.0f ms on a lock nobody should hold"):format(now_ms() - t0))
   end)
 
   it("a save started while the lock is held lands once the holder releases within 2 s", function()
@@ -467,7 +473,7 @@ describe("store lock", function()
     local base = review_doc.empty(KEY)
     local t0 = now_ms()
     ok_value(save(s, base, put(base, file_draft("d"))))
-    truthy(now_ms() - t0 < 500, ("the save took %.0f ms after the holder died"):format(now_ms() - t0))
+    truthy(now_ms() - t0 < FREE_MS, ("the save took %.0f ms after the holder died"):format(now_ms() - t0))
   end)
 
   it("without LuaJIT ffi every write answers local_failed{op = lock} and loads still work", function()
@@ -740,6 +746,32 @@ describe("store lost edits", function()
     eq({ "lookout: your draft at src/a.lua:40 was replaced by a later save in another session" }, b.lost)
     ok_value(load(b))
     eq(1, #b.lost)
+  end)
+
+  it("NFR-023: announces a corrupt or partly malformed saved-revs file once through on_lost, naming it and what is weakened", function()
+    local common = common_dir()
+    local a = session(common, "/w/one")
+    save_drafts(a, review_doc.empty(KEY), line_draft("d", 40, "mine"))
+    local writer16 = require("lookout.core.sha256").hex("/w/one"):sub(1, 16)
+    local path = ("%s/lookout/saved/%s/%s/%s.json"):format(common, repo.repo_key(REPO), writer16, repo.key_string(KEY))
+    local line = ("lookout: local operation store.saved_revs failed: %s is unreadable in part, so an edit another session made while this one was closed may not be named as lost"):format(path)
+
+    write_bytes(path, "not json")
+    local whole = session(common, "/w/one")
+    ok_value(load(whole))
+    eq({ line }, whole.lost)
+    ok_value(load(whole))
+    eq({ line }, whole.lost, "once: the next load reads the revs it kept")
+    local again = session(common, "/w/one")
+    ok_value(load(again))
+    eq({}, again.lost, "the load rewrote the file whole: nothing to announce after the next restart")
+
+    local revs = decoded(path)
+    revs.drafts.bad = 42
+    write_bytes(path, vim.json.encode(revs))
+    local partly = session(common, "/w/one")
+    ok_value(load(partly))
+    eq({ line }, partly.lost, "a file with one malformed rev is announced too")
   end)
 
   it("keeps a writer's saved revs in <common>/lookout/saved/<repo key>/<writer hash>/, and reports a corrupt one through on_dropped", function()

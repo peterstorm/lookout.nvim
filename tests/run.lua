@@ -50,68 +50,9 @@ vim.opt.rtp = vim.tbl_filter(function(p)
 end, vim.opt.rtp:get())
 vim.opt.packpath = {}
 
--- Pure: the command line and environment, parsed -----------------------------------------------------
-
----@alias lookout.test.Selection { kind: "all" } | { kind: "files", files: string[] } | { kind: "none" }
----@class lookout.test.Invocation
----@field junit string?
----@field filter string?
----@field selection lookout.test.Selection
-
----@param argv string[]
----@return lookout.test.Invocation? invocation
----@return string? usage_error
-local function parse_args(argv)
-  local junit, filter, all, files = nil, nil, false, {}
-  local i = 1
-  while i <= #argv do
-    local a = argv[i]
-    if a == "--all" then
-      all = true
-    elseif a == "--junit" or a == "--filter" then
-      local v = argv[i + 1]
-      if v == nil or v == "" then
-        return nil, a .. " needs a value"
-      end
-      if (a == "--junit" and junit) or (a == "--filter" and filter) then
-        return nil, a .. " given twice"
-      end
-      if a == "--junit" then
-        junit = v
-      else
-        filter = v
-      end
-      i = i + 1
-    elseif a:sub(1, 1) == "-" then
-      return nil, "unknown option " .. a
-    else
-      files[#files + 1] = a
-    end
-    i = i + 1
-  end
-  if all and #files > 0 then
-    return nil, "pass --all or spec files, not both"
-  end
-  local selection = all and { kind = "all" } or (#files > 0 and { kind = "files", files = files } or { kind = "none" })
-  return { junit = junit, filter = filter, selection = selection }
-end
-
----@param name string
----@param raw string?
----@param default integer
----@param min integer
----@return integer? value
----@return string? error
-local function parse_count(name, raw, default, min)
-  if raw == nil or raw == "" then
-    return default
-  end
-  local n = tonumber(raw)
-  if n == nil or n ~= math.floor(n) or n < min then
-    return nil, ("%s must be an integer >= %d, got %q"):format(name, min, raw)
-  end
-  return n
-end
+-- The pure half (argv and environment parsing, the JUnit report, path classification) lives in
+-- support/runner_core.lua, tested directly by tests/harness/runner_core_spec.lua. This file is the shell.
+local core = require("support.runner_core")
 
 local function usage(msg)
   io.stderr:write(
@@ -120,13 +61,13 @@ local function usage(msg)
   os.exit(2)
 end
 
-local args, arg_error = parse_args(vim.list_slice(_G.arg or {}, 1))
+local args, arg_error = core.parse_args(vim.list_slice(_G.arg or {}, 1))
 if not args then
   usage(arg_error)
 end
-local SEED, seed_error = parse_count("LOOKOUT_SEED", vim.env.LOOKOUT_SEED, 20261211, 0)
-local RUNS, runs_error = parse_count("LOOKOUT_PROPERTY_RUNS", vim.env.LOOKOUT_PROPERTY_RUNS, 100, 1)
-local WAIT_MS, wait_error = parse_count("LOOKOUT_WAIT_MS", vim.env.LOOKOUT_WAIT_MS, 1500, 1)
+local SEED, seed_error = core.parse_count("LOOKOUT_SEED", vim.env.LOOKOUT_SEED, 20261211, 0)
+local RUNS, runs_error = core.parse_count("LOOKOUT_PROPERTY_RUNS", vim.env.LOOKOUT_PROPERTY_RUNS, 100, 1)
+local WAIT_MS, wait_error = core.parse_count("LOOKOUT_WAIT_MS", vim.env.LOOKOUT_WAIT_MS, 1500, 1)
 local env_error = seed_error or runs_error or wait_error
 if env_error then
   usage(env_error)
@@ -136,153 +77,25 @@ end
 ---@cast RUNS integer
 ---@cast WAIT_MS integer
 
--- Pure: JUnit XML -----------------------------------------------------------------------------------
-
----Valid UTF-8 with no character XML 1.0 forbids: an error text may carry raw process output.
----@param s string
----@return string
-local function xml_safe_text(s)
-  local out, i, n = {}, 1, #s
-  while i <= n do
-    local c = s:byte(i)
-    local len = c < 0x80 and 1 or (c >= 0xC2 and c <= 0xDF) and 2 or (c >= 0xE0 and c <= 0xEF) and 3 or (c >= 0xF0 and c <= 0xF4) and 4 or 0
-    local ok = len > 0 and i + len - 1 <= n
-    for k = 1, ok and len - 1 or 0 do
-      local b = s:byte(i + k)
-      ok = ok and b >= 0x80 and b <= 0xBF
-    end
-    if ok and len == 1 and (c < 0x20 and c ~= 0x09 and c ~= 0x0A and c ~= 0x0D) then
-      ok = false
-    end
-    if ok then
-      out[#out + 1] = s:sub(i, i + len - 1)
-      i = i + len
-    else
-      out[#out + 1] = ("\\x%02x"):format(c)
-      i = i + 1
-    end
-  end
-  return table.concat(out)
-end
-
-local XML_ESCAPES = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&apos;" }
-local ATTR_ESCAPES = vim.tbl_extend("force", XML_ESCAPES, { ["\n"] = "&#10;", ["\r"] = "&#13;", ["\t"] = "&#9;" })
-
-local function xml_text(s)
-  return (xml_safe_text(s):gsub("[&<>\"']", XML_ESCAPES))
-end
-
-local function xml_attr(s)
-  return (xml_safe_text(s):gsub("[&<>\"'\n\r\t]", ATTR_ESCAPES))
-end
-
----@class lookout.test.Case
----@field name string
----@field seconds number
----@field outcome "passed" | "failed" | "load_error" | "pending"
----@field message string?  the failure, or the reason a pending testcase gave
-
----@class lookout.test.Suite
----@field file string  repo-relative path (absolute outside the checkout)
----@field seconds number
----@field cases lookout.test.Case[]
-
----The report of a run that ran nothing: zero counts in one empty suite. Loom's reader refuses a
----childless <testsuites/> as malformed; this parses as 0 tests. scripts/loom-test.ts writes the same text.
-local EMPTY_REPORT = '<?xml version="1.0" encoding="UTF-8"?>\n'
-  .. '<testsuites tests="0" failures="0" errors="0">'
-  .. '<testsuite name="loom-test" tests="0" failures="0" errors="0" skipped="0"></testsuite>'
-  .. "</testsuites>\n"
-
----@param suites lookout.test.Suite[]
----@return string
-local function junit_xml(suites)
-  if #suites == 0 then
-    return EMPTY_REPORT
-  end
-  local head = '<?xml version="1.0" encoding="UTF-8"?>\n'
-  local lines, total = {}, { tests = 0, failures = 0, errors = 0, skipped = 0, seconds = 0 }
-  for _, suite in ipairs(suites) do
-    local failures, errors, skipped = 0, 0, 0
-    local body = {}
-    for _, case in ipairs(suite.cases) do
-      local open = ('    <testcase classname="%s" file="%s" name="%s" time="%.3f"'):format(
-        xml_attr(suite.file),
-        xml_attr(suite.file),
-        xml_attr(case.name),
-        case.seconds
-      )
-      if case.outcome == "passed" then
-        body[#body + 1] = open .. "/>"
-      elseif case.outcome == "pending" then
-        skipped = skipped + 1
-        body[#body + 1] = ('%s>\n      <skipped message="%s"/>\n    </testcase>'):format(open, xml_attr(case.message or ""))
-      else
-        local tag = case.outcome == "load_error" and "error" or "failure"
-        if tag == "error" then
-          errors = errors + 1
-        else
-          failures = failures + 1
-        end
-        local message = case.message or ""
-        body[#body + 1] = ('%s>\n      <%s message="%s">%s</%s>\n    </testcase>'):format(
-          open,
-          tag,
-          xml_attr(message:match("^[^\n]*")),
-          xml_text(message),
-          tag
-        )
-      end
-    end
-    lines[#lines + 1] = ('  <testsuite name="%s" file="%s" tests="%d" failures="%d" errors="%d" skipped="%d" time="%.3f">'):format(
-      xml_attr(suite.file),
-      xml_attr(suite.file),
-      #suite.cases,
-      failures,
-      errors,
-      skipped,
-      suite.seconds
-    )
-    vim.list_extend(lines, body)
-    lines[#lines + 1] = "  </testsuite>"
-    total.tests = total.tests + #suite.cases
-    total.failures = total.failures + failures
-    total.errors = total.errors + errors
-    total.skipped = total.skipped + skipped
-    total.seconds = total.seconds + suite.seconds
-  end
-  return head
-    .. ('<testsuites tests="%d" failures="%d" errors="%d" skipped="%d" time="%.3f">\n'):format(
-      total.tests,
-      total.failures,
-      total.errors,
-      total.skipped,
-      total.seconds
-    )
-    .. table.concat(lines, "\n")
-    .. "\n</testsuites>\n"
-end
-
--- Pure: paths --------------------------------------------------------------------------------------
-
 ---@param abs string
 ---@return string
 local function display_path(abs)
-  return vim.startswith(abs, root .. "/") and abs:sub(#root + 2) or abs
-end
-
----@param f string
----@return boolean
-local function collectable(f)
-  local rel = display_path(f)
-  return vim.startswith(rel, "tests/") and not vim.startswith(rel, "tests/deps/") and not vim.startswith(rel, "tests/support/")
+  return core.display_path(root, abs)
 end
 
 -- The spec globals ---------------------------------------------------------------------------------
 
 local stack = {} ---@type string[]
 local current ---@type lookout.test.Suite?
-local checks = {} ---@type { fn: fun(ctx: table) }[]
+---What an after-each check is told about the testcase that just ended. `pending` is true for a
+---testcase that ended pending and did not fail.
+---@class lookout.test.CheckCtx
+---@field file string
+---@field name string
+---@field failed boolean
+---@field pending boolean
+
+local checks = {} ---@type { fn: fun(ctx: lookout.test.CheckCtx) }[]
 local failures = {} ---@type string[]
 local pendings = {} ---@type string[]
 local passed, failed, pended = 0, 0, 0
@@ -303,7 +116,7 @@ end
 
 ---Registers a check run after every testcase from now on (process-wide); a check that raises fails
 ---that testcase. Returns a function that unregisters it.
----@param fn fun(ctx: { file: string, name: string, failed: boolean })
+---@param fn fun(ctx: lookout.test.CheckCtx)
 ---@return fun()
 function _G.after_each_check(fn)
   assert(type(fn) == "function", "after_each_check expects a function")
@@ -431,8 +244,10 @@ end
 
 local specs ---@type string[]
 if args.selection.kind == "all" then
-  specs = vim.tbl_filter(collectable, vim.fn.globpath(root .. "/tests", "**/*_spec.lua", false, true))
-  specs = vim.tbl_map(vim.fs.normalize, specs)
+  specs = vim.tbl_map(vim.fs.normalize, vim.fn.globpath(root .. "/tests", "**/*_spec.lua", false, true))
+  specs = vim.tbl_filter(function(f)
+    return core.collectable(display_path(f))
+  end, specs)
 elseif args.selection.kind == "files" then
   specs = vim.tbl_map(function(f)
     return vim.fs.normalize(vim.fn.fnamemodify(f, ":p"))
@@ -463,7 +278,7 @@ if args.junit then
   local path = vim.fn.fnamemodify(args.junit, ":p")
   vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
   local fd = assert(io.open(path, "wb"), "cannot write " .. path)
-  fd:write(junit_xml(suites))
+  fd:write(core.junit_xml(suites))
   fd:close()
 end
 

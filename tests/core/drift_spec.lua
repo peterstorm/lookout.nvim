@@ -25,13 +25,8 @@ local function preserved(t)
 end
 
 ---Lines over a small alphabet, so duplicates are common and the diff has real choices to make.
-local function random_lines(rand, max_len)
-  local lines = {}
-  for i = 1, rand(0, max_len) do
-    lines[i] = ({ "a", "b", "c", "end", "" })[rand(1, 5)]
-  end
-  return lines
-end
+local gen = require("support.gen")
+local LETTERS = gen.ALPHABETS.letters
 
 ---Distinct lines, so every kept line is the only match for itself and an edit script is the one
 ---correct diff.
@@ -176,7 +171,7 @@ describe("drift.identity", function()
   it("equals the drift between a line list and itself", function()
     local drift = require("lookout.core.drift")
     property(function(rand)
-      return random_lines(rand, 20)
+      return gen.random_lines(rand, { max = 20, alphabet = LETTERS })
     end, function(lines)
       eq(drift.identity(#lines), drift.compute(lines, lines))
     end)
@@ -260,7 +255,10 @@ describe("drift.translate_range", function()
   it("SC-001: preserved ranges hold the same lines, every answer stays inside the new lines, and order holds", function()
     local drift = require("lookout.core.drift")
     property(function(rand)
-      return { old = random_lines(rand, 12), new = random_lines(rand, 12) }
+      return {
+        old = gen.random_lines(rand, { max = 12, alphabet = LETTERS }),
+        new = gen.random_lines(rand, { max = 12, alphabet = LETTERS }),
+      }
     end, function(case)
       local d = drift.compute(case.old, case.new)
       local answers = {}
@@ -359,7 +357,11 @@ describe("drift.compose", function()
   it("SC-001: relocating through A then B equals relocating through compose(A, B)", function()
     local drift = require("lookout.core.drift")
     property(function(rand)
-      return { x = random_lines(rand, 10), y = random_lines(rand, 10), z = random_lines(rand, 10) }
+      return {
+        x = gen.random_lines(rand, { max = 10, alphabet = LETTERS }),
+        y = gen.random_lines(rand, { max = 10, alphabet = LETTERS }),
+        z = gen.random_lines(rand, { max = 10, alphabet = LETTERS }),
+      }
     end, function(case)
       local a, b = drift.compute(case.x, case.y), drift.compute(case.y, case.z)
       local ab = drift.compose(a, b)
@@ -400,7 +402,12 @@ describe("drift.compose", function()
   it("has identity on either side and is associative", function()
     local drift = require("lookout.core.drift")
     property(function(rand)
-      return { w = random_lines(rand, 8), x = random_lines(rand, 8), y = random_lines(rand, 8), z = random_lines(rand, 8) }
+      return {
+        w = gen.random_lines(rand, { max = 8, alphabet = LETTERS }),
+        x = gen.random_lines(rand, { max = 8, alphabet = LETTERS }),
+        y = gen.random_lines(rand, { max = 8, alphabet = LETTERS }),
+        z = gen.random_lines(rand, { max = 8, alphabet = LETTERS }),
+      }
     end, function(case)
       local a, b, c = drift.compute(case.w, case.x), drift.compute(case.x, case.y), drift.compute(case.y, case.z)
       local left, right = drift.compose(drift.compose(a, b), c), drift.compose(a, drift.compose(b, c))

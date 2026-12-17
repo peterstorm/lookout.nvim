@@ -19,9 +19,8 @@ for i = 1, 20 do
   BASE[i] = "line " .. i
 end
 
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 ---A PR hunk replacing base lines first.. with `new_lines` (as many).
 local function modify(first, new_lines)
@@ -69,12 +68,8 @@ local function pr_hunks(hunks, over)
   }
 end
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
 ---A HunkCache answer that failed, of a kind other than object_missing (which the ObjectStore shows).
-local FAILED = { ok = false, error = { kind = "fetch_failed", from = "remote", op = "merge_base", detail = "timeout" } }
+local FAILED = err({ kind = "fetch_failed", from = "remote", op = "merge_base", detail = "timeout" })
 
 local function fresh(prs)
   return { kind = "fresh", index = { prs = prs, total_open = #prs, shown = #prs }, at = NOW, tried_at = NOW }
@@ -387,7 +382,7 @@ describe("overlay: entering a buffer", function()
 
   it("a PR whose hunks fail on its first load is left out while the others are drawn; object_missing is the ObjectStore's to show, so nothing is logged", function()
     local answers = vim.tbl_extend("force", {}, ANSWERS, {
-      [2] = { ok = false, error = { kind = "object_missing", sha = sha(2), pr = 2 } },
+      [2] = err({ kind = "object_missing", sha = sha(2), pr = 2 }),
     })
     local w = world({ answers = answers })
     w.overlay:buf_enter(1)

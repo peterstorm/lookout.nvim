@@ -9,11 +9,15 @@ local review_doc = require("lookout.core.review_doc")
 local submit = require("lookout.core.submit")
 local sha256 = require("lookout.core.sha256")
 
-local SHA = string.rep("a", 40)
-local SHA2 = string.rep("b", 64)
-local FP = string.rep("c", 64)
-local KEY = { kind = "pr", n = 7 }
-local SECTIONS = { "drafts", "viewed", "notes", "refused", "submissions" }
+local fx = require("core.support.review_doc")
+local SHA, SHA2, KEY, SECTIONS = fx.SHA, fx.SHA2, fx.KEY, fx.SECTIONS
+local file_draft, line_draft, range_draft, suggestion = fx.file_draft, fx.line_draft, fx.range_draft, fx.suggestion
+local file_note, lines_note, refused = fx.file_note, fx.lines_note, fx.refused
+
+---A submission record sent with draft d1 at rev r-d1; `overrides` replaces any field.
+local function record(id, overrides)
+  return fx.record(id, { d1 = "r-d1" }, overrides)
+end
 
 -- Builders: stored items as a peer session writes them ------------------------------------------------
 
@@ -25,82 +29,12 @@ local function tomb(rev)
   return { rev = rev or "r-gone", prev_rev = "r-before", at = 200, deleted = true }
 end
 
-local function file_draft(id)
-  return { kind = "file", id = id, path = "src/a.lua", side = "RIGHT", commit = SHA, body = "file " .. id }
-end
-
-local function line_draft(id)
-  return { kind = "line", id = id, path = "src/a.lua", side = "LEFT", commit = SHA, line = 4, snapshot = { "x = 1" }, body = "line " .. id }
-end
-
-local function range_draft(id)
-  return {
-    kind = "range",
-    id = id,
-    path = "src/a.lua",
-    side = "RIGHT",
-    commit = SHA,
-    range = { first = 3, last = 5 },
-    snapshot = { "a", "b", "c" },
-    body = "range " .. id,
-  }
-end
-
-local function suggestion(id)
-  return {
-    kind = "suggestion",
-    id = id,
-    path = "src/b.lua",
-    side = "RIGHT",
-    commit = SHA2,
-    range = { first = 9, last = 9 },
-    snapshot = { "old" },
-    replacement = { "new", "newer" },
-    body = "suggest " .. id,
-  }
-end
-
-local function file_note(id)
-  return { kind = "file", id = id, path = "src/a.lua", rev = { kind = "worktree" }, body = "note " .. id }
-end
-
-local function lines_note(id)
-  return {
-    kind = "lines",
-    id = id,
-    path = "src/a.lua",
-    rev = { kind = "commit", sha = SHA },
-    range = { first = 1, last = 2 },
-    snapshot = { "one", "two" },
-    body = "note " .. id,
-  }
-end
-
-local function refused(id)
-  return { id = id, text = "my reply", reason = "rate limited" }
-end
-
-local function record(id, overrides)
-  return vim.tbl_extend("force", {
-    id = id,
-    login = "octo",
-    pr = 7,
-    commit = SHA,
-    event = "COMMENT",
-    body = "review body",
-    inline_count = 1,
-    draft_revs = { d1 = "r-d1" },
-    fingerprint = FP,
-    started_at = 1000,
-    settle_until = 1061,
-  }, overrides or {})
-end
-
----A stored file holding one live item of every section and kind, plus a tombstone per section.
+---A stored file holding one live item of every section and kind, plus a tombstone per section. Every
+---table in it is fresh (the key a copy), so a property that mutates the file in place cannot reach KEY.
 local function full_file()
   return {
     schema = 1,
-    key = KEY,
+    key = vim.deepcopy(KEY),
     drafts = {
       d1 = live(file_draft("d1"), "r-d1"),
       d2 = live(line_draft("d2")),
@@ -151,29 +85,14 @@ local function only_drop(decoded, section, id)
   return parsed, d
 end
 
----Every item is live with a value under its own key, or a tombstone without one; at most one live record.
+---A parsed document is well formed (support/review_doc's check) and holds at most one live submission
+---record (a second one makes the file unparseable).
 local function assert_well_formed(doc)
-  eq(1, doc.schema)
-  local live_records = 0
-  for _, section in ipairs(SECTIONS) do
-    truthy(type(doc[section]) == "table", section .. " is a table")
-    for key, item in pairs(doc[section]) do
-      truthy(type(key) == "string", section .. ": a string key")
-      truthy(type(item.rev) == "string", section .. "." .. key .. ": a rev")
-      truthy(type(item.at) == "number", section .. "." .. key .. ": an at")
-      if item.deleted == true then
-        eq(nil, item.value, section .. "." .. key .. ": a tombstone carries no value")
-      else
-        eq(false, item.deleted, section .. "." .. key .. ": deleted is a boolean")
-        truthy(type(item.value) == "table", section .. "." .. key .. ": a live item carries a value")
-        eq(key, review_doc.key_of(section, item.value), section .. "." .. key .. ": keyed by key_of")
-        if section == "submissions" then
-          live_records = live_records + 1
-        end
-      end
-    end
-  end
-  truthy(live_records <= 1, "at most one live submission record")
+  fx.assert_well_formed(doc)
+  local live_records = vim.tbl_filter(function(item)
+    return not item.deleted
+  end, vim.tbl_values(doc.submissions))
+  truthy(#live_records <= 1, "at most one live submission record")
 end
 
 -- Goldens --------------------------------------------------------------------------------------------------
@@ -490,15 +409,15 @@ describe("parse_review_doc on submission records", function()
     end
   end)
 
-  it("checks a record's event against core/review_event, which no caller's edit widens", function()
+  -- That a caller editing review_event.list()'s answer widens nothing is review_event_spec's to pin.
+  it("checks a record's event against core/review_event, not submit.EVENTS: widening that list widens nothing", function()
     local patch = require("support.patch")
     local widened = vim.list_extend(vim.deepcopy(submit.EVENTS), { "DISMISS" })
     local r = patch.with_patched(patch.list_contents(submit.EVENTS, widened), function()
-      local listed = require("lookout.core.review_event").list()
-      listed[#listed + 1] = "DISMISS"
       return store_parse.parse_review_doc(with(full_file(), { "submissions", "s1", "value", "event" }, "DISMISS"))
     end)
     eq(false, r.ok)
+    truthy(r.error.detail:find("review event", 1, true), "refused for its event: " .. r.error.detail)
   end)
 
   it("refuses a file holding two live records", function()
@@ -738,5 +657,29 @@ describe("parse_commit_prs", function()
       truthy(ok, "raised: " .. tostring(r))
       truthy(type(r) == "table" and type(r.ok) == "boolean", "a Result")
     end)
+  end)
+end)
+
+describe("the shared review-document fixtures (tests/core/support/review_doc.lua)", function()
+  it("are values a session can write: store_parse keeps every one and drops nothing", function()
+    local file = {
+      schema = 1,
+      key = KEY,
+      drafts = {
+        f = live(fx.file_draft("f", "a body")),
+        l = live(fx.line_draft("l", "lib/x.lua", 7)),
+        r = live(fx.range_draft("r", "lib/x.lua", 2, 6)),
+        s1 = live(fx.suggestion("s1")),
+        s2 = live(fx.suggestion("s2", "lib/y.lua", 3, 5)),
+      },
+      viewed = { ["src/a.lua"] = live(fx.viewed("src/a.lua")) },
+      notes = { n = live(fx.file_note("n", "lib/z.lua", "a note")), m = live(fx.lines_note("m", "lib/z.lua", 4, 9)) },
+      refused = { PRRT_1 = live(fx.refused("PRRT_1", "a reply")) },
+      submissions = { s = live(fx.record("s", { f = "r-f" })) },
+    }
+    local parsed = parse_ok(file)
+    eq({}, parsed.dropped)
+    eq(file, parsed.doc)
+    fx.assert_well_formed(parsed.doc)
   end)
 end)

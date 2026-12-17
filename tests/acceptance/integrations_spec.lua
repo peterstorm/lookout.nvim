@@ -39,8 +39,8 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
+local rd = require("acceptance.support.review_driver")
 
-local WAIT = world.WAIT_MS
 local FILE = "src/auth.lua"
 local HEAD = rw.lines("head", FILE)
 local BASE = rw.lines("base", FILE)
@@ -55,35 +55,9 @@ local function setup(w, extra)
   require("lookout").setup(w:setup_opts(extra))
 end
 
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----Runs the event loop until `pred` answers a value; returns it, or raises naming `what`.
-local function wait_for(what, pred, ms)
-  local got
-  vim.wait(ms or WAIT, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if got == nil or got == false then
-    error("timed out waiting for " .. what, 2)
-  end
-  return got
-end
-
----Runs the event loop for `ms`: long enough for a further delivery or call to show up.
-local function settle(ms)
-  vim.wait(ms or 300, function()
-    return false
-  end, 10)
-end
+-- support.driver through review_driver: `:Review` through the command dispatcher, keys through Neovim's
+-- input queue with mappings applied, every wait bounded (wait_for answers the predicate's value).
+local review, press, wait_for, settle = rd.review, rd.press, rd.wait_for, rd.settle
 
 -- relay with a capturing transport ------------------------------------------------------------------------
 
@@ -264,16 +238,11 @@ end
 ---@return integer win
 ---@return integer buf
 local function open_file(path, lines)
-  rw.focus(assert(rw.panel(), "no review panel"), assert(panel_row(path), "the panel lists no " .. path))
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil
-      and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-      and (lines == nil or vim.deep_equal(lines, rw.buf_lines(buf)))
-  end)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
+  return rd.open_file(path, lines, {
+    focus = function(p)
+      rw.focus(assert(rw.panel(), "no review panel"), assert(panel_row(p), "the panel lists no " .. p))
+    end,
+  })
 end
 
 ---Selects lines first..last of `win` (folds open) and presses relay's draft key on the selection.
@@ -307,45 +276,19 @@ local function merged_pr_node(number, title, author)
   return rw.commit_pr_node({ number = number, title = title, author = author, state = "MERGED", merged_at = T0 - 3600 })
 end
 
-local commit_prs_answer = rw.commit_prs_body
-
 ---Every commit's PRs answered with `nodes`.
 local function every_commit(nodes)
-  return { { stdout = commit_prs_answer(nodes), repeats = true } }
+  return rw.commit_prs_answers({}, nodes)
 end
 
----One thread on head line 40 of src/auth.lua with these comments ({ author, body, id }), oldest first.
+---One open thread on head line 40 of src/auth.lua with these comments ({ author, body, id }), oldest
+---first, a minute apart.
 local function thread_answer(id, comments)
-  local nodes = {}
+  local list = {}
   for i, c in ipairs(comments) do
-    nodes[i] = {
-      id = "PRRC_" .. c.id,
-      databaseId = c.id,
-      author = { login = c.author },
-      body = c.body,
-      createdAt = iso(T0 - 600 + i * 60),
-      url = ("%s/pull/%d#discussion_r%d"):format(rw.URL, rw.PR, c.id),
-    }
+    list[i] = { id = c.id, author = c.author, body = c.body, created_at = T0 - 600 + i * 60 }
   end
-  local thread = {
-    id = id,
-    isResolved = false,
-    isOutdated = false,
-    subjectType = "LINE", -- GitHub always answers it; gh_parse drops a thread without one
-    path = FILE,
-    line = 40,
-    originalLine = 40,
-    startLine = vim.NIL,
-    diffSide = "RIGHT",
-    comments = { totalCount = #nodes, nodes = nodes },
-  }
-  return {
-    { stdout = { data = { repository = { pullRequest = { reviewThreads = {
-      totalCount = 1,
-      pageInfo = { hasNextPage = false, endCursor = vim.NIL },
-      nodes = { thread },
-    } } } } }, repeats = true },
-  }
+  return { { stdout = rw.threads_answer({ { id = id, path = FILE, line = 40, resolved = false, comments = list } }), repeats = true } }
 end
 
 -- Worlds ---------------------------------------------------------------------------------------------------------
@@ -377,12 +320,11 @@ local function catch_up_world()
   r:push("main")
   w:serve({
     responses = {
-      [rw.OPS.commit_prs] = {
-        { stdout = commit_prs_answer({ merged_pr_node(7, "Add login", "carol") }), when = { oid = c7 }, repeats = true },
-        { stdout = commit_prs_answer({}), when = { oid = direct }, repeats = true },
-        { stdout = commit_prs_answer({ merged_pr_node(8, "Tidy auth", "dave") }), when = { oid = c8 }, repeats = true },
-        { stdout = commit_prs_answer({}), repeats = true },
-      },
+      [rw.OPS.commit_prs] = rw.commit_prs_answers({
+        { oid = c7, nodes = { merged_pr_node(7, "Add login", "carol") } },
+        { oid = direct, nodes = {} },
+        { oid = c8, nodes = { merged_pr_node(8, "Tidy auth", "dave") } },
+      }),
     },
   })
   return w, { from = from, to = c8 }

@@ -13,26 +13,7 @@ local function optional_plugin()
   return require("lookout.shell.optional_plugin")
 end
 
----Runs `body` with `loaders` in package.preload, each module unloaded first; afterwards, failed or not,
----puts the previous loaders back and unloads the modules again.
----@param loaders table<string, function>
----@param body fun()
-local function with_preload(loaders, body)
-  local saved = {}
-  for name, loader in pairs(loaders) do
-    saved[name] = package.preload[name]
-    package.preload[name] = loader
-    package.loaded[name] = nil
-  end
-  local ok, e = xpcall(body, debug.traceback)
-  for name in pairs(loaders) do
-    package.preload[name] = saved[name]
-    package.loaded[name] = nil
-  end
-  if not ok then
-    error(e, 0)
-  end
-end
+local with_preload = require("support.preload").with_preload
 
 ---A port over NAME whose notes are recorded.
 ---@return lookout.OptionalPlugin port

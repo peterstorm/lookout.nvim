@@ -17,8 +17,8 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
+local rd = require("acceptance.support.review_driver")
 
-local WAIT = world.WAIT_MS
 local OPS = rw.OPS
 local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the pick scenarios' updatedAt values count up from here
 local HEADER_340 = "showing 200 of 340 open PRs"
@@ -33,33 +33,11 @@ local function setup(opts)
   require("lookout").setup(opts)
 end
 
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Keys through Neovim's input queue, mappings applied ("mx": remap, execute now).
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----Runs the event loop until pred() holds, or fails naming `what` (and `detail()`, when given).
-local function wait_for(what, pred, detail)
-  if not vim.wait(WAIT, pred, 10) then
-    error(("timed out waiting for %s%s"):format(what, detail and (":\n" .. detail()) or ""), 2)
-  end
-end
-
----Runs the event loop for `ms`, letting anything that should not happen happen.
-local function settle(ms)
-  vim.wait(ms or 300, function()
-    return false
-  end, 10)
-end
+-- support.driver through review_driver: `:Review` through the command dispatcher, keys through Neovim's
+-- input queue with mappings applied, every wait bounded (a timeout shows `detail()`, when given).
+local review, press, wait_for, settle, open_file = rd.review, rd.press, rd.wait_for, rd.settle, rd.open_file
 
 -- The world -------------------------------------------------------------------------------------------------
-
-local iso = rw.iso
 
 local function contains(text, needle)
   return text:find(needle, 1, true) ~= nil
@@ -77,23 +55,17 @@ end
 ---@return review_world.World
 local function start(o)
   o = o or {}
-  local w = rw.new()
-  if o.checkout then
-    w:checkout(o.checkout)
-  end
-  if o.before then
-    o.before(w)
-  end
-  w:serve(o.serve and o.serve(w) or nil)
-  w:enter()
-  if o.deps then
-    world.use_deps({ "plenary.nvim", "telescope.nvim" })
-    -- The user's telescope config: the first entry on top, so <Down> selects the second entry whatever
-    -- height a headless results window reports.
-    require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
-  end
-  setup(w:setup_opts())
-  return w
+  return rd.start({
+    checkout = o.checkout,
+    before = o.before,
+    serve = o.serve,
+    deps = o.deps and { "plenary.nvim", "telescope.nvim" } or nil,
+    before_setup = o.deps and function()
+      -- The user's telescope config: the first entry on top, so <Down> selects the second entry whatever
+      -- height a headless results window reports.
+      require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
+    end or nil,
+  })
 end
 
 ---origin/HEAD names main, as a clone's does (the default branch, FR-021).
@@ -147,7 +119,7 @@ local function wait_panel(what, pred)
   wait_for(what, function()
     local text = panel_text()
     return text ~= nil and pred(text, rw.panel_lines())
-  end, function()
+  end, nil, function()
     return ("panel:\n%s\nnotifications: %s"):format(panel_text() or "(none)", vim.inspect(world.notifications()))
   end)
   return rw.panel_lines()
@@ -171,24 +143,12 @@ local function detail_numbers()
   return out
 end
 
----<CR> on a file's panel line; waits until the pane shows it. Returns the pane's buffer.
-local function open_file(path)
-  rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-  end)
-  local _, buf = rw.pane()
-  return assert(buf)
-end
-
 ---Waits for exactly one message and returns it (after letting a second one arrive).
 local function one_message()
   wait_for("a message", function()
     return #world.notifications() > 0
   end)
-  settle()
+  settle(300)
   local notes = world.notifications()
   eq(1, #notes, "exactly one message: " .. vim.inspect(notes))
   return tostring(notes[1].msg)
@@ -223,7 +183,7 @@ end
 local function wait_select()
   wait_for("vim.ui.select", function()
     return #world.selects() > 0
-  end, function()
+  end, nil, function()
     return "notifications: " .. vim.inspect(world.notifications())
   end)
   return world.selects()[1]
@@ -251,23 +211,9 @@ end
 
 ---The `lookout preview` float the native pick opens beside vim.ui.select (AD-11), or nil.
 local function preview_float()
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    local cfg = vim.api.nvim_win_get_config(win)
-    if cfg.relative ~= "" then
-      local buf = vim.api.nvim_win_get_buf(win)
-      local title = cfg.title
-      if type(title) == "table" then
-        title = table.concat(vim.tbl_map(function(c)
-          return type(c) == "table" and c[1] or tostring(c)
-        end, title))
-      end
-      local named = contains(tostring(title or ""), "lookout preview") or contains(vim.api.nvim_buf_get_name(buf), "lookout preview")
-      if named then
-        return { win = win, buf = buf, lines = rw.buf_lines(buf), safe = rw.is_safe(buf) }
-      end
-    end
-  end
-  return nil
+  return vim.iter(rw.floats({ all_tabs = true })):find(function(f)
+    return contains(f.title, "lookout preview") or contains(vim.api.nvim_buf_get_name(f.buf), "lookout preview")
+  end)
 end
 
 ---The PR number a telescope entry shows: its display, else its ordinal, else its value.
@@ -311,7 +257,7 @@ end
 local function wait_telescope(count)
   wait_for("the telescope prompt", function()
     return vim.bo.filetype == "TelescopePrompt"
-  end, function()
+  end, nil, function()
     return "notifications: " .. vim.inspect(world.notifications())
   end)
   local state = require("telescope.actions.state")
@@ -328,7 +274,7 @@ local function wait_telescope(count)
   end
   wait_for(("%d telescope entries"):format(count), function()
     return #entries() == count
-  end, function()
+  end, nil, function()
     return vim.inspect(entries())
   end)
   return picker, entries()
@@ -350,42 +296,29 @@ end
 local function pick_node(w, p)
   local request = p.requested and { requestedReviewer = { __typename = "User", login = p.requested } } or nil
   local is_142 = p.number == rw.PR
-  return {
+  local pr142 = w:pr()
+  return rw.index_node({
     number = p.number,
     title = p.title,
-    url = ("%s/pull/%d"):format(rw.URL, p.number),
-    isDraft = false,
+    author = p.author,
     state = "OPEN",
-    author = { login = p.author },
-    viewerDidAuthor = p.author == rw.VIEWER,
+    is_draft = false,
+    viewer_did_author = p.author == rw.VIEWER,
+    head_ref = is_142 and rw.HEAD_REF or ("pick/%d"):format(p.number),
+    head = is_142 and pr142.head or pr142.base,
+    base_ref = "main",
+    base = pr142.base,
+    updated_at = T0 + p.updated,
+    files = { { path = "src/user.lua", additions = 1, deletions = 1, change_type = "MODIFIED" } },
+  }, {
     reviewRequests = { nodes = request and { request } or {} },
     viewerLatestReviewRequest = (p.requested == rw.VIEWER) and request or vim.NIL,
-    headRefName = is_142 and rw.HEAD_REF or ("pick/%d"):format(p.number),
-    headRefOid = is_142 and w:pr().head or w:pr().base,
-    baseRefName = "main",
-    baseRefOid = w:pr().base,
-    updatedAt = iso(T0 + p.updated),
-    files = {
-      totalCount = 1,
-      pageInfo = { hasNextPage = false, endCursor = vim.NIL },
-      nodes = { { path = "src/user.lua", additions = 1, deletions = 1, changeType = "MODIFIED" } },
-    },
-  }
+  })
 end
 
 ---One index page answer.
 local function page(nodes, total, has_next, cursor)
-  return {
-    data = {
-      repository = {
-        pullRequests = {
-          totalCount = total,
-          pageInfo = { hasNextPage = has_next, endCursor = cursor or vim.NIL },
-          nodes = nodes,
-        },
-      },
-    },
-  }
+  return rw.index_page(nodes, { total = total, has_next = has_next, cursor = cursor })
 end
 
 ---Seven open PRs: two request the viewer's review, two are the viewer's, three are the rest (one
@@ -493,64 +426,67 @@ local function refresh_and_read_repos()
   wait_for("an index query", function()
     local _, n = queried_repos()
     return n > 0
-  end, function()
+  end, nil, function()
     return "gh calls: " .. vim.inspect(vim.tbl_map(function(c)
       return c.key
     end, gh.calls()))
   end)
-  settle()
+  settle(300)
   return (queried_repos())
 end
 
 -- The kinds guard (FR-020) ------------------------------------------------------------------------------------
 
----@class target_spec.Alias
----@field types string[]         the `lookout.*` type names it lists
----@field literals string[]      the string literals of its members that are not inline tables
----@field inline_kinds string[]  the `kind` literal of each inline-table member
+-- LuaLS cannot check that three declarations re-list one set of kinds, so the FR-020 guard reads them
+-- through tests/architecture/source.lua (the repository's annotation reader): alias_members gives an
+-- alias's string literals (an inline-table member's `kind`, or a literal member); the type members and a
+-- class's `kind` literal are read below on the same layout (the alias line, then its `---|` lines; the
+-- class line, then its `---@field` lines). A layout neither reader knows fails the guard by name.
+local source = require("architecture.source")
 
----@class target_spec.Declarations
----@field aliases table<string, target_spec.Alias>
----@field kind_of_class table<string, string>   class name -> its `---@field kind "<literal>"`
-
----A types file as declared: each `lookout.*` alias's members and each class's `kind` literal. LuaLS
----cannot check that three declarations re-list one set of kinds, so the FR-020 guard reads them.
----@param rel string  the file, relative to the runtimepath
----@return target_spec.Declarations
-local function declarations(rel)
-  local path = vim.api.nvim_get_runtime_file(rel, false)[1]
-  truthy(path, rel .. " on the runtimepath")
-  local aliases, kind_of_class = {}, {}
-  local alias, class
-  for line in io.lines(path) do
-    local name, members = line:match("^%-%-%-@alias (lookout%.[%w_%.]+)(.*)$")
-    if name then
-      alias, class = { types = {}, literals = {}, inline_kinds = {} }, nil
-      aliases[name] = alias
-    elseif alias then
-      members = line:match("^%-%-%-|(.*)$")
-      alias = members and alias or nil
+---The `lookout.*` type names the union alias `name` lists in `src`; fails when `src` declares no such alias.
+---@param src string
+---@param name string
+---@return string[]
+local function alias_types(src, name)
+  local lines = vim.split(src, "\n", { plain = true })
+  for i, line in ipairs(lines) do
+    local rest = line:match("^%-%-%-@alias%s+" .. vim.pesc(name) .. "(.*)$")
+    if rest and (rest == "" or rest:match("^%s")) then
+      local types, k = {}, i
+      repeat
+        for t in rest:gsub("{.-}", ""):gmatch("lookout%.[%w_%.]+") do
+          types[#types + 1] = t
+        end
+        k = k + 1
+        rest = (lines[k] or ""):match("^%-%-%-|(.*)$")
+      until not rest
+      return types
     end
-    if alias then
-      for t in members:gmatch("lookout%.[%w_%.]+") do
-        alias.types[#alias.types + 1] = t
-      end
-      local inline = members:match('{%s*kind:%s*"([%w_]+)"')
-      if inline then
-        alias.inline_kinds[#alias.inline_kinds + 1] = inline
-      else
-        for l in members:gmatch('"([%w_]+)"') do
-          alias.literals[#alias.literals + 1] = l
+  end
+  error(name .. " is not declared", 2)
+end
+
+---The `---@field kind "<literal>"` of class `class` in `src`, or nil.
+---@param src string
+---@param class string
+---@return string?
+local function class_kind(src, class)
+  local lines = vim.split(src, "\n", { plain = true })
+  for i, line in ipairs(lines) do
+    if line:match("^%-%-%-@class%s+" .. vim.pesc(class) .. "%f[^%w_%.]") then
+      for k = i + 1, #lines do
+        if not lines[k]:match("^%-%-%-") then
+          return nil
+        end
+        local kind = lines[k]:match('^%-%-%-@field%s+kind%s+"([%w_]+)"')
+        if kind then
+          return kind
         end
       end
     end
-    class = line:match("^%-%-%-@class (lookout%.[%w_]+)") or class
-    local kind = line:match('^%-%-%-@field kind "([%w_]+)"')
-    if kind and class then
-      kind_of_class[class] = kind
-    end
   end
-  return { aliases = aliases, kind_of_class = kind_of_class }
+  return nil
 end
 
 local function sorted(list)
@@ -559,16 +495,18 @@ local function sorted(list)
   return out
 end
 
----The `kind` literals of a union alias's variants (named classes and inline tables), sorted.
----@param d target_spec.Declarations
+---The `kind` literals of union alias `name`'s variants in types file `rel` (named classes and inline
+---tables), sorted.
+---@param rel string  e.g. "lua/lookout/types/target.lua"
 ---@param name string
 ---@return string[]
-local function variant_kinds(d, name)
-  local a = d.aliases[name]
-  truthy(a, name .. " is declared")
-  local out = vim.list_extend({}, a.inline_kinds)
-  for _, t in ipairs(a.types) do
-    local kind = d.kind_of_class[t]
+local function variant_kinds(rel, name)
+  local src = source.read(rel)
+  local members = source.alias_members(src, name)
+  truthy(members, name .. " is declared in " .. rel)
+  local out = vim.list_extend({}, members)
+  for _, t in ipairs(alias_types(src, name)) do
+    local kind = class_kind(src, t)
     truthy(kind, t .. " declares its kind literal")
     out[#out + 1] = kind
   end
@@ -652,7 +590,7 @@ describe(":Review arguments", function()
   for _, form in ipairs({ { args = { "since" }, name = ":Review since" }, { args = {}, name = ":Review on the default branch" } }) do
     it(("FR-022: %s with no stored last-look point and no merge to start from opens nothing and says how to start a catch-up"):format(form.name), function()
       local w = start({ before = set_origin_head })
-      settle()
+      settle(300)
       local before = rw.layout()
       review(unpack(form.args))
       local msg = one_message()
@@ -670,7 +608,7 @@ describe(":Review arguments", function()
           merge_on_main(w0)
         end,
       })
-      settle()
+      settle(300)
       local before = rw.layout()
       review(unpack(form.args))
       local sel = wait_select()
@@ -692,7 +630,7 @@ describe(":Review arguments", function()
     wait_for("an index query", function()
       return gh.count(OPS.index) > queries
     end)
-    settle()
+    settle(300)
     eq(queries + 1, gh.count(OPS.index), "exactly one index query")
     eq(before, rw.layout(), "no tab, no window")
     eq({}, world.notifications(), "no message")
@@ -712,7 +650,7 @@ describe(":Review arguments", function()
         end
       end
       return checkout ~= nil
-    end, function()
+    end, nil, function()
       return vim.inspect(rw.worktrees(w.repo))
     end)
     wait_panel("the review reopened checked out", function(_, lines)
@@ -757,7 +695,7 @@ describe(":Review arguments", function()
   for _, args in ipairs(INVALID) do
     it(("FR-022: :Review %s opens nothing and shows one usage line listing every accepted form"):format(table.concat(args, " ")), function()
       start()
-      settle()
+      settle(300)
       local before = rw.layout()
       review(unpack(args))
       local msg = one_message()
@@ -842,7 +780,7 @@ describe("open-PR review modes", function()
     review("142")
     local lines = wait_pr_panel()
     truthy(vim.endswith(lines[2] or "", "snapshot"), "a snapshot: " .. tostring(lines[2]))
-    local buf = open_file("src/auth.lua")
+    local _, buf = open_file("src/auth.lua")
     eq(rw.lines("head", "src/auth.lua"), rw.buf_lines(buf), "the PR head's content")
     eq(false, vim.bo[buf].modifiable, "read-only")
   end)
@@ -852,7 +790,7 @@ describe("open-PR review modes", function()
     review("142")
     local lines = wait_pr_panel()
     truthy(vim.endswith(lines[2] or "", "checked out"), "checked out: " .. tostring(lines[2]))
-    local buf = open_file("src/auth.lua")
+    local _, buf = open_file("src/auth.lua")
     eq(w:path("src/auth.lua"), rw.buf_path(buf), "the working tree's file")
     eq(true, vim.bo[buf].modifiable, "editable")
   end)
@@ -880,7 +818,7 @@ describe("PR state", function()
       return l[1] == "#142 Refactor auth" and contains(l[2] or "", "merged by bob · ")
     end)
     eq(nil, (lines[2] or ""):find("snapshot", 1, true), "no checkout part on a merged PR: " .. tostring(lines[2]))
-    local buf = open_file("src/auth.lua")
+    local _, buf = open_file("src/auth.lua")
     eq(false, vim.bo[buf].modifiable, "read-only")
   end)
 
@@ -895,7 +833,7 @@ describe("PR state", function()
     wait_panel("the closed PR's review", function(_, l)
       return l[1] == "#142 Refactor auth" and contains(l[2] or "", "closed without merging by carol · ")
     end)
-    local buf = open_file("src/auth.lua")
+    local _, buf = open_file("src/auth.lua")
     eq(false, vim.bo[buf].modifiable, "read-only")
   end)
 
@@ -905,7 +843,7 @@ describe("PR state", function()
         return { details = {}, missing = { 999 } }
       end,
     })
-    settle()
+    settle(300)
     local before = rw.layout()
     review(rw.URL .. "/pull/999")
     eq(line_of({ kind = "pr_not_found", number = 999 }), one_message(), "the pr_not_found line")
@@ -923,7 +861,7 @@ describe("PR state", function()
         return { responses = { [OPS.detail] = { { stderr = BAD_GATEWAY, exit = 1, repeats = true } } } }
       end,
     })
-    settle()
+    settle(300)
     local before = rw.layout()
     review("#142")
     local msg = one_message()
@@ -984,7 +922,7 @@ describe(":Review pick", function()
     wait_for("the preview float closed", function()
       return preview_float() == nil
     end)
-    settle()
+    settle(300)
     eq(before, rw.layout(), "no tab, no window")
     eq({}, detail_numbers(), "no PR-detail query")
   end)
@@ -1013,7 +951,7 @@ describe(":Review pick", function()
     eq(HEADER_340, sel.opts.prompt, "vim.ui.select's prompt")
     eq(200, #sel.items, "the 200 most recently updated PRs")
     eq(1001, select_number(sel, sel.items[1]), "the most recently updated first")
-    settle()
+    settle(300)
     eq({}, world.notifications(), "no message about the hidden PRs")
   end)
 
@@ -1022,7 +960,7 @@ describe(":Review pick", function()
     review("pick")
     local picker = wait_telescope(200)
     eq(HEADER_340, picker.prompt_title, "the prompt title")
-    settle()
+    settle(300)
     eq({}, world.notifications(), "no message about the hidden PRs")
   end)
 
@@ -1031,7 +969,7 @@ describe(":Review pick", function()
     review("pick")
     local sel = wait_select()
     eq(nil, sel.opts.prompt, "no prompt")
-    settle()
+    settle(300)
     eq({}, world.notifications(), "no message")
   end)
 
@@ -1043,7 +981,7 @@ describe(":Review pick", function()
     eq(200, #sel.items, "every open PR")
     eq(1001, select_number(sel, sel.items[1]), "the most recently updated first")
     eq(1200, select_number(sel, sel.items[200]), "the least recently updated last")
-    settle()
+    settle(300)
     eq({}, world.notifications(), "no message")
   end)
 
@@ -1056,13 +994,13 @@ describe(":Review pick", function()
     local numbers = select_numbers(sel)
     eq(1001, numbers[1], "the most recently updated first")
     eq(false, vim.tbl_contains(numbers, 1201), "the least recently updated PR is the hidden one")
-    settle()
+    settle(300)
     eq({}, world.notifications(), "no message about the hidden PR")
   end)
 
   it("FR-024: with no open PR, :Review pick opens no picker and shows one line saying there are no open PRs", function()
     start({ serve = empty_serve })
-    settle()
+    settle(300)
     local before = rw.layout()
     review("pick")
     local msg = one_message()
@@ -1082,10 +1020,10 @@ describe(":Review pick", function()
     review("pick")
     wait_for("a line for the pick", function()
       return #world.notifications() > earlier
-    end, function()
+    end, nil, function()
       return vim.inspect(world.notifications())
     end)
-    settle()
+    settle(300)
     local lines = vim.list_slice(world.notifications(), earlier + 1)
     eq(1, #lines, "one line for the pick: " .. vim.inspect(lines))
     local msg = tostring(lines[1].msg)
@@ -1166,10 +1104,10 @@ describe("repository choice", function()
     end
     wait_for("the fork-parent read's fetch_failed line", function()
       return #failure_lines() > 0
-    end, function()
+    end, nil, function()
       return "notifications: " .. vim.inspect(world.notifications())
     end)
-    settle()
+    settle(300)
     truthy(gh.count("repo view") > 0, "the fork parent was asked of gh")
     for _, n in ipairs(world.notifications()) do
       local msg = tostring(n.msg)
@@ -1184,12 +1122,12 @@ end)
 describe("the review target kinds", function()
   it("FR-020: exactly six review targets: lookout.ReviewTarget's variants, lookout.ReviewTargetKind and lookout.Byline's variants name the same six kinds, and lookout.PrTarget the three PR kinds", function()
     start()
-    local target = declarations("lua/lookout/types/target.lua")
-    local review_types = declarations("lua/lookout/types/review.lua")
+    local target, review_types = "lua/lookout/types/target.lua", "lua/lookout/types/review.lua"
     eq(FR020_KINDS, variant_kinds(target, "lookout.ReviewTarget"), "lookout.ReviewTarget's variant kinds (types/target.lua)")
-    local kind_alias = review_types.aliases["lookout.ReviewTargetKind"]
-    truthy(kind_alias, "lookout.ReviewTargetKind is declared in types/review.lua")
-    eq(FR020_KINDS, sorted(kind_alias.literals), "lookout.ReviewTargetKind's literals (types/review.lua)")
+    local kind_literals = source.alias_members(source.read(review_types), "lookout.ReviewTargetKind")
+    truthy(kind_literals, "lookout.ReviewTargetKind is declared in types/review.lua")
+    eq(FR020_KINDS, sorted(kind_literals), "lookout.ReviewTargetKind's literals (types/review.lua)")
+    eq({}, alias_types(source.read(review_types), "lookout.ReviewTargetKind"), "lookout.ReviewTargetKind lists literals only")
     eq(FR020_KINDS, variant_kinds(review_types, "lookout.Byline"), "lookout.Byline's variant kinds (types/review.lua)")
     eq({ "closed_pr", "merged_pr", "open_pr" }, variant_kinds(target, "lookout.PrTarget"), "lookout.PrTarget's variant kinds")
   end)

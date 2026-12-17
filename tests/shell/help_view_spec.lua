@@ -10,25 +10,23 @@ local function help_view()
   return require("lookout.shell.help_view")
 end
 
----A parsed Config over `opts`.
----@param opts table?
----@return lookout.Config
-local function config(opts)
-  local r = require("lookout.core.config").parse(opts)
-  assert(r.ok, vim.inspect(r.error))
-  return r.value
-end
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local config, tidy, press = view.config, view.tidy, driver.press
 
 ---@param win integer
 ---@return string
 local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return vim.trim(table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title)))
-  end
-  return vim.trim(title or "")
+  return vim.trim(display.win_title(win))
+end
+
+---The buffer-local lookout normal-mode map for `lhs` in `buf`, or nil.
+---@param buf integer
+---@param lhs string
+---@return table?
+local function lookout_map(buf, lhs)
+  return require("support.keymap").lookout_map(buf, "n", lhs)
 end
 
 ---The help floats open now.
@@ -37,43 +35,6 @@ local function help_wins()
   return vim.tbl_filter(function(w)
     return vim.api.nvim_win_get_config(w).relative ~= "" and title_of(w) == "lookout keys"
   end, vim.api.nvim_list_wins())
-end
-
----The buffer-local lookout normal-mode map for `lhs` in `buf`, or nil.
----@param buf integer
----@param lhs string
----@return table?
-local function lookout_map(buf, lhs)
-  return vim.api.nvim_buf_call(buf, function()
-    local m = vim.fn.maparg(lhs, "n", false, true)
-    if type(m) == "table" and m.buffer == 1 and type(m.desc) == "string" and m.desc:find("^lookout") then
-      return m
-    end
-    return nil
-  end)
-end
-
----@param lhs string
-local function press(lhs)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(lhs, true, false, true), "mx", false)
-end
-
----Closes every float `body` leaves open, failed or not: world's reset keeps the current window, which
----a float holding the cursor would be.
----@param body fun()
----@return fun()
-local function tidy(body)
-  return function()
-    local ok, e = xpcall(body, debug.traceback)
-    for _, w in ipairs(vim.api.nvim_list_wins()) do
-      if vim.api.nvim_win_get_config(w).relative ~= "" then
-        pcall(vim.api.nvim_win_close, w, true)
-      end
-    end
-    if not ok then
-      error(e, 0)
-    end
-  end
 end
 
 local LINES = { "]c   next hunk", "g?   list the review keys", "<CR> open the line: file, commit, thread or section" }

@@ -27,47 +27,17 @@ local function drafts()
   return require("lookout.core.drafts")
 end
 
----Asserts fn(...) raises a precondition message naming `name` (not a Lua runtime error).
-local function raises_precondition(name, fn, ...)
-  local ok, e = pcall(fn, ...)
-  truthy(not ok, "expected " .. name .. " to raise")
-  local message = tostring(e)
-  truthy(not message:find("attempt to", 1, true), "a Lua runtime error, not the precondition: " .. message)
-  truthy(message:find(name, 1, true), "the message names " .. name .. ": " .. message)
-end
+local raises_precondition = require("core.support.contract").raises_precondition
 
 -- Generators ----------------------------------------------------------------------------------------------
 
-local WORDS = { "a", "b", "end", "", "}", "local x = 1", "`tick`", "  indented" }
-
-local function random_lines(rand, min, max)
-  local lines = {}
-  for i = 1, rand(min, max) do
-    lines[i] = WORDS[rand(1, #WORDS)]
-  end
-  return lines
-end
-
----A random edit of lines: kept, rewritten, deleted, with lines inserted between them.
-local function random_edit(rand, lines)
-  local out = {}
-  for _, line in ipairs(lines) do
-    local roll = rand(1, 10)
-    if roll <= 6 then
-      out[#out + 1] = line
-    elseif roll <= 8 then
-      out[#out + 1] = "rewritten " .. rand(1, 3)
-    end
-    if rand(1, 6) == 1 then
-      out[#out + 1] = "inserted"
-    end
-  end
-  return out
-end
+---Lines drawn from WORDS, and random edits of them (kept, rewritten, deleted, inserted): support.gen.
+local gen = require("support.gen")
+local WORDS = gen.ALPHABETS.words
 
 ---A body as the composer would keep it: no trailing blank line, no suggestion fence.
 local function random_body(rand)
-  local lines = random_lines(rand, 0, 3)
+  local lines = gen.random_lines(rand, { min = 0, max = 3, alphabet = WORDS })
   while #lines > 0 and lines[#lines]:match("^%s*$") do
     lines[#lines] = nil
   end
@@ -87,7 +57,7 @@ end
 
 ---Any draft kind, built through drafts.start and given a body (and replacement) like the composer does.
 local function random_draft(rand)
-  local file_lines = random_lines(rand, 1, 12)
+  local file_lines = gen.random_lines(rand, { min = 1, max = 12, alphabet = WORDS })
   local first = rand(1, #file_lines)
   local range = R(first, rand(first, math.min(#file_lines, first + 4)))
   local side = rand(1, 2) == 1 and "LEFT" or "RIGHT"
@@ -315,7 +285,7 @@ describe("with_text", function()
     local d = drafts()
     property(function(rand)
       local c = random_draft(rand)
-      local lines = random_lines(rand, 0, 6)
+      local lines = gen.random_lines(rand, { min = 0, max = 6, alphabet = WORDS })
       if rand(1, 2) == 1 then
         table.insert(lines, rand(1, #lines + 1), "```suggestion")
       end
@@ -457,11 +427,11 @@ describe("place", function()
     local PLACED = { same = "anchored", moved = "drifted" }
     local seen = {}
     property(function(rand)
-      local old = random_lines(rand, 1, 14)
+      local old = gen.random_lines(rand, { min = 1, max = 14, alphabet = WORDS })
       local first = rand(1, #old)
       local range = R(first, rand(first, math.min(#old, first + 4)))
       local req = rand(1, 2) == 1 and comment(range) or suggestion(range)
-      return { old = old, new = random_edit(rand, old), req = req }
+      return { old = old, new = gen.random_edit(rand, old, { rewrite = "rewritten " }), req = req }
     end, function(c)
       local draft = d.start("p", c.req, COMMIT, c.old)
       local dr = drift.compute(c.old, c.new)
@@ -481,10 +451,10 @@ describe("place", function()
   it("FR-053: whatever `at` says, a line draft is placed only on lines that hold its snapshot, and an unreadable one never", function()
     local d, drift = drafts(), require("lookout.core.drift")
     property(function(rand)
-      local old = random_lines(rand, 1, 10)
+      local old = gen.random_lines(rand, { min = 1, max = 10, alphabet = WORDS })
       local first = rand(1, #old)
       local range = R(first, rand(first, math.min(#old, first + 3)))
-      local new = random_edit(rand, old)
+      local new = gen.random_edit(rand, old, { rewrite = "rewritten " })
       local roll = rand(1, 3)
       return { old = old, new = new, range = range, roll = roll, cut = rand(0, #old) }
     end, function(c)

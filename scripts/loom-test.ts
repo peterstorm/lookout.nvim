@@ -13,7 +13,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
 
 // --- Pure core ---
 
@@ -66,7 +66,7 @@ const HARNESS_DIRECTORIES = ["tests/deps/", "tests/support/"] as const;
 /** One handed path, classified against the repository root (absolute; relative paths resolve from it). */
 export function classifySpec(root: string, handed: string): Result<SpecPath, Exclude<DropReason, "missing">> {
   const rel = relative(root, resolve(root, handed)).split(sep).join("/");
-  if (rel.startsWith("../") || rel === ".." || isAbsolute(rel) || !rel.startsWith("tests/")) return err("outside-tests");
+  if (!rel.startsWith("tests/")) return err("outside-tests"); // covers "..", "../x" and another drive
   if (HARNESS_DIRECTORIES.some((dir) => rel.startsWith(dir))) return err("harness-directory");
   if (!rel.endsWith("_spec.lua")) return err("not-a-spec");
   return ok(rel as SpecPath);

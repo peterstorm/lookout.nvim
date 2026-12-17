@@ -9,50 +9,22 @@
 -- reaching the tab's Comments, y copying a commit review's notes, and one Comments per Session reaching
 -- every tab of it.
 --
--- Triggers are Neovim's own dispatchers (nvim_cmd, nvim_feedkeys "mx"); the loop runs through vim.wait.
--- vim.notify is support.world's stand-in. Each case ends by closing every review tab it left open while
--- lookout is still loaded.
+-- Triggers are Neovim's own dispatchers (nvim_cmd, nvim_feedkeys "mx"), through support.driver; the loop
+-- runs through vim.wait. vim.notify and vim.lsp.buf.hover are support.world's stand-ins. Each case ends
+-- by closing every review tab it left open while lookout is still loaded (wiring.support.cases).
 
 local world = require("support.world")
+local driver = require("support.driver")
+local patch = require("support.patch")
+local rd = require("acceptance.support.review_driver")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local case = require("wiring.support.cases").case
 
 local WAIT = world.WAIT_MS
 local AUTH = "src/auth.lua"
 
--- Triggers ------------------------------------------------------------------------------------------------
-
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
-local function wait_for(what, pred, ms, detail)
-  local got
-  local ok = vim.wait(ms or WAIT, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error(("timed out waiting for %s%s"):format(what, detail and ("; now: " .. vim.inspect(detail())) or ""), 2)
-  end
-  return got
-end
-
-local function settle(ms)
-  vim.wait(ms or 200, function()
-    return false
-  end, 10)
-end
-
-local function messages()
-  return vim.tbl_map(function(n)
-    return tostring(n.msg)
-  end, world.notifications())
-end
+local review, press, wait_for, settle, messages = driver.review, driver.press, driver.wait_for, driver.settle, driver.messages
 
 local function has(s, needle)
   return s:find(needle, 1, true) ~= nil
@@ -62,25 +34,7 @@ end
 
 ---@return review_world.World
 local function start()
-  local w = cw.new()
-  cw.serve(w)
-  w:enter()
-  require("lookout").setup(w:setup_opts())
-  return w
-end
-
-local function panel_ready()
-  if rw.panel() == nil then
-    return false
-  end
-  local lines = rw.panel_lines()
-  return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
-end
-
-local function open_review()
-  review("142")
-  wait_for("the review panel of #142", panel_ready, WAIT * 2)
-  return vim.api.nvim_get_current_tabpage()
+  return rd.start({ comments = true })
 end
 
 ---The review of a fresh empty commit on main: a tab whose pane shows no file, as it has none to show.
@@ -94,63 +48,35 @@ local function open_fileless(w)
   return vim.api.nvim_get_current_tabpage()
 end
 
----<CR> on a file's panel line; waits until the pane shows it. Answers the pane's window and buffer.
-local function open_file(path)
-  rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-  end)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
-end
-
 ---The composer float a key opened: its window, once it holds the cursor.
+---@return integer
 local function composer()
-  wait_for("the composer float", function()
-    return rw.in_float() and cw.editing() ~= nil
-  end)
-  return vim.api.nvim_get_current_win()
+  return (rd.composer())
 end
 
 ---Types `text` into the current composer, stores it with :write and closes it.
+---@param text string
 local function write_draft(text)
-  press("<Esc>ggcG" .. text .. "<Esc>")
-  vim.api.nvim_cmd({ cmd = "write" }, {})
-  if rw.in_float() then
-    vim.api.nvim_cmd({ cmd = "close" }, {})
-  end
+  rd.type_text(text)
+  rd.save()
 end
 
-local function close_reviews()
-  local failed = {}
-  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
-    if vim.t[tab].lookout_panel ~= nil then
-      vim.api.nvim_set_current_tabpage(tab)
-      local closed, e = pcall(review, "close")
-      if not closed then
-        failed[#failed + 1] = tostring(e)
-      end
-    end
-  end
-  settle(100)
-  if #failed > 0 then
-    error(":Review close failed: " .. table.concat(failed, "; "), 0)
-  end
-end
-
----it(), then close_reviews whatever the case did; a failed close fails the case, after its own error.
-local function case(name, fn)
-  it(name, function()
-    local ok, err = xpcall(fn, debug.traceback)
-    local closed, close_err = pcall(close_reviews)
-    if not ok then
-      error(closed and err or (err .. "\n" .. close_err), 0)
-    elseif not closed then
-      error(close_err, 0)
-    end
+---Runs `body` with vim.lsp.buf.hover counting its calls (looked up at the press: it is swapped in after
+---setup, so a hover captured earlier would miss it); answers how many calls it counted. The stand-in
+---support.world installed is not called.
+---@param body fun(count: fun(): integer)
+---@return integer
+local function counting_hover(body)
+  local n = 0
+  patch.with_patched(patch.field(vim.lsp.buf, "hover", function()
+    n = n + 1
+  end), function()
+    body(function()
+      return n
+    end)
   end)
+  eq(0, #world.hovers(), "the hover in place at setup is not the one called")
+  return n
 end
 
 -- Where the comment keys act --------------------------------------------------------------------------------------
@@ -158,8 +84,8 @@ end
 describe("comments wiring: the comment keys", function()
   case("AS-047: c in the file pane opens the composer on the cursor line; :write stores the draft and the panel counts it", function()
     local w = start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     rw.focus(win, 44)
     press("c")
     eq(AUTH .. ":44 (RIGHT)", cw.title(composer()))
@@ -174,8 +100,8 @@ describe("comments wiring: the comment keys", function()
 
   case("AS-047: c in the panel acts on the pane's file at the pane's cursor line", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     vim.api.nvim_win_set_cursor(win, { 33, 0 })
     rw.focus(assert(rw.panel()), 1)
     press("c")
@@ -184,8 +110,8 @@ describe("comments wiring: the comment keys", function()
 
   case("AS-049: V…c in the file pane opens the composer on the visual range", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     rw.focus(win, 33)
     press("Vjjc")
     eq(AUTH .. ":33-35 (RIGHT)", cw.title(composer()))
@@ -194,8 +120,8 @@ describe("comments wiring: the comment keys", function()
 
   case("AS-047: C in the file pane opens the file-level composer", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     rw.focus(win, 10)
     press("C")
     eq(AUTH .. " (file)", cw.title(composer()))
@@ -203,8 +129,8 @@ describe("comments wiring: the comment keys", function()
 
   case("AS-046: C on a draft's panel entry opens it as a file-level composer prefilled with its body", function()
     local w = start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     rw.focus(win, 44)
     press("c")
     composer()
@@ -239,8 +165,8 @@ describe("comments wiring: the comment keys", function()
 
   case("AS-047: S on the base's side of the split says a suggestion changes the head and opens no composer", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     rw.focus(win, 32)
     press("t")
     local split = wait_for("the side-by-side diff", rw.split)
@@ -261,8 +187,8 @@ end)
 describe("comments wiring: thread keys", function()
   case("AS-047: ]t and [t move the pane's cursor between the thread signs", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     wait_for("the thread signs", function()
       local _, buf = rw.pane()
       return buf and #cw.signs(buf) >= 2
@@ -278,23 +204,18 @@ describe("comments wiring: thread keys", function()
 
   case("AS-047: K on a line without a thread calls the LSP hover looked up at the press", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
-    local hovered = 0
-    local hover = vim.lsp.buf.hover
-    vim.lsp.buf.hover = function()
-      hovered = hovered + 1
-    end
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     cw.wait_signs(win, { 40, 52 }) -- the threads placed: line 3 has none because none is there
-    local ok, e = pcall(function()
+    local hovered = counting_hover(function(count)
       rw.focus(win, 3)
       press("K")
       wait_for("the hover", function()
-        return hovered == 1
+        return count() >= 1
       end)
+      settle(150)
     end)
-    vim.lsp.buf.hover = hover
-    assert(ok, e)
+    eq(1, hovered, "one hover per press")
     eq(false, rw.in_float(), "no thread peek")
   end)
 
@@ -302,28 +223,23 @@ describe("comments wiring: thread keys", function()
     open_fileless(start())
     local _, panel_buf = rw.panel()
     truthy(rw.lookout_map(assert(panel_buf), "K"), "K is lookout's in the panel")
-    local hovered = 0
-    local hover = vim.lsp.buf.hover
-    vim.lsp.buf.hover = function()
-      hovered = hovered + 1
-    end
-    local ok, e = pcall(function()
+    local hovered = counting_hover(function(count)
       rw.focus(assert(rw.panel()), 1)
       press("K")
       wait_for("the hover", function()
-        return hovered == 1
+        return count() >= 1
       end)
+      settle(150)
     end)
-    vim.lsp.buf.hover = hover
-    assert(ok, e)
+    eq(1, hovered, "one hover per press")
     eq(false, rw.in_float(), "no thread peek")
     eq({}, messages())
   end)
 
   case("AS-047: K on a thread's line peeks it", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     wait_for("the thread signs", function()
       local _, buf = rw.pane()
       return buf and #cw.signs(buf) >= 2
@@ -341,8 +257,8 @@ end)
 describe("comments wiring: s and y", function()
   case("AS-047: s in the panel opens the submit view listing the tab's draft", function()
     start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     rw.focus(win, 44)
     press("c")
     composer()
@@ -364,7 +280,7 @@ describe("comments wiring: s and y", function()
     wait_for("the commit review's panel", function()
       return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
     end, WAIT * 2)
-    local win = open_file("src/user.lua")
+    local win = rd.open_file("src/user.lua")
     rw.focus(win, 3)
     press("c")
     composer()
@@ -389,8 +305,8 @@ end)
 describe("comments wiring: per Session", function()
   case("AS-052: a draft written in one tab of #142 shows in a second tab of the same review", function()
     local w = start()
-    open_review()
-    local win = open_file(AUTH)
+    rd.open_review("142")
+    local win = rd.open_file(AUTH)
     rw.focus(win, 44)
     press("c")
     composer()
@@ -399,7 +315,7 @@ describe("comments wiring: per Session", function()
       return cw.draft(w, "shared draft")
     end)
     vim.api.nvim_cmd({ cmd = "tabfirst" }, {})
-    open_review()
+    rd.open_review("142")
     wait_for("Pending  1 draft in the second tab", function()
       return rw.find(rw.panel_lines(), "^Pending  1 draft$")
     end)

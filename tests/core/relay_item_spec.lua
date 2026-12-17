@@ -113,10 +113,9 @@ local function short(sha)
   return sha:sub(1, 7)
 end
 
----True when s holds a control character other than \t (C0, DEL, or a UTF-8 C1).
-local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
-end
+---Whether s holds a control character (C0, DEL, a UTF-8 C1); these checks pass { tab = true }, as a
+---quoted line keeps its tabs.
+local has_control = require("support.display").has_control
 
 local HOSTILE = { "a", "Z", " ", "\t", "é", "`", "```", "\n", "\r\n", "\27[31m", "\7", "\0", "\194\133", "\194\155", "\226\128\168", "#" }
 
@@ -360,7 +359,7 @@ describe("relay_item.context_line", function()
     local ri = require("lookout.core.relay_item")
     property(gen_target, function(t)
       local line = ri.context_line(ri.context(t, PATH))
-      eq(false, has_control(line), "no control character: " .. vim.inspect(line))
+      eq(false, has_control(line, { tab = true }), "no control character: " .. vim.inspect(line))
       eq(nil, line:find("\226\128[\168\169]"), "no Unicode line separator")
       truthy(vim.endswith(line, " -- " .. PATH), "ends with the path: " .. line)
       truthy(line:find(LINE_START[t.kind]) == 1, "starts with its kind's name: " .. line)
@@ -557,7 +556,7 @@ describe("relay_item.quote_github", function()
       local q = parse_quote(ri.quote_github(c.author, c.body))
       truthy(q ~= nil, "attribution, fence, body, fence")
       truthy(q.attribution:match("^Written by @.+ on GitHub, not by me:$") ~= nil, q.attribution)
-      eq(false, has_control(q.attribution), "the attribution is clean")
+      eq(false, has_control(q.attribution, { tab = true }), "the attribution is clean")
       local expected = vim.tbl_map(text.sanitize, vim.split(c.body, "\n", { plain = true }))
       eq(expected, q.body, "each body line, sanitized, in order")
       for _, line in ipairs(q.body) do

@@ -14,99 +14,16 @@
 
 local world = require("support.world")
 local rw = require("acceptance.support.review_world")
+local rd = require("acceptance.support.review_driver")
 
 local WAIT = world.WAIT_MS
 local HEAD = rw.lines("head", "src/auth.lua")
 
----The real setup (lua/lookout/init.lua): real ports and wiring.
-local function setup(w, extra)
-  require("lookout").setup(w:setup_opts(extra))
-end
-
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Keys through Neovim's input queue, mappings applied ("mx": remap, execute now).
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
----Runs the event loop until pred() holds, or fails naming `what`.
-local function wait_for(what, pred, ms)
-  if not vim.wait(ms or WAIT, pred, 10) then
-    error("timed out waiting for " .. what, 2)
-  end
-end
-
----Runs the event loop until get() equals `expected`, then asserts it (the failure shows both).
-local function wait_eq(what, expected, get, ms)
-  vim.wait(ms or WAIT, function()
-    return vim.deep_equal(expected, get())
-  end, 10)
-  eq(expected, get(), what)
-end
-
----A fresh world: `before(w)` adjusts the model, then the stand-in gh is served, Neovim enters the
----repository and lookout is set up.
----@param opts { before: fun(w: review_world.World)?, checkout: table?, threads: boolean?, serve: table?, setup: table? }?
----@return review_world.World
-local function start(opts)
-  opts = opts or {}
-  local w = rw.new()
-  if opts.checkout then
-    w:checkout(opts.checkout)
-  end
-  if opts.threads then
-    w:with_threads()
-  end
-  if opts.before then
-    opts.before(w)
-  end
-  w:serve(opts.serve)
-  w:enter()
-  setup(w, opts.setup)
-  return w
-end
-
----`:Review <args>`, then waits for #142's panel with its Files section.
-local function open_review(...)
-  review(...)
-  wait_for("the review panel of #142", function()
-    if rw.panel() == nil then
-      return false -- polled from right after `:Review`, before the tab exists
-    end
-    local lines = rw.panel_lines()
-    return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
-  end)
-end
-
----<CR> on a file's panel line; waits until the pane shows it (with `lines`, when given).
----@return integer win
----@return integer buf
-local function open_file(path, lines)
-  rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil
-      and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-      and (lines == nil or vim.deep_equal(lines, rw.buf_lines(buf)))
-  end)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
-end
-
----Saves a draft in the composer the last key opened, as typed: replace its text, :w, close the float.
-local function compose(text)
-  wait_for("the composer float", rw.in_float)
-  press("<Esc>ggcG" .. text .. "<Esc>")
-  vim.api.nvim_cmd({ cmd = "write" }, {})
-  if rw.in_float() then
-    vim.api.nvim_cmd({ cmd = "close" }, {})
-  end
-end
+-- The production-path driver (support.driver through review_driver): `:Review` through Neovim's command
+-- dispatcher, keys through Neovim's input queue with mappings applied, every wait bounded. start's
+-- `before(w)` adjusts the model before the stand-in gh is served.
+local press, review, wait_for, wait_eq = rd.press, rd.review, rd.wait_for, rd.wait_eq
+local start, open_review, open_file, compose = rd.start, rd.open_review, rd.open_file, rd.compose
 
 ---The lines from a section header to the line before the next unindented line.
 local function section_block(lines, name)
@@ -265,7 +182,7 @@ describe("review panel", function()
         world.reset()
         w:serve()
         w:enter()
-        setup(w)
+        require("lookout").setup(w:setup_opts())
       end
       open_review("142")
       wait_eq("the panel", GOLDEN, masked_panel)

@@ -14,33 +14,13 @@ require("support.world") -- the real git behind the shim, a hermetic HOME; fresh
 local MODULE = "lookout.orchestrator.checkouts"
 local GITHUB = { host = "github.com", owner = "lookout", name = "demo" }
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
-
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 local HEAD, OLDER = sha(0xaaa), sha(0xbbb)
 
----Calls `start(cb)` and answers its only answer, checking it came once.
-local function answer(start, what)
-  local answers = {}
-  start(function(r)
-    answers[#answers + 1] = r
-  end)
-  await(function()
-    return #answers > 0
-  end, nil, what)
-  eq(1, #answers, what .. ": answers")
-  return answers[1]
-end
+local answers = require("orchestrator.support.answers")
+local answer, call = answers.answer, answers.call
 
 ---A fresh LC-2 state whose index lists `open` (PR numbers).
 local function fresh(open)
@@ -184,9 +164,7 @@ describe("checkouts:create", function()
   it("adds a detached checkout of the head under <common>/lookout/worktrees/<repo-key>-<n> and answers its root", function()
     local git = fake_git()
     local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
-    eq(ok({ root = dir_of(142) }), answer(function(cb)
-      checkouts:create(142, HEAD, cb)
-    end, "create"))
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
     eq({ { "worktree_add", dir_of(142), HEAD } }, calls_of(git, "worktree_add"), "worktree_add")
     eq({ head = HEAD, clean = true }, git.trees[dir_of(142)], "the checkout")
     eq({}, notices, "background notices")
@@ -212,9 +190,7 @@ describe("checkouts:create", function()
     git.trees[dir_of(1420)] = { head = OLDER, clean = true }
     git.trees[ROOT .. "github.com_other_repo-12345678-142"] = { head = OLDER, clean = true }
     local checkouts = checkouts_over(git, fake_session(fresh({ 142 }), {}))
-    eq(ok({ root = dir_of(142) }), answer(function(cb)
-      checkouts:create(142, HEAD, cb)
-    end, "create"))
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
     eq({ { "worktree_add", dir_of(142), HEAD } }, calls_of(git, "worktree_add"), "worktree_add")
   end)
 
@@ -226,9 +202,7 @@ describe("checkouts:create", function()
       local git = fake_git()
       git.fail.worktree_add = failure
       local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
-      eq(err(failure), answer(function(cb)
-        checkouts:create(142, HEAD, cb)
-      end, "create"))
+      eq(err(failure), call(checkouts, "create", 142, HEAD))
       eq({}, notices, "background notices")
       eq({}, checkouts:kept_dirty(), "kept dirty")
     end
@@ -239,9 +213,7 @@ describe("checkouts:create", function()
     local failure = { kind = "local_failed", op = "worktree_list", detail = "git exited 128" }
     git.fail.worktree_list = failure
     local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
-    eq(err(failure), answer(function(cb)
-      checkouts:create(142, HEAD, cb)
-    end, "create"))
+    eq(err(failure), call(checkouts, "create", 142, HEAD))
     eq({}, calls_of(git, "worktree_add"), "worktree_add")
     eq({}, notices, "background notices")
   end)
@@ -265,9 +237,7 @@ describe("checkouts:cleanup_closed", function()
     git.trees[dir_of(5)] = { head = OLDER, clean = true } -- closed, pinned by a tab: skipped
     git.trees[FOREIGN] = { head = OLDER, clean = true }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({ 3, 4 }), { [5] = true }))
-    eq(ok(nil), answer(function(cb)
-      checkouts:cleanup_closed({ [3] = true, [4] = true }, cb)
-    end, "cleanup"))
+    eq(ok(nil), call(checkouts, "cleanup_closed", { [3] = true, [4] = true }))
     eq({ { "worktree_remove", dir_of(1) } }, calls_of(git, "worktree_remove"), "worktree_remove")
     local probed = vim.tbl_map(function(c)
       return c[2]
@@ -297,9 +267,7 @@ describe("checkouts:cleanup_closed", function()
         open[n], pins[n] = p.open or nil, p.pinned or nil
       end
       local checkouts, notices = checkouts_over(git, fake_session(fresh(vim.tbl_keys(open)), pins))
-      eq(ok(nil), answer(function(cb)
-        checkouts:cleanup_closed(open, cb)
-      end, "cleanup"))
+      eq(ok(nil), call(checkouts, "cleanup_closed", open))
       local removals, dirty = 0, {}
       for n, p in pairs(prs) do
         local closed_unpinned = not p.open and not p.pinned
@@ -323,9 +291,7 @@ describe("checkouts:cleanup_closed", function()
     git.trees[dir_of(2)] = { head = OLDER, clean = false }
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
     local function cleanup(open)
-      return answer(function(cb)
-        checkouts:cleanup_closed(open, cb)
-      end, "cleanup")
+      return call(checkouts, "cleanup_closed", open)
     end
     eq(ok(nil), cleanup({}))
     eq({ dir_of(1), dir_of(2) }, checkouts:kept_dirty(), "both kept dirty")
@@ -361,9 +327,7 @@ describe("checkouts:cleanup_closed", function()
     git.fail.is_clean = { [dir_of(1)] = probe }
     git.fail.worktree_remove = { [dir_of(2)] = remove }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(err(probe), answer(function(cb)
-      checkouts:cleanup_closed({}, cb)
-    end, "cleanup"))
+    eq(err(probe), call(checkouts, "cleanup_closed", {}))
     eq({ probe, remove }, notices, "background notices, in checkout order")
     eq(nil, git.trees[dir_of(3)], "#3 removed all the same")
     eq({}, checkouts:kept_dirty(), "nothing known dirty")
@@ -375,9 +339,7 @@ describe("checkouts:cleanup_closed", function()
     git.trees[dir_of(2)] = { head = OLDER, clean = false }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
     local function cleanup()
-      return answer(function(cb)
-        checkouts:cleanup_closed({}, cb)
-      end, "cleanup")
+      return call(checkouts, "cleanup_closed", {})
     end
     eq(ok(nil), cleanup())
     eq({ dir_of(1), dir_of(2) }, checkouts:kept_dirty(), "both kept dirty")
@@ -399,9 +361,7 @@ describe("checkouts:cleanup_closed", function()
     local failure = { kind = "local_failed", op = "worktree_list", detail = "git exited 128" }
     git.fail.worktree_list = failure
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(err(failure), answer(function(cb)
-      checkouts:cleanup_closed({}, cb)
-    end, "cleanup"))
+    eq(err(failure), call(checkouts, "cleanup_closed", {}))
     eq({ failure }, notices, "background notices")
     eq({}, calls_of(git, "worktree_remove"), "worktree_remove")
   end)
@@ -412,9 +372,7 @@ describe("checkouts:release", function()
     local git = fake_git()
     git.trees[dir_of(142)] = { head = HEAD, clean = true }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({ 7 }), {}))
-    eq(ok(nil), answer(function(cb)
-      checkouts:release(142, cb)
-    end, "release"))
+    eq(ok(nil), call(checkouts, "release", 142))
     eq({ { "worktree_remove", dir_of(142) } }, calls_of(git, "worktree_remove"), "worktree_remove")
     eq({}, notices, "background notices")
   end)
@@ -444,9 +402,7 @@ describe("checkouts:release", function()
     local git = fake_git()
     git.trees[dir_of(142)] = { head = HEAD, clean = false }
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(ok(nil), answer(function(cb)
-      checkouts:release(142, cb)
-    end, "release"))
+    eq(ok(nil), call(checkouts, "release", 142))
     eq({}, calls_of(git, "worktree_remove"), "worktree_remove")
     eq({ dir_of(142) }, checkouts:kept_dirty(), "kept dirty")
   end)
@@ -454,9 +410,7 @@ describe("checkouts:release", function()
   it("answers ok when the PR has no checkout, probing nothing", function()
     local git = fake_git()
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(ok(nil), answer(function(cb)
-      checkouts:release(142, cb)
-    end, "release"))
+    eq(ok(nil), call(checkouts, "release", 142))
     eq({}, calls_of(git, "is_clean"), "is_clean")
   end)
 
@@ -466,9 +420,7 @@ describe("checkouts:release", function()
     local failure = { kind = "worktree_failed", detail = "fatal: cannot remove" }
     git.fail.worktree_remove = failure
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(err(failure), answer(function(cb)
-      checkouts:release(142, cb)
-    end, "release"))
+    eq(err(failure), call(checkouts, "release", 142))
     eq({ failure }, notices, "background notices")
   end)
 
@@ -477,9 +429,7 @@ describe("checkouts:release", function()
     git.trees[dir_of(142)] = { head = HEAD, clean = false }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
     local function release()
-      return answer(function(cb)
-        checkouts:release(142, cb)
-      end, "release")
+      return call(checkouts, "release", 142)
     end
     eq(ok(nil), release())
     eq({ dir_of(142) }, checkouts:kept_dirty(), "kept dirty")
@@ -494,9 +444,7 @@ describe("checkouts:release", function()
     local git = fake_git()
     git.trees[dir_of(142)] = { head = HEAD, clean = false }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(ok(nil), answer(function(cb)
-      checkouts:release(142, cb)
-    end, "release"))
+    eq(ok(nil), call(checkouts, "release", 142))
     local probe = { kind = "local_failed", op = "is_clean", detail = "git exited 128" }
     git.fail.is_clean = probe
     eq(err(probe), answer(function(cb)
@@ -537,9 +485,7 @@ describe("checkouts serialize their work", function()
       error("boom")
     end
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
-    local first = answer(function(cb)
-      checkouts:create(142, HEAD, cb)
-    end, "create")
+    local first = call(checkouts, "create", 142, HEAD)
     eq(false, first.ok, "answered as a failure")
     eq("local_failed", first.error.kind, "kind")
     eq("checkouts.create", first.error.op, "op")
@@ -617,14 +563,10 @@ describe("Checkouts over a temp repository", function()
   it("creates a detached checkout, keeps it while open, keeps and lists it dirty once closed, removes it clean", function()
     local w = temp_world()
     local function cleanup(open)
-      return answer(function(cb)
-        w.checkouts:cleanup_closed(open, cb)
-      end, "cleanup")
+      return call(w.checkouts, "cleanup_closed", open)
     end
 
-    eq(ok({ root = w.root }), answer(function(cb)
-      w.checkouts:create(142, w.head, cb)
-    end, "create"))
+    eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
     eq({ w.root }, private_trees(w), "git lists the private checkout")
     eq(w.head, vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" }))), "at the head")
     local _, code = w.r:query({ "-C", w.root, "symbolic-ref", "--quiet", "HEAD" }, { allow_failure = true })
@@ -652,20 +594,14 @@ describe("Checkouts over a temp repository", function()
 
   it("skips a pinned PR's checkout on refresh and removes it on release once the tab let go", function()
     local w = temp_world()
-    eq(ok({ root = w.root }), answer(function(cb)
-      w.checkouts:create(142, w.head, cb)
-    end, "create"))
+    eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
     w.pins[142] = true
     w.session.state = fresh({})
-    eq(ok(nil), answer(function(cb)
-      w.checkouts:cleanup_closed({}, cb)
-    end, "cleanup"))
+    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
     eq({ w.root }, private_trees(w), "a pinned PR's checkout survives the refresh")
 
     w.pins[142] = nil
-    eq(ok(nil), answer(function(cb)
-      w.checkouts:release(142, cb)
-    end, "release"))
+    eq(ok(nil), call(w.checkouts, "release", 142))
     eq({}, private_trees(w), "removed on release")
     eq({}, w.notices, "background notices")
   end)
@@ -674,9 +610,7 @@ describe("Checkouts over a temp repository", function()
     local w = temp_world()
     vim.fn.mkdir(w.common .. "/lookout", "p")
     write_file(w.common .. "/lookout/worktrees", "not a directory\n")
-    local got = answer(function(cb)
-      w.checkouts:create(142, w.head, cb)
-    end, "create")
+    local got = call(w.checkouts, "create", 142, w.head)
     eq(false, got.ok, "failed")
     eq("worktree_failed", got.error.kind, "kind")
     eq({}, w.notices, "background notices")

@@ -11,13 +11,23 @@ local function log_view()
   return require("lookout.shell.log_view")
 end
 
----A parsed Config over `opts`.
----@param opts table?
----@return lookout.Config
-local function config(opts)
-  local r = require("lookout.core.config").parse(opts)
-  assert(r.ok, vim.inspect(r.error))
-  return r.value
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local config, tidy, press = view.config, view.tidy, driver.press
+
+---@param win integer
+---@return string
+local function title_of(win)
+  return vim.trim(display.win_title(win))
+end
+
+---The buffer-local lookout normal-mode map for `lhs` in `buf`, or nil.
+---@param buf integer
+---@param lhs string
+---@return table?
+local function lookout_map(buf, lhs)
+  return require("support.keymap").lookout_map(buf, "n", lhs)
 end
 
 local AT = 1765400000
@@ -46,54 +56,12 @@ local function stamp(at)
   return os.date("%Y-%m-%d %H:%M:%S", at) --[[@as string]]
 end
 
----@param win integer
----@return string
-local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return vim.trim(table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title)))
-  end
-  return vim.trim(title or "")
-end
-
 ---The log floats open now.
 ---@return integer[]
 local function log_wins()
   return vim.tbl_filter(function(w)
     return vim.api.nvim_win_get_config(w).relative ~= "" and title_of(w) == "lookout log"
   end, vim.api.nvim_list_wins())
-end
-
----The buffer-local lookout normal-mode map for `lhs` in `buf`, or nil.
----@param buf integer
----@param lhs string
----@return table?
-local function lookout_map(buf, lhs)
-  return require("support.keymap").lookout_map(buf, "n", lhs)
-end
-
----@param lhs string
-local function press(lhs)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(lhs, true, false, true), "mx", false)
-end
-
----Closes every float `body` leaves open, failed or not.
----@param body fun()
----@return fun()
-local function tidy(body)
-  return function()
-    local ok, e = xpcall(body, debug.traceback)
-    for _, w in ipairs(vim.api.nvim_list_wins()) do
-      if vim.api.nvim_win_get_config(w).relative ~= "" then
-        pcall(vim.api.nvim_win_close, w, true)
-      end
-    end
-    if not ok then
-      error(e, 0)
-    end
-  end
 end
 
 describe("log_view.open", function()

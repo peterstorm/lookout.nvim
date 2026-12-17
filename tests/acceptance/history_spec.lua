@@ -41,13 +41,14 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
+local rd = require("acceptance.support.review_driver")
 
 local WAIT = world.WAIT_MS
 local DAY = 86400
 local BASE_TIME = 1765411200 -- 2025-12-11T00:00:00Z
 local T120 = BASE_TIME + 2 * 3600 -- #120 merged (tests/fixtures/graphql/history/commit_prs.json's mergedAt)
 local T121 = BASE_TIME + 3 * 3600
-local OID_VAR = "oid"
+local OID_VAR = rw.COMMIT_VAR
 local COMMIT_PRS_FIXTURE = "graphql/history/commit_prs.json"
 local BRANCH = "feature/notes" -- the branch without a PR
 local REVIEWED = "refs/lookout/reviewed/" .. rw.PR
@@ -81,43 +82,15 @@ local function setup(w)
   require("lookout").setup(w:setup_opts())
 end
 
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Keys through Neovim's input queue, mappings applied ("mx": remap, execute now).
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
+-- support.driver through review_driver: `:Review` through the command dispatcher, keys through Neovim's
+-- input queue with mappings applied, every wait bounded.
+local review, press, wait_for, wait_eq, settle = rd.review, rd.press, rd.wait_for, rd.wait_eq, rd.settle
 
 ---An unsaved edit as AD-15 makes one: the lines change, then Neovim's TextChanged (or TextChangedI)
 ---runs lookout's handler and its debounce.
 local function edit_buffer(buf, first, last, lines, event)
   vim.api.nvim_buf_set_lines(buf, first, last, false, lines)
   vim.api.nvim_exec_autocmds(event or "TextChanged", { buffer = buf, modeline = false })
-end
-
----Runs the event loop until pred() holds, or fails naming `what`.
-local function wait_for(what, pred, ms)
-  if not vim.wait(ms or WAIT, pred, 10) then
-    error("timed out waiting for " .. what, 2)
-  end
-end
-
----Runs the event loop until get() equals `expected`, then asserts it.
-local function wait_eq(what, expected, get, ms)
-  vim.wait(ms or WAIT, function()
-    return vim.deep_equal(expected, get())
-  end, 10)
-  eq(expected, get(), what)
-end
-
----Runs the event loop for `ms` with nothing to wait for.
-local function settle(ms)
-  vim.wait(ms or 300, function()
-    return false
-  end, 10)
 end
 
 -- Reading the screen and the repository -----------------------------------------------------------------------
@@ -219,17 +192,10 @@ local function group_holds(lines, header, path)
   return false
 end
 
+---A float's text as a user reads it: its title (chunks joined), then its lines.
+---@param f review_world.Float
 local function float_text(f)
-  local title = vim.api.nvim_win_get_config(f.win).title
-  local parts = {}
-  if type(title) == "string" then
-    parts[1] = title
-  elseif type(title) == "table" then
-    for _, chunk in ipairs(title) do
-      parts[#parts + 1] = type(chunk) == "table" and chunk[1] or tostring(chunk)
-    end
-  end
-  return table.concat(parts) .. "\n" .. table.concat(f.lines, "\n")
+  return f.title .. "\n" .. table.concat(f.lines, "\n")
 end
 
 ---The first lookout float whose title or lines hold `needle`.
@@ -278,19 +244,10 @@ end
 
 ---Replaces the text of an editor window, typed as a user types it.
 local function type_text(win, text)
-  vim.api.nvim_set_current_win(win)
-  press('gg"_dGi' .. text .. "<Esc>")
+  rd.type_text(text, { win = win })
 end
 
----Types `text` into the composer that just opened and saves it with :write.
-local function compose(text)
-  wait_for("the composer float", rw.in_float)
-  press("<Esc>ggcG" .. text .. "<Esc>")
-  vim.api.nvim_cmd({ cmd = "write" }, {})
-  if rw.in_float() then
-    vim.api.nvim_cmd({ cmd = "close" }, {})
-  end
-end
+local compose = rd.compose
 
 ---The value of a ref, or "" when it does not exist.
 local function ref_at(w, name)
@@ -318,19 +275,7 @@ local function commit_prs_calls()
   return gh.count(rw.OPS.commit_prs)
 end
 
----The texts the vim.ui.select stand-in's choice shows (format_item when given).
-local function select_texts(sel)
-  return vim.tbl_map(function(item)
-    if sel.opts.format_item then
-      return sel.opts.format_item(item)
-    elseif type(item) == "string" then
-      return item
-    elseif type(item) == "table" and type(item.text) == "string" then
-      return item.text
-    end
-    return vim.inspect(item)
-  end, sel.items)
-end
+local select_texts = rw.select_texts
 
 -- The world ---------------------------------------------------------------------------------------------------
 
@@ -412,17 +357,16 @@ end
 ---@param w review_world.World
 ---@param h history.History?
 local function commit_prs_answers(w, h)
-  local out = {}
+  local commits = {}
   if h then
     for _, oid in ipairs({ h.x120, h.m120 }) do
-      out[#out + 1] = { stdout = fixture(COMMIT_PRS_FIXTURE), when = { [OID_VAR] = oid }, repeats = true }
+      commits[#commits + 1] = { oid = oid, body = fixture(COMMIT_PRS_FIXTURE) }
     end
     for _, oid in ipairs({ h.x121, h.m121 }) do
-      out[#out + 1] = { stdout = rw.commit_prs_body({ rw.commit_pr_node(w:pr(121)) }), when = { [OID_VAR] = oid }, repeats = true }
+      commits[#commits + 1] = { oid = oid, nodes = { rw.commit_pr_node(w:pr(121)) } }
     end
   end
-  out[#out + 1] = { stdout = rw.commit_prs_body({}), repeats = true }
-  return out
+  return rw.commit_prs_answers(commits)
 end
 
 ---GitHub's answers to the review-work mutations on #142 (reply, submission) and my-reviews reads.
@@ -568,14 +512,7 @@ end
 
 ---<CR> on a file's panel line; waits for the pane to show it. Returns the pane's window and buffer.
 local function open_file(path)
-  focus_path(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-  end)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
+  return rd.open_file(path, nil, { focus = focus_path })
 end
 
 ---<Space> on a file's panel line; waits for it to show as viewed.
@@ -702,13 +639,13 @@ describe("blame to PR", function()
     close_floats()
     blame(c.w, "src/user.lua", 7)
     wait_float("#120")
-    settle()
+    settle(300)
     eq(1, commit_prs_calls(), "line 7 comes from the same commit: no second lookup")
 
     c:session()
     blame(c.w, "src/user.lua", 3)
     wait_float("#120")
-    settle()
+    settle(300)
     eq(0, commit_prs_calls(), "a later session asks GitHub nothing")
   end)
 
@@ -722,7 +659,7 @@ describe("blame to PR", function()
     c:session()
     blame(c.w, "src/user.lua", 7)
     wait_float("#120")
-    settle()
+    settle(300)
     eq(0, commit_prs_calls(), "no lookup: the answer is remembered by commit")
   end)
 
@@ -742,7 +679,7 @@ describe("blame to PR", function()
     wait_for("one notification", function()
       return #world.notifications() >= 1
     end)
-    settle()
+    settle(300)
     local notes = world.notifications()
     eq(1, #notes, "one line: " .. vim.inspect(notes))
     eq(vim.log.levels.ERROR, notes[1].level, "at ERROR")
@@ -767,7 +704,7 @@ describe("blame to PR", function()
     press("<leader>rb")
     local f = wait_float("not committed yet")
     eq(nil, float_text(f):find("#%d+"), "no PR in the float:\n" .. float_text(f))
-    settle()
+    settle(300)
     eq(0, commit_prs_calls(), "no commit→PR lookup")
     eq({}, world.notifications(), "no notification")
     eq("", vim.v.errmsg, "no Lua error")
@@ -866,7 +803,7 @@ describe("merged, closed and commit reviews", function()
     close_tab()
     open_pr(c, 130)
     mark_viewed("src/util.lua")
-    settle()
+    settle(300)
     eq({}, reviewed_refs(c.w), "no refs/lookout/reviewed/*")
   end)
 
@@ -910,7 +847,7 @@ describe("merged, closed and commit reviews", function()
     truthy(copied:find("first note", 1, true), "both notes in the copy:\n" .. copied)
     truthy(copied:find("src/old.lua:9", 1, true), "the second note's path:line:\n" .. copied)
     truthy(copied:find("local o9 = 9", 1, true), "the second note's code:\n" .. copied)
-    settle()
+    settle(300)
     eq(0, mutations(), "no GitHub mutation")
   end)
 
@@ -1095,7 +1032,7 @@ describe("catch-up", function()
     wait_for("a notification", function()
       return #world.notifications() >= 1
     end)
-    settle()
+    settle(300)
     local notes = world.notifications()
     eq(1, #notes, "one line: " .. vim.inspect(notes))
     return notes[1]
@@ -1141,7 +1078,7 @@ describe("catch-up", function()
     wait_for("the done line", function()
       return #world.notifications() >= 1
     end)
-    settle()
+    settle(300)
     eq(refs, last_look_refs(c.w), "the last-look point is unchanged")
     eq("", vim.v.errmsg, "no Lua error")
   end)
@@ -1178,7 +1115,7 @@ describe("catch-up", function()
     wait_for("the second line", function()
       return #world.notifications() >= 2
     end)
-    settle()
+    settle(300)
     eq(2, #world.notifications(), "one line for the PR tab: " .. vim.inspect(world.notifications()))
     eq(vim.log.levels.WARN, world.notifications()[2].level, "at WARN")
     eq(before, tabs(), "the PR tab stays and nothing opens")
@@ -1194,14 +1131,14 @@ describe("interdiff", function()
     open_pr(c)
     open_file("src/auth.lua")
     close_tab()
-    settle()
+    settle(300)
     eq("", ref_at(c.w, REVIEWED), "no reviewed ref after a look")
     local util = rw.lines("head", "src/util.lua")
     util[3] = "local t3 = 33"
     c.w:push({ ["src/util.lua"] = util }, "Tune util")
     c:session()
     open_pr(c)
-    settle()
+    settle(300)
     eq(nil, rw.find(rw.panel_lines(), "^↻"), "no ↻ line:\n" .. panel_text())
   end)
 
@@ -1353,7 +1290,7 @@ describe("interdiff", function()
     end)
     truthy(has_line(SINCE_3), "the ↻ line stays:\n" .. panel_text())
     mark_viewed("src/old.lua")
-    settle()
+    settle(300)
     local writes = vim.tbl_filter(function(call)
       return vim.tbl_contains(call.argv, REVIEWED)
     end, world.git_calls("update-ref"))
@@ -1363,7 +1300,7 @@ describe("interdiff", function()
     wait_eq("the interdiff still from the earlier head", { "src/token.lua", "src/util.lua" }, listed)
     close_tab()
     open_pr(c)
-    settle()
+    settle(300)
     eq(nil, rw.find(rw.panel_lines(), "^↻"), "after close the ref is at the head: no ↻ line:\n" .. panel_text())
   end)
 
@@ -1381,7 +1318,7 @@ describe("interdiff", function()
     review()
     wait_panel(("%s → %s"):format(BRANCH, rw.short(base)))
     mark_viewed("src/notes.lua")
-    settle()
+    settle(300)
     eq({}, reviewed_refs(c.w), "no refs/lookout/reviewed/*")
   end)
 end)
@@ -1414,7 +1351,7 @@ describe("branch review", function()
     local copied = copy_notes("rename n3?")
     truthy(copied:find("src/notes.lua:3", 1, true), "path:line in the copy:\n" .. copied)
     truthy(copied:find("local n3 = 3", 1, true), "the quoted code in the copy:\n" .. copied)
-    settle()
+    settle(300)
     eq(0, mutations(), "no GitHub mutation")
   end)
 

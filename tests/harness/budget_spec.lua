@@ -37,4 +37,13 @@ describe("support.budget", function()
       end
     end
   end)
+
+  it("answer_bound adds the slack on the default budget, scales it with a longer one and stays at the slow answer", function()
+    eq(900, fresh(nil).answer_bound(300, 600, 1500))
+    eq(900, fresh("500").answer_bound(300, 600, 1500))
+    eq(1300, fresh("3000").answer_bound(300, 500, 5000))
+    for _, wait in ipairs({ "1500", "5000", "60000" }) do
+      truthy(fresh(wait).answer_bound(300, 600, 1500) <= 1500, "capped at the slow answer: WAIT_MS " .. wait)
+    end
+  end)
 end)

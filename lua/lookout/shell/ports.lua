@@ -193,7 +193,12 @@ function M.session_ports(config)
   ---@param dropped lookout.hunks.Dropped[]
   local function on_git_dropped(op, dropped)
     for _, d in ipairs(dropped) do
-      logged(("git %s dropped section %d (%s): %s"):format(op, d.section, d.header, d.reason))
+      if d.reason == "names no path" then
+        logged(("git %s dropped section %d (%s): %s"):format(op, d.section, d.header, d.reason))
+      else
+        ---@cast d lookout.hunks.DroppedLine
+        logged(("git %s section %d (%s) line %d: %s"):format(op, d.section, d.header, d.line, d.reason))
+      end
     end
   end
 

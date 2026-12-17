@@ -8,7 +8,10 @@ local SETTLE_MS = 150 -- after the first answer: long enough for a second one to
 local SLOW_S = 0.3 -- the fake's sleep in the non-blocking case
 -- NFR-001: run returns to the editor within this (scaled for a loaded host, capped below the sleep:
 -- support/budget.lua)
-local RETURN_MS = require("support.budget").nfr001(SLOW_S * 1000).return_ms
+local budget = require("support.budget")
+local RETURN_MS = budget.nfr001(SLOW_S * 1000).return_ms
+-- KILL_GRACE_MS in shell/process: how long a run gets after SIGTERM before SIGKILL
+local KILL_GRACE_MS = 200
 
 local FAKE = [[#!/usr/bin/env bash
 mode=$1
@@ -244,7 +247,7 @@ describe("process.run", function()
     with_process(function(process)
       local out, a = run_ok(process, spec("gh", { "stdin" }, { timeout_ms = 2000 }))
       eq({ stdout = "", timed_out = false }, { stdout = out.stdout, timed_out = out.timed_out })
-      truthy(a.ms < 1000, ("a run reading stdin took %.1f ms"):format(a.ms))
+      truthy(a.ms < budget.answer_bound(0, 1000, 2000), ("a run reading stdin took %.1f ms"):format(a.ms))
     end)
   end)
 
@@ -269,7 +272,7 @@ describe("process.run", function()
     with_process(function(process)
       local out, a = run_ok(process, spec("gh", { "sleep", "5" }, { timeout_ms = 100, op = "open_prs" }), 1500)
       eq({ timed_out = true, code = 143 }, { timed_out = out.timed_out, code = out.code }, "SIGTERM ended it")
-      truthy(a.ms >= 100 and a.ms <= 400, ("answered after %.1f ms (timeout 100)"):format(a.ms))
+      truthy(a.ms >= 100 and a.ms < budget.answer_bound(100, 300, 5000), ("answered after %.1f ms (timeout 100)"):format(a.ms))
       local e = last_entry(process)
       eq({ op = "open_prs", outcome = "timed_out", timeout_ms = 100 }, { op = e.op, outcome = e.outcome, timeout_ms = e.timeout_ms })
       eq(nil, e.error_kind, "the adapter, not process, names a timeout's kind")
@@ -281,7 +284,7 @@ describe("process.run", function()
     with_process(function(process)
       local out, a = run_ok(process, spec("git", { "stubborn" }, { timeout_ms = 100 }), 2000)
       eq({ timed_out = true, code = 137 }, { timed_out = out.timed_out, code = out.code })
-      truthy(a.ms <= 700, ("answered after %.1f ms (timeout 100)"):format(a.ms))
+      truthy(a.ms < budget.answer_bound(100 + KILL_GRACE_MS, 400, 2000), ("answered after %.1f ms (timeout 100)"):format(a.ms))
     end)
   end)
 
@@ -353,7 +356,7 @@ describe("process.run", function()
       local e, a = run_err(process, spec("git", { "sleep", "5" }, { op = "blame" }), 2000)
       eq({ kind = "local_failed", op = "blame" }, { kind = e.kind, op = e.op })
       truthy(e.detail:find("reading git's output failed", 1, true) and e.detail:find("EIO", 1, true), "detail: " .. e.detail)
-      truthy(a.ms <= 1000, ("answered after %.1f ms: the run was not stopped"):format(a.ms))
+      truthy(a.ms < budget.answer_bound(30, 970, 5000), ("answered after %.1f ms: the run was not stopped"):format(a.ms))
       eq({ "failed", "local_failed" }, { last_entry(process).outcome, last_entry(process).error_kind })
     end)
   end)

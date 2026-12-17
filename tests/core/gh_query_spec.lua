@@ -20,87 +20,11 @@ end
 local REPO = { host = "github.com", owner = "lookout", name = "demo" }
 local GHE = { host = "ghe.example.com", owner = "acme", name = "widgets" }
 local SHA = "0123456789abcdef0123456789abcdef01234567"
-local ENCODING_CASES = { "@/etc/hostname", "@x", "true", "123", "null", "-F", "--input", "" }
-
----The stdin body, decoded with JSON null as nil.
----@param req { argv: string[], stdin: string }
----@return { query: string, variables: table, operationName: string }
-local function body_of(req)
-  truthy(type(req.stdin) == "string", "stdin is a string: " .. vim.inspect(req))
-  return vim.json.decode(req.stdin, { luanil = { object = true, array = true } })
-end
-
----Raises, with `needle` in the message; the module loads outside the guarded call, so a missing
----module fails the test instead of passing it.
-local function raises(fn, needle)
-  local m = q()
-  local ok, e = pcall(fn, m)
-  truthy(not ok, "expected a raise containing " .. needle)
-  truthy(tostring(e):find(needle, 1, true), ("expected %q in: %s"):format(needle, tostring(e)))
-end
-
----The query has `name` as a whole word (a field, an argument or a type).
-local function has_word(query, name)
-  return query:find("%f[%w_]" .. vim.pesc(name) .. "%f[^%w_]") ~= nil
-end
-
-local function assert_fields(query, fields, what)
-  for _, f in ipairs(fields) do
-    truthy(has_word(query, f), ("%s asks for %s:\n%s"):format(what, f, query))
-  end
-end
-
----The `$variables` a document declares in its operation header, sorted.
-local function declared(query)
-  local header = query:match("^%s*%a+%s+[%w_]+%s*(%b())") or "()"
-  local names = {}
-  for v in header:gmatch("%$([%w_]+)") do
-    names[#names + 1] = v
-  end
-  table.sort(names)
-  return names
-end
-
-local function balanced(query)
-  local depth = 0
-  for c in query:gmatch("[{}()]") do
-    depth = depth + ((c == "{" or c == "(") and 1 or -1)
-    if depth < 0 then
-      return false
-    end
-  end
-  return depth == 0
-end
-
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
-
--- Random inputs -----------------------------------------------------------------------------------------
-
----Any byte string, often one of the encoding cases.
-local function any_string(rand)
-  if rand(1, 3) == 1 then
-    return ENCODING_CASES[rand(1, #ENCODING_CASES)]
-  end
-  local out = {}
-  for i = 1, rand(0, 24) do
-    out[i] = string.char(rand(0, 255))
-  end
-  return table.concat(out)
-end
-
-local HOST_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789.-"
-local function host(rand)
-  local out = { string.char(rand(97, 122)) }
-  for i = 2, rand(1, 20) do
-    local k = rand(1, #HOST_CHARS)
-    out[i] = HOST_CHARS:sub(k, k)
-  end
-  return table.concat(out)
-end
+local gq = require("core.support.graphql")
+local ENCODING_CASES = gq.ENCODING_CASES
+local body_of, has_word, assert_fields, declared = gq.body_of, gq.has_word, gq.assert_fields, gq.declared
+local balanced, sorted_keys, any_string, host = gq.balanced, gq.sorted_keys, gq.any_string, gq.host
+local raises = gq.raiser(q)
 
 -- The one encoding (OWN-2) ------------------------------------------------------------------------------
 
@@ -413,57 +337,17 @@ end)
 
 -- OWN-2: one owner ---------------------------------------------------------------------------------------
 
----The string literals and table-constructor braces of a Lua source, in order, comments dropped:
----{ kind = "string", value = s } | { kind = "{" } | { kind = "}" }.
----@param src string
----@return { kind: "string"|"{"|"}", value: string? }[]
-local function lua_tokens(src)
-  local out, i, n = {}, 1, #src
-  local function long_close(at)
-    local eqs = src:match("^%[(=*)%[", at)
-    if not eqs then
-      return nil
-    end
-    local close = "]" .. eqs .. "]"
-    local from = at + #eqs + 2
-    local stop = src:find(close, from, true)
-    return src:sub(from, (stop or n + 1) - 1), stop and stop + #close or n + 1
-  end
-  while i <= n do
-    local c = src:sub(i, i)
-    if src:sub(i, i + 1) == "--" then
-      local _, after = long_close(i + 2)
-      i = after or (src:find("\n", i, true) or n) + 1
-    elseif c == "[" and src:match("^%[=*%[", i) then
-      local body, after = long_close(i)
-      out[#out + 1] = { kind = "string", value = body }
-      i = after
-    elseif c == '"' or c == "'" then
-      local j, parts = i + 1, {}
-      while j <= n and src:sub(j, j) ~= c do
-        local step = src:sub(j, j) == "\\" and 2 or 1
-        parts[#parts + 1] = src:sub(j, j + step - 1)
-        j = j + step
-      end
-      out[#out + 1] = { kind = "string", value = table.concat(parts) }
-      i = j + 1
-    elseif c == "{" or c == "}" then
-      out[#out + 1] = { kind = c }
-      i = i + 1
-    else
-      i = i + 1
-    end
-  end
-  return out
-end
+-- The scans read lookout's Lua with the architecture scans' tokenizer (tests/architecture/source.lua, pinned
+-- by tests/architecture/source_spec.lua): comments dropped, each string literal one token.
+local source = require("architecture.source")
 
 ---The string literals of a Lua source, comments dropped.
 ---@param src string
 ---@return string[]
 local function string_literals(src)
   local out = {}
-  for _, t in ipairs(lua_tokens(src)) do
-    if t.kind == "string" then
+  for _, t in ipairs(source.tokenize(src)) do
+    if t.type == "string" then
       out[#out + 1] = t.value
     end
   end
@@ -476,12 +360,12 @@ end
 ---@return string[][]
 local function table_literals(src)
   local out, open = {}, {}
-  for _, t in ipairs(lua_tokens(src)) do
-    if t.kind == "{" then
+  for _, t in ipairs(source.tokenize(src)) do
+    if t.type == "op" and t.value == "{" then
       open[#open + 1] = {}
-    elseif t.kind == "}" then
+    elseif t.type == "op" and t.value == "}" then
       out[#out + 1] = table.remove(open)
-    elseif #open > 0 then
+    elseif t.type == "string" and #open > 0 then
       table.insert(open[#open], t.value)
     end
   end
@@ -501,21 +385,7 @@ local function builds_graphql_argv(src)
 end
 
 describe("OWN-2: the GraphQL encoding has one owner", function()
-  local here = debug.getinfo(1, "S").source:sub(2)
-  local root = vim.fs.normalize(vim.fn.fnamemodify(here, ":p:h:h:h"))
-  local files = vim.fn.globpath(root .. "/lua/lookout", "**/*.lua", false, true)
-  table.sort(files)
-
-  local function source_of(file)
-    local fd = assert(io.open(file, "rb"))
-    local src = fd:read("*a")
-    fd:close()
-    return src
-  end
-
-  local function literals_of(file)
-    return string_literals(source_of(file))
-  end
+  local files = source.files("") -- every lua/lookout/**/*.lua, repo-relative
 
   it("the literal scan reads strings and skips comments", function()
     eq({ "a", "graphql", "x]]y" }, string_literals("-- \"graphql\" in a comment\n--[[ 'graphql' ]]\nlocal s = 'a' .. \"graphql\" .. [=[x]]y]=]"))
@@ -545,9 +415,9 @@ describe("OWN-2: the GraphQL encoding has one owner", function()
 
   it("gh's GraphQL argv { api, graphql, ... } is built in core/gh_query.lua and in no other lookout file", function()
     local owners = {}
-    for _, file in ipairs(files) do
-      if builds_graphql_argv(source_of(file)) then
-        owners[#owners + 1] = vim.fs.normalize(file):sub(#root + 2)
+    for _, rel in ipairs(files) do
+      if builds_graphql_argv(source.read(rel)) then
+        owners[#owners + 1] = rel
       end
     end
     eq({ "lua/lookout/core/gh_query.lua" }, owners)
@@ -557,9 +427,8 @@ describe("OWN-2: the GraphQL encoding has one owner", function()
   local GIT_ARGV_OWNER = "lua/lookout/core/gitcmd.lua"
 
   it("no lookout file holds gh's -F, -f, --field or --raw-field literal", function()
-    for _, file in ipairs(files) do
-      local rel = vim.fs.normalize(file):sub(#root + 2)
-      for _, s in ipairs(literals_of(file)) do
+    for _, rel in ipairs(files) do
+      for _, s in ipairs(string_literals(source.read(rel))) do
         local field = vim.tbl_contains({ "-F", "--field", "--raw-field" }, s) or s:find("^%-%-field=") or s:find("^%-%-raw%-field=")
         local raw = s == "-f" and rel ~= GIT_ARGV_OWNER
         truthy(not (field or raw), ("%s holds the gh field flag %q"):format(rel, s))

@@ -12,33 +12,13 @@ require("support.world") -- the real git behind the shim, a hermetic HOME; fresh
 local MODULE = "lookout.orchestrator.reviewed"
 local REF = "refs/lookout/reviewed/142"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
-
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 local HEAD, OLDER, OTHER = sha(0xaaa), sha(0xbbb), sha(0xccc)
 
----Calls `start(cb)` and answers its only answer, checking it came once.
-local function answer(start, what)
-  local answers = {}
-  start(function(r)
-    answers[#answers + 1] = r
-  end)
-  await(function()
-    return #answers > 0
-  end, nil, what)
-  eq(1, #answers, what .. ": answers")
-  return answers[1]
-end
+local answers = require("orchestrator.support.answers")
+local answer, call = answers.answer, answers.call
 
 -- In-memory ports ------------------------------------------------------------------------------------
 
@@ -71,27 +51,22 @@ local function fake_git()
 end
 
 ---An ObjectStore whose reads answer from `history`: counts and ancestry keyed "<a>..<b>", or one
----answer for every count (`count`) or every ancestry (`ancestor`). Records each need and each read.
+---answer for every count (`count`) or every ancestry (`ancestor`), each on a later turn of the loop.
+---Records each need and each read (orchestrator.support.object_store).
 local function fake_objects(history)
-  local o = { needs = {}, read_log = {} }
-  function o:reads(need)
-    o.needs[#o.needs + 1] = need
-    return {
-      rev_list_count = function(a, b, cb)
-        o.read_log[#o.read_log + 1] = { "rev_list_count", a, b }
-        vim.schedule(function()
-          cb(history.count or ok(history.counts[a .. ".." .. b]))
-        end)
+  return require("orchestrator.support.object_store").new({
+    answers = {
+      rev_list_count = function(a, b)
+        return history.count or ok(history.counts[a .. ".." .. b])
       end,
-      is_ancestor = function(a, b, cb)
-        o.read_log[#o.read_log + 1] = { "is_ancestor", a, b }
-        vim.schedule(function()
-          cb(history.ancestor or ok(history.ancestors[a .. ".." .. b] == true))
-        end)
+      is_ancestor = function(a, b)
+        return history.ancestor or ok(history.ancestors[a .. ".." .. b] == true)
       end,
-    }
-  end
-  return o
+    },
+    defer = function(_, deliver)
+      vim.schedule(deliver)
+    end,
+  })
 end
 
 ---A Reviewed over the fakes, and the background notices it made.
@@ -110,9 +85,7 @@ describe("reviewed:read", function()
   it("answers none when the PR has no reviewed ref, reading no object", function()
     local git, objects = fake_git(), fake_objects({})
     local reviewed = reviewed_over(git, objects)
-    eq(ok({ kind = "none" }), answer(function(cb)
-      reviewed:read(142, HEAD, cb)
-    end, "read"))
+    eq(ok({ kind = "none" }), call(reviewed, "read", 142, HEAD))
     eq({ { "read_ref", REF } }, git.calls, "git calls")
     eq({}, objects.needs, "object reads")
   end)
@@ -121,9 +94,7 @@ describe("reviewed:read", function()
     local git, objects = fake_git(), fake_objects({})
     git.refs[REF] = HEAD
     local reviewed = reviewed_over(git, objects)
-    eq(ok({ kind = "at_head" }), answer(function(cb)
-      reviewed:read(142, HEAD, cb)
-    end, "read"))
+    eq(ok({ kind = "at_head" }), call(reviewed, "read", 142, HEAD))
     eq({}, objects.needs, "object reads")
   end)
 
@@ -132,14 +103,12 @@ describe("reviewed:read", function()
     git.refs[REF] = OLDER
     local objects = fake_objects({ counts = { [OLDER .. ".." .. HEAD] = 3 }, ancestors = { [OLDER .. ".." .. HEAD] = true } })
     local reviewed = reviewed_over(git, objects)
-    eq(ok({ kind = "behind", baseline = { reviewed = OLDER, commits = 3, rebased = false } }), answer(function(cb)
-      reviewed:read(142, HEAD, cb)
-    end, "read"))
+    eq(ok({ kind = "behind", baseline = { reviewed = OLDER, commits = 3, rebased = false } }), call(reviewed, "read", 142, HEAD))
     eq({ { kind = "pr_oids", pr = 142, oids = { OLDER } } }, objects.needs, "the need")
-    table.sort(objects.read_log, function(a, b)
-      return a[1] < b[1]
+    table.sort(objects.calls, function(a, b)
+      return a.name < b.name
     end)
-    eq({ { "is_ancestor", OLDER, HEAD }, { "rev_list_count", OLDER, HEAD } }, objects.read_log, "object reads")
+    eq({ { name = "is_ancestor", args = { OLDER, HEAD } }, { name = "rev_list_count", args = { OLDER, HEAD } } }, objects.calls, "object reads")
   end)
 
   it("answers behind and rebased when the reviewed head is no ancestor of the loaded head", function()
@@ -147,9 +116,7 @@ describe("reviewed:read", function()
     git.refs[REF] = OLDER
     local objects = fake_objects({ counts = { [OLDER .. ".." .. HEAD] = 2 }, ancestors = {} })
     local reviewed = reviewed_over(git, objects)
-    eq(ok({ kind = "behind", baseline = { reviewed = OLDER, commits = 2, rebased = true } }), answer(function(cb)
-      reviewed:read(142, HEAD, cb)
-    end, "read"))
+    eq(ok({ kind = "behind", baseline = { reviewed = OLDER, commits = 2, rebased = true } }), call(reviewed, "read", 142, HEAD))
   end)
 
   it("answers a failed ref read as is, notifying nothing", function()
@@ -157,9 +124,7 @@ describe("reviewed:read", function()
     local failure = { kind = "local_failed", op = "read_ref", detail = "git exited 128" }
     git.fail.read_ref = failure
     local reviewed, notices = reviewed_over(git, objects)
-    eq(err(failure), answer(function(cb)
-      reviewed:read(142, HEAD, cb)
-    end, "read"))
+    eq(err(failure), call(reviewed, "read", 142, HEAD))
     eq({}, notices, "background notices")
   end)
 
@@ -172,9 +137,7 @@ describe("reviewed:read", function()
       local git = fake_git()
       git.refs[REF] = OLDER
       local reviewed, notices = reviewed_over(git, fake_objects(history))
-      eq(err(missing), answer(function(cb)
-        reviewed:read(142, HEAD, cb)
-      end, "read"))
+      eq(err(missing), call(reviewed, "read", 142, HEAD))
       eq({}, notices, "background notices")
     end
   end)
@@ -186,10 +149,8 @@ describe("reviewed:read", function()
     git.refs[REF] = OLDER
     local objects = fake_objects({ count = err(count_failure), ancestor = err(ancestry_failure) })
     local reviewed, notices = reviewed_over(git, objects)
-    eq(err(count_failure), answer(function(cb)
-      reviewed:read(142, HEAD, cb)
-    end, "read"))
-    eq(2, #objects.read_log, "both object reads ran")
+    eq(err(count_failure), call(reviewed, "read", 142, HEAD))
+    eq(2, #objects.calls, "both object reads ran")
     eq({}, notices, "background notices")
   end)
 end)
@@ -198,9 +159,7 @@ describe("reviewed:record", function()
   it("creates the ref against the zero OID when there was none", function()
     local git = fake_git()
     local reviewed, notices = reviewed_over(git, fake_objects({}))
-    eq(ok({ moved = true }), answer(function(cb)
-      reviewed:record(142, HEAD, nil, cb)
-    end, "record"))
+    eq(ok({ moved = true }), call(reviewed, "record", 142, HEAD, nil))
     eq({ { "update_ref", REF, HEAD, "nil" } }, git.calls, "git calls")
     eq(HEAD, git.refs[REF], "the ref")
     eq({}, notices, "background notices")
@@ -210,9 +169,7 @@ describe("reviewed:record", function()
     local git = fake_git()
     git.refs[REF] = OLDER
     local reviewed = reviewed_over(git, fake_objects({}))
-    eq(ok({ moved = true }), answer(function(cb)
-      reviewed:record(142, HEAD, OLDER, cb)
-    end, "record"))
+    eq(ok({ moved = true }), call(reviewed, "record", 142, HEAD, OLDER))
     eq({ { "update_ref", REF, HEAD, OLDER } }, git.calls, "git calls")
     eq(HEAD, git.refs[REF], "the ref")
   end)
@@ -226,9 +183,7 @@ describe("reviewed:record", function()
       local git = fake_git()
       git.refs[REF] = c.now
       local reviewed, notices = reviewed_over(git, fake_objects({}))
-      eq(ok({ moved = false, now = c.now }), answer(function(cb)
-        reviewed:record(142, HEAD, OLDER, cb)
-      end, "record"), c.what)
+      eq(ok({ moved = false, now = c.now }), call(reviewed, "record", 142, HEAD, OLDER), c.what)
       eq(c.now, git.refs[REF], c.what .. ": the ref")
       eq({}, notices, c.what .. ": background notices")
     end
@@ -239,9 +194,7 @@ describe("reviewed:record", function()
     local failure = { kind = "local_failed", op = "update_ref", detail = "git exited 128: cannot lock ref" }
     git.fail.update_ref = failure
     local reviewed, notices = reviewed_over(git, fake_objects({}))
-    eq(err(failure), answer(function(cb)
-      reviewed:record(142, HEAD, OLDER, cb)
-    end, "record"))
+    eq(err(failure), call(reviewed, "record", 142, HEAD, OLDER))
     eq({ failure }, notices, "background notices")
   end)
 

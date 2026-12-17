@@ -12,41 +12,32 @@ require("support.world") -- its after-each restart: fresh lookout modules, one w
 local REPO = { host = "github.com", owner = "acme", name = "app" }
 local SHA = "0123456789abcdef0123456789abcdef01234567"
 
----Closes every float in every tab, leaving a normal window current.
-local function close_floats()
-  for _, w in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      pcall(vim.api.nvim_win_close, w, true)
-    end
-  end
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local config, title_of, press = view.config, display.win_title, driver.press
+
+---The floats of the current tab: { win, buf, lines }.
+---@return support.view.Float[]
+local function floats()
+  return view.floats()
 end
 
 local cleanups = {}
+
+---Runs the registered cleanups, newest first, and clears the list.
+local function run_cleanups()
+  for i = #cleanups, 1, -1 do
+    cleanups[i]()
+  end
+  cleanups = {}
+end
 
 ---A testcase whose floats are closed and whose registered cleanups run after it, failed or not.
 ---@param name string
 ---@param body fun()
 local function case(name, body)
-  it(name, function()
-    local ok, e = xpcall(body, debug.traceback)
-    close_floats()
-    for i = #cleanups, 1, -1 do
-      cleanups[i]()
-    end
-    cleanups = {}
-    if not ok then
-      error(e, 0)
-    end
-  end)
-end
-
----A parsed Config over `opts`.
----@param opts table?
----@return lookout.Config
-local function config(opts)
-  local r = require("lookout.core.config").parse(opts)
-  assert(r.ok, vim.inspect(r.error))
-  return r.value
+  view.case(name, body, run_cleanups)
 end
 
 ---A PeekView over `opts` whose review opens are recorded in the answered log, as { request, at }.
@@ -114,30 +105,6 @@ local function source(numbers)
   end, asked
 end
 
----@param win integer
----@return string
-local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title))
-  end
-  return title or ""
-end
-
----The floats of the current tab: { win, buf }.
----@return { win: integer, buf: integer }[]
-local function floats()
-  local out = {}
-  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if vim.api.nvim_win_get_config(w).relative ~= "" then
-      out[#out + 1] = { win = w, buf = vim.api.nvim_win_get_buf(w) }
-    end
-  end
-  return out
-end
-
 ---The one float of the current tab.
 ---@return { win: integer, buf: integer }
 local function the_float()
@@ -150,11 +117,6 @@ end
 ---@return string[]
 local function lines(buf)
   return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-end
-
----@param keys string
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
 end
 
 ---Whether `buf` has a buffer-local lookout map for `lhs` in Normal mode.
@@ -373,10 +335,7 @@ describe("peek.show", function()
   case("the footer names the position and the configured keys", function()
     source_window()
     peek_view().show("src/auth.lua", (source({ 170, 171 })))
-    local footer = vim.api.nvim_win_get_config(the_float().win).footer
-    local s = type(footer) == "table" and table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, footer)) or footer
+    local s = display.win_footer(the_float().win)
     truthy(s:find("1/2", 1, true), "position: " .. s)
     truthy(s:find("<Tab> next", 1, true), "next key: " .. s)
     truthy(s:find("o review", 1, true), "open key: " .. s)
@@ -433,10 +392,7 @@ describe("peek float size", function()
   ---The display width of the float's footer.
   ---@return integer
   local function footer_width()
-    local footer = frame().footer
-    return vim.fn.strdisplaywidth(type(footer) == "table" and table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, footer)) or footer)
+    return vim.fn.strdisplaywidth(display.title_text(frame().footer))
   end
 
   case("a short, narrow diff gets WIDTH_MIN columns and one row per line", function()

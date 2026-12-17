@@ -44,7 +44,7 @@ With about a dozen read sites spread over orchestrators and shell views, a rule 
 - "A bypass is a type error" holds only as far as the annotations go. CI runs no LuaLS check. The split is enforced by `local_git` returning a table without the methods, which fails at runtime, and by the static spec, whose matching is textual and could miss an aliased call.
 - Every reader must build an `ObjectNeed` and take the ObjectStore as a dependency, which adds plumbing to read sites that never miss in practice, such as blame of `HEAD` or a branch tip.
 - **Departures from the plan, as built:**
-  - The plan gave the Session a `LocalGitPort`. Instead, `SessionPorts.git` is the full `GitPort`. `Session.for_dir` builds the ObjectStore from it and keeps only its `facts` reader itself.
+  - The plan first gave the Session a `LocalGitPort` (AD-22 now records the build). Instead, `SessionPorts.git` is the full `GitPort`. `Session.for_dir` builds the ObjectStore from it and keeps only its `facts` reader itself.
   - A refetch that failed only because another process held a ref lock (`cannot lock ref` or `.lock': File exists`) still re-runs the read once, because that process may have landed the object. This is narrower than the plan's statement that a failed refetch answers `object_missing`.
   - `reads(need)` raises at once on a value that is not an `ObjectNeed`.
 - One known gap: a fugitive `:Git blame` line names its commit by an abbreviated SHA, which no fetch can name, so a commit lost after fugitive read it is not refetched.

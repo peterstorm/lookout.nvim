@@ -9,18 +9,33 @@
 -- the next one is taken. `old_path` is set only for a rename or a copy. A binary file has no hunks.
 -- Each hunk side holds exactly its counted lines in file order, context included
 -- (`#old_lines == old_count`); a hunk the text cuts short keeps the lines it has, and its counts are
--- theirs. A `diff --git` section that names no path yields no FileDiff; `parse` reports it in its second
--- answer, so the shell can log the file the review is missing instead of showing a smaller PR silently.
+-- theirs. `parse` reports in its second answer everything it read but could not show, so the shell can
+-- log what the review is missing instead of showing a smaller PR silently: a `diff --git` section that
+-- names no path (it yields no FileDiff), and inside a named section a hunk cut short, an `@@` line that
+-- is no hunk header (skipped), and a line after a hunk's counted lines that no hunk holds.
 
 local text = require("lookout.core.text")
 
 local M = {}
 
----A `diff --git` section `parse` could not turn into a FileDiff, for the shell to log.
----@class lookout.hunks.Dropped
+---A `diff --git` section `parse` could not turn into a FileDiff.
+---@class lookout.hunks.DroppedSection
 ---@field section integer  which `diff --git` section of the diff, counted from 1
 ---@field header string    its `diff --git` line, sanitized to one line
----@field reason string
+---@field reason "names no path"
+
+---A line of a named section `parse` could not show in full: the FileDiff is kept without it.
+---@class lookout.hunks.DroppedLine
+---@field section integer  which `diff --git` section of the diff, counted from 1
+---@field header string    its `diff --git` line, sanitized to one line
+---@field reason lookout.hunks.LostReason
+---@field line integer     the diff's line number, counted from 1, of the `@@` line (outside any hunk,
+---of the line itself). Never the line's text: that is the PR's source, which no log holds (AD-8, AD-12).
+
+---@alias lookout.hunks.LostReason "hunk cut short"|"unreadable hunk header"|"line outside any hunk"
+
+---What `parse` read but could not show, for the shell to log.
+---@alias lookout.hunks.Dropped lookout.hunks.DroppedSection|lookout.hunks.DroppedLine
 
 local ESCAPES = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v" }
 
@@ -138,10 +153,11 @@ end
 ---@param last integer
 ---@return lookout.PrHunk? hunk  nil when `lines[i]` is no hunk header
 ---@return integer next  the index after the hunk
+---@return boolean cut  the hunk holds fewer lines than its header counts
 local function read_hunk(lines, i, last)
   local old_start, old_count, new_start, new_count = lines[i]:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
   if not old_start then
-    return nil, i + 1
+    return nil, i + 1, false
   end
   local want_old, want_new = count_of(old_count), count_of(new_count)
   local old_lines, new_lines = {}, {}
@@ -160,6 +176,7 @@ local function read_hunk(lines, i, last)
     end
     j = j + 1
   end
+  local cut = #old_lines < want_old or #new_lines < want_new
   while j <= last and lines[j]:sub(1, 1) == "\\" do
     j = j + 1
   end
@@ -171,7 +188,8 @@ local function read_hunk(lines, i, last)
     old_lines = old_lines,
     new_lines = new_lines,
   },
-    j
+    j,
+    cut
 end
 
 ---The first candidate path that names a file: an empty one names none.
@@ -187,44 +205,60 @@ local function first_named(...)
   return nil
 end
 
+---A line of a section the FileDiff does not show in full, before the section is known to name a path.
+---@class lookout.hunks.Lost
+---@field reason lookout.hunks.LostReason
+---@field line integer  the diff's line number
+
 ---Parses the section `lines[first..last]`, whose first line is its `diff --git` line.
 ---@param lines string[]
 ---@param first integer
 ---@param last integer
----@return lookout.FileDiff?
+---@return lookout.FileDiff?  nil when the section names no path
+---@return lookout.hunks.Lost[] lost  in the section's order
 local function parse_file(lines, first, last)
   local facts = { status = "M" } ---@type lookout.hunks.Facts
-  local binary, file_hunks = false, {} ---@type boolean, lookout.PrHunk[]
+  local binary, file_hunks, lost = false, {}, {} ---@type boolean, lookout.PrHunk[], lookout.hunks.Lost[]
+  local seen_hunk = false -- an `@@` line was read: later lines are hunks or lost, never header
   local i = first + 1
   while i <= last do
     local line = lines[i]
     if line:sub(1, 3) == "@@ " then
-      local hunk, next_i = read_hunk(lines, i, last)
-      if hunk then
+      seen_hunk = true
+      local hunk, next_i, cut = read_hunk(lines, i, last)
+      if not hunk then
+        lost[#lost + 1] = { reason = "unreadable hunk header", line = i }
+      else
         file_hunks[#file_hunks + 1] = hunk
+        if cut then
+          lost[#lost + 1] = { reason = "hunk cut short", line = i }
+        end
       end
       i = next_i
     elseif is_binary_marker(line) then
       binary = true -- the rest of the section is patch data
       break
     else
-      if #file_hunks == 0 then -- once hunks start, a stray line is no header
+      if not seen_hunk then
         for _, h in ipairs(HEADER_LINES) do
           if line:sub(1, #h.prefix) == h.prefix then
             h.apply(facts, line:sub(#h.prefix + 1))
             break
           end
         end
+      else
+        lost[#lost + 1] = { reason = "line outside any hunk", line = i }
       end
       i = i + 1
     end
   end
   local path = first_named(facts.to, facts.plus, facts.minus, header_path(lines[first]:sub(12)))
   if not path then
-    return nil
+    return nil, lost
   end
   local moved = facts.status == "R" or facts.status == "C"
-  return { path = path, old_path = moved and facts.old_path or nil, status = facts.status, binary = binary, hunks = file_hunks }
+  return { path = path, old_path = moved and facts.old_path or nil, status = facts.status, binary = binary, hunks = file_hunks },
+    lost
 end
 
 ---@param text string
@@ -240,10 +274,11 @@ local function split_lines(text)
 end
 
 ---git's unified diff (-U0 or -U3, renames and copies detected or not) → one FileDiff per file, in
----the diff's order, and every section that names no path. Total: any text parses.
+---the diff's order, and what it could not show. Total: any text parses.
 ---@param diff_text string
 ---@return lookout.FileDiff[] files
----@return lookout.hunks.Dropped[] dropped  in the diff's order; empty when every section named its file
+---@return lookout.hunks.Dropped[] dropped  in the diff's order; empty when every section named its
+---file and every hunk held its counted lines
 function M.parse(diff_text)
   local lines = split_lines(diff_text)
   local starts = {} ---@type integer[]
@@ -254,11 +289,14 @@ function M.parse(diff_text)
   end
   local files, dropped = {}, {} ---@type lookout.FileDiff[], lookout.hunks.Dropped[]
   for k, first in ipairs(starts) do
-    local file = parse_file(lines, first, (starts[k + 1] or #lines + 1) - 1)
+    local file, lost = parse_file(lines, first, (starts[k + 1] or #lines + 1) - 1)
+    local header = text.single_line(text.sanitize(lines[first]))
     if file then
       files[#files + 1] = file
-    else
-      local header = text.single_line(text.sanitize(lines[first]))
+      for _, l in ipairs(lost) do
+        dropped[#dropped + 1] = { section = k, header = header, reason = l.reason, line = l.line }
+      end
+    else -- the whole section is missing: its lines are not reported one by one
       dropped[#dropped + 1] = { section = k, header = header, reason = "names no path" }
     end
   end

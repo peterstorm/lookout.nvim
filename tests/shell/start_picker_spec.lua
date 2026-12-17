@@ -20,25 +20,34 @@ local function start_picker()
   return sp, notes
 end
 
----Runs `body` with `loaders` in package.preload, each module unloaded first; afterwards, failed or not,
----puts the previous loaders back and unloads the modules again.
----@param loaders table<string, function>
+local view = require("support.view")
+local display = require("support.display")
+local driver = require("support.driver")
+local with_preload = require("support.preload").with_preload
+local settle, wait_until = driver.settle, driver.wait_for
+
+---Every float window, in every tab.
+---@return integer[]
+local function floats()
+  return vim.tbl_map(function(f)
+    return f.win
+  end, view.floats({ tab = "all" }))
+end
+
+---A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
+---@param s string
+---@return boolean
+local function has_control(s)
+  return display.has_control(s, { tab = true })
+end
+
+---Runs `body`, then closes every float and leaves Insert mode, failed or not.
 ---@param body fun()
-local function with_preload(loaders, body)
-  local saved = {}
-  for name, loader in pairs(loaders) do
-    saved[name] = package.preload[name]
-    package.preload[name] = loader
-    package.loaded[name] = nil
-  end
-  local ok, e = xpcall(body, debug.traceback)
-  for name in pairs(loaders) do
-    package.preload[name] = saved[name]
-    package.loaded[name] = nil
-  end
-  if not ok then
-    error(e, 0)
-  end
+---@return fun()
+local function closing(body)
+  return view.tidy(body, function()
+    vim.cmd("stopinsert")
+  end)
 end
 
 ---A RecentMerge whose merge commit is `digit` repeated and whose first parent is `parent` repeated.
@@ -80,41 +89,6 @@ local function recorder()
     r.answers[#r.answers + 1] = { merge = m }
   end
   return r
-end
-
----@param what string
----@param pred fun(): any
----@return any
-local function wait_until(what, pred)
-  local got
-  local ok = vim.wait(world.WAIT_MS, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error("timed out waiting for " .. what, 2)
-  end
-  return got
-end
-
----@param ms integer
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
-
----Every float window.
----@return integer[]
-local function floats()
-  return vim.tbl_filter(function(w)
-    return vim.api.nvim_win_get_config(w).relative ~= ""
-  end, vim.api.nvim_list_wins())
-end
-
----A control character other than `\t`: C0, DEL, or a UTF-8 C1.
-local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
 end
 
 ---@param sel lookout.test.Select
@@ -325,22 +299,6 @@ end
 local function use_telescope()
   world.use_deps(TELESCOPE)
   require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
-end
-
----Runs `body`, then leaves Insert mode and closes every float, failed or not.
----@param body fun()
----@return fun()
-local function closing(body)
-  return function()
-    local ok, e = xpcall(body, debug.traceback)
-    for _, w in ipairs(floats()) do
-      pcall(vim.api.nvim_win_close, w, true)
-    end
-    vim.cmd("stopinsert")
-    if not ok then
-      error(e, 0)
-    end
-  end
 end
 
 describe("start picker with telescope", function()

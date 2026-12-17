@@ -45,15 +45,21 @@
 --   not covered  the PR review paths through setup (:Review <n>'s fetch_pr, the reviewed record, the
 --                private checkouts): their siblings are driven above, below setup. The catch-all covers
 --                them: only shell/git.lua runs git, and only core/gitcmd.lua builds a write argv.
---   catch-all    static: only shell/git.lua passes exe = "git" to process.run; only core/gitcmd.lua
+--   catch-all    static: only shell/git.lua passes exe = "git" to process.run, and every process.run hands
+--                a spec constructor whose exe is a string literal ("git" in shell/git.lua, "gh"
+--                elsewhere), so an indirect exe (`exe = GIT`, a spec built elsewhere, an alias of run)
+--                cannot add a git caller; only core/gitcmd.lua
 --                holds git write subcommand literals (fetch, update-ref, worktree, and the forbidden
 --                checkout, switch, reset, stash, branch, tag, commit, merge, rebase, push, gc) in an argv
 --                position, and "update-ref" anywhere.
 
+local fixtures = require("matrix.support.fixtures")
 local repo = require("support.repo")
+local results = require("support.results")
+local scan = require("support.source_scan")
 local world = require("support.world")
 
-local ROOT = world.ROOT
+local value_of = results.value_of
 local OWNER = "lua/lookout/core/gitcmd.lua"
 local GIT_ADAPTER = "lua/lookout/shell/git.lua"
 
@@ -68,18 +74,13 @@ end
 ---@param cwd string
 ---@return lookout.ProcessOutput
 local function run(cmd, cwd)
-  local answer
-  require("lookout.shell.process").run(
-    { exe = "git", argv = cmd.argv, cwd = cwd, timeout_ms = 20000, op = "matrix.git_write_confinement" },
-    function(r)
-      answer = r
-    end
-  )
-  await(function()
-    return answer
-  end, world.WAIT_MS, "git " .. table.concat(cmd.argv, " "))
-  truthy(answer.ok, "process.run: " .. vim.inspect(answer.error))
-  return answer.value
+  local what = "git " .. table.concat(cmd.argv, " ")
+  return value_of(fixtures.answer_of(function(cb)
+    require("lookout.shell.process").run(
+      { exe = "git", argv = cmd.argv, cwd = cwd, timeout_ms = 20000, op = "matrix.git_write_confinement" },
+      cb
+    )
+  end, what), what)
 end
 
 ---Every ref of the repository: refname -> oid.
@@ -227,28 +228,6 @@ local TIMEOUTS = { fetch_ms = 20000, git_ms = 20000 }
 ---The gitcmd ops that write.
 local WRITE_OPS = { fetch = true, update_ref = true, delete_ref = true, worktree_add = true, worktree_remove = true }
 
----Runs `start(cb)` and waits on the event loop for its one answer.
----@param start fun(cb: fun(r: lookout.Result))
----@param what string
----@return lookout.Result
-local function answer_of(start, what)
-  local got
-  start(function(r)
-    got = r
-  end)
-  return await(function()
-    return got
-  end, world.WAIT_MS, what)
-end
-
----The value of an ok Result; fails naming the error otherwise.
----@param r lookout.Result
----@param what string
-local function value_of(r, what)
-  truthy(r.ok, what .. ": " .. vim.inspect(r.error))
-  return r.value
-end
-
 ---Wraps every function core/gitcmd exports (classify aside) so each argv table a constructor builds is
 ---kept, by identity, until `restore()` puts the real functions back. An argv a caller wrote itself, or
 ---copied from one gitcmd built, is not among them even when classify recognizes it ({ "checkout", sha }
@@ -300,7 +279,7 @@ local function judge(r)
       return real(spec, cb)
     end
     local before = refs(r)
-    local ok, answer = pcall(answer_of, start, what)
+    local ok, answer = pcall(fixtures.answer_of, start, what)
     process.run = real
     built.restore()
     if not ok then
@@ -561,7 +540,7 @@ local function store_world()
   local w = { r = r, base = r:rev("HEAD"), noticed = {} }
   w.heads = { r:pr_head(1, { files = { ["a.lua"] = "one\n" } }), r:pr_head(2, { files = { ["a.lua"] = "two\n" } }) }
   w.port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
-  w.facts = value_of(answer_of(w.port.facts, "facts"), "facts")
+  w.facts = value_of(fixtures.answer_of(w.port.facts, "facts"), "facts")
   w.facts.github = { reason = "origin", repo = { host = "github.com", owner = "lookout", name = "matrix" }, fetch = { kind = "remote", remote = "origin" } }
   w.facts.default_branch = "main"
   function w.background(e)
@@ -578,15 +557,6 @@ end
 ---@return { git: lookout.LocalGitPort, background: fun(e: lookout.Error) }
 local function local_ports(w)
   return { git = require("lookout.shell.ports").local_git(w.port), background = w.background }
-end
-
----Deletes `ref` from the working repository and prunes what only it reached: the object is gone locally.
----@param r lookout.test.Repo
----@param ref string
-local function lose_locally(r, ref)
-  r:query({ "update-ref", "-d", ref })
-  r:query({ "reflog", "expire", "--expire=now", "--all" })
-  r:query({ "gc", "--prune=now", "--quiet" })
 end
 
 describe("sibling: orchestrator/object_store.lua", function()
@@ -627,7 +597,7 @@ describe("sibling: orchestrator/object_store.lua", function()
     value_of(w.j.step("objects:fetch_pr(1)", function(cb)
       w.objects:fetch_pr(1, { head = h1 }, cb)
     end), "fetch_pr")
-    lose_locally(w.r, "refs/lookout/pr/1")
+    fixtures.lose_locally(w.r, { "refs/lookout/pr/1" }, h1)
     local need = require("lookout.core.object_need")
 
     local answer, ops = w.j.step("a read of PR #1's lost head", function(cb)
@@ -844,25 +814,8 @@ describe("sibling: orchestrator/history.lua, through setup", function()
   local LAST_LOOK = "refs/lookout/last-look/main"
   ---How long no new process spec must arrive for the Session's background work to count as settled.
   local QUIET_MS = 400
-
-  local function review(...)
-    vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-  end
-
-  local function press(keys)
-    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-  end
-
-  ---The title of a float, as one string.
-  local function title_of(win)
-    local title = vim.api.nvim_win_get_config(win).title
-    if type(title) ~= "table" then
-      return tostring(title or "")
-    end
-    return table.concat(vim.tbl_map(function(chunk)
-      return type(chunk) == "table" and chunk[1] or tostring(chunk)
-    end, title))
-  end
+  local driver = require("support.driver")
+  local review, press, win_title = driver.review, driver.press, require("support.display").win_title
 
   ---Waits for the current tab's panel to show the catch-up of main from..to.
   local function wait_catch_up(from, to)
@@ -940,7 +893,7 @@ describe("sibling: orchestrator/history.lua, through setup", function()
         press("<leader>rb")
         await(function()
           return vim.iter(rw.floats()):any(function(f)
-            return vim.startswith(title_of(f.win), rw.short(base))
+            return vim.startswith(win_title(f.win), rw.short(base))
           end)
         end, WAIT, "the blame float naming " .. rw.short(base))
       end)
@@ -1035,26 +988,6 @@ describe("sibling: orchestrator/history.lua, through setup", function()
 end)
 
 -- The static catch-all -------------------------------------------------------------------------------------
-
----Lua files lookout ships, repo-relative.
----@return string[]
-local function shipped_lua()
-  local files = {}
-  for _, d in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
-    for _, f in ipairs(vim.fn.globpath(ROOT .. "/" .. d, "**/*.lua", false, true)) do
-      files[#files + 1] = vim.fs.normalize(f):sub(#ROOT + 2)
-    end
-  end
-  table.sort(files)
-  return files
-end
-
-local function read(rel)
-  local fd = assert(io.open(ROOT .. "/" .. rel, "rb"), "cannot read " .. rel)
-  local src = fd:read("*a")
-  fd:close()
-  return src
-end
 
 ---@class confinement.Token
 ---@field type "name" | "string" | "op"
@@ -1166,7 +1099,7 @@ local function subcommand_literals(tokens)
   local function is_option(e)
     return e and e.value:sub(1, 1) == "-"
   end
-  local function judge(elems)
+  local function argv_hits(elems)
     local any_option = vim.iter(elems):any(is_option)
     for i, e in ipairs(elems) do
       if e and WORDS[e.value] then
@@ -1195,7 +1128,7 @@ local function subcommand_literals(tokens)
       stack[#stack] = nil
       if top.brace then
         end_element(top)
-        judge(top.elems)
+        argv_hits(top.elems)
       end
     elseif top and top.brace and t.type == "op" and (t.value == "," or t.value == ";") then
       end_element(top)
@@ -1224,6 +1157,110 @@ local function exe_git(tokens)
   return hits
 end
 
+local PROCESS_MODULE = "lookout.shell.process"
+
+---The index of the token after a `require` of shell/process starting at `k` (require "m", require("m")),
+---or nil when the tokens at `k` are not one.
+---@param tokens confinement.Token[]
+---@param k integer
+---@return integer?
+local function after_process_require(tokens, k)
+  local t = tokens[k]
+  if not (t and t.type == "name" and t.value == "require") then
+    return nil
+  end
+  local at, paren = k + 1, tokens[k + 1] and tokens[k + 1].value == "("
+  at = paren and at + 1 or at
+  local name = tokens[at]
+  if not (name and name.type == "string" and name.value == PROCESS_MODULE) then
+    return nil
+  end
+  at = at + 1
+  if paren then
+    if not (tokens[at] and tokens[at].value == ")") then
+      return nil
+    end
+    at = at + 1
+  end
+  return at
+end
+
+---Each use of shell/process's run that does not hand it a table constructor whose `exe` is a string
+---literal in `allowed`, and each binding of the module to a name other than `process`. shell/process
+---accepts only "git" and "gh"; this keeps git confined to the adapter even when the exe is indirect:
+---`local GIT = "git"; process.run({ exe = GIT })`, `process.run(spec, cb)`, `local run = process.run`,
+---`process["run"](...)` and `require("lookout.shell.process").run(...)` are all flagged. A second alias
+---of the module (`local p = process`) is beyond this scan; the adapter rows check every argv git runs.
+---@param tokens confinement.Token[]
+---@param allowed table<string, true>   the exe literals this file may pass
+---@return confinement.Token[]
+local function unproven_runs(tokens, allowed)
+  local hits = {}
+  local function flag(at, what)
+    hits[#hits + 1] = { type = "op", value = what, line = at.line }
+  end
+  for k, t in ipairs(tokens) do
+    -- the reference: process.run, process["run"], require("lookout.shell.process").run
+    local ref
+    local after_require = after_process_require(tokens, k)
+    if t.type == "name" and t.value == "process" and (k == 1 or tokens[k - 1].value ~= ".") then
+      if tokens[k + 1] and tokens[k + 1].value == "." and tokens[k + 2] and tokens[k + 2].value == "run" then
+        ref = k + 2
+      elseif tokens[k + 1] and tokens[k + 1].value == "[" and tokens[k + 2] and tokens[k + 2].value == "run" and tokens[k + 3] and tokens[k + 3].value == "]" then
+        ref = k + 3
+      end
+    elseif after_require then
+      local dot, field = tokens[after_require], tokens[after_require + 1]
+      if dot and dot.value == "." and field and field.value == "run" then
+        ref = after_require + 1
+      elseif not (dot and dot.value == ".") then
+        local eq_tok = tokens[k - 1]
+        local bound_to = eq_tok and eq_tok.value == "=" and tokens[k - 2]
+        if not (bound_to and bound_to.type == "name" and bound_to.value == "process") then
+          flag(t, "shell/process bound to a name other than process")
+        end
+      end
+    end
+    if ref then
+      local open, brace = tokens[ref + 1], tokens[ref + 2]
+      if not (open and open.value == "(" and brace and brace.value == "{") then
+        flag(tokens[ref], "process.run without a spec table constructor")
+      else
+        local depth, exe, literal = 0, nil, false
+        local i = ref + 2
+        while tokens[i] do
+          local v = tokens[i].value
+          if tokens[i].type == "op" and (v == "{" or v == "(" or v == "[") then
+            depth = depth + 1
+          elseif tokens[i].type == "op" and (v == "}" or v == ")" or v == "]") then
+            depth = depth - 1
+            if depth == 0 then
+              break
+            end
+          elseif depth == 1 and tokens[i].type == "name" and v == "exe" and tokens[i + 1] and tokens[i + 1].value == "=" then
+            local value, after = tokens[i + 2], tokens[i + 3]
+            exe = value
+            literal = value
+              and value.type == "string"
+              and after ~= nil
+              and after.type == "op"
+              and (after.value == "," or after.value == "}" or after.value == ";")
+          end
+          i = i + 1
+        end
+        if not exe then
+          flag(tokens[ref], "process.run with no exe field")
+        elseif not literal then
+          flag(exe, "process.run with an exe that is not a string literal")
+        elseif not allowed[exe.value] then
+          flag(exe, ("process.run with exe = %q"):format(exe.value))
+        end
+      end
+    end
+  end
+  return hits
+end
+
 ---"file:line: value" for each hit.
 local function located(file, hits)
   return vim.tbl_map(function(h)
@@ -1234,23 +1271,34 @@ end
 describe("git write confinement catch-all", function()
   it("catch-all: only shell/git.lua passes exe = \"git\" to process.run", function()
     local offences = {}
-    for _, file in ipairs(shipped_lua()) do
+    for _, file in ipairs(scan.shipped_lua()) do
       if file ~= GIT_ADAPTER then
-        vim.list_extend(offences, located(file, exe_git(tokenize(read(file)))))
+        vim.list_extend(offences, located(file, exe_git(tokenize(scan.read(file)))))
       end
     end
     eq({}, offences, "exe = \"git\" outside " .. GIT_ADAPTER)
   end)
 
+  it("catch-all: every process.run hands a literal exe, \"git\" only in shell/git.lua and \"gh\" elsewhere", function()
+    local offences = {}
+    for _, file in ipairs(scan.shipped_lua()) do
+      local allowed = file == GIT_ADAPTER and { git = true } or { gh = true }
+      vim.list_extend(offences, located(file, unproven_runs(tokenize(scan.read(file)), allowed)))
+    end
+    eq({}, offences, "a process.run whose exe is not proven by a literal")
+    eq({}, unproven_runs(tokenize(scan.read(GIT_ADAPTER)), { git = true }), "the adapter's own runs pass")
+    truthy(#unproven_runs(tokenize(scan.read(GIT_ADAPTER)), {}) > 0, "the scan sees the adapter's process.run")
+  end)
+
   it("catch-all: only core/gitcmd.lua holds git write subcommand literals", function()
     local offences = {}
-    for _, file in ipairs(shipped_lua()) do
+    for _, file in ipairs(scan.shipped_lua()) do
       if file ~= OWNER then
-        vim.list_extend(offences, located(file, subcommand_literals(tokenize(read(file)))))
+        vim.list_extend(offences, located(file, subcommand_literals(tokenize(scan.read(file)))))
       end
     end
     eq({}, offences, "git write subcommands outside " .. OWNER)
-    truthy(#subcommand_literals(tokenize(read(OWNER))) > 0, "the scan finds the owner's own literals")
+    truthy(#subcommand_literals(tokenize(scan.read(OWNER))) > 0, "the scan finds the owner's own literals")
   end)
 
   it("catch-all scanner: flags argv literals and exe = \"git\", ignores comments, keyed fields and kind lists", function()
@@ -1288,6 +1336,34 @@ describe("git write confinement catch-all", function()
     end
     for _, src in ipairs({ 'local exe = "gh"', 'if spec.exe == "git" then end', '-- exe = "git"', 'local s = "exe = git"' }) do
       eq(0, #exe_git(tokenize(src)), src)
+    end
+  end)
+
+  it("catch-all scanner: flags a process.run whose exe is indirect, missing or not allowed", function()
+    local gh_only = { gh = true }
+    for _, src in ipairs({
+      'local GIT = "git"; process.run({ exe = GIT, argv = argv }, cb)',
+      "process.run(spec, cb)",
+      "local run = process.run",
+      'process.run({ exe = "g" .. "it", argv = argv }, cb)',
+      'process.run({ exe = "git", argv = argv }, cb)',
+      'process.run({ argv = { "status" } }, cb)',
+      'process["run"]({ exe = GIT }, cb)',
+      'require("lookout.shell.process").run({ exe = "git" }, cb)',
+      'local p = require("lookout.shell.process")',
+    }) do
+      eq(1, #unproven_runs(tokenize(src), gh_only), src)
+    end
+    for _, src in ipairs({
+      'process.run({ exe = "gh", argv = argv, cwd = cwd, stdin = stdin }, cb)',
+      'process.run({ argv = { "x" }, exe = "gh" }, cb)',
+      'local process = require("lookout.shell.process")',
+      'local entries = require("lookout.shell.process").entries()',
+      '-- process.run({ exe = GIT })',
+      'local s = "process.run(spec)"',
+      "w.process.run(spec, cb)",
+    }) do
+      eq(0, #unproven_runs(tokenize(src), gh_only), src)
     end
   end)
 end)

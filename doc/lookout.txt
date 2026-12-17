@@ -194,8 +194,12 @@ Any other argument shows the accepted forms in one line.
 :Lookout log
     The last 200 git and gh runs, oldest first, with their outcome,
     duration against their timeout, operation and arguments, merged with
-    the current session's notes (such as a stored draft the parser had to
-    drop). Nothing is written to disk and no token or body is recorded.
+    the current session's notes: a stored item the parser had to drop
+    (|lookout-dropped|), a GitHub record it could not read, your reviews
+    older than the newest 100 that were not read, and each part of a diff
+    lookout could not show (a section naming no file, a hunk cut short, an
+    `@@` line that is no hunk header, a line outside any hunk). Nothing is
+    written to disk and no token, body or source line is recorded.
     `q` (`keys.views.log.close`) closes it.
 
 ==============================================================================
@@ -705,6 +709,11 @@ repository shares it:
                                          to detect edits replaced elsewhere
   `lookout/worktrees/<repo>-<n>`           private checkouts
 
+                                                          *lookout-checkouts*
+A private checkout is removed when its PR is closed and it is clean, after
+any review tab of it closed. One with uncommitted changes is kept and
+listed by |:checkhealth| lookout.
+
                                                                *lookout-refs*
 Refs: `refs/lookout/pr/<n>` and `refs/lookout/base/<n>` (PR heads and
 bases, deleted once the PR leaves the index), `refs/lookout/commit/<oid>`
@@ -732,10 +741,6 @@ dropped the item (a save, or a submission's claim or settle) rebuilds the
 file from what parsed, so the item is erased from disk for good, and the
 session that wrote it is not told. lookout keeps no copy of a dropped
 item; whether it should is an open decision.
-
-A private checkout is removed when its PR is closed and it is clean, after
-any review tab of it closed. One with uncommitted changes is kept and
-listed by |:checkhealth| lookout.
 
                                                                 *lookout-nfs*
 Locking ~
@@ -794,16 +799,23 @@ Every failure is one line naming what failed. The kinds:
   gh_unauthenticated   run `gh auth login --hostname <host>`
   rate_limited         GitHub's rate limit is spent; says when it resets
   fetch_failed         reading GitHub or the git remote failed, timeouts
-                       included
+                       included. For a reply or a resolve whose outcome is
+                       unknown, the line says GitHub may have done it:
+                       check the thread before sending it again
   pr_not_found         no such PR in this repository
   object_missing       a git object is gone and one refetch did not help
   submit_rejected      GitHub refused the review; nothing was posted
   submit_unknown       no answer: the review may have posted, and the next
-                       `s` checks first
+                       `s` checks first. A cause other than GitHub's
+                       silence (`gh` missing, logged out) is named after
+                       the line and written to |lookout-log|
   worktree_failed      the private checkout could not be made
   reply_refused        GitHub refused a reply or a resolve
   local_failed         a local operation failed: a save, a ref move, a
-                       lock wait over 2 seconds, a git command
+                       lock wait over 2 seconds, a git command, or a
+                       saved-revs file read only in part (an edit another
+                       session replaced while this one was closed may then
+                       go unreported, see |lookout-state|)
 lookout never retries on its own, except one refetch of a missing object and
 the check before resubmitting.
 

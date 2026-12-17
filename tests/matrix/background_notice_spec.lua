@@ -62,14 +62,17 @@
 --                `background` field declared in lua/lookout/types/ is lookout.BackgroundFn.
 
 local cw = require("acceptance.support.comments_world")
+local driver = require("support.driver")
+local fixtures = require("matrix.support.fixtures")
 local gh = require("support.gh")
 local health = require("support.health")
 local repo = require("support.repo")
+local results = require("support.results")
 local rw = require("acceptance.support.review_world")
+local scan = require("support.source_scan")
 local world = require("support.world")
 local result = require("lookout.core.result")
 
-local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
 local OWNER = "lua/lookout/shell/notify.lua"
 local MODULE = "lookout.shell.notify"
 
@@ -113,119 +116,11 @@ local LOUD = {
 
 -- The static catch-all -------------------------------------------------------------------------------------
 
----Lua files lookout ships, repo-relative.
----@return string[]
-local function shipped_lua()
-  local files = {}
-  for _, dir in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
-    for _, f in ipairs(vim.fn.globpath(ROOT .. "/" .. dir, "**/*.lua", false, true)) do
-      files[#files + 1] = vim.fs.normalize(f):sub(#ROOT + 2)
-    end
-  end
-  table.sort(files)
-  return files
-end
-
-local function read(rel)
-  local fd = assert(io.open(ROOT .. "/" .. rel, "rb"), "cannot read " .. rel)
-  local src = fd:read("*a")
-  fd:close()
-  return src
-end
-
----The source with its comments blanked to spaces (same length and line breaks); strings are kept, so
----`require("lookout.core.notice")` still counts.
----@param src string
----@return string
-local function strip_comments(src)
-  local out, i, n = {}, 1, #src
-  while i <= n do
-    local j = src:find("[-\"'%[]", i)
-    if not j then
-      out[#out + 1] = src:sub(i)
-      break
-    end
-    out[#out + 1] = src:sub(i, j - 1)
-    local c = src:sub(j, j)
-    local long = src:match("^%[(=*)%[", c == "[" and j or j + 2)
-    if c == "-" and src:sub(j + 1, j + 1) == "-" then
-      local stop
-      if long then
-        local _, e = src:find("]" .. long .. "]", j + 4 + #long, true)
-        stop = e or n
-      else
-        stop = (src:find("\n", j, true) or n + 1) - 1
-      end
-      out[#out + 1] = (src:sub(j, stop):gsub("[^\n]", " "))
-      i = stop + 1
-    elseif c == "[" and long then
-      local _, e = src:find("]" .. long .. "]", j + 2 + #long, true)
-      e = e or n
-      out[#out + 1] = src:sub(j, e)
-      i = e + 1
-    elseif c == '"' or c == "'" then
-      local k = j + 1
-      while k <= n do
-        local d = src:sub(k, k)
-        if d == "\\" then
-          k = k + 2
-        elseif d == c or d == "\n" then
-          break
-        else
-          k = k + 1
-        end
-      end
-      out[#out + 1] = src:sub(j, k)
-      i = k + 1
-    else
-      out[#out + 1] = c
-      i = j + 1
-    end
-  end
-  return table.concat(out)
-end
-
-local function line_of(src, pos)
-  local _, breaks = src:sub(1, pos - 1):gsub("\n", "")
-  return breaks + 1
-end
-
----Each match of any of `patterns` in `code`, as "line N: text".
----@param code string   source with comments already blanked
----@param patterns string[]
----@return string[]
-local function hits_in(code, patterns)
-  local hits = {}
-  for _, pattern in ipairs(patterns) do
-    local from = 1
-    while true do
-      local s, e = code:find(pattern, from)
-      if not s then
-        break
-      end
-      hits[#hits + 1] = ("line %d: %s"):format(line_of(code, s), code:sub(s, e))
-      from = e + 1
-    end
-  end
-  return hits
-end
-
----The `require(` of module `name` (dots literal) in any call form, as a pattern prefix.
----@param name string
----@return string[]
-local function require_patterns(name)
-  local quoted = vim.pesc(name)
-  return {
-    "%f[%w_]require%s*%(?%s*[\"']" .. quoted .. "[\"']",
-    "%f[%w_]require%s*%(?%s*%[%[" .. quoted .. "%]%]",
-  }
-end
-
 ---Each require of lookout.core.notice in `src`'s code.
 ---@param src string
 ---@return string[]
 local function notice_requires(src)
-  return hits_in(strip_comments(src), require_patterns("lookout.core.notice"))
+  return scan.find_all(scan.mask(src), scan.require_patterns("lookout.core.notice"))
 end
 
 ---Each reference to the notify module's `background` in `src`'s code: `<alias>.background` or
@@ -234,16 +129,16 @@ end
 ---@param src string
 ---@return string[]
 local function background_bindings(src)
-  local code = strip_comments(src)
+  local code = scan.mask(src)
   local patterns = {}
-  for _, req in ipairs(require_patterns("lookout.shell.notify")) do
+  for _, req in ipairs(scan.require_patterns("lookout.shell.notify")) do
     patterns[#patterns + 1] = req .. "%s*%)?%s*%.%s*background%f[^%w_]"
     for alias in code:gmatch("local%s+([%a_][%w_]*)%s*=%s*" .. req) do
       patterns[#patterns + 1] = "%f[%w_]" .. alias .. "%s*%.%s*background%f[^%w_]"
       patterns[#patterns + 1] = "%f[%w_]" .. alias .. "%s*%[%s*[\"']background[\"']%s*%]"
     end
   end
-  return hits_in(code, patterns)
+  return scan.find_all(code, patterns)
 end
 
 ---Every `background` field the LuaCATS annotations in `src` declare, as { line, type }:
@@ -368,31 +263,6 @@ local function config_of(overrides)
   return parsed.value
 end
 
----Runs `start(cb)` and waits on the event loop for its one answer.
----@param start fun(cb: fun(r: lookout.Result))
----@param what string
----@return lookout.Result
-local function answer_of(start, what)
-  local got
-  start(function(r)
-    got = r
-  end)
-  return await(function()
-    return got
-  end, world.WAIT_MS, what)
-end
-
----An error answer's error; fails naming the answer otherwise.
----@param r lookout.Result
----@param kind string
----@param what string
----@return lookout.Error
-local function error_of(r, kind, what)
-  truthy(not r.ok, what .. " answers an error: " .. vim.inspect(r))
-  eq(kind, r.error.kind, what)
-  return r.error
-end
-
 ---A temp repository whose origin reads as github.com/<SLUG> while fetches reach its bare origin.
 ---@return lookout.test.Repo
 local function github_repo()
@@ -412,7 +282,7 @@ local function open_session()
   local ports = require("lookout.shell.ports")
   local session_ports = ports.session_ports(config_of({ repos = { [vim.uv.fs_realpath(r.dir)] = SLUG } }))
   local session
-  local built = answer_of(function(cb)
+  local built = fixtures.answer_of(function(cb)
     session = require("lookout.orchestrator.session").for_dir(r.dir, session_ports, cb)
   end, "Session.for_dir")
   truthy(built.ok, "Session.for_dir: " .. vim.inspect(built.error))
@@ -424,7 +294,7 @@ end
 ---@param reason lookout.RefreshReason
 ---@return lookout.Result
 local function refresh(session, reason)
-  return answer_of(function(cb)
+  return fixtures.answer_of(function(cb)
     session:refresh(reason, cb)
   end, "session:refresh(" .. reason .. ")")
 end
@@ -487,8 +357,8 @@ describe("row: orchestrator/session.lua", function()
     serve_failing_index()
     local first
     local msgs = shown(function()
-      first = error_of(refresh(session, "focus"), "fetch_failed", "the first refresh")
-      error_of(refresh(session, "focus"), "fetch_failed", "the second refresh")
+      first = results.error_of(refresh(session, "focus"), "the first refresh", "fetch_failed")
+      results.error_of(refresh(session, "focus"), "the second refresh", "fetch_failed")
     end)
     eq({ result.describe(first) }, msgs)
     eq({}, world.notifications(), "no line outside the watched refreshes")
@@ -501,10 +371,10 @@ describe("row: orchestrator/session.lua", function()
     local limited = serve_rate_limit()
     local queries
     local msgs = shown(function()
-      eq(limited, error_of(refresh(session, "focus"), "rate_limited", "the automatic refresh"))
+      eq(limited, results.error_of(refresh(session, "focus"), "the automatic refresh", "rate_limited"))
       queries = gh.count(INDEX_OP)
-      eq(limited, error_of(refresh(session, "manual"), "rate_limited", "the first manual refresh"))
-      eq(limited, error_of(refresh(session, "manual"), "rate_limited", "the second manual refresh"))
+      eq(limited, results.error_of(refresh(session, "manual"), "the first manual refresh", "rate_limited"))
+      eq(limited, results.error_of(refresh(session, "manual"), "the second manual refresh", "rate_limited"))
       truthy(refresh(session, "focus").ok, "an automatic refresh while gated answers the state")
     end)
     local line = result.describe(limited)
@@ -521,16 +391,16 @@ describe("row: orchestrator/object_store.lua", function()
     local missing, failed
     local msgs = shown(function()
       for n = 1, 2 do
-        local miss = error_of(answer_of(function(cb)
+        local miss = results.error_of(fixtures.answer_of(function(cb)
           objects:reads(need.oids({ absent(n) }).value).show(absent(n), "README.md", cb)
-        end, "a read origin cannot serve"), "object_missing", "the read")
+        end, "a read origin cannot serve"), "the read", "object_missing")
         eq(absent(n), miss.sha)
         missing = missing or miss
       end
       for n = 1, 2 do
-        local sync = error_of(answer_of(function(cb)
+        local sync = results.error_of(fixtures.answer_of(function(cb)
           objects:sync_heads({ { pr = n, head = absent(n) } }, cb)
-        end, "sync_heads of a head origin lacks"), "fetch_failed", "sync_heads")
+        end, "sync_heads of a head origin lacks"), "sync_heads", "fetch_failed")
         eq("remote", sync.from)
         failed = failed or sync
       end
@@ -545,11 +415,11 @@ describe("row: orchestrator/object_store.lua", function()
     serve_failing_index()
     local first
     local msgs = shown(function()
-      first = error_of(refresh(session, "focus"), "fetch_failed", "the automatic refresh")
+      first = results.error_of(refresh(session, "focus"), "the automatic refresh", "fetch_failed")
       eq("github", first.from)
-      local sync = error_of(answer_of(function(cb)
+      local sync = results.error_of(fixtures.answer_of(function(cb)
         session:objects():sync_heads({ { pr = 1, head = absent(1) } }, cb)
-      end, "sync_heads"), "fetch_failed", "sync_heads")
+      end, "sync_heads"), "sync_heads", "fetch_failed")
       eq("remote", sync.from)
     end)
     eq({ result.describe(first) }, msgs)
@@ -577,9 +447,9 @@ describe("row: orchestrator/reviewed.lua", function()
     local first
     local msgs = shown(function()
       for n = 1, 2 do
-        local failed = error_of(answer_of(function(cb)
+        local failed = results.error_of(fixtures.answer_of(function(cb)
           reviewed:record(n, absent(n), nil, cb)
-        end, "record of a head the repository lacks"), "local_failed", "record")
+        end, "record of a head the repository lacks"), "record", "local_failed")
         eq("update_ref", failed.op)
         first = first or failed
       end
@@ -599,7 +469,7 @@ describe("row: orchestrator/checkouts.lua", function()
     local session, ports, r = open_session()
     gh.scenario({ responses = { [INDEX_OP] = { stdout = EMPTY_INDEX, repeats = true } } })
     local checkouts = require("lookout.orchestrator.checkouts").new(session, local_ports(ports))
-    local created = answer_of(function(cb)
+    local created = fixtures.answer_of(function(cb)
       checkouts:create(1, r:rev("HEAD"), cb)
     end, "checkouts:create(1)")
     truthy(created.ok, "checkouts:create: " .. vim.inspect(created.error))
@@ -610,14 +480,14 @@ describe("row: orchestrator/checkouts.lua", function()
     local first
     local msgs = shown(function()
       for _ = 1, 2 do
-        local failed = error_of(answer_of(function(cb)
+        local failed = results.error_of(fixtures.answer_of(function(cb)
           checkouts:cleanup_closed({}, cb)
-        end, "checkouts:cleanup_closed"), "worktree_failed", "cleanup_closed")
+        end, "checkouts:cleanup_closed"), "cleanup_closed", "worktree_failed")
         first = first or failed
       end
-      error_of(answer_of(function(cb)
+      results.error_of(fixtures.answer_of(function(cb)
         checkouts:release(1, cb)
-      end, "checkouts:release(1)"), "worktree_failed", "release")
+      end, "checkouts:release(1)"), "release", "worktree_failed")
     end)
     eq({ result.describe(first) }, msgs)
     eq({}, world.notifications(), "no line outside the watched calls")
@@ -636,24 +506,6 @@ after_each_check(function()
   vim.env.PATH = START_PATH
   vim.api.nvim_set_current_dir(START_DIR)
 end)
-
----@param event string
----@param bufnr integer?
-local function fire(event, bufnr)
-  vim.api.nvim_exec_autocmds(event, bufnr and { buffer = bufnr, modeline = false } or { modeline = false })
-end
-
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----Runs the event loop for `ms` with nothing to wait for (an absence is checked after it).
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
 
 ---Waits until `msgs` holds `n` lines.
 local function await_lines(msgs, n, what)
@@ -680,7 +532,7 @@ end
 ---@param seen { n: integer }
 local function focus(seen)
   local before = seen.n
-  fire("FocusGained")
+  driver.fire("FocusGained")
   await(function()
     return seen.n > before
   end, 2 * world.WAIT_MS, "the outcome of FocusGained's refresh")
@@ -712,14 +564,14 @@ end
 ---@return lookout.IndexState
 local function open_quietly(session, r)
   vim.cmd.edit(vim.fn.fnameescape(r:path("README.md")))
-  fire("BufEnter", vim.api.nvim_get_current_buf())
-  fire("FocusGained")
-  review("refresh")
+  driver.fire("BufEnter", vim.api.nvim_get_current_buf())
+  driver.fire("FocusGained")
+  driver.review("refresh")
   local off = await(function()
     local s = session:index_state()
     return s.kind == "off" and s
   end, 2 * world.WAIT_MS, "the Session switched off")
-  settle(QUIET_MS)
+  driver.settle(QUIET_MS)
   return off
 end
 
@@ -768,12 +620,12 @@ describe("row: init.lua (through setup)", function()
     local msgs = shown(function(msgs)
       focus(seen)
       queries = gh.count(INDEX_OP)
-      review("refresh")
+      driver.review("refresh")
       await_lines(msgs, 2, "the first :Review refresh's line")
-      review("refresh")
+      driver.review("refresh")
       await_lines(msgs, 3, "the second :Review refresh's line")
-      fire("FocusGained")
-      settle(SETTLE_MS)
+      driver.fire("FocusGained")
+      driver.settle(SETTLE_MS)
     end)
     local line = result.describe(limited)
     eq({ line, line, line }, msgs, "FocusGained's notice, then each :Review refresh's line; FocusGained while gated none")
@@ -797,11 +649,11 @@ describe("row: init.lua (through setup)", function()
     local line = result.describe(not_found)
     local msgs = shown(function(msgs)
       notify.background(not_found)
-      review("999")
+      driver.review("999")
       await_lines(msgs, 2, "the first :Review 999's line")
-      review("999")
+      driver.review("999")
       await_lines(msgs, 3, "the second :Review 999's line")
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
     end)
     eq({ line, line, line }, msgs, "the noticed kind, then each :Review 999's line")
   end)
@@ -818,15 +670,15 @@ describe("row: init.lua (through setup)", function()
         return vim.startswith(wt.path, root)
       end)
     end
-    review(tostring(rw.PR))
+    driver.review(tostring(rw.PR))
     await(function()
       return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/auth.lua") ~= nil
     end, 4 * world.WAIT_MS, "#142's review panel")
-    review("worktree")
+    driver.review("worktree")
     local wt = await(function()
       return rw.panel() ~= nil and vim.endswith(rw.panel_lines()[2] or "", "checked out · private") and private_checkout()
     end, 4 * world.WAIT_MS, "#142's review in its private checkout")
-    review("close")
+    driver.review("close")
     await(function()
       return rw.panel() == nil
     end, 2 * world.WAIT_MS, "the review tab closed")
@@ -838,14 +690,14 @@ describe("row: init.lua (through setup)", function()
     local msgs = shown(function(msgs)
       for _ = 1, 2 do
         local before = seen.n
-        review("refresh")
+        driver.review("refresh")
         await(function()
           return seen.n > before
         end, 2 * world.WAIT_MS, "the outcome of :Review refresh")
         await_lines(msgs, 1, "the cleanup's line")
       end
       focus(seen)
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
     end)
     local prefix = result.describe({ kind = "worktree_failed", detail = "DETAIL" }):match("^(.-)DETAIL")
     eq(1, #msgs, vim.inspect(msgs))
@@ -928,11 +780,6 @@ end)
 
 -- History and Comments through setup (CT-5's review world) ------------------------------------------------
 
----Keys through Neovim's input queue, mappings applied ("mx": remap, execute now).
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
 ---GitHub failing the commit→PR lookup (History's gh.commit_prs) with HTTP 502 every time.
 local FAILING_COMMIT_PRS = {
   [rw.OPS.commit_prs] = { { stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true } },
@@ -973,15 +820,15 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
     world.git_log()
     local gone = absent(42)
     local msgs = shown(function(msgs)
-      review("since", gone)
+      driver.review("since", gone)
       await_lines(msgs, 1, "the first catch-up's object_missing")
       local fetches = #world.git_calls("fetch")
       truthy(fetches > 0, "the first catch-up refetched " .. gone)
-      review("since", gone)
+      driver.review("since", gone)
       await(function()
         return #world.git_calls("fetch") > fetches
       end, 2 * world.WAIT_MS, "the second catch-up's refetch")
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
     end)
     eq({ result.describe({ kind = "object_missing", sha = gone }) }, msgs, "the ObjectStore's notice; History and the review add none (FR-074)")
     eq(1, #vim.api.nvim_list_tabpages(), "no catch-up tab opened")
@@ -990,16 +837,16 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
   it("<leader>rb shows its fetch_failed line on every press while GitHub fails the commit→PR lookup, after the kind was noticed", function()
     local w = review_world(nil, { responses = FAILING_COMMIT_PRS })
     local notify = require(MODULE) -- the instance setup bound
-    local noticed = { kind = "fetch_failed", from = "github", op = "pr list", detail = "HTTP 502" }
+    local noticed = LOUD[3] -- fetch_failed, github, pr list, HTTP 502
     vim.cmd.edit(vim.fn.fnameescape(w:path("src/auth.lua")))
     vim.api.nvim_win_set_cursor(0, { 3, 0 })
     local msgs = shown(function(msgs)
       notify.background(noticed)
       for n = 2, 3 do
-        press("<leader>rb")
+        driver.press("<leader>rb")
         await_lines(msgs, n, "blame press " .. (n - 1) .. "'s line")
       end
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
     end)
     eq(result.describe(noticed), msgs[1])
     eq(3, #msgs, vim.inspect(msgs))
@@ -1010,14 +857,14 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
   it(":Review since <rev> shows its fetch_failed line every time while GitHub fails the commit→PR lookup, after the kind was noticed", function()
     local w = review_world(nil, { responses = FAILING_COMMIT_PRS })
     local notify = require(MODULE)
-    local noticed = { kind = "fetch_failed", from = "github", op = "pr list", detail = "HTTP 502" }
+    local noticed = LOUD[3] -- fetch_failed, github, pr list, HTTP 502
     local msgs = shown(function(msgs)
       notify.background(noticed)
       for n = 2, 3 do
-        review("since", w.initial)
+        driver.review("since", w.initial)
         await_lines(msgs, n, ":Review since " .. (n - 1) .. "'s line")
       end
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
     end)
     eq(result.describe(noticed), msgs[1])
     eq(3, #msgs, vim.inspect(msgs))
@@ -1027,7 +874,7 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
 
   it(":Review done shows its local_failed line every time while the last-look point cannot move, after the kind was noticed", function()
     local w = review_world()
-    review("since", w.initial)
+    driver.review("since", w.initial)
     local header = ("main · %s..%s"):format(rw.short(w.initial), rw.short(w.repo:rev("main")))
     await(function()
       return rw.panel() ~= nil and vim.iter(rw.panel_lines()):any(function(l)
@@ -1043,10 +890,10 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
     local msgs = shown(function(msgs)
       notify.background(noticed)
       for n = 2, 3 do
-        review("done")
+        driver.review("done")
         await_lines(msgs, n, ":Review done " .. (n - 1) .. "'s line")
       end
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
     end)
     os.remove(lock)
     eq(result.describe(noticed), msgs[1])
@@ -1061,29 +908,29 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     local w = cw.new()
     cw.serve(w, { reply = "locked", resolve = "forbidden" })
     review_world(w, false)
-    review(tostring(rw.PR))
+    driver.review(tostring(rw.PR))
     await(function()
       return rw.panel() ~= nil and rw.find(rw.panel_lines(), "should this be httpOnly%?$") ~= nil
     end, 4 * world.WAIT_MS, "#142's review panel with its open thread")
     rw.focus_panel("should this be httpOnly%?$")
-    press("<CR>")
+    driver.press("<CR>")
     local reply = await(function()
       return cw.conversation("should this be httpOnly?") ~= nil and cw.editing()
     end, 2 * world.WAIT_MS, "the thread view")
-    press("<Esc>ggcGplease reconsider<Esc>")
+    driver.press("<Esc>ggcGplease reconsider<Esc>")
     local notify = require(MODULE)
     local noticed = { kind = "reply_refused", action = "resolve", reason = "no permission" }
     local msgs = shown(function(msgs)
       notify.background(noticed)
       for n = 2, 3 do
-        press("<C-s>")
+        driver.press("<C-s>")
         await_lines(msgs, n, "<C-s> " .. (n - 1) .. "'s refusal")
       end
       for n = 4, 5 do
-        press("<C-r>")
+        driver.press("<C-r>")
         await_lines(msgs, n, "<C-r> " .. (n - 3) .. "'s refusal")
       end
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
     end)
     eq(result.describe(noticed), msgs[1])
     eq(5, #msgs, vim.inspect(msgs))
@@ -1099,23 +946,23 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     cw.serve(w, {})
     review_world(w, false)
     world.git_log()
-    review(tostring(rw.PR))
+    driver.review(tostring(rw.PR))
     await(function()
       return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/auth.lua") ~= nil
     end, 4 * world.WAIT_MS, "#142's review panel listing src/auth.lua")
     rw.focus_file("src/auth.lua")
-    press("<CR>")
+    driver.press("<CR>")
     local pane = await(function()
       local win, buf = rw.pane()
       return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/src/auth.lua") and win
     end, 2 * world.WAIT_MS, "the pane to show src/auth.lua")
     rw.focus(pane, 32)
-    press("c")
+    driver.press("c")
     await(function()
       return rw.in_float() and cw.editing() ~= nil
     end, 2 * world.WAIT_MS, "the composer on src/auth.lua:32")
     local body = "written at a head that vanished"
-    press("<Esc>ggcG" .. body .. "<Esc>")
+    driver.press("<Esc>ggcG" .. body .. "<Esc>")
     vim.api.nvim_cmd({ cmd = "write" }, {})
     vim.api.nvim_cmd({ cmd = "close" }, {})
     local drafted = await(function()
@@ -1162,14 +1009,14 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     world.slow_git({ fetch = math.floor(world.WAIT_MS / 2) })
     rw.focus_panel("^#142")
     local msgs = shown(function(msgs)
-      press("R")
+      driver.press("R")
       await_lines(msgs, 2, "the first R's object_missing and outdated lines")
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
       eq(1, refetches(), "the first R's drift reads refetched " .. gone .. " in one fetch")
       eq(2, reads(), "the first R: one read of " .. gone .. " by the panel's placement, one by the pane's signs")
-      press("R")
+      driver.press("R")
       await_lines(msgs, 3, "the second R's outdated line")
-      settle(SETTLE_MS)
+      driver.settle(SETTLE_MS)
       eq(2, refetches(), "the second R's drift reads refetched " .. gone .. " again, in one fetch")
       eq(4, reads(), "the second R: one read of " .. gone .. " by each reader again")
     end)
@@ -1204,13 +1051,13 @@ describe("catch-all: static", function()
   end)
 
   it("lookout.core.notice is required only by " .. OWNER, function()
-    local files = shipped_lua()
+    local files = scan.shipped_lua()
     truthy(vim.tbl_contains(files, OWNER), "the scan did not find " .. OWNER)
-    truthy(#notice_requires(read(OWNER)) > 0, OWNER .. " no longer requires lookout.core.notice")
+    truthy(#notice_requires(scan.read(OWNER)) > 0, OWNER .. " no longer requires lookout.core.notice")
     local offenders = {}
     for _, rel in ipairs(files) do
       if rel ~= OWNER then
-        for _, hit in ipairs(notice_requires(read(rel))) do
+        for _, hit in ipairs(notice_requires(scan.read(rel))) do
           offenders[#offenders + 1] = rel .. " " .. hit
         end
       end
@@ -1241,9 +1088,9 @@ describe("catch-all: static", function()
   it("notify.background is bound only by its owner shell/notify.lua, shell/ports.lua and init.lua", function()
     local allowed = { [OWNER] = true, ["lua/lookout/shell/ports.lua"] = true, ["lua/lookout/init.lua"] = true }
     local offenders = {}
-    for _, rel in ipairs(shipped_lua()) do
+    for _, rel in ipairs(scan.shipped_lua()) do
       if not allowed[rel] then
-        for _, hit in ipairs(background_bindings(read(rel))) do
+        for _, hit in ipairs(background_bindings(scan.read(rel))) do
           offenders[#offenders + 1] = rel .. " " .. hit
         end
       end
@@ -1259,9 +1106,9 @@ describe("catch-all: static", function()
 
   it("every background field declared in lua/lookout/types/ is lookout.BackgroundFn", function()
     local declared, offenders = 0, {}
-    for _, rel in ipairs(shipped_lua()) do
+    for _, rel in ipairs(scan.shipped_lua()) do
       if vim.startswith(rel, "lua/lookout/types/") then
-        for _, f in ipairs(background_fields(read(rel))) do
+        for _, f in ipairs(background_fields(scan.read(rel))) do
           declared = declared + 1
           if f.type ~= "lookout.BackgroundFn" then
             offenders[#offenders + 1] = ("%s line %d: background is %s"):format(rel, f.line, f.type)

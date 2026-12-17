@@ -4,6 +4,10 @@
 **Plan:** .claude/plans/2026-12-11-lookout-nvim.md
 **Date:** 2026-12-11
 
+> **Snapshot.** This report is the plan-alignment check as of 2026-12-11. It is not kept current. Its two gaps were closed in the implementation:
+> - **OWN-1:** fixed in the tests. `tests/matrix/safe_display_spec.lua` has rows for `object_buf` with fugitive loaded and for `shell/fugitive.lua`'s browse and blame paths, through `setup`, and the plan's "Owned rules" sibling list now names `shell/fugitive.lua`.
+> - **OWN-2:** fixed in code. `core/gh_query.lua`'s `graphql` is the one owner of the `gh api graphql --hostname <host> --input -` encoding, `core/gh_mutation.lua` builds every mutation through it, and `tests/core/gh_query_spec.lua` ("OWN-2: the GraphQL encoding has one owner") is the catch-all.
+
 ## Summary
 
 2 gaps found. Both are owned-rule declaration gaps (OWN). Every FR, NFR, SC, US and AS id is covered by the plan's design, its phase "Completes" lines and its contract acceptance lists. No FEAS, MODEL, JUDGE or SEAM gaps.

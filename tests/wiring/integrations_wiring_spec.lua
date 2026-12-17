@@ -23,6 +23,10 @@
 -- log (world.git_log) counts the diff reads a press starts: `git diff -U0 <base> <head> --`, every file.
 
 local world = require("support.world")
+local driver = require("support.driver")
+local patch = require("support.patch")
+local rd = require("acceptance.support.review_driver")
+local cases = require("wiring.support.cases")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
 
@@ -34,31 +38,7 @@ local SHADOW = "lookout: relay: "
 
 -- Triggers ------------------------------------------------------------------------------------------------
 
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
-local function wait_for(what, pred, ms)
-  local got
-  vim.wait(ms or WAIT, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if got == nil or got == false then
-    error("timed out waiting for " .. what, 2)
-  end
-  return got
-end
-
-local function settle(ms)
-  vim.wait(ms or 200, function()
-    return false
-  end, 10)
-end
+local review, press, wait_for, settle = driver.review, driver.press, driver.wait_for, driver.settle
 
 -- relay with a capturing transport --------------------------------------------------------------------------
 
@@ -170,6 +150,9 @@ local function panel_row(path)
   return f and f.row
 end
 
+---`:Review <args>`, then the panel listing `path` (the targets here are not all #142, so no title check).
+---@param path string
+---@param ... string
 local function open_review(path, ...)
   review(...)
   wait_for("the panel to list " .. path, function()
@@ -177,16 +160,19 @@ local function open_review(path, ...)
   end)
 end
 
----<CR> on the panel's line for `path`; waits until the pane shows `lines`.
-local function open_file(path, lines)
+---The cursor on the panel's line for `path`, read from the panel as drawn now.
+---@param path string
+local function focus_row(path)
   rw.focus(assert(rw.panel(), "no review panel"), assert(panel_row(path), "the panel lists no " .. path))
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path) and vim.deep_equal(lines, rw.buf_lines(buf))
-  end)
-  local win, buf = rw.pane()
-  return assert(win), assert(buf)
+end
+
+---<CR> on the panel's line for `path`; waits until the pane shows `lines`. Answers its window and buffer.
+---@param path string
+---@param lines string[]
+---@return integer win
+---@return integer buf
+local function open_file(path, lines)
+  return rd.open_file(path, assert(lines, "the lines the pane must show"), { focus = focus_row })
 end
 
 local function send_lines(win, first, last)
@@ -277,14 +263,20 @@ local function diff_reads(ok)
   end, world.git_calls("diff"))
 end
 
----The repository's own config with `lines` appended; returns the function that puts it back. Written
----to the file, not through `git config`, so the test repo's own git calls stay out of it.
-local function with_git_config(w, lines)
-  local path = w.git_dir .. "/config"
-  local before = vim.fn.readfile(path, "b")
-  vim.fn.writefile(vim.list_extend(vim.fn.readfile(path), lines), path)
+---A patch (support.patch) appending `lines` to the repository's own config; undoing it puts the file
+---back byte for byte. Written to the file, not through `git config`, so the test repo's own git calls
+---stay out of it.
+---@param w review_world.World
+---@param lines string[]
+---@return support.patch.Patch
+local function git_config(w, lines)
   return function()
-    vim.fn.writefile(before, path, "b")
+    local path = w.git_dir .. "/config"
+    local before = vim.fn.readfile(path, "b")
+    vim.fn.writefile(vim.list_extend(vim.fn.readfile(path), lines), path)
+    return function()
+      vim.fn.writefile(before, path, "b")
+    end
   end
 end
 
@@ -424,17 +416,13 @@ describe("wiring/integrations: real files", function()
     truthy(#shadows(buf) > 0, "precondition: the review's file shadows relay's keys")
 
     -- the review closes and the file is entered with the events that would take the shadows off ignored
-    local saved = vim.o.eventignore
-    vim.o.eventignore = "BufEnter,WinEnter"
-    local ok, failure = pcall(function()
+    patch.with_patched(patch.field(vim.o, "eventignore", "BufEnter,WinEnter"), function()
       review("close")
       wait_for("the review tab to close", function()
         return rw.panel() == nil
       end)
       vim.api.nvim_cmd({ cmd = "edit", args = { w:path(FILE) } }, {})
     end)
-    vim.o.eventignore = saved
-    assert(ok, failure)
     eq(buf, vim.api.nvim_get_current_buf(), "precondition: the same buffer, outside any review")
     truthy(#shadows(buf) > 0, "precondition: the shadows outlived their review")
 
@@ -595,10 +583,11 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     local win = open_file(FILE, HEAD)
     world.git_log()
 
-    local restore = with_git_config(w, { "[diff]", "\talgorithm = bogus" }) -- git diff refuses to run
     vim.api.nvim_set_current_win(win)
-    local err = press_failing("zR40GV62G<leader>as")
-    restore()
+    -- git diff refuses to run
+    local err = patch.with_patched(git_config(w, { "[diff]", "\talgorithm = bogus" }), function()
+      return press_failing("zR40GV62G<leader>as")
+    end)
     settle(150)
     eq({}, deliveries, "nothing sent")
     truthy(err:find("lookout: local operation diff failed", 1, true), "the read's error line: " .. err)
@@ -622,10 +611,10 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     world.git_log()
 
     -- each git call inside its own 3 s timeout, the two together past the press's 4 s wait
-    world.slow_git({ ["merge-base"] = 2500, diff = 2500 })
     vim.api.nvim_set_current_win(win)
-    local err = press_failing("zR40GV62G<leader>as")
-    world.slow_git(nil)
+    local err = patch.with_patched(cases.slow_git({ ["merge-base"] = 2500, diff = 2500 }), function()
+      return press_failing("zR40GV62G<leader>as")
+    end)
     eq({}, deliveries, "nothing sent")
     truthy(err:find("lookout: the review's diff gave no answer within 4000 ms: nothing was sent", 1, true), "the wait's error line: " .. err)
     wait_for("the late read to finish", function()
@@ -962,24 +951,55 @@ describe("wiring/integrations: a diff read", function()
   local BASE_OID = ("a"):rep(40)
   local HEAD_OID = ("b"):rep(40)
 
-  ---An ObjectStore whose merge base answers at once and whose diffs wait for the test to answer them.
+  ---An ObjectStore whose merge base answers at once and whose diffs wait for the test to answer them;
+  ---`calls` records each read as { op, from, to }.
   local function fake_objects()
-    local answers = {} ---@type fun(r: lookout.Result)[]
+    local answers, calls = {}, {} ---@type fun(r: lookout.Result)[], { [1]: string, [2]: string?, [3]: string? }[]
     local objects = {}
     function objects:reads(_)
       return {
-        merge_base = function(_, _, cb)
+        merge_base = function(a, b, cb)
+          calls[#calls + 1] = { "merge_base", a, b }
           cb({ ok = true, value = BASE_OID })
         end,
-        diff = function(_, _, _, _, cb)
+        diff = function(from, to, _, _, cb)
+          calls[#calls + 1] = { "diff", from, to }
           answers[#answers + 1] = cb
         end,
       }
     end
-    return objects, answers
+    return objects, answers, calls
   end
 
-  local PR_TARGET = { kind = "pr", pr = { number = 142, base_oid = BASE_OID, head_oid = HEAD_OID } }
+  local PR = { number = 142, base_oid = BASE_OID, head_oid = HEAD_OID }
+  local PR_TARGET = { kind = "open_pr", pr = PR }
+
+  it("reads every PR kind from the merge base of its base and head", function()
+    local integrations = require("lookout.wiring.integrations")
+    for _, kind in ipairs({ "open_pr", "merged_pr", "closed_pr" }) do
+      local objects, _, calls = fake_objects()
+      integrations.diff_read(objects, { kind = kind, pr = PR })
+      eq({ { "merge_base", BASE_OID, HEAD_OID }, { "diff", BASE_OID, HEAD_OID } }, calls, kind)
+    end
+  end)
+
+  it("picks the read by the target's kind, never by a pr field another kind carries", function()
+    local integrations = require("lookout.wiring.integrations")
+    local objects, _, calls = fake_objects()
+    local PARENT = ("c"):rep(40)
+    integrations.diff_read(objects, { kind = "commit", sha = HEAD_OID, parent = PARENT, pr = PR })
+    eq({ { "diff", PARENT, HEAD_OID } }, calls, "a commit's own parent..sha, no merge base")
+  end)
+
+  it("raises on a target kind outside the closed set, naming it", function()
+    local integrations = require("lookout.wiring.integrations")
+    local objects = fake_objects()
+    for _, target in ipairs({ { kind = "pr", pr = PR }, { kind = "tag", sha = HEAD_OID } }) do
+      local ok, e = pcall(integrations.diff_read, objects, target)
+      eq(false, ok, target.kind)
+      truthy(tostring(e):find("ReviewTarget kind outside the closed set: " .. target.kind, 1, true), tostring(e))
+    end
+  end)
 
   it("FR-152: is pending until its answer comes, then done with that answer, which nothing outside it can set", function()
     local integrations = require("lookout.wiring.integrations")

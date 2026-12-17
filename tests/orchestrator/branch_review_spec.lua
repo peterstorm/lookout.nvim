@@ -11,13 +11,9 @@ local HEAD = ("d"):rep(40)
 local COMMIT = ("e"):rep(40)
 local PATH = "src/util.lua"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
+local gen = require("support.gen")
+local results = require("support.results")
+local ok, err = results.ok, results.err
 
 local function R(first, last)
   return { first = first, last = last }
@@ -79,70 +75,33 @@ end
 
 ---A fake ObjectStore over in-memory commits: `files[sha][path]` are a commit's file lines; `added[path]`
 ---marks a path the working tree added since the merge base (what `git diff <merge base> -- <path>`
----reports as "A"). `answers.show` overrides show's answer; `hold` keeps show answers until `release`.
+---reports as "A"). `answers[name]` overrides a read's answer; `hold` keeps answers until `release`
+---(orchestrator.support.object_store).
 local function fake_objects(opts)
   opts = opts or {}
-  local o = {
-    files = opts.files or { [MERGE_BASE] = { [PATH] = numbered("t", 10) } },
-    added = opts.added or {},
-    answers = opts.answers or {},
-    needs = {}, ---@type lookout.ObjectNeed[]
-    calls = {}, ---@type { name: string, args: any[] }[]
-    held = {}, ---@type fun()[]
-    hold = opts.hold,
+  local o = require("orchestrator.support.object_store").new({ answers = opts.answers, hold = opts.hold })
+  o.files = opts.files or { [MERGE_BASE] = { [PATH] = numbered("t", 10) } }
+  o.added = opts.added or {}
+  o.defaults = {
+    show = function(rev, path)
+      local lines = o.files[rev] and o.files[rev][path]
+      if lines then
+        return ok(vim.deepcopy(lines))
+      end
+      return err({ kind = "local_failed", op = "show", detail = "exit 128: path '" .. path .. "' does not exist" })
+    end,
+    diff = function(_, _, paths)
+      local diffs = {}
+      for _, p in ipairs(paths) do
+        if o.added[p] then
+          diffs[#diffs + 1] = { path = p, status = "A", binary = false, hunks = {} }
+        end
+      end
+      return ok(diffs)
+    end,
   }
-
-  function o.release()
-    local held = o.held
-    o.held = {}
-    for _, answer in ipairs(held) do
-      answer()
-    end
-  end
-
-  function o.named(name)
-    return vim.tbl_filter(function(c)
-      return c.name == name
-    end, o.calls)
-  end
-
-  function o:reads(need)
-    o.needs[#o.needs + 1] = vim.deepcopy(need)
-    return {
-      show = function(rev, path, cb)
-        o.calls[#o.calls + 1] = { name = "show", args = { rev, path } }
-        local function answer()
-          if o.answers.show then
-            return cb(o.answers.show)
-          end
-          local lines = o.files[rev] and o.files[rev][path]
-          if lines then
-            return cb(ok(vim.deepcopy(lines)))
-          end
-          cb(err({ kind = "local_failed", op = "show", detail = "exit 128: path '" .. path .. "' does not exist" }))
-        end
-        if o.hold then
-          o.held[#o.held + 1] = answer
-        else
-          answer()
-        end
-      end,
-      diff = function(base, head, paths, context, cb)
-        o.calls[#o.calls + 1] = { name = "diff", args = { base, head, vim.deepcopy(paths), context } }
-        local diffs = {}
-        for _, p in ipairs(paths) do
-          if o.added[p] then
-            diffs[#diffs + 1] = { path = p, status = "A", binary = false, hunks = {} }
-          end
-        end
-        cb(ok(diffs))
-      end,
-    }
-  end
-
   return o
 end
-
 ---Calls on_change and answers what its callback got (the fakes answer synchronously unless held).
 local function change(branch, lines, doc, opts)
   opts = opts or {}
@@ -367,30 +326,13 @@ describe("note relocation", function()
 
   ---Lines over a small alphabet, so repeats are common and the diff has real choices to make.
   local function random_lines(rand, max_len)
-    local lines = {}
-    for i = 1, rand(1, max_len) do
-      lines[i] = ({ "a", "b", "end", "", "}", "x = 1" })[rand(1, 6)]
-    end
-    return lines
+    return gen.random_lines(rand, { min = 1, max = max_len, alphabet = gen.ALPHABETS.branch })
   end
 
-  ---A random edit: lines kept, rewritten or deleted, with lines inserted between them.
+  ---A random edit: lines kept, rewritten or deleted, with numbered lines inserted between them; never empty.
   local function random_edit(rand, lines)
-    local out = {}
-    for _, line in ipairs(lines) do
-      local roll = rand(1, 10)
-      if roll <= 6 then
-        out[#out + 1] = line
-      elseif roll <= 8 then
-        out[#out + 1] = "local " .. rand(1, 3)
-      end
-      if rand(1, 6) == 1 then
-        out[#out + 1] = "inserted " .. rand(1, 2)
-      end
-    end
-    return #out > 0 and out or { "" }
+    return gen.random_edit(rand, lines, { numbered_inserts = true, non_empty = true })
   end
-
   local function random_case(rand)
     local before = random_lines(rand, 12)
     local notes = {}

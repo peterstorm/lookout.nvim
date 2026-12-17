@@ -9,6 +9,10 @@
 -- and fail SC-002 on a repository nothing changed. This runs over vim.uv.spawn and answers only once the
 -- process exited and both pipes reached EOF, as lookout's shell/process does. Only the harness uses it;
 -- lookout never reaches it.
+--
+-- A failed read of stdout or stderr, or a failed write of stdin, makes `wait` raise instead of
+-- answering: the output it holds is then partial, and a snapshot built from it (SC-002's `git status`)
+-- would decide on the wrong data. A process that exits without reading its stdin (EPIPE) is no failure.
 
 local M = {}
 
@@ -43,7 +47,8 @@ end
 
 ---Starts `cmd`; raises when it cannot start. Past `opts.timeout` the process gets SIGTERM. `wait` runs
 ---the event loop until the process exited and its output is read whole, then answers; past `ms` it
----kills the process (SIGKILL) first. A process either stopped ends with code 124.
+---kills the process (SIGKILL) first. A process either stopped ends with code 124. `wait` raises when a
+---pipe failed (see the header).
 ---@param cmd string[]
 ---@param opts support.system.Opts?
 ---@return support.system.Obj
@@ -54,6 +59,7 @@ function M.run(cmd, opts)
   local out, err = {}, {}
   local exit ---@type { code: integer, signal: integer }?
   local open = 2
+  local broken = {} ---@type string[]  each pipe failure, named by its stream
   local killed = false
 
   local function close(h)
@@ -96,9 +102,12 @@ function M.run(cmd, opts)
       stop("sigterm")
     end)
   end
-  for pipe, chunks in pairs({ [stdout] = out, [stderr] = err }) do
+  for _, s in ipairs({ { pipe = stdout, chunks = out, name = "stdout" }, { pipe = stderr, chunks = err, name = "stderr" } }) do
+    local pipe, chunks = s.pipe, s.chunks
     pipe:read_start(function(e, data)
-      if data then
+      if e then
+        broken[#broken + 1] = ("%s read failed: %s"):format(s.name, tostring(e))
+      elseif data then
         chunks[#chunks + 1] = data
       end
       if e or data == nil then
@@ -108,7 +117,11 @@ function M.run(cmd, opts)
       end
     end)
   end
-  stdin:write(opts.stdin or "")
+  stdin:write(opts.stdin or "", function(e)
+    if e and not tostring(e):find("EPIPE", 1, true) then
+      broken[#broken + 1] = ("stdin write failed: %s"):format(tostring(e))
+    end
+  end)
   stdin:shutdown(function()
     close(stdin)
   end)
@@ -122,6 +135,9 @@ function M.run(cmd, opts)
       if not vim.wait(ms or 10 * 60 * 1000, done, 5) then
         stop("sigkill")
         vim.wait(5000, done, 5)
+      end
+      if #broken > 0 then
+        error(("support.system: %s: %s"):format(cmd[1], table.concat(broken, "; ")), 2)
       end
       local e = exit or { code = -1, signal = 9 }
       return {

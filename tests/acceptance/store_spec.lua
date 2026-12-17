@@ -11,159 +11,17 @@
 -- support/review_world.lua documents the repository (src/auth.lua's head lines), support/comments_world.lua
 -- the threads and the readers of the review file.
 --
--- The second session is always a real second Neovim (`nvim --headless -l`):
---   * support/peer.lua (CT-6) when it only holds the review file's lock;
---   * this file, run as a script, when it saves: a store peer that drives lookout's shell/store.lua
---     directly (no setup), as the plan's crash loop does, from a second worktree of the repository. It
---     reads one JSON command per line on stdin and answers one JSON event per line on stdout:
---       { op = "open", common_dir, repo, writer, key }  → opened     (store.new over the same file)
---       { op = "load" }                                 → loaded     (store.load: a re-read, as FocusGained runs)
---       { op = "put", drafts = Draft[] }                → saved{ms}  (review_doc.apply on its base, store.save)
---       { op = "loop", drafts = Draft[], from = n }     → looping, then saved{gen} forever: each save puts
---                                                         every draft with body "gen <from + k>"
---     plus lost{lines} whenever the store reports a lost edit, failed{op, error} for a failed store
---     answer and error{message} for anything else. support/peer.lua holds only the lock and cannot be
---     extended here (it is CT-6's file), so the saving peer lives beside the testcases that use it.
-
-local SCRIPT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p"))
-
--- The store peer (this file run as `nvim --headless -l`) ---------------------------------------------------------
-
-local function run_store_peer()
-  local root = vim.fn.fnamemodify(SCRIPT, ":h:h:h")
-  package.path = table.concat({ root .. "/lua/?.lua", root .. "/lua/?/init.lua", package.path }, ";")
-  vim.opt.rtp:prepend(root)
-
-  local function emit(event)
-    io.stdout:write(vim.json.encode(event), "\n")
-    io.stdout:flush()
-  end
-
-  local seq = 0
-  local function rev_id()
-    seq = seq + 1
-    return ("peer-%d-%d-%d"):format(vim.uv.os_getpid(), vim.uv.hrtime(), seq)
-  end
-
-  local session = {} ---@type { store: lookout.StorePort, key: lookout.ReviewKey, base: lookout.ReviewDoc }
-
-  ---Starts a store call and runs the event loop until it answers; returns its Result.
-  local function await(what, start)
-    local answer
-    start(function(r)
-      answer = r
-    end)
-    if not vim.wait(10000, function()
-      return answer ~= nil
-    end, 1) then
-      error(what .. " never answered")
-    end
-    return answer
-  end
-
-  ---Saves `drafts` over the peer's base; answers the Result and how long the save took.
-  local function put(drafts)
-    local changes, rev_ids = {}, {}
-    for i, d in ipairs(drafts) do
-      changes[i] = { kind = "put_draft", draft = d }
-      rev_ids[i] = rev_id()
-    end
-    local mine = require("lookout.core.review_doc").apply(session.base, changes, { now = os.time(), rev_ids = rev_ids })
-    local t0 = vim.uv.hrtime()
-    local r = await("store.save", function(cb)
-      session.store.save(session.key, session.base, mine, cb)
-    end)
-    if r.ok then
-      session.base = r.value.doc
-    end
-    return r, (vim.uv.hrtime() - t0) / 1e6
-  end
-
-  local commands = {}
-
-  function commands.open(cmd)
-    session.key = cmd.key
-    session.store = require("lookout.shell.store").new({
-      common_dir = cmd.common_dir,
-      repo = cmd.repo,
-      writer = cmd.writer,
-      rev_id = rev_id,
-      now = os.time,
-      on_lost = function(lines)
-        emit({ event = "lost", lines = lines })
-      end,
-      on_dropped = function() end,
-    })
-    emit({ event = "opened" })
-  end
-
-  function commands.load()
-    local r = await("store.load", function(cb)
-      session.store.load(session.key, cb)
-    end)
-    if not r.ok then
-      emit({ event = "failed", op = "load", error = r.error })
-      return false
-    end
-    session.base = r.value.loaded.doc
-    emit({ event = "loaded", kind = r.value.loaded.kind })
-    return true
-  end
-
-  function commands.put(cmd)
-    local r, ms = put(cmd.drafts)
-    emit(r.ok and { event = "saved", ms = ms } or { event = "failed", op = "save", error = r.error, ms = ms })
-  end
-
-  function commands.loop(cmd)
-    if not commands.load() then
-      return
-    end
-    emit({ event = "looping" })
-    local gen = cmd.from
-    while true do
-      gen = gen + 1
-      local drafts = {}
-      for i, d in ipairs(cmd.drafts) do
-        drafts[i] = vim.tbl_extend("force", d, { body = "gen " .. gen })
-      end
-      local r = put(drafts)
-      if not r.ok then
-        emit({ event = "failed", op = "save", error = r.error })
-        return
-      end
-      emit({ event = "saved", gen = gen })
-    end
-  end
-
-  emit({ event = "ready" })
-  for line in io.stdin:lines() do
-    local ok, cmd = pcall(vim.json.decode, line, { luanil = { object = true, array = true } })
-    if ok and type(cmd) == "table" and cmd.op == "quit" then
-      break
-    elseif not ok or type(cmd) ~= "table" or commands[cmd.op] == nil then
-      emit({ event = "error", message = "not a command: " .. line })
-    else
-      local run_ok, err = xpcall(commands[cmd.op], debug.traceback, cmd)
-      if not run_ok then
-        emit({ event = "error", message = tostring(err) })
-      end
-    end
-  end
-end
-
-if _G.arg and _G.arg[0] and vim.fs.normalize(vim.fn.fnamemodify(_G.arg[0], ":p")) == SCRIPT then
-  run_store_peer()
-  return
-end
-
--- The specs ------------------------------------------------------------------------------------------------------
+-- The second session is always a real second Neovim (`nvim --headless -l`): support/peer.lua when it only
+-- holds the review file's lock; support/store_peer.lua when it saves (a store peer driving lookout's
+-- shell/store.lua directly, from a second worktree of the repository; its header lists its commands).
 
 local world = require("support.world")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local peer = require("acceptance.support.peer")
+local rd = require("acceptance.support.review_driver")
+local driver = require("support.driver")
 
 local WAIT = world.WAIT_MS
 local LOCK_WAIT_MS = 2000 -- AD-4: a held lock is retried for up to 2 s, then local_failed
@@ -182,50 +40,17 @@ local LOST_D = "lookout: your draft at src/auth.lua:40 was replaced by a later s
 
 -- The seams (AD-15) ----------------------------------------------------------------------------------------
 
----The real setup (lua/lookout/init.lua) for the checkout at `at` (default: the world's working tree).
-local function setup(w, at)
-  require("lookout").setup(w:setup_opts(at and { repos = { [at] = rw.SLUG } } or nil))
-end
-
----`:Review <args>` through Neovim's command dispatcher.
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----`:w` in the current window (the composer's acwrite buffer).
-local function write()
-  vim.api.nvim_cmd({ cmd = "write" }, {})
-end
-
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
+-- support.driver through review_driver: `:Review` through the command dispatcher, keys through Neovim's
+-- input queue with mappings applied, every wait bounded; `:Review 142` and its panel, a file opened from
+-- the panel, the composer (a comment key on a pane line, the text typed, :w, the float closed: draft_at
+-- answers when :w was dispatched).
+local press, review, wait_for, wait_eq, settle = rd.press, rd.review, rd.wait_for, rd.wait_eq, rd.settle
+local panel_ready, open_review, open_file, draft_at = rd.panel_ready, rd.open_review, rd.open_file, rd.draft_at
+local composer, type_text, write, close_composer = rd.composer, rd.type_text, rd.write, rd.close_composer
 
 ---The editor regaining focus: lookout re-reads every open review's state.
 local function focus_gained()
-  vim.api.nvim_exec_autocmds("FocusGained", {})
-end
-
----The event loop until `pred` holds, or the testcase fails naming `what`.
-local function wait_for(what, pred, ms)
-  if not vim.wait(ms or WAIT, pred, 10) then
-    error("timed out waiting for " .. what, 2)
-  end
-end
-
-local function wait_eq(what, expected, get, ms)
-  vim.wait(ms or WAIT, function()
-    return vim.deep_equal(expected, get())
-  end, 10)
-  eq(expected, get(), what)
-end
-
----Runs the event loop for `ms` (to let anything that should not happen happen).
-local function settle(ms)
-  vim.wait(ms or 200, function()
-    return false
-  end, 10)
+  driver.fire("FocusGained")
 end
 
 local function now_ms()
@@ -261,25 +86,17 @@ local function write_bytes(path, text)
   fd:close()
 end
 
----A review file as JSON, nulls and empty objects kept, so writing it back changes only what a case edits.
----Raises when the file is not one whole JSON document.
+---A review file as JSON, nulls and empty objects kept, so writing it back changes only what a case edits
+---(comments_world's reader of the layout; raises when the file is not one whole JSON object).
 local function read_doc(path)
-  local text = read_bytes(path)
-  local ok, doc = pcall(vim.json.decode, text)
-  if not ok or type(doc) ~= "table" then
-    error(("%s is not one whole JSON document: %s"):format(path, text:sub(1, 300)), 2)
-  end
-  return doc
+  return assert(cw.document(path, { raw = true }), "no review file " .. path)
 end
 
 ---The id and item of the live draft whose body is `body` in a decoded review document.
 local function live_draft_item(doc, body)
-  for id, item in pairs(doc.drafts) do
-    if item.deleted == false and item.value.body == body then
-      return id, item
-    end
-  end
-  error("no live draft with body " .. vim.inspect(body), 2)
+  return cw.live_item(doc, "drafts", function(v)
+    return v.body == body
+  end)
 end
 
 ---The live submission records stored for the repository (lookout.SubmissionRecord values).
@@ -314,11 +131,7 @@ end
 ---@return review_world.World
 local function start(serve)
   require("lookout") -- first: a missing entry point fails before any world is built
-  local w = cw.new()
-  cw.serve(w, serve)
-  w:enter()
-  setup(w)
-  return w
+  return rd.start({ comments = true, serve = serve })
 end
 
 ---A Neovim restart: only disk state crosses. `between` runs while no lookout is loaded; `at` is the
@@ -334,7 +147,7 @@ local function restart(w, opts)
   end
   cw.serve(w, opts.serve)
   enter(w, opts.at)
-  setup(w, opts.at)
+  require("lookout").setup(w:setup_opts(opts.at and { repos = { [opts.at] = rw.SLUG } } or nil))
 end
 
 ---A second worktree of the repository (detached at main); answers its real path.
@@ -343,33 +156,6 @@ end
 local function second_worktree(w)
   local wt = w.repo:add_worktree("second", "main")
   return assert(vim.uv.fs_realpath(wt.dir))
-end
-
----Polled from right after `:Review`, before the tab exists: no panel yet is "not ready".
-local function panel_ready()
-  if rw.panel() == nil then
-    return false
-  end
-  local lines = rw.panel_lines()
-  return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
-end
-
----`:Review 142`; waits for its panel and answers the review's tab.
-local function open_review()
-  review(tostring(rw.PR))
-  wait_for("the review panel of #142", panel_ready)
-  return vim.api.nvim_get_current_tabpage()
-end
-
----<CR> on a file's panel line; waits until the pane shows it with `lines`. Answers the pane's window.
-local function open_file(path, lines)
-  rw.focus_file(path)
-  press("<CR>")
-  wait_for("the pane to show " .. path, function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path) and vim.deep_equal(lines, rw.buf_lines(buf))
-  end)
-  return assert((rw.pane()))
 end
 
 -- The panel ----------------------------------------------------------------------------------------------------
@@ -417,44 +203,6 @@ local function contains(lines, needle)
   return false
 end
 
--- The composer -------------------------------------------------------------------------------------------------
-
----Waits for the composer float a key opened; answers its buffer.
-local function composer()
-  wait_for("the composer float", function()
-    return rw.in_float() and cw.editing() ~= nil
-  end)
-  return vim.api.nvim_get_current_buf()
-end
-
----Replaces the current buffer's text, as typed, ending in normal mode.
-local function type_text(text)
-  press("<Esc>ggcG" .. text .. "<Esc>")
-end
-
-local function close_composer()
-  if rw.in_float() then
-    vim.api.nvim_cmd({ cmd = "close" }, {})
-  end
-end
-
----A comment key (c on the line, Vjjc from it, C) on `line` of the pane, `text` typed, saved with :w, the
----float closed. Answers when :w was dispatched (now_ms).
-local function compose(line, keys, text)
-  rw.focus(assert((rw.pane())), line)
-  press(keys)
-  composer()
-  type_text(text)
-  local at = now_ms()
-  write()
-  close_composer()
-  return at
-end
-
-local function draft_at(line, text)
-  return compose(line, "c", text)
-end
-
 ---A line draft as lookout.Draft, on the head's line of src/auth.lua (what the store peer saves).
 local function line_draft(w, id, line, body)
   return { kind = "line", id = id, path = AUTH, side = "RIGHT", commit = w:pr().head, line = line, snapshot = { HEAD[line] }, body = body }
@@ -486,122 +234,14 @@ local function local_failed()
   end)
 end
 
--- The store peer (spec side) ---------------------------------------------------------------------------------------
-
----@class store_spec.StorePeer
----@field proc vim.SystemObj
----@field lines string[]
----@field partial string
----@field stderr string
----@field exit vim.SystemCompleted?
----@field killed boolean
-local StorePeer = {}
-StorePeer.__index = StorePeer
-
-local store_peers = {} ---@type table<store_spec.StorePeer, true>
-
----Starts this file as a store peer Neovim (same binary and environment).
----@return store_spec.StorePeer
-local function spawn_store_peer()
-  local p = setmetatable({ lines = {}, partial = "", stderr = "", killed = false }, StorePeer)
-  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", SCRIPT }, {
-    stdin = true,
-    stdout = function(_, data)
-      if data then
-        local text = p.partial .. data
-        local last = 1
-        for line, stop in text:gmatch("([^\n]*)\n()") do
-          p.lines[#p.lines + 1] = line
-          last = stop
-        end
-        p.partial = text:sub(last)
-      end
-    end,
-    stderr = function(_, data)
-      if data then
-        p.stderr = p.stderr .. data
-      end
-    end,
-  }, function(done)
-    p.exit = done
-  end)
-  store_peers[p] = true
-  return p
-end
-
-function StorePeer:send(cmd)
-  self.proc:write(vim.json.encode(cmd) .. "\n")
-end
-
----The peer's events named `name` (all when nil). Raises on an error or failed event, or when the peer
----exited unasked: a peer that cannot do its part makes the testcase meaningless.
----@param name string?
----@return table[]
-function StorePeer:events(name)
-  local out = {}
-  for _, line in ipairs(self.lines) do
-    local ok, e = pcall(vim.json.decode, line)
-    if not ok or type(e) ~= "table" then
-      error("store peer wrote garbage: " .. line .. "\n" .. self.stderr, 0)
-    elseif e.event == "error" or e.event == "failed" then
-      error("store peer: " .. vim.inspect(e) .. "\n" .. self.stderr, 0)
-    elseif name == nil or e.event == name then
-      out[#out + 1] = e
-    end
-  end
-  if self.exit and not self.killed then
-    error(("store peer exited (code %d): %s"):format(self.exit.code, self.stderr), 0)
-  end
-  return out
-end
-
----Waits for the peer's `n`th event named `name`; answers it.
----@param name string
----@param n integer?
----@param ms integer?
----@return table
-function StorePeer:wait(name, n, ms)
-  n = n or 1
-  wait_for(("the store peer's %s event #%d"):format(name, n), function()
-    return #self:events(name) >= n
-  end, ms)
-  return self:events(name)[n]
-end
-
----SIGKILL; returns once the process is gone (the kernel has freed any lock it held).
-function StorePeer:kill()
-  self.killed = true
-  if not self.proc:is_closing() then
-    self.proc:kill("sigkill")
-  end
-  wait_for("the killed store peer to exit", function()
-    return self.exit ~= nil
-  end)
-  store_peers[self] = nil
-end
+-- The store peer --------------------------------------------------------------------------------------------------
 
 ---A store peer over #142's review file, as the session of the checkout `writer` (a second worktree).
 ---@param w review_world.World
 ---@param writer string
----@return store_spec.StorePeer
+---@return acceptance.StorePeer
 local function store_peer(w, writer)
-  local p = spawn_store_peer()
-  p:wait("ready")
-  p:send({ op = "open", common_dir = w.git_dir, repo = REPO, writer = writer, key = KEY })
-  p:wait("opened")
-  return p
-end
-
-if _G.after_each_check then
-  _G.after_each_check(function()
-    for p in pairs(store_peers) do
-      p.killed = true
-      if not p.proc:is_closing() then
-        p.proc:kill("sigkill")
-      end
-      store_peers[p] = nil
-    end
-  end)
+  return require("acceptance.support.store_peer").start(w, writer, { repo = REPO, key = KEY })
 end
 
 -- Persistence (FR-100, AS-044, SC-004) ------------------------------------------------------------------------------
@@ -609,17 +249,17 @@ end
 describe("state that persists", function()
   it("AS-044: SC-004 after a restart, :Review 142 shows every saved draft: on a line, on a range and on the file", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "a line draft")
-    compose(33, "Vjjc", "a range draft")
-    compose(40, "C", "a file draft")
+    draft_at(33, "a range draft", { keys = "Vjjc" })
+    draft_at(40, "a file draft", { keys = "C" })
     wait_for("three drafts saved", function()
       return #cw.drafts(w) == 3
     end)
 
     restart(w)
-    local tab = open_review()
+    local tab = open_review("142")
     wait_eq("every draft pending after the restart", {
       header = "Pending  3 drafts",
       entries = { "  src/auth.lua  a file draft", "  src/auth.lua:33-35  a range draft", "  src/auth.lua:40  a line draft" },
@@ -630,7 +270,7 @@ describe("state that persists", function()
 
   it("AS-044: SC-004 after quitting, :Review 142 from a second worktree of the repository shows every saved draft", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "first draft")
     draft_at(45, "second draft")
@@ -640,7 +280,7 @@ describe("state that persists", function()
 
     local wt = second_worktree(w)
     restart(w, { at = wt })
-    local tab = open_review()
+    local tab = open_review("142")
     wait_eq("every draft pending in the second worktree", {
       header = "Pending  2 drafts",
       entries = { "  src/auth.lua:40  first draft", "  src/auth.lua:45  second draft" },
@@ -651,7 +291,7 @@ describe("state that persists", function()
 
   it("FR-100: viewed marks and the last-reviewed head survive a restart and are shared by a second worktree", function()
     local w = start()
-    open_review()
+    open_review("142")
     wait_eq("no file viewed yet", "Files  0/7 viewed", files_header)
     rw.focus_file(AUTH)
     press("<Space>")
@@ -662,7 +302,7 @@ describe("state that persists", function()
 
     local wt = second_worktree(w)
     restart(w, { at = wt })
-    open_review()
+    open_review("142")
     wait_eq("the viewed count in the second worktree", "Files  1/7 viewed", files_header)
     eq("viewed", assert(rw.file(rw.panel_lines(), AUTH)).status, "src/auth.lua still viewed")
     eq(w:pr().head, ref_in(wt, "refs/lookout/reviewed/142"), "the second worktree sees the reviewed head")
@@ -670,7 +310,7 @@ describe("state that persists", function()
 
   it("FR-100: a reply GitHub refused survives a restart and is back in the thread's reply area in a second worktree", function()
     local w = start({ reply = "locked" })
-    open_review()
+    open_review("142")
     wait_for("the open thread listed", function()
       return panel_ready() and rw.find(rw.panel_lines(), OPEN_ENTRY) ~= nil
     end)
@@ -688,7 +328,7 @@ describe("state that persists", function()
 
     local wt = second_worktree(w)
     restart(w, { at = wt })
-    open_review()
+    open_review("142")
     wait_for("the open thread listed", function()
       return rw.find(rw.panel_lines(), OPEN_ENTRY) ~= nil
     end)
@@ -732,7 +372,7 @@ describe("state that persists", function()
 
   it("FR-100: a submission record survives a restart, and s in a second worktree reconciles it instead of sending again", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "send me")
     wait_for("the draft stored", function()
@@ -755,7 +395,7 @@ describe("state that persists", function()
 
     local wt = second_worktree(w)
     restart(w, { at = wt })
-    open_review()
+    open_review("142")
     settle(300)
     rw.focus_panel("^#142")
     press("s")
@@ -775,7 +415,7 @@ end)
 describe("writes that are interrupted", function()
   it("FR-101: NFR-020 a peer saving in a loop and SIGKILLed 30 times after a seeded 20 to 250 ms leaves the old or the new document, never a mix, and this session's next save lands at once", function()
     local w = start()
-    local tab = open_review()
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "mine")
     wait_for("my draft stored", function()
@@ -790,7 +430,7 @@ describe("writes that are interrupted", function()
     local function generation(doc, i)
       local gens = {}
       for k, id in ipairs({ "crash-a", "crash-b" }) do
-        local item = doc.drafts[id]
+        local item = cw.item(doc, "drafts", id)
         if item == nil then
           gens[k] = 0
         else
@@ -805,7 +445,7 @@ describe("writes that are interrupted", function()
     end
 
     local function viewed_on_disk(path)
-      local item = read_doc(file).viewed[path]
+      local item = cw.item(read_doc(file), "viewed", path)
       return item ~= nil and item.deleted == false
     end
 
@@ -848,7 +488,7 @@ describe("writes that are interrupted", function()
 
   it("FR-101: a lock file nobody holds is saved through at once, and an orphan .tmp a killed writer left is ignored", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "the stored draft")
     wait_for("the draft stored", function()
@@ -868,7 +508,7 @@ describe("writes that are interrupted", function()
         write_bytes(tmp, vim.json.encode(doc))
       end,
     })
-    local tab = open_review()
+    local tab = open_review("142")
     wait_eq("the stored document, not the orphan", { "Pending  1 draft", "  src/auth.lua:40  the stored draft" }, function()
       return pending_block(tab)
     end)
@@ -887,7 +527,7 @@ describe("writes that are interrupted", function()
 
   it("FR-101: while the peer holds the lock a save waits 2 s, reports local_failed and keeps the draft; after release the next save lands and the lock file remains", function()
     local w = start()
-    local tab = open_review()
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "before the lock")
     wait_for("the draft stored", function()
@@ -919,7 +559,7 @@ describe("writes that are interrupted", function()
     end)
     rw.focus(assert((rw.pane())), 45)
     press("c")
-    eq({ "while locked" }, rw.buf_lines(composer()), "the composer resumes the kept text")
+    eq({ "while locked" }, rw.buf_lines(select(2, composer())), "the composer resumes the kept text")
     write()
     close_composer()
     wait_for("the next save to land", function()
@@ -931,7 +571,7 @@ describe("writes that are interrupted", function()
 
   it("FR-101: a review file that is not JSON opens read-only, and a save reports local_failed naming the file and leaves it as it was", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "lost to a bad write")
     wait_for("the draft stored", function()
@@ -945,7 +585,7 @@ describe("writes that are interrupted", function()
         write_bytes(file, NOT_JSON)
       end,
     })
-    local tab = open_review()
+    local tab = open_review("142")
     wait_eq("an empty document", { "Pending  0 drafts" }, function()
       return pending_block(tab)
     end)
@@ -972,7 +612,7 @@ end)
 describe("state another writer left", function()
   it("FR-100: a stored draft with a non-hex commit is dropped and logged while the well-formed draft opens", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "well formed")
     wait_for("the draft stored", function()
@@ -997,7 +637,7 @@ describe("state another writer left", function()
         write_bytes(file, vim.json.encode(doc))
       end,
     })
-    local tab = open_review()
+    local tab = open_review("142")
     wait_eq("only the well-formed draft", { "Pending  1 draft", "  src/auth.lua:40  well formed" }, function()
       return pending_block(tab)
     end)
@@ -1015,7 +655,7 @@ describe("state another writer left", function()
 
   it("FR-100: a review file of a newer schema opens read-only with its drafts, and a save reports local_failed and leaves it as it was", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "from a later lookout")
     wait_for("the draft stored", function()
@@ -1032,7 +672,7 @@ describe("state another writer left", function()
         write_bytes(file, newer)
       end,
     })
-    local tab = open_review()
+    local tab = open_review("142")
     wait_eq("the newer file's draft shown", { "Pending  1 draft", "  src/auth.lua:40  from a later lookout" }, function()
       return pending_block(tab)
     end)
@@ -1053,7 +693,7 @@ end)
 describe("two sessions saving one review", function()
   it("FR-100: NFR-023 SC-004 this session and a peer in a second worktree save different drafts at once: both kept, neither waits for the lock, all present after a restart", function()
     local w = start()
-    open_review()
+    open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "mine 0")
     wait_for("the review file", function()
@@ -1090,7 +730,7 @@ describe("two sessions saving one review", function()
     eq(11, #cw.drafts(w), "every draft on disk")
 
     restart(w, { at = wt })
-    local tab = open_review()
+    local tab = open_review("142")
     table.sort(expected)
     wait_eq("every draft of both sessions in the second worktree", { header = "Pending  11 drafts", entries = expected }, function()
       return pending_set(tab)
@@ -1101,7 +741,7 @@ describe("two sessions saving one review", function()
   ---edited here ("mine") and there ("theirs", the later save): both edits start from the same stored D.
   ---Answers the review's tab.
   local function contested(w)
-    local tab = open_review()
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "original")
     wait_for("D stored", function()
@@ -1142,7 +782,7 @@ describe("two sessions saving one review", function()
     local w = start()
     contested(w)
     restart(w)
-    local tab = open_review()
+    local tab = open_review("142")
     wait_for("the peer's text in the panel", function()
       return contains(pending_block(tab), "  src/auth.lua:40  theirs")
     end)
@@ -1190,7 +830,7 @@ describe("two sessions saving one review", function()
 
   it("FR-100: NFR-023 when my save of the draft is the later one I get no message and the peer gets one on its next re-read", function()
     local w = start()
-    local tab = open_review()
+    local tab = open_review("142")
     open_file(AUTH, HEAD)
     draft_at(40, "original")
     wait_for("D stored", function()

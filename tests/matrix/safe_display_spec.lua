@@ -75,7 +75,11 @@
 local safe_buf = require("lookout.shell.safe_buf")
 local world = require("support.world")
 
-local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
+local display = require("support.display")
+local driver = require("support.driver")
+local scan = require("support.source_scan")
+
+local ROOT = scan.ROOT
 local OWNER = "lua/lookout/shell/safe_buf.lua"
 
 vim.o.modeline = true -- Neovim's default, so an applied modeline would show
@@ -112,11 +116,12 @@ local HOSTILE_VIRT = { "-- deleted\r", { { "a\27b", "DiffDelete" }, { "\127c" } 
 
 -- Observing the screen -----------------------------------------------------------------------------------
 
----A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
+---Whether `s` shows a control character on screen: support.display's C0, DEL or UTF-8 C1, a tab
+---allowed (a buffer line may keep its tabs).
 ---@param s string
 ---@return boolean
-local function has_control(s)
-  return s:find("[%z\1-\8\10-\31\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
+local function shows_control(s)
+  return display.has_control(s, { tab = true })
 end
 
 ---@return table<integer, string> ns_id -> name
@@ -159,20 +164,20 @@ end
 local function screen_offences(bufnr, marks)
   local out = {}
   for i, line in ipairs(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
-    if has_control(line) then
+    if shows_control(line) then
       out[#out + 1] = ("line %d: %q"):format(i, line)
     end
   end
   for _, mark in ipairs(marks or {}) do
     if vim.startswith(mark.ns, "lookout") then
       for _, chunk in ipairs(mark.virt_text or {}) do
-        if has_control(chunk[1]) then
+        if shows_control(chunk[1]) then
           out[#out + 1] = ("virt_text in %s: %q"):format(mark.ns, chunk[1])
         end
       end
       for _, vline in ipairs(mark.virt_lines or {}) do
         for _, chunk in ipairs(vline) do
-          if has_control(chunk[1]) then
+          if shows_control(chunk[1]) then
             out[#out + 1] = ("virt_lines in %s: %q"):format(mark.ns, chunk[1])
           end
         end
@@ -192,7 +197,7 @@ local function float_offences(win)
     local value = cfg[field]
     for _, chunk in ipairs(type(value) == "table" and value or { { value or "" } }) do
       local s = type(chunk) == "table" and chunk[1] or tostring(chunk)
-      if has_control(s) then
+      if shows_control(s) then
         out[#out + 1] = ("%s: %q"):format(field, s)
       end
     end
@@ -336,103 +341,43 @@ end
 
 -- The static catch-all -------------------------------------------------------------------------------------
 
----Lua files lookout ships, repo-relative.
----@return string[]
-local function shipped_lua()
-  local files = {}
-  for _, dir in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
-    for _, f in ipairs(vim.fn.globpath(ROOT .. "/" .. dir, "**/*.lua", false, true)) do
-      files[#files + 1] = vim.fs.normalize(f):sub(#ROOT + 2)
-    end
-  end
-  table.sort(files)
-  return files
-end
+---The functions that create a buffer or put text in one or on screen: Neovim's API (buffers, the
+---put and paste of a register's or a caller's text, a terminal) and their vim.fn doors.
+local SCREEN_WRITERS = {
+  "nvim_create_buf",
+  "nvim_buf_set_lines",
+  "nvim_buf_set_text",
+  "setbufline",
+  "appendbufline",
+  "bufadd",
+  "nvim_put",
+  "nvim_paste",
+  "nvim_open_term",
+  "termopen",
+}
 
-local function read(rel)
-  local fd = assert(io.open(ROOT .. "/" .. rel, "rb"), "cannot read " .. rel)
-  local src = fd:read("*a")
-  fd:close()
-  return src
-end
+---Every door as a pattern over comment-masked code: each SCREEN_WRITERS name as a whole word, and the
+---Ex commands that put text into the current buffer (:put, :read) through vim.cmd, by field or by
+---string. An Ex command spelled through another door (nvim_command, nvim_exec2, an abbreviation other
+---than :pu and :r) is beyond this scan; the dynamic catch-all holds any buffer a row shows.
+local SCREEN_WRITE_PATTERNS = vim.list_extend(
+  vim.tbl_map(function(name)
+    return "%f[%w_]" .. name .. "%f[^%w_]"
+  end, SCREEN_WRITERS),
+  {
+    "%f[%w_]vim%s*%.%s*cmd%s*%.%s*put%f[^%w_]",
+    "%f[%w_]vim%s*%.%s*cmd%s*%.%s*read%f[^%w_]",
+    "%f[%w_]vim%s*%.%s*cmd%s*%(?%s*[\"'][%s:]*put?%f[^%w_]",
+    "%f[%w_]vim%s*%.%s*cmd%s*%(?%s*[\"'][%s:]*r%f[^%w_]",
+    "%f[%w_]vim%s*%.%s*cmd%s*%(?%s*[\"'][%s:]*read%f[^%w_]",
+  }
+)
 
----The source with its comments blanked to spaces (same length and line breaks); strings are kept, so
----`vim.api["nvim_create_buf"]` still counts.
----@param src string
----@return string
-local function strip_comments(src)
-  local out, i, n = {}, 1, #src
-  while i <= n do
-    local j = src:find("[-\"'%[]", i)
-    if not j then
-      out[#out + 1] = src:sub(i)
-      break
-    end
-    out[#out + 1] = src:sub(i, j - 1)
-    local c = src:sub(j, j)
-    local long = src:match("^%[(=*)%[", c == "[" and j or j + 2)
-    if c == "-" and src:sub(j + 1, j + 1) == "-" then
-      local stop
-      if long then
-        local _, e = src:find("]" .. long .. "]", j + 4 + #long, true)
-        stop = e or n
-      else
-        stop = (src:find("\n", j, true) or n + 1) - 1
-      end
-      out[#out + 1] = (src:sub(j, stop):gsub("[^\n]", " "))
-      i = stop + 1
-    elseif c == "[" and long then
-      local _, e = src:find("]" .. long .. "]", j + 2 + #long, true)
-      e = e or n
-      out[#out + 1] = src:sub(j, e)
-      i = e + 1
-    elseif c == '"' or c == "'" then
-      local k = j + 1
-      while k <= n do
-        local d = src:sub(k, k)
-        if d == "\\" then
-          k = k + 2
-        elseif d == c or d == "\n" then
-          break
-        else
-          k = k + 1
-        end
-      end
-      out[#out + 1] = src:sub(j, k)
-      i = k + 1
-    else
-      out[#out + 1] = c
-      i = j + 1
-    end
-  end
-  return table.concat(out)
-end
-
-local function line_of(src, pos)
-  local _, breaks = src:sub(1, pos - 1):gsub("\n", "")
-  return breaks + 1
-end
-
----The functions that create a buffer or put text in one: Neovim's API and their vim.fn doors.
-local SCREEN_WRITERS = { "nvim_create_buf", "nvim_buf_set_lines", "nvim_buf_set_text", "setbufline", "appendbufline", "bufadd" }
-
----Each use of a screen writer in `src`'s code, as "line N: name".
+---Each use of a screen writer in `src`'s code, as "line N: <what matched>".
 ---@param src string
 ---@return string[]
 local function screen_writes(src)
-  local code, hits = strip_comments(src), {}
-  for _, name in ipairs(SCREEN_WRITERS) do
-    local from = 1
-    while true do
-      local s, e = code:find("%f[%w_]" .. name .. "%f[^%w_]", from)
-      if not s then
-        break
-      end
-      hits[#hits + 1] = ("line %d: %s"):format(line_of(code, s), name)
-      from = e + 1
-    end
-  end
-  return hits
+  return scan.code_hits(src, SCREEN_WRITE_PATTERNS)
 end
 
 ---Assignments of a `virt_text` or `virt_lines` key (`k =`, `t.k =`, `["k"] =`; not `==`).
@@ -447,7 +392,7 @@ local VIRT_KEYS = {
 ---@param src string
 ---@return string[]
 local function unsafe_virt(src)
-  local code, hits = strip_comments(src), {}
+  local code, hits = scan.mask(src), {}
   for _, pattern in ipairs(VIRT_KEYS) do
     local from = 1
     while true do
@@ -457,7 +402,7 @@ local function unsafe_virt(src)
       end
       if not code:find("^%s*safe_buf%.[%w_]+%s*%(", e + 1) then
         local line_end = code:find("\n", s, true) or #code + 1
-        hits[#hits + 1] = ("line %d: %s"):format(line_of(code, s), vim.trim(code:sub(s, line_end - 1)))
+        hits[#hits + 1] = ("line %d: %s"):format(scan.line_of(code, s), vim.trim(code:sub(s, line_end - 1)))
       end
       from = e + 1
     end
@@ -466,6 +411,18 @@ local function unsafe_virt(src)
 end
 
 -- Rows --------------------------------------------------------------------------------------------------------
+
+---Asserts the screen rule for a buffer lookout made and showed: nothing unclean in its lines or in
+---`marks`, no HOSTILE modeline applied once Neovim was made to process them, modelines off, safe.
+---@param bufnr integer
+---@param marks table[]?
+local function assert_clean_buffer(bufnr, marks)
+  provoke_modelines(bufnr)
+  eq({}, screen_offences(bufnr, marks))
+  eq(false, modeline_applied(bufnr), "a HOSTILE modeline was applied")
+  eq(false, vim.bo[bufnr].modeline)
+  eq(true, vim.b[bufnr].lookout_safe)
+end
 
 ---Feeds HOSTILE to `bufnr` through safe_buf as lines, chunks and virtual lines in a lookout namespace,
 ---provokes its modelines, and asserts nothing unclean reached the screen and no modeline applied.
@@ -480,12 +437,8 @@ local function assert_safe_display(bufnr)
     })
   end)
   eq(1, #marks, "the extmark was recorded")
-  provoke_modelines(bufnr)
-  eq({}, screen_offences(bufnr, marks))
   eq(#HOSTILE, vim.api.nvim_buf_line_count(bufnr), "one line per hostile line")
-  eq(false, modeline_applied(bufnr), "a HOSTILE modeline was applied")
-  eq(false, vim.bo[bufnr].modeline)
-  eq(true, vim.b[bufnr].lookout_safe)
+  assert_clean_buffer(bufnr, marks)
 end
 
 ---The floating windows open now.
@@ -589,43 +542,13 @@ local CONFIG = require("lookout.core.config").parse({}).value
 ---A string carrying every kind of control character HOSTILE does, for one-line fields.
 local HOSTILE_TEXT = "refactor \27[31mauth\27[0m\r\nnext\0line \127\194\155csi\7"
 
----Asserts the screen rule for a buffer lookout made and showed: nothing unclean in its lines or in
----`marks`, no HOSTILE modeline applied once Neovim was made to process them, modelines off, safe.
----@param bufnr integer
----@param marks table[]?
-local function assert_clean_buffer(bufnr, marks)
-  provoke_modelines(bufnr)
-  eq({}, screen_offences(bufnr, marks))
-  eq(false, modeline_applied(bufnr), "a HOSTILE modeline was applied")
-  eq(false, vim.bo[bufnr].modeline)
-  eq(true, vim.b[bufnr].lookout_safe)
-end
-
----@param win integer
----@return string
-local function title_of(win)
-  local title = vim.api.nvim_win_get_config(win).title
-  if type(title) == "table" then
-    return table.concat(vim.tbl_map(function(c)
-      return c[1]
-    end, title))
-  end
-  return title or ""
-end
-
 ---The open float whose title contains `needle`, or nil.
 ---@param needle string
 ---@return integer?
 local function float_titled(needle)
   return vim.iter(floats()):find(function(w)
-    return title_of(w):find(needle, 1, true) ~= nil
+    return display.win_title(w):find(needle, 1, true) ~= nil
   end)
-end
-
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
 end
 
 -- The hostile overlay: a PR whose title, author and version of the lines are hostile, loaded by the real
@@ -838,7 +761,7 @@ describe("sibling: shell/picker", function()
     local sel = truthy(world.selects()[1], "vim.ui.select was called")
     local offences = {}
     for _, s in ipairs(vim.list_extend({ sel.opts.prompt }, vim.tbl_map(sel.opts.format_item, sel.items))) do
-      if has_control(s) then
+      if shows_control(s) then
         offences[#offences + 1] = s
       end
     end
@@ -900,7 +823,7 @@ describe("sibling: shell/picker_telescope", function()
         local b = pw and vim.api.nvim_win_is_valid(pw) and vim.api.nvim_win_get_buf(pw)
         return b and vim.b[b].lookout_safe and b
       end, nil, "the entry's preview")
-      eq(false, has_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
+      eq(false, shows_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
       local results = vim.api.nvim_buf_get_lines(tp.results_bufnr, 0, -1, false)
       truthy(table.concat(results, "\n"):find("refactor", 1, true), "the results list the PR")
       eq({}, screen_offences(tp.results_bufnr))
@@ -910,7 +833,7 @@ describe("sibling: shell/picker_telescope", function()
       await(function()
         return #floats() == 0
       end, nil, "telescope to close")
-      settle(50)
+      driver.settle(50)
     end)
   end)
 end)
@@ -958,9 +881,9 @@ describe("sibling: shell/tab", function()
     local win, buf = tab.panel(page)
     eq(#HOSTILE, vim.api.nvim_buf_line_count(buf))
     assert_clean_buffer(buf, marks)
-    eq(false, has_control(tab.label(page)), ("label %q"):format(tab.label(page)))
+    eq(false, shows_control(tab.label(page)), ("label %q"):format(tab.label(page)))
     local statusline = vim.api.nvim_get_option_value("statusline", { scope = "local", win = win })
-    eq(false, has_control(statusline), ("status line %q"):format(statusline))
+    eq(false, shows_control(statusline), ("status line %q"):format(statusline))
   end)
 end)
 
@@ -1010,11 +933,6 @@ describe("sibling: shell/file_pane (and shell/object_buf)", function()
   end)
 end)
 
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
 -- The review tab through setup: a hostile PR #142 in a copy of the CT-5 review world, opened with
 -- `:Review 142`, so the real orchestrator/review draws through wiring/review's view (shell/tab,
 -- shell/file_pane, shell/object_buf) what the stand-in gh and git hand it.
@@ -1028,7 +946,7 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
   ---Unfolds the panel section whose collapsed header matches `name`, and waits for its first line.
   local function unfold(name, first)
     rw.focus_panel("^▸ " .. name)
-    press("<CR>")
+    driver.press("<CR>")
     await(function()
       return rw.find(rw.panel_lines(), first, 1) ~= nil
     end, nil, "the " .. name .. " section unfolded")
@@ -1055,7 +973,7 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
       unfold("Description", "set ts=3")
       unfold("Commits", "hostile")
       rw.focus_file(HOSTILE_PATH)
-      press("<CR>")
+      driver.press("<CR>")
       head = await(function()
         local _, buf = rw.pane()
         return buf
@@ -1074,9 +992,9 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
     assert_clean_buffer(head, marks)
     local label = tab_view.label(page) or ""
     truthy(label ~= "", "the tab carries the review's label")
-    eq(false, has_control(label), ("label %q"):format(label))
+    eq(false, shows_control(label), ("label %q"):format(label))
     local statusline = vim.api.nvim_get_option_value("statusline", { scope = "local", win = panel_win })
-    eq(false, has_control(statusline), ("status line %q"):format(statusline))
+    eq(false, shows_control(statusline), ("status line %q"):format(statusline))
     vim.api.nvim_cmd({ cmd = "Review", args = { "close" } }, {})
   end)
 
@@ -1147,7 +1065,7 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
     eq({ 403, 405, 402, 406, 401, 404 }, vim.tbl_map(function(label)
       return tonumber(label:match("#(%d+)"))
     end, labels), "review requested from me, then mine, then the rest, each newest first")
-    local offences = vim.tbl_filter(has_control, vim.list_extend({ sel.opts.prompt or "" }, labels))
+    local offences = vim.tbl_filter(shows_control, vim.list_extend({ sel.opts.prompt or "" }, labels))
     eq({}, offences)
     truthy(labels[1]:find("refactor", 1, true), "the label names the PR")
     local win = truthy(float_titled("lookout preview"), "the preview float is open")
@@ -1230,7 +1148,7 @@ describe("sibling: shell/thread_view", function()
         view().peek({ hostile_thread(HOSTILE_NO_NUL, path), hostile_thread(HOSTILE_NO_NUL, path) }, at)
       end)
       assert_clean_floats(marks, 1)
-      truthy(title_of(floats()[1]):find("2 threads", 1, true), "the title counts the threads")
+      truthy(display.win_title(floats()[1]):find("2 threads", 1, true), "the title counts the threads")
     end)
   end)
 
@@ -1243,7 +1161,7 @@ describe("sibling: shell/thread_view", function()
       assert_clean_floats(marks, 1)
       local shown = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(floats()[1]), 0, -1, false), "\n")
       truthy(shown:find("nul", 1, true) and shown:find("byte", 1, true), "the NUL line is shown:\n" .. shown)
-      truthy(title_of(floats()[1]):find("refactor", 1, true), "the title names the path: " .. title_of(floats()[1]))
+      truthy(display.win_title(floats()[1]):find("refactor", 1, true), "the title names the path: " .. display.win_title(floats()[1]))
     end)
   end)
 end)
@@ -1313,7 +1231,7 @@ describe("sibling: shell/start_picker", function()
     end)
     local sel = truthy(world.selects()[1], "vim.ui.select was called")
     local shown = vim.list_extend({ sel.opts.prompt }, vim.tbl_map(sel.opts.format_item, sel.items))
-    eq({}, vim.tbl_filter(has_control, shown))
+    eq({}, vim.tbl_filter(shows_control, shown))
     eq(#HOSTILE_MERGES, #sel.items, "every merge is offered")
     truthy(shown[2]:find("refactor", 1, true), "the label shows the subject: " .. shown[2])
     sel.cancel()
@@ -1335,13 +1253,13 @@ describe("sibling: shell/start_picker", function()
         local shown = vim.api.nvim_buf_get_lines(tp.results_bufnr, 0, -1, false)
         return table.concat(shown, "\n"):find("refactor", 1, true) and shown
       end, nil, "the results listing the merges")
-      eq(false, has_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
-      eq({}, vim.tbl_filter(has_control, results))
+      eq(false, shows_control(tp.prompt_title), ("prompt title %q"):format(tp.prompt_title))
+      eq({}, vim.tbl_filter(shows_control, results))
       prompt_keys("<C-c>")
       await(function()
         return #floats() == 0
       end, nil, "telescope to close")
-      settle(50)
+      driver.settle(50)
     end)
   end)
 end)
@@ -1412,7 +1330,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
       return lines and rw.file(lines, HOSTILE_PATH) ~= nil and rw.find(lines, "hostile%.lua:2") ~= nil
     end, 2 * world.WAIT_MS, "the review panel listing " .. HOSTILE_PATH .. " and its thread")
     rw.focus_file(HOSTILE_PATH)
-    press("<CR>")
+    driver.press("<CR>")
     return await(function()
       local win, buf = rw.pane()
       return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. HOSTILE_PATH) and vim.api.nvim_buf_line_count(buf) == #HOSTILE_FILE and win
@@ -1434,7 +1352,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
       pane = open_hostile_file(w)
       cw.wait_signs(pane, { 2 }) -- the hostile thread placed before K asks for it
       rw.focus(pane, 2)
-      press("K")
+      driver.press("K")
       await(function()
         return rw.float_with("bell") ~= nil
       end, nil, "K's peek float")
@@ -1447,13 +1365,13 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     -- The panel's thread entry, and the thread view <CR> opens on it.
     marks = recorded(function()
       rw.focus_panel("hostile%.lua:2")
-      press("<CR>")
+      driver.press("<CR>")
       await(function()
         return cw.editing() ~= nil and cw.conversation("bell") ~= nil
       end, nil, "the thread view")
     end)
     assert_clean_floats(marks, 2)
-    press("<Esc>q")
+    driver.press("<Esc>q")
     await(function()
       return #floats() == 0
     end, nil, "the thread view closed")
@@ -1461,7 +1379,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     -- c: the line's code over the composer; the text set to DRAFT_TEXT and saved.
     marks = recorded(function()
       rw.focus(pane, PLAIN)
-      press("c")
+      driver.press("c")
       composer()
     end)
     truthy(vim.iter(marks):any(function(m)
@@ -1478,7 +1396,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     -- S: the composer prefilled with the line itself.
     marks = recorded(function()
       rw.focus(pane, PLAIN + 1)
-      press("S")
+      driver.press("S")
       composer()
     end)
     truthy(rw.find(rw.buf_lines(vim.api.nvim_get_current_buf()), "^```suggestion$"), "prefilled as a suggestion")
@@ -1498,7 +1416,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     assert_clean_buffer(assert(panel))
     marks = recorded(function()
       rw.focus(assert(rw.panel(page)), 1)
-      press("s")
+      driver.press("s")
       await(function()
         return float_titled("submit review") ~= nil and cw.editing() ~= nil
       end, nil, "the submit view")
@@ -1518,7 +1436,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     -- c on CONTROL_LINE: the composer's code is the line as the object buffer shows it.
     local marks = recorded(function()
       rw.focus(pane, CONTROL_LINE)
-      press("c")
+      driver.press("c")
       composer()
     end)
     assert_clean_floats(marks, 1)
@@ -1532,7 +1450,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     local first, last = CONTROL_RANGE[1], CONTROL_RANGE[2]
     marks = recorded(function()
       rw.focus(pane, first)
-      press("V" .. ("j"):rep(last - first) .. "c")
+      driver.press("V" .. ("j"):rep(last - first) .. "c")
       composer()
     end)
     assert_clean_floats(marks, 1)
@@ -1693,7 +1611,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
       end, nil, "lookout's <leader>rb in this buffer")
       local float
       local marks = recorded(function()
-        press("<leader>rb")
+        driver.press("<leader>rb")
         float = await(function()
           return rw.float_with("#120")
         end, 2 * world.WAIT_MS, "PR #120 in the peek float")
@@ -1722,7 +1640,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
       return world.selects()[1]
     end, 2 * world.WAIT_MS, "the start-point choice")
     local shown = vim.list_extend({ sel.opts.prompt or "" }, vim.tbl_map(sel.opts.format_item, sel.items))
-    eq({}, vim.tbl_filter(has_control, shown))
+    eq({}, vim.tbl_filter(shows_control, shown))
     truthy(vim.iter(shown):any(function(s)
       return s:find("hostile", 1, true) ~= nil and s:find("bell", 1, true) ~= nil
     end), "the hostile merge is offered:\n" .. table.concat(shown, "\n"))
@@ -1739,6 +1657,16 @@ describe("catch-all: static", function()
       "vim.fn.setbufline(b, 1, 'x')",
       "vim.fn.appendbufline(b, 0, l)",
       "local b = vim.fn.bufadd(name)",
+      "vim.api.nvim_put(lines, 'l', true, false)",
+      "vim.paste(lines, -1) vim.api.nvim_paste(text, true, -1)",
+      "local chan = vim.api.nvim_open_term(b, {})",
+      "vim.fn.termopen(cmd)",
+      "vim.cmd.put('a')",
+      "vim.cmd.read(path)",
+      'vim.cmd("put a")',
+      "vim.cmd(':pu')",
+      'vim.cmd("r " .. path)',
+      "vim.cmd 'read !ls'",
     }) do
       eq(1, #screen_writes(hit), "missed: " .. hit)
     end
@@ -1748,19 +1676,24 @@ describe("catch-all: static", function()
       "safe_buf.set_lines(b, 0, -1, lines)",
       "vim.api.nvim_buf_get_lines(b, 0, -1, false)",
       "local nvim_buf_set_lines_count = 1",
+      "-- vim.cmd.put(x)",
+      'vim.cmd("redraw")',
+      'vim.cmd.rightbelow("split")',
+      'vim.cmd("pclose")',
+      "local output = vim.fn.input_put",
     }) do
       eq({}, screen_writes(miss), "false alarm: " .. miss)
     end
   end)
 
-  it("nvim_create_buf, nvim_buf_set_lines, nvim_buf_set_text and their vim.fn doors appear only in " .. OWNER, function()
-    local files = shipped_lua()
+  it("nvim_create_buf, nvim_buf_set_lines, nvim_buf_set_text, their vim.fn doors and the other text doors appear only in " .. OWNER, function()
+    local files = scan.shipped_lua()
     truthy(vim.tbl_contains(files, OWNER), "the scan did not find " .. OWNER)
-    truthy(#screen_writes(read(OWNER)) > 0, OWNER .. " no longer writes buffers")
+    truthy(#screen_writes(scan.read(OWNER)) > 0, OWNER .. " no longer writes buffers")
     local offenders = {}
     for _, rel in ipairs(files) do
       if rel ~= OWNER then
-        for _, hit in ipairs(screen_writes(read(rel))) do
+        for _, hit in ipairs(screen_writes(scan.read(rel))) do
           offenders[#offenders + 1] = rel .. " " .. hit
         end
       end
@@ -1790,9 +1723,9 @@ describe("catch-all: static", function()
 
   it("every virt_text = / virt_lines = in lua/lookout/shell/ takes a safe_buf. call", function()
     local offenders = {}
-    for _, rel in ipairs(shipped_lua()) do
+    for _, rel in ipairs(scan.shipped_lua()) do
       if vim.startswith(rel, "lua/lookout/shell/") then
-        for _, hit in ipairs(unsafe_virt(read(rel))) do
+        for _, hit in ipairs(unsafe_virt(scan.read(rel))) do
           offenders[#offenders + 1] = rel .. " " .. hit
         end
       end

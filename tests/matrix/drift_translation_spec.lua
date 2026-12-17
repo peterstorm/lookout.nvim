@@ -14,7 +14,8 @@
 -- compares blobs). The catch-all holds each sibling to drift: no file but core/drift.lua reaches
 -- vim.text.diff or vim.diff.
 
-local root = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
+local driver = require("support.driver")
+local scan = require("support.source_scan")
 
 local function R(first, last)
   return { first = first, last = last }
@@ -89,18 +90,6 @@ local SCRIPTS = {
   },
 }
 
----Lua files lookout ships, repo-relative.
-local function shipped_lua()
-  local files = {}
-  for _, dir in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
-    for _, f in ipairs(vim.fn.globpath(root .. "/" .. dir, "**/*.lua", false, true)) do
-      files[#files + 1] = vim.fs.normalize(f):sub(#root + 2)
-    end
-  end
-  table.sort(files)
-  return files
-end
-
 ---Ways to reach Neovim's diff function: vim.diff, or the vim.text module that holds vim.text.diff
 ---(any use of vim.text counts, so an alias such as `local t = vim.text` cannot hide `t.diff`).
 local DIFF_ACCESS = {
@@ -111,20 +100,18 @@ local DIFF_ACCESS = {
   "[\"']vim%.text[\"']",
 }
 
+---Whether `source`'s code reaches the diff function. Comments are masked (support.source_scan, as every
+---catch-all scans), strings kept: `require("vim.text")` counts, a comment naming vim.diff does not.
+---@param source string
+---@return boolean
 local function reaches_diff(source)
+  local code = scan.mask(source)
   for _, pattern in ipairs(DIFF_ACCESS) do
-    if source:find(pattern) then
+    if code:find(pattern) then
       return true
     end
   end
   return false
-end
-
-local function read(rel)
-  local fd = assert(io.open(root .. "/" .. rel, "rb"))
-  local text = fd:read("*a")
-  fd:close()
-  return text
 end
 
 describe("owner: core/drift", function()
@@ -205,11 +192,6 @@ describe("sibling: core/anchor", function()
     end)
   end
 end)
-
----Keys through Neovim's input queue, mappings applied.
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
 
 local SHA = ("c"):rep(40)
 
@@ -552,7 +534,7 @@ describe("sibling: core/drafts through setup (orchestrator/comments placing draf
     local total = 0
     for i, script in ipairs(SCRIPTS) do
       rw.focus_file(paths[i])
-      press("<CR>")
+      driver.press("<CR>")
       local win = await(function()
         local pane, buf = rw.pane()
         return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. paths[i]) and vim.deep_equal(script.old, rw.buf_lines(buf)) and pane
@@ -563,11 +545,11 @@ describe("sibling: core/drafts through setup (orchestrator/comments placing draf
         vim.api.nvim_win_call(win, function()
           vim.cmd("normal! zR")
         end)
-        press(r.first == r.last and "c" or ("V" .. ("j"):rep(r.last - r.first) .. "c"))
+        driver.press(r.first == r.last and "c" or ("V" .. ("j"):rep(r.last - r.first) .. "c"))
         await(function()
           return rw.in_float() and cw.editing() ~= nil
         end, nil, ("the composer on %s:%s"):format(paths[i], span(r)))
-        press(("<Esc>ggcGs%dc%d<Esc>"):format(i, j))
+        driver.press(("<Esc>ggcGs%dc%d<Esc>"):format(i, j))
         vim.api.nvim_cmd({ cmd = "write" }, {})
         vim.api.nvim_cmd({ cmd = "close" }, {})
         total = total + 1
@@ -610,7 +592,7 @@ describe("sibling: core/drafts through setup (orchestrator/comments placing draf
     end
 
     rw.focus_panel("^#142")
-    press("R")
+    driver.press("R")
     vim.wait(2 * world.WAIT_MS, function()
       return vim.deep_equal(want, shown())
     end, 10)
@@ -667,7 +649,7 @@ describe("sibling: orchestrator/review (gF)", function()
     local got, want = {}, {}
     for i, script in ipairs(SCRIPTS) do
       rw.focus_file(paths[i])
-      press("<CR>")
+      driver.press("<CR>")
       local win = await(function()
         local pane, buf = rw.pane()
         return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. paths[i])
@@ -678,7 +660,7 @@ describe("sibling: orchestrator/review (gF)", function()
         local case = ("%s, head line %d"):format(script.name, n)
         local tabs = #vim.api.nvim_list_tabpages()
         rw.focus(win, n)
-        press("gF")
+        driver.press("gF")
         await(function()
           return #vim.api.nvim_list_tabpages() == tabs + 1 and rw.buf_path(vim.api.nvim_get_current_buf()) == w:path(paths[i])
         end, nil, "gF's tab for " .. case)
@@ -712,18 +694,26 @@ describe("catch-all", function()
     }) do
       truthy(reaches_diff(hit), "missed: " .. hit)
     end
-    for _, miss in ipairs({ "vim.o.diffopt", "vim.diffopt", "local diff = require('lookout.core.drift')", "vim.text_x" }) do
+    for _, miss in ipairs({
+      "vim.o.diffopt",
+      "vim.diffopt",
+      "local diff = require('lookout.core.drift')",
+      "vim.text_x",
+      "-- only core/drift.lua calls vim.diff",
+      "local d = drift.compute(a, b) -- not vim.text.diff",
+      "--[[ vim.text.diff and\nvim['diff'] ]] local x = 1",
+    }) do
       truthy(not reaches_diff(miss), "false alarm: " .. miss)
     end
   end)
 
   it("vim.text.diff and vim.diff appear only in core/drift.lua", function()
     local owner = "lua/lookout/core/drift.lua"
-    local files = shipped_lua()
+    local files = scan.shipped_lua()
     truthy(vim.tbl_contains(files, owner), "the scan did not find " .. owner)
-    truthy(reaches_diff(read(owner)), owner .. " no longer reaches the diff function")
+    truthy(reaches_diff(scan.read(owner)), owner .. " no longer reaches the diff function")
     local offenders = vim.tbl_filter(function(rel)
-      return rel ~= owner and reaches_diff(read(rel))
+      return rel ~= owner and reaches_diff(scan.read(rel))
     end, files)
     eq({}, offenders)
   end)

@@ -492,7 +492,11 @@ local function gen_scope(rand, names, defaults, reserved)
       local free = vim.tbl_filter(function(lhs)
         return not taken[lhs]
       end, pool)
-      local lhs = (rand(1, 4) == 1 or #free == 0) and false or pick(rand, free)
+      -- One in four chosen keys is disabled (false), as is one with no lhs left to take.
+      local lhs = false
+      if rand(1, 4) ~= 1 and #free > 0 then
+        lhs = pick(rand, free)
+      end
       if lhs then
         taken[lhs] = true
       end
@@ -646,6 +650,18 @@ local function binds_twice(keys)
 end
 
 describe("config properties", function()
+  it("the scope generator both remaps and disables keys, so the properties see each", function()
+    local seen = {}
+    property(200, function(rand)
+      return gen_scope(rand, OVERLAY_NAMES, OVERLAY_DEFAULTS)
+    end, function(scope)
+      for _, lhs in pairs(scope) do
+        seen[type(lhs)] = true
+      end
+    end)
+    eq({ boolean = true, string = true }, seen)
+  end)
+
   it("property: a Config is a fixed point of parse", function()
     property(gen_options, function(opts)
       local cfg = parsed(opts)

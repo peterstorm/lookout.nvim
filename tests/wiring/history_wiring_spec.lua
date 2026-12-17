@@ -13,49 +13,23 @@
 -- Last, the review world's own reads these cases and tests/acceptance lean on: focus_panel and
 -- focus_file waiting for a panel line drawn late, and float_with reading a float's title.
 --
--- Triggers are Neovim's own dispatchers (nvim_cmd, nvim_feedkeys "mx", nvim_exec_autocmds); the loop
--- runs through vim.wait. vim.notify is support.world's stand-in. Each case ends by closing every review
--- tab it left open while lookout is still loaded.
+-- Triggers are Neovim's own dispatchers (nvim_cmd, nvim_feedkeys "mx", nvim_exec_autocmds), through
+-- support.driver; the loop runs through vim.wait. vim.notify is support.world's stand-in. Each case ends by
+-- closing every review tab it left open while lookout is still loaded (wiring.support.cases).
 
 local world = require("support.world")
+local driver = require("support.driver")
+local patch = require("support.patch")
+local fake_git = require("support.fake_git")
+local rd = require("acceptance.support.review_driver")
 local rw = require("acceptance.support.review_world")
+local cases = require("wiring.support.cases")
 
 local WAIT = world.WAIT_MS
 local DESC = "lookout: history "
 
--- Triggers ------------------------------------------------------------------------------------------------
-
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
-local function press(keys)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-end
-
-local function wait_for(what, pred, ms, detail)
-  local got
-  local ok = vim.wait(ms or WAIT, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error(("timed out waiting for %s%s"):format(what, detail and ("; now: " .. vim.inspect(detail())) or ""), 2)
-  end
-  return got
-end
-
-local function settle(ms)
-  vim.wait(ms or 200, function()
-    return false
-  end, 10)
-end
-
-local function messages()
-  return vim.tbl_map(function(n)
-    return tostring(n.msg)
-  end, world.notifications())
-end
+local case = cases.case
+local review, press, wait_for, settle, messages = driver.review, driver.press, driver.wait_for, driver.settle, driver.messages
 
 local function has(s, needle)
   return s:find(needle, 1, true) ~= nil
@@ -66,11 +40,7 @@ end
 ---@param setup table?   setup options over the world's
 ---@return review_world.World
 local function start(setup)
-  local w = rw.new()
-  w:serve()
-  w:enter()
-  require("lookout").setup(w:setup_opts(setup))
-  return w
+  return rd.start({ setup = setup })
 end
 
 ---The global normal-mode map of `lhs` this module made, or nil.
@@ -126,36 +96,6 @@ local function catch_up(w)
   return vim.api.nvim_get_current_tabpage()
 end
 
-local function close_reviews()
-  local failed = {}
-  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
-    if vim.t[tab].lookout_panel ~= nil then
-      vim.api.nvim_set_current_tabpage(tab)
-      local closed, e = pcall(review, "close")
-      if not closed then
-        failed[#failed + 1] = tostring(e)
-      end
-    end
-  end
-  settle(100)
-  if #failed > 0 then
-    error(":Review close failed: " .. table.concat(failed, "; "), 0)
-  end
-end
-
----it(), then close_reviews whatever the case did; a failed close fails the case, after its own error.
-local function case(name, fn)
-  it(name, function()
-    local ok, err = xpcall(fn, debug.traceback)
-    local closed, close_err = pcall(close_reviews)
-    if not ok then
-      error(closed and err or (err .. "\n" .. close_err), 0)
-    elseif not closed then
-      error(close_err, 0)
-    end
-  end)
-end
-
 -- The blame key -------------------------------------------------------------------------------------------------
 
 describe("history wiring: the blame key", function()
@@ -209,10 +149,7 @@ describe("history wiring: the blame key", function()
   end)
 
   case("AS-053: <leader>rb on a line of a commit merged through #142 shows #142 in the peek float, and o opens a review of #142", function()
-    local w = rw.new()
-    w:serve(merged_answer())
-    w:enter()
-    require("lookout").setup(w:setup_opts())
+    local w = rd.start({ serve = merged_answer() })
     vim.cmd.edit(vim.fn.fnameescape(w:path("src/user.lua")))
     vim.api.nvim_win_set_cursor(0, { 3, 0 })
     press("<leader>rb")
@@ -223,9 +160,7 @@ describe("history wiring: the blame key", function()
     truthy(has(float_text(f), "Refactor auth"), "the PR's title:\n" .. float_text(f))
     eq(f.win, vim.api.nvim_get_current_win(), "the float holds the cursor")
     press("o")
-    wait_for("the review of #142", function()
-      return rw.panel() ~= nil and rw.panel_lines()[1] == "#142 Refactor auth"
-    end, WAIT * 2)
+    wait_for("the review of #142", rd.panel_ready, WAIT * 2)
     eq(nil, rw.float_with("#142"), "o closed the float")
     eq({}, messages())
   end)
@@ -240,16 +175,13 @@ describe("history wiring: the blame key", function()
     end, WAIT * 2, rw.floats)
     press("q")
     settle(100)
-    local real = vim.env.LOOKOUT_REAL_GIT
-    vim.env.LOOKOUT_REAL_GIT = vim.fn.exepath("false") -- every git call from here exits 1, printing nothing
-    local ok, err = pcall(function()
+    -- every git call from here exits 1, printing nothing
+    fake_git.with_env({ LOOKOUT_REAL_GIT = vim.fn.exepath("false") }, function()
       press("<leader>rb")
       wait_for("a message", function()
         return #messages() > 0
       end, WAIT * 2)
     end)
-    vim.env.LOOKOUT_REAL_GIT = real
-    assert(ok, err)
     settle(200)
     eq(1, #messages(), vim.inspect(messages()))
     eq(vim.log.levels.ERROR, world.notifications()[1].level)
@@ -281,21 +213,18 @@ describe("history wiring: the blame key", function()
     -- one, so the blame key meets that answer on the buffer still current.
     local buffers = require("lookout.shell.buffers")
     local snapshot = buffers.snapshot
-    buffers.snapshot = function(root, b)
+    patch.with_patched(patch.field(buffers, "snapshot", function(root, b)
       if b == bufnr then
         return nil
       end
       return snapshot(root, b)
-    end
-    local ok, err = pcall(function()
+    end), function()
       press("<leader>rb")
       wait_for("a message", function()
         return #messages() > 0
       end, WAIT * 2)
       settle(200)
     end)
-    buffers.snapshot = snapshot
-    assert(ok, err)
     eq(1, #messages(), vim.inspect(messages()))
     eq(vim.log.levels.ERROR, world.notifications()[1].level)
     truthy(vim.startswith(messages()[1], "lookout: "), messages()[1])
@@ -328,10 +257,12 @@ end
 ---@param git_dir string
 ---@param fn fun()
 local function fugitive_blamed_in(git_dir, fn)
-  vim.cmd(("function! FugitiveGitDir(...)\n  return %s\nendfunction"):format(vim.fn.string(git_dir)))
-  local ok, err = pcall(fn)
-  vim.cmd("delfunction FugitiveGitDir")
-  assert(ok, err)
+  patch.with_patched(function()
+    vim.cmd(("function! FugitiveGitDir(...)\n  return %s\nendfunction"):format(vim.fn.string(git_dir)))
+    return function()
+      vim.cmd("delfunction FugitiveGitDir")
+    end
+  end, fn)
 end
 
 ---The buffer-local normal-mode map of `lhs` in the current buffer whose desc starts "lookout", or nil.
@@ -359,10 +290,7 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
   end)
 
   case("AS-075: <leader>rb on a fugitive blame line of a commit merged through #142 shows #142 in the peek float", function()
-    local w = rw.new()
-    w:serve(merged_answer())
-    w:enter()
-    require("lookout").setup(w:setup_opts())
+    local w = rd.start({ serve = merged_answer() })
     fugitive_blamed_in(w.git_dir, function()
       blame_buffer({ blame_line(rw.short(w.repo:rev("main"))) })
       press("<leader>rb")
@@ -449,8 +377,8 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
     w:serve()
     w:enter()
     world.git_log()
-    world.slow_git({ ["rev-parse"] = 400 }) -- holds the repository choice pending while the buffer is left
-    local ok, err = pcall(function()
+    -- holds the repository choice pending while the buffer is left
+    patch.with_patched(cases.slow_git({ ["rev-parse"] = 400 }), function()
       require("lookout").setup(w:setup_opts())
       fugitive_blamed_in(w.git_dir, function()
         blame_buffer({ blame_line(rw.short(w.repo:rev("main"))) })
@@ -459,8 +387,6 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
       end)
       eq({}, world.git_calls("rev-parse"), "precondition: no repository was chosen when the buffer was left")
     end)
-    world.slow_git(nil)
-    assert(ok, err)
     settle(WAIT * 2)
     eq({}, vim.tbl_filter(function(f)
       return f.safe
@@ -532,8 +458,8 @@ describe("history wiring: :Review done and D", function()
     local w = start()
     catch_up(w)
     world.git_log()
-    world.slow_git({ ["update-ref"] = 1000 }) -- the window between done's read of the point and its move
-    local ok, err = pcall(function()
+    -- the window between done's read of the point and its move
+    patch.with_patched(cases.slow_git({ ["update-ref"] = 1000 }), function()
       review("done")
       wait_for("done's read of the point", function()
         return vim.iter(world.git_calls("for-each-ref")):any(function(c)
@@ -545,8 +471,6 @@ describe("history wiring: :Review done and D", function()
         return #messages() > 0
       end, WAIT * 2)
     end)
-    world.slow_git(nil)
-    assert(ok, err)
     settle(200)
     eq(1, #messages(), vim.inspect(messages()))
     local msg = messages()[1]
@@ -576,10 +500,7 @@ describe("history wiring: :Review done and D", function()
 
   case("AS-062: D is not mapped in a PR review's panel", function()
     start()
-    review("142")
-    wait_for("the review panel of #142", function()
-      return rw.panel() ~= nil and rw.panel_lines()[1] == "#142 Refactor auth"
-    end, WAIT * 2)
+    rd.open_review("142")
     local _, panel_buf = rw.panel()
     eq(nil, rw.lookout_map(assert(panel_buf), "D"))
   end)

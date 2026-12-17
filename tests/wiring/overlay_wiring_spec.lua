@@ -8,10 +8,12 @@
 -- into its own Session's log, the statusline outside a repository file, and the peek's `o`
 -- reaching the review "open" handler with the file and line (init.lua's open_review seam).
 --
--- Triggers are Neovim's own dispatchers (nvim_exec_autocmds, nvim_feedkeys "mx", nvim_cmd); the loop runs
--- through vim.wait. vim.notify, vim.ui.select and os.time are support.world's stand-ins.
+-- Triggers are Neovim's own dispatchers (nvim_exec_autocmds, nvim_feedkeys "mx", nvim_cmd), through
+-- support.driver; the loop runs through vim.wait. vim.notify, vim.ui.select and os.time are support.world's
+-- stand-ins.
 
 local world = require("support.world")
+local driver = require("support.driver")
 local ow = require("acceptance.support.overlay_world")
 
 local AUTH = ow.AUTH
@@ -29,49 +31,15 @@ after_each_check(function()
   end
 end)
 
--- Triggers --------------------------------------------------------------------------------------------------
+-- Triggers ------------------------------------------------------------------------------------------------
 
----@param event string
----@param bufnr integer?
-local function autocmd(event, bufnr)
-  vim.api.nvim_exec_autocmds(event, bufnr and { buffer = bufnr, modeline = false } or { modeline = false })
-end
-
----@param lhs string
-local function keys(lhs)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(lhs, true, false, true), "mx", false)
-end
-
-local function review(...)
-  vim.api.nvim_cmd({ cmd = "Review", args = { ... } }, {})
-end
-
----@param what string
----@param pred fun(): any
----@param detail (fun(): any)?
-local function wait_until(what, pred, detail)
-  local got
-  local ok = vim.wait(world.WAIT_MS, function()
-    got = pred()
-    return got ~= nil and got ~= false
-  end, 10)
-  if not ok then
-    error(("timed out waiting for %s%s"):format(what, detail and ("; now: " .. vim.inspect(detail())) or ""), 2)
-  end
-  return got
-end
-
----@param ms integer
-local function settle(ms)
-  vim.wait(ms, function()
-    return false
-  end, 10)
-end
+local autocmd, keys, review, wait_for, settle, messages =
+  driver.fire, driver.press, driver.review, driver.wait_for, driver.settle, driver.messages
 
 local function wait_marks(bufnr, marks)
-  wait_until("marks " .. vim.inspect(marks), function()
+  wait_for("marks " .. vim.inspect(marks), function()
     return vim.deep_equal(marks, ow.marks(bufnr))
-  end, function()
+  end, nil, function()
     return ow.view(bufnr)
   end)
 end
@@ -84,12 +52,6 @@ end
 local function open(r, path)
   vim.cmd("noautocmd edit " .. vim.fn.fnameescape(r:path(path)))
   return vim.api.nvim_get_current_buf()
-end
-
-local function messages()
-  return vim.tbl_map(function(n)
-    return n.msg
-  end, world.notifications())
 end
 
 ---@class WiringCase
@@ -133,7 +95,7 @@ describe("overlay wiring: User events", function()
     local t = start({ { prs = { 142 } } })
     autocmd("BufEnter", t.buf)
     wait_marks(t.buf, MARKS_142)
-    wait_until("a LookoutOverlayChanged naming the buffer", function()
+    wait_for("a LookoutOverlayChanged naming the buffer", function()
       return t.events.count("LookoutOverlayChanged", t.buf) > 0
     end)
     eq(LABEL_142, ow.labels(t.buf))
@@ -142,7 +104,7 @@ describe("overlay wiring: User events", function()
   it("AS-018: LookoutRefreshed fires once per refresh that ran: not for a BufEnter inside the TTL, again for :Review refresh", function()
     local t = start({ { prs = { 142 } } })
     autocmd("BufEnter", t.buf)
-    wait_until("the first LookoutRefreshed", function()
+    wait_for("the first LookoutRefreshed", function()
       return t.events.count("LookoutRefreshed") == 1
     end)
     autocmd("BufEnter", t.buf)
@@ -150,7 +112,7 @@ describe("overlay wiring: User events", function()
     eq(1, t.events.count("LookoutRefreshed"), "a BufEnter inside the TTL refreshes nothing")
     eq(1, ow.index_queries())
     review("refresh")
-    wait_until("a LookoutRefreshed for :Review refresh", function()
+    wait_for("a LookoutRefreshed for :Review refresh", function()
       return t.events.count("LookoutRefreshed") == 2
     end)
     eq(2, ow.index_queries())
@@ -184,7 +146,7 @@ describe("overlay wiring: User events", function()
     local refreshed = t.events.count("LookoutRefreshed")
     vim.cmd("noautocmd cd " .. vim.fn.fnameescape(t.repo.dir))
     review("refresh") -- the first repository's Overlay reloads every buffer still entered in it
-    wait_until("the first repository's refresh", function()
+    wait_for("the first repository's refresh", function()
       return t.events.count("LookoutRefreshed") > refreshed
     end)
     settle(300)
@@ -209,7 +171,7 @@ describe("overlay wiring: peek and picker", function()
   it("AS-004: <leader>rP in a file no open PR touches opens no picker and says so in one line", function()
     local t = start({ { prs = { 210, 211 } } })
     autocmd("BufEnter", t.buf)
-    wait_until("the overlay drawn", function()
+    wait_for("the overlay drawn", function()
       return t.events.count("LookoutOverlayChanged", t.buf) > 0
     end)
     keys("<leader>rP")
@@ -224,19 +186,19 @@ describe("overlay wiring: peek and picker", function()
     autocmd("BufEnter", t.buf)
     wait_marks(t.buf, { [41] = { "exact:open", "exact:open" } })
     keys("<leader>rP")
-    local sel = wait_until("the vim.ui.select call", function()
+    local sel = wait_for("the vim.ui.select call", function()
       return world.selects()[1]
     end)
     local second = tonumber(sel.opts.format_item(sel.items[2]):match("^#(%d+)"))
     sel.choose(2)
-    wait_until("the peek on #" .. second, function()
+    wait_for("the peek on #" .. second, function()
       return peeked() == second
-    end, ow.floats)
+    end, nil, ow.floats)
     keys("<Tab>")
     local other = second == 170 and 171 or 170
-    wait_until("the peek cycled to #" .. other, function()
+    wait_for("the peek cycled to #" .. other, function()
       return peeked() == other
-    end, ow.floats)
+    end, nil, ow.floats)
   end)
 
   it("AS-004: a picked PR that marks no line in the file (its changes already in my branch) opens no peek and says so in one line", function()
@@ -246,12 +208,12 @@ describe("overlay wiring: peek and picker", function()
     t.repo:branch("local/merged", ow.head(142))
     t.repo:checkout("local/merged")
     autocmd("BufEnter", t.buf)
-    wait_until("the overlay drawn", function()
+    wait_for("the overlay drawn", function()
       return t.events.count("LookoutOverlayChanged", t.buf) > 0
     end)
     eq({}, ow.marks(t.buf))
     keys("<leader>rP")
-    local sel = wait_until("the vim.ui.select call", function()
+    local sel = wait_for("the vim.ui.select call", function()
       return world.selects()[1]
     end)
     eq(1, #sel.items, "#142 still touches the file")
@@ -277,11 +239,11 @@ describe("overlay wiring: peek and picker", function()
     wait_marks(t.buf, MARKS_142)
     vim.api.nvim_win_set_cursor(0, { 41, 0 })
     keys("<leader>rp")
-    wait_until("the peek on #142", function()
+    wait_for("the peek on #142", function()
       return peeked() == 142
-    end, ow.floats)
+    end, nil, ow.floats)
     keys("o")
-    wait_until("the open handler", function()
+    wait_for("the open handler", function()
       return opened[1]
     end)
     eq({ { command = { kind = "open", request = { kind = "pr", number = 142 } }, session = true, at = { path = AUTH, line = 41 } } }, opened)
@@ -297,7 +259,7 @@ describe("overlay wiring: labels, keys and highlights", function()
     autocmd("BufEnter", t.buf)
     wait_marks(t.buf, MARKS_142)
     keys("<leader>rv")
-    wait_until("the labels hidden", function()
+    wait_for("the labels hidden", function()
       return next(ow.labels(t.buf)) == nil
     end)
     autocmd("BufLeave", t.buf)
@@ -308,9 +270,9 @@ describe("overlay wiring: labels, keys and highlights", function()
     wait_marks(buf, MARKS_142)
     eq({}, ow.labels(buf), "the second repository's labels start hidden")
     keys("<leader>rv")
-    wait_until("the labels back", function()
+    wait_for("the labels back", function()
       return vim.deep_equal(LABEL_142, ow.labels(buf))
-    end, function()
+    end, nil, function()
       return ow.view(buf)
     end)
   end)
@@ -326,7 +288,7 @@ describe("overlay wiring: labels, keys and highlights", function()
     autocmd("BufEnter", t.buf)
     wait_marks(t.buf, MARKS_142)
     keys("<leader>xv")
-    wait_until("the labels hidden", function()
+    wait_for("the labels hidden", function()
       return next(ow.labels(t.buf)) == nil
     end)
   end)
@@ -353,11 +315,11 @@ describe("overlay wiring: commands", function()
     autocmd("BufEnter", t.buf)
     wait_marks(t.buf, MARKS_142)
     vim.cmd("Lookout log")
-    local log = wait_until("the log float", function()
+    local log = wait_for("the log float", function()
       return vim.iter(ow.floats()):find(function(f)
         return vim.trim(f.title) == "lookout log"
       end)
-    end, ow.floats)
+    end, nil, ow.floats)
     truthy(#log.lines > 1, "one row per run")
     truthy(vim.iter(log.lines):any(function(l)
       return l:find("gh", 1, true) ~= nil
@@ -371,11 +333,11 @@ describe("overlay wiring: commands", function()
     local _, ports = t.lookout.health_deps().session_for(t.repo.dir)
     assert(ports, "the current directory's Session").log("store x dropped drafts lookout-bad-draft: commit is not a SHA")
     vim.cmd("Lookout log")
-    local log = wait_until("the log float", function()
+    local log = wait_for("the log float", function()
       return vim.iter(ow.floats()):find(function(f)
         return vim.trim(f.title) == "lookout log"
       end)
-    end, ow.floats)
+    end, nil, ow.floats)
     truthy(vim.iter(log.lines):any(function(l)
       return l:find("lookout-bad-draft", 1, true) ~= nil
     end), "the note is listed: " .. vim.inspect(log.lines))
@@ -402,11 +364,11 @@ describe("overlay wiring: commands", function()
     local t = start({ { prs = { 142 } } })
     autocmd("BufEnter", t.buf)
     local _, ports = t.lookout.health_deps().session_for(t.repo.dir)
-    local note = wait_until("the failure's log note", function()
+    local note = wait_for("the failure's log note", function()
       return vim.iter(assert(ports).log.notes()):find(function(n)
         return n.line:find("PR #142's hunks in " .. AUTH, 1, true) ~= nil
       end)
-    end, function()
+    end, nil, function()
       return ports.log.notes()
     end)
     truthy(note.line:find("left out of the overlay", 1, true) and note.line:find("git exited 128", 1, true), note.line)
@@ -426,11 +388,11 @@ describe("overlay wiring: commands", function()
     local ok, err = pcall(vim.cmd, "Lookout log")
     vim.cmd("noautocmd cd " .. vim.fn.fnameescape(t.repo.dir))
     eq(true, ok, "the log opens without a Session: " .. tostring(err))
-    local log = wait_until("the log float", function()
+    local log = wait_for("the log float", function()
       return vim.iter(ow.floats()):find(function(f)
         return vim.trim(f.title) == "lookout log"
       end)
-    end, ow.floats)
+    end, nil, ow.floats)
     truthy(vim.iter(log.lines):all(function(l)
       return l:find("ms /", 1, true) ~= nil
     end), "every row is a run: " .. vim.inspect(log.lines))

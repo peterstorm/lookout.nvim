@@ -7,18 +7,8 @@
 
 local MODULE = "lookout.orchestrator.session"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
-
----A full object id from a small number.
-local function sha(n)
-  return ("%040x"):format(n)
-end
+local results = require("support.results")
+local ok, err, sha = results.ok, results.err, results.sha
 
 local ORIGIN = { name = "origin", url = "https://github.com/o/r.git" }
 local ORIGIN_REPO = { host = "github.com", owner = "o", name = "r" }
@@ -401,6 +391,54 @@ describe("Session.for_dir", function()
     for _, method in ipairs({ "facts", "objects" }) do
       eq(false, (pcall(outside[method], outside)), method .. "() after a failed choice raises")
     end
+  end)
+
+  it("answers choice() at any time without raising: pending while it chooses, then chosen with the facts facts() answers", function()
+    local w = fake_world()
+    local facts, held = w.ports.git.facts, nil
+    w.ports.git.facts = function(cb)
+      held = cb
+    end
+    local answered
+    local session = require(MODULE).for_dir("/repo", w.ports, function(r)
+      answered = r
+    end)
+    eq({ kind = "pending" }, session:choice())
+    facts(assert(held, "the choice reads the facts"))
+    await(function()
+      return answered ~= nil
+    end, nil, "Session.for_dir")
+    eq({ kind = "chosen", facts = session:facts() }, session:choice())
+  end)
+
+  it("answers choice() failed with the error of a choice that failed, and chosen once a refresh chose again", function()
+    local w = fake_world()
+    local failed = { kind = "fetch_failed", from = "github", op = "fork_parent", detail = "HTTP 502" }
+    w.parent = err(failed)
+    local session = open(w)
+    eq({ kind = "failed", error = failed }, session:choice())
+
+    w.parent = ok(nil)
+    eq(true, refresh(session, "focus").ok)
+    eq("chosen", session:choice().kind)
+    eq(ORIGIN_REPO, session:choice().facts.github.repo)
+
+    local quiet = fake_world()
+    quiet.fail.facts = { kind = "not_git_repo", cwd = "/repo" }
+    eq({ kind = "failed", error = { kind = "not_git_repo", cwd = "/repo" } }, open(quiet):choice())
+  end)
+
+  it("answers choice() failed with local_failed{for_dir} after a choice that raised, never pending forever", function()
+    local w = fake_world()
+    w.ports.git.facts = function()
+      error("facts exploded")
+    end
+    local session, r = open(w)
+    eq(false, r.ok)
+    local choice = session:choice()
+    eq("failed", choice.kind)
+    eq(r.error, choice.error)
+    eq("local_failed", choice.error.kind)
   end)
 
   it("defers triggers that arrive while it chooses and replays them through refresh after its answer: one index query, each answered once", function()

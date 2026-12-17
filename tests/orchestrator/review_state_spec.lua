@@ -18,13 +18,8 @@ local FINGERPRINT = string.rep("f", 64)
 local NOW = 1000000
 local FILE = "/common/lookout/reviews/github.com_lookout_demo/pr-7.json"
 
-local function ok(v)
-  return { ok = true, value = v }
-end
-
-local function err(e)
-  return { ok = false, error = e }
-end
+local results = require("support.results")
+local ok, err = results.ok, results.err
 
 -- Values ----------------------------------------------------------------------------------------------------------
 

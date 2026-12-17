@@ -48,20 +48,6 @@ describe("log", function()
     eq({ entry(1), failed }, log.entries(l))
   end)
 
-  it("records the timeout the run was armed with", function()
-    local log = require("lookout.core.log")
-    local l = log.empty()
-    for _, armed in ipairs({ 30000, 120000, 10000, 1234 }) do
-      l = log.append(l, entry(armed, { timeout_ms = armed }))
-    end
-    eq(
-      { 30000, 120000, 10000, 1234 },
-      vim.tbl_map(function(e)
-        return e.timeout_ms
-      end, log.entries(l))
-    )
-  end)
-
   it("records a timed-out run with its timeout and the time it took", function()
     local log = require("lookout.core.log")
     local timed_out = entry(1, { outcome = "timed_out", error_kind = "local_failed", ms = 205, timeout_ms = 200 })

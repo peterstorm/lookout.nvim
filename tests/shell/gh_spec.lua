@@ -20,6 +20,7 @@
 --   * each method answers its callback exactly once, after returning (NFR-001).
 
 local world = require("support.world")
+local results = require("support.results")
 local gh = require("support.gh")
 
 local REPO = { host = "github.com", owner = "lookout", name = "demo" }
@@ -46,17 +47,14 @@ end
 ---Runs `fn` with gh off PATH and process and gh loaded afresh, restoring both however `fn` ends.
 ---@param fn fun()
 local function without_gh(fn)
-  local saved = vim.env.PATH
-  vim.env.PATH = world.tmpdir("empty")
-  package.loaded["lookout.shell.process"] = nil
-  package.loaded["lookout.shell.gh"] = nil
-  local ok, e = pcall(fn)
-  vim.env.PATH = saved
-  package.loaded["lookout.shell.process"] = nil
-  package.loaded["lookout.shell.gh"] = nil
-  if not ok then
-    error(e, 0)
+  local function fresh()
+    package.loaded["lookout.shell.process"] = nil
+    package.loaded["lookout.shell.gh"] = nil
   end
+  require("support.fake_git").with_env({ PATH = world.tmpdir("empty") }, function()
+    fresh()
+    require("support.patch").restoring(fresh, fn)
+  end)
 end
 
 ---Starts one port call and answers its single Result: the call must return before it answers, and
@@ -81,15 +79,7 @@ local function answer(start, ms)
   return answers[1]
 end
 
-local function value_of(r)
-  truthy(r.ok, "expected ok, got " .. vim.inspect(r.error))
-  return r.value
-end
-
-local function error_of(r)
-  truthy(not r.ok, "expected an error, got " .. vim.inspect(r.value))
-  return r.error
-end
+local value_of, error_of = results.value_of, results.error_of
 
 ---A fresh port's open_prs(max) answer (default max 5).
 ---@param max integer?
@@ -763,6 +753,54 @@ describe("shell/gh reply and set_resolved", function()
         truthy(e.detail:find("Something went wrong", 1, true), e.detail)
         eq(0, #calls_of("rate_limit"), error_type)
       end
+    end
+  end)
+
+  it("a reply whose outcome is unknown says in its fetch_failed detail that it may have been posted, so no retry posts it twice", function()
+    local MAY = "the reply may have been posted: check the thread before sending it again"
+    local f = fixture(THREADS_FIXTURE)
+    local cases = {
+      { name = "a lost connection", response = fixture("gh/errors.json").network },
+      { name = "a transient GitHub error", response = {
+        exit = 1,
+        stderr = "gh: Something went wrong while executing your query.\n",
+        stdout = { data = { addPullRequestReviewThreadReply = vim.NIL }, errors = { { type = "INTERNAL", message = "Something went wrong while executing your query." } } },
+      } },
+      { name = "an answer without its comment", response = { stdout = { data = { addPullRequestReviewThreadReply = { comment = { id = "PRRC_1" } } } } } },
+      { name = "a timeout", response = { stdout = f[REPLY_OP], delay_ms = 1500 }, timeouts = { gh_ms = 200, submit_ms = 5000 } },
+    }
+    for _, c in ipairs(cases) do
+      gh.scenario({ responses = { [REPLY_OP] = c.response } })
+      local e = error_of(answer(function(cb)
+        port(c.timeouts).reply("PRRT_open", "hi", cb)
+      end))
+      eq({ "fetch_failed", "github", REPLY_OP }, { e.kind, e.from, e.op }, c.name)
+      truthy(vim.endswith(e.detail, "; " .. MAY), c.name .. ": " .. e.detail)
+    end
+  end)
+
+  it("a reply GitHub refused, did not take or never reached says nothing about a posted reply", function()
+    local errors = fixture("gh/errors.json")
+    local locked = fixture(THREADS_FIXTURE).refusals.locked
+    for name, response in pairs({
+      refused = { stdout = locked.stdout, stderr = locked.stderr, exit = 1 },
+      logged_out = errors.unauthenticated_no_token,
+    }) do
+      gh.scenario({ responses = { [REPLY_OP] = response } })
+      local e = error_of(reply_answer())
+      eq(nil, vim.inspect(e):find("may have been posted", 1, true), name)
+    end
+  end)
+
+  it("a toggle whose outcome is unknown says in its detail that the thread may have been resolved or unresolved", function()
+    for resolved, op in pairs({ [true] = "LookoutResolveReviewThread", [false] = "LookoutUnresolveReviewThread" }) do
+      gh.scenario({ responses = { [op] = fixture("gh/errors.json").network } })
+      local e = error_of(answer(function(cb)
+        port().set_resolved("PRRT_open", resolved, cb)
+      end))
+      eq({ "fetch_failed", "github", op }, { e.kind, e.from, e.op })
+      local done = resolved and "resolved" or "unresolved"
+      truthy(vim.endswith(e.detail, ("; the thread may have been %s"):format(done)), e.detail)
     end
   end)
 

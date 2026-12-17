@@ -351,8 +351,8 @@ describe("hunks.parse goldens", function()
     eq({ { section = 2, header = 'diff --git "unclosed[31m', reason = "names no path" } }, dropped)
   end)
 
-  it("keeps a hunk cut short consistent: its counts are the lines it holds", function()
-    local got = hunks.parse(text({
+  it("keeps a hunk cut short consistent: its counts are the lines it holds, and reports it", function()
+    local got, dropped = hunks.parse(text({
       "diff --git a/x b/x",
       "--- a/x",
       "+++ b/x",
@@ -369,6 +369,74 @@ describe("hunks.parse goldens", function()
       { path = "x", status = "M", binary = false, hunks = { hunk(1, 1, 1, 1, { "a" }, { "b" }) } },
       { path = "y", status = "M", binary = false, hunks = { hunk(4, 1, 4, 0, { "c" }, {}) } },
     }, got)
+    eq({
+      { section = 1, header = "diff --git a/x b/x", reason = "hunk cut short", line = 4 },
+      { section = 2, header = "diff --git a/y b/y", reason = "hunk cut short", line = 10 },
+    }, dropped)
+  end)
+
+  it("skips an @@ line that is no hunk header, reports it, and keeps the hunks around it", function()
+    local got, dropped = hunks.parse(text({
+      "diff --git a/x b/x",
+      "--- a/x",
+      "+++ b/x",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "@@ -x +5 @@ \27[31mctx",
+      "@@ -9 +9 @@",
+      "-c",
+      "+d",
+    }))
+    eq({
+      {
+        path = "x",
+        status = "M",
+        binary = false,
+        hunks = { hunk(1, 1, 1, 1, { "a" }, { "b" }), hunk(9, 1, 9, 1, { "c" }, { "d" }) },
+      },
+    }, got)
+    eq({ { section = 1, header = "diff --git a/x b/x", reason = "unreadable hunk header", line = 7 } }, dropped)
+  end)
+
+  it("reports a body line after a hunk's counted lines, which no hunk holds", function()
+    local got, dropped = hunks.parse(text({
+      "diff --git a/x b/x",
+      "--- a/x",
+      "+++ b/x",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "+extra",
+      "diff --git a/y b/y",
+      "--- a/y",
+      "+++ b/y",
+      "@@ -1 +1 @@",
+      "-c",
+      "+d",
+    }))
+    eq({ "x", "y" }, vim.tbl_map(function(f)
+      return f.path
+    end, got))
+    eq({ hunk(1, 1, 1, 1, { "a" }, { "b" }) }, got[1].hunks)
+    eq({ { section = 1, header = "diff --git a/x b/x", reason = "line outside any hunk", line = 7 } }, dropped)
+  end)
+
+  it("reads the lines before a section's first hunk as its header, never as lost lines", function()
+    local _, dropped = hunks.parse(text({
+      "diff --git a/x b/x",
+      "old mode 100644",
+      "new mode 100755",
+      "index 1111111..2222222",
+      "something git may add later",
+      "--- a/x",
+      "+++ b/x",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "\\ No newline at end of file",
+    }))
+    eq({}, dropped)
   end)
 end)
 
@@ -552,7 +620,13 @@ describe("hunks.parse properties", function()
       for line in (input .. "\n"):gmatch("([^\n]*)\n") do
         sections = sections + (vim.startswith(line, "diff --git ") and 1 or 0)
       end
-      eq(sections, #files + #dropped, "every diff --git section is a FileDiff or reported dropped")
+      local nameless = vim.tbl_filter(function(d)
+        return d.reason == "names no path"
+      end, dropped)
+      eq(sections, #files + #nameless, "every diff --git section is a FileDiff or reported dropped")
+      for _, d in ipairs(dropped) do
+        eq(d.line == nil, d.reason == "names no path", "only a lost line inside a named section carries the line")
+      end
       for _, file in ipairs(files) do
         truthy(type(file.path) == "string" and file.path ~= "", "a FileDiff names no path")
         for _, hk in ipairs(file.hunks) do

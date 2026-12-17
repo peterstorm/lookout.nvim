@@ -31,13 +31,14 @@
 --                stand-in, and fails when any captured message is not one clean line, so every row is
 --                held to the rule without asking.
 
+local driver = require("support.driver")
 local gh = require("support.gh")
 local repo = require("support.repo")
+local scan = require("support.source_scan")
 local world = require("support.world")
 local result = require("lookout.core.result")
 local store_merge = require("lookout.core.store_merge")
 
-local ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
 local OWNER = "lua/lookout/shell/notify.lua"
 local MODULE = "lookout.shell.notify"
 
@@ -106,103 +107,6 @@ local function it(name, fn)
 end
 
 -- The static catch-all -------------------------------------------------------------------------------------
-
----Lua files lookout ships, repo-relative.
----@return string[]
-local function shipped_lua()
-  local files = {}
-  for _, dir in ipairs({ "lua", "plugin", "ftplugin", "after" }) do
-    for _, f in ipairs(vim.fn.globpath(ROOT .. "/" .. dir, "**/*.lua", false, true)) do
-      files[#files + 1] = vim.fs.normalize(f):sub(#ROOT + 2)
-    end
-  end
-  table.sort(files)
-  return files
-end
-
-local function read(rel)
-  local fd = assert(io.open(ROOT .. "/" .. rel, "rb"), "cannot read " .. rel)
-  local src = fd:read("*a")
-  fd:close()
-  return src
-end
-
----The source with its comments blanked to spaces (same length and line breaks); strings are kept, so
----`vim["notify"]` and `require("lookout.shell.notify")` still count.
----@param src string
----@return string
-local function strip_comments(src)
-  local out, i, n = {}, 1, #src
-  while i <= n do
-    local j = src:find("[-\"'%[]", i)
-    if not j then
-      out[#out + 1] = src:sub(i)
-      break
-    end
-    out[#out + 1] = src:sub(i, j - 1)
-    local c = src:sub(j, j)
-    local long = src:match("^%[(=*)%[", c == "[" and j or j + 2)
-    if c == "-" and src:sub(j + 1, j + 1) == "-" then
-      local stop
-      if long then
-        local _, e = src:find("]" .. long .. "]", j + 4 + #long, true)
-        stop = e or n
-      else
-        stop = (src:find("\n", j, true) or n + 1) - 1
-      end
-      out[#out + 1] = (src:sub(j, stop):gsub("[^\n]", " "))
-      i = stop + 1
-    elseif c == "[" and long then
-      local _, e = src:find("]" .. long .. "]", j + 2 + #long, true)
-      e = e or n
-      out[#out + 1] = src:sub(j, e)
-      i = e + 1
-    elseif c == '"' or c == "'" then
-      local k = j + 1
-      while k <= n do
-        local d = src:sub(k, k)
-        if d == "\\" then
-          k = k + 2
-        elseif d == c or d == "\n" then
-          break
-        else
-          k = k + 1
-        end
-      end
-      out[#out + 1] = src:sub(j, k)
-      i = k + 1
-    else
-      out[#out + 1] = c
-      i = j + 1
-    end
-  end
-  return table.concat(out)
-end
-
-local function line_of(src, pos)
-  local _, breaks = src:sub(1, pos - 1):gsub("\n", "")
-  return breaks + 1
-end
-
----Each match of any of `patterns` in `src`'s code (comments blanked), as "line N: text".
----@param src string
----@param patterns string[]
----@return string[]
-local function code_hits(src, patterns)
-  local code, hits = strip_comments(src), {}
-  for _, pattern in ipairs(patterns) do
-    local from = 1
-    while true do
-      local s, e = code:find(pattern, from)
-      if not s then
-        break
-      end
-      hits[#hits + 1] = ("line %d: %s"):format(line_of(code, s), code:sub(s, e))
-      from = e + 1
-    end
-  end
-  return hits
-end
 
 ---The doors to Neovim's notification: vim.notify, vim.notify_once (by field or index) and nvim_notify.
 local NOTIFY_DOORS = {
@@ -385,11 +289,6 @@ after_each_check(function()
   vim.api.nvim_set_current_dir(START_DIR)
 end)
 
----@param event string
-local function fire(event)
-  vim.api.nvim_exec_autocmds(event, { modeline = false })
-end
-
 local function command(cmd, ...)
   vim.api.nvim_cmd({ cmd = cmd, args = { ... } }, {})
 end
@@ -418,7 +317,7 @@ end
 local function deps_through_setup()
   local name, deps = "lookout.wiring.overlay", nil
   package.preload[name] = function()
-    local real = assert(loadfile(ROOT .. "/lua/lookout/wiring/overlay.lua"))()
+    local real = assert(loadfile(scan.ROOT .. "/lua/lookout/wiring/overlay.lua"))()
     return {
       attach = function(d)
         deps = d
@@ -446,7 +345,7 @@ describe("row: init.lua (through setup)", function()
       responses = { [INDEX_OP] = { stdout = { data = vim.NIL, errors = { { message = HOSTILE } } }, exit = 1, repeats = true } },
     })
     set_up_in_repo()
-    fire("FocusGained")
+    driver.fire("FocusGained")
     await_notified(1, "the automatic refresh's notice")
     command("Review", "refresh")
     await_notified(2, ":Review refresh's line")
@@ -502,9 +401,7 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
   local SUBMIT = "LookoutAddPullRequestReview"
   local OPEN_ENTRY = "should this be httpOnly%?$"
 
-  local function press(keys)
-    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
-  end
+  local press = driver.press
 
   ---GitHub refusing the mutation whose answer field is `field`, its reason HOSTILE.
   ---@param field string
@@ -622,7 +519,7 @@ describe("catch-all: static", function()
       "vim.notify_once(msg)",
       "vim.api.nvim_notify(msg, 3, {})",
     }) do
-      eq(1, #code_hits(hit, NOTIFY_DOORS), "missed: " .. hit)
+      eq(1, #scan.code_hits(hit, NOTIFY_DOORS), "missed: " .. hit)
     end
     for _, miss in ipairs({
       "-- vim.notify in a comment",
@@ -631,18 +528,18 @@ describe("catch-all: static", function()
       "ports.notify(msg, level)",
       "local vim_notify_count = 1",
     }) do
-      eq({}, code_hits(miss, NOTIFY_DOORS), "false alarm: " .. miss)
+      eq({}, scan.code_hits(miss, NOTIFY_DOORS), "false alarm: " .. miss)
     end
   end)
 
   it("vim.notify appears only in " .. OWNER, function()
-    local files = shipped_lua()
+    local files = scan.shipped_lua()
     truthy(vim.tbl_contains(files, OWNER), "the scan did not find " .. OWNER)
-    truthy(#code_hits(read(OWNER), NOTIFY_DOORS) > 0, OWNER .. " no longer calls vim.notify")
+    truthy(#scan.code_hits(scan.read(OWNER), NOTIFY_DOORS) > 0, OWNER .. " no longer calls vim.notify")
     local offenders = {}
     for _, rel in ipairs(files) do
       if rel ~= OWNER then
-        for _, hit in ipairs(code_hits(read(rel), NOTIFY_DOORS)) do
+        for _, hit in ipairs(scan.code_hits(scan.read(rel), NOTIFY_DOORS)) do
           offenders[#offenders + 1] = rel .. " " .. hit
         end
       end
@@ -659,9 +556,9 @@ describe("catch-all: static", function()
 
   it("every notify field declared in lua/lookout/types/ is lookout.NotifyFn", function()
     local declared, offenders = 0, {}
-    for _, rel in ipairs(shipped_lua()) do
+    for _, rel in ipairs(scan.shipped_lua()) do
       if vim.startswith(rel, "lua/lookout/types/") then
-        for _, f in ipairs(declared_fields(read(rel), "notify")) do
+        for _, f in ipairs(declared_fields(scan.read(rel), "notify")) do
           declared = declared + 1
           if f.type ~= "lookout.NotifyFn" then
             offenders[#offenders + 1] = ("%s line %d: notify is %s"):format(rel, f.line, f.type)
@@ -679,23 +576,23 @@ describe("catch-all: static", function()
       "local n = require 'lookout.shell.notify'",
       "require([[lookout.shell.notify]]).line(m, 1)",
     }) do
-      eq(1, #code_hits(hit, REQUIRES_NOTIFY), "missed: " .. hit)
+      eq(1, #scan.code_hits(hit, REQUIRES_NOTIFY), "missed: " .. hit)
     end
     for _, miss in ipairs({
       '-- require("lookout.shell.notify")',
       'require("lookout.shell.notify_view")',
       'require("lookout.core.notice")',
     }) do
-      eq({}, code_hits(miss .. "\n", REQUIRES_NOTIFY), "false alarm: " .. miss)
+      eq({}, scan.code_hits(miss .. "\n", REQUIRES_NOTIFY), "false alarm: " .. miss)
     end
   end)
 
   it("only shell/ports.lua and init.lua require lookout.shell.notify", function()
     local allowed = { ["lua/lookout/shell/ports.lua"] = true, ["lua/lookout/init.lua"] = true }
     local offenders = {}
-    for _, rel in ipairs(shipped_lua()) do
+    for _, rel in ipairs(scan.shipped_lua()) do
       if not allowed[rel] then
-        for _, hit in ipairs(code_hits(read(rel), REQUIRES_NOTIFY)) do
+        for _, hit in ipairs(scan.code_hits(scan.read(rel), REQUIRES_NOTIFY)) do
           offenders[#offenders + 1] = rel .. " " .. hit
         end
       end
