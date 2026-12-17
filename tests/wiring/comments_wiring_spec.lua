@@ -285,6 +285,7 @@ describe("comments wiring: thread keys", function()
     vim.lsp.buf.hover = function()
       hovered = hovered + 1
     end
+    cw.wait_signs(win, { 40, 52 }) -- the threads placed: line 3 has none because none is there
     local ok, e = pcall(function()
       rw.focus(win, 3)
       press("K")

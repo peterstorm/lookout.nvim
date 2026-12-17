@@ -1432,6 +1432,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     local pane, marks ---@type integer, table[]
     marks = recorded(function()
       pane = open_hostile_file(w)
+      cw.wait_signs(pane, { 2 }) -- the hostile thread placed before K asks for it
       rw.focus(pane, 2)
       press("K")
       await(function()

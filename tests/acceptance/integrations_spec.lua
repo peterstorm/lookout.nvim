@@ -285,6 +285,7 @@ end
 ---K on `line` of `win`; returns the window, other than `win` and the panel, whose lookout buffer shows
 ---`needle` (the thread's peek).
 local function peek_thread(win, line, needle)
+  require("acceptance.support.comments_world").wait_signs(win, { line }) -- the thread placed first
   rw.focus(win, line)
   press("K")
   return wait_for("the thread's peek", function()

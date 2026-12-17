@@ -363,6 +363,36 @@ function M.sign_lines(buf, hl)
   return lines
 end
 
+---Waits until the buffer `win` shows carries a thread sign (any state) on every line of `lines`: the
+---file's threads and drafts are placed, so a thread key (]t, [t, K) acts on them rather than on a file
+---whose threads are still being read. Raises naming the lines it saw after `ms` (default WAIT_MS).
+---@param win integer
+---@param lines integer[]
+---@param ms integer?
+function M.wait_signs(win, lines, ms)
+  local function placed()
+    local set = {}
+    for _, s in ipairs(M.signs(vim.api.nvim_win_get_buf(win))) do
+      set[s.line] = true
+    end
+    return set
+  end
+  local ok = vim.wait(ms or require("support.world").WAIT_MS, function()
+    local set = placed()
+    for _, l in ipairs(lines) do
+      if not set[l] then
+        return false
+      end
+    end
+    return true
+  end, 10)
+  if not ok then
+    local seen = vim.tbl_keys(placed())
+    table.sort(seen)
+    error(("timed out waiting for thread signs on lines %s; signed: %s"):format(vim.inspect(lines), vim.inspect(seen)), 2)
+  end
+end
+
 ---A window's title as text (chunks joined), "" without one.
 ---@param win integer
 ---@return string

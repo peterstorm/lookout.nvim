@@ -11,6 +11,7 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
+local cw = require("acceptance.support.comments_world")
 
 local WAIT = world.WAIT_MS
 local HEAD = rw.lines("head", "src/auth.lua")
@@ -277,6 +278,7 @@ describe("hunk, file and thread motions", function()
     wait_for("the draft listed", function()
       return rw.find(rw.panel_lines(), "^Pending  1 draft") ~= nil
     end)
+    cw.wait_signs(win, { 40, 45 }) -- ]t moves between threads and drafts already placed
     rw.focus(assert(rw.pane()), 1)
     press("]t")
     eq(40, cursor_line(), "]t to the open thread")
@@ -292,6 +294,7 @@ describe("peek, working tree, layout and browser", function()
     start({ threads = true })
     open_review("142")
     local win = open_file("src/auth.lua", HEAD)
+    cw.wait_signs(win, { 40 })
     rw.focus(win, 40)
     press("K")
     wait_for("the thread shown", function()
@@ -304,6 +307,7 @@ describe("peek, working tree, layout and browser", function()
     start({ threads = true })
     open_review("142")
     local win = open_file("src/auth.lua", HEAD)
+    cw.wait_signs(win, { 40 }) -- the threads placed: line 10 has none because none is there
     rw.focus(win, 10)
     press("K")
     wait_for("the hover stand-in", function()
