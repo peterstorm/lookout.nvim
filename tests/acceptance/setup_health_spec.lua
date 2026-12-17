@@ -746,11 +746,9 @@ local function open_private(w)
 end
 
 local function wait_removed(what, w, wt)
-  wait_for(what, function()
-    return private_worktree(w) == nil and vim.fn.isdirectory(wt.path) == 0
-  end, WAIT * 2, function()
-    return rw.worktrees(w.repo)
-  end)
+  rw.wait_worktree_removed(what, wt.path, function()
+    return private_worktree(w)
+  end, WAIT * 2)
 end
 
 ---Opens src/auth.lua of the review's checkout and writes an uncommitted line to it with :write.

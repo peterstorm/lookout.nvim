@@ -1127,6 +1127,30 @@ function M.worktrees(r)
   return out
 end
 
+---Waits until lookout has removed the worktree at `path`. The directory must be gone from the disk, and
+---every process lookout started must have exited, so its `git worktree remove` has finished. Only then
+---does it ask `listed()` (a read of git's worktree list) once. A list read while that removal is still
+---running can fail: git deletes .git/worktrees with the last checkout, and the list stops at
+---"Invalid path". Raises naming `what` if the directory outlasts `ms` (default 2 * WAIT_MS) or git still
+---lists the worktree once lookout is idle.
+---@param what string
+---@param path string
+---@param listed fun(): any   the worktree as git lists it, or nil once it is unregistered
+---@param ms integer?
+function M.wait_worktree_removed(what, path, listed, ms)
+  ms = ms or 2 * world.WAIT_MS
+  if not vim.wait(ms, function()
+    return vim.fn.isdirectory(path) == 0
+  end, 10) then
+    error(("timed out waiting for %s: %s is still on the disk"):format(what, path), 2)
+  end
+  world.settle_processes(nil, ms)
+  local still = listed()
+  if still ~= nil then
+    error(("%s: the directory is gone but git still lists it: %s"):format(what, vim.inspect(still)), 2)
+  end
+end
+
 ---What a user could see change after a key: the panel (false once the current tab has none, which is
 ---itself a visible change), the tab's windows (buffer, cursor), floats, tabs, and the browser and hover
 ---stand-ins.

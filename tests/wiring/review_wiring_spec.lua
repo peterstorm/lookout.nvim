@@ -139,13 +139,11 @@ local function close_pr(w)
   w:serve()
 end
 
----Waits until the private checkout `wt` is gone, from git's list and from the disk.
+---Waits until the private checkout `wt` is gone, from the disk and then from git's list.
 local function removed(w, wt)
-  wait_for("the private checkout removed", function()
-    return private_worktree(w) == nil and vim.fn.isdirectory(wt.path) == 0
-  end, WAIT * 2, function()
-    return rw.worktrees(w.repo)
-  end)
+  rw.wait_worktree_removed("the private checkout removed", wt.path, function()
+    return private_worktree(w)
+  end, WAIT * 2)
 end
 
 ---Records every User LookoutRefreshed from now on.
