@@ -1,0 +1,822 @@
+*lookout.txt*  Open PRs over the code you browse, and a review tab for GitHub
+
+==============================================================================
+                                                      *lookout* *lookout.nvim*
+CONTENTS                                                   *lookout-contents*
+
+  1. Introduction ...................................... |lookout-intro|
+  2. Setup ............................................. |lookout-setup|
+  3. The overlay ....................................... |lookout-overlay|
+  4. Commands .......................................... |lookout-commands|
+  5. The review tab .................................... |lookout-review|
+  6. Review keys ....................................... |lookout-review-keys|
+  7. Comments, threads and submitting .................. |lookout-comments|
+  8. History: blame, catch-up, interdiff ............... |lookout-history|
+  9. Configuration ..................................... |lookout-config|
+ 10. Statusline and tabline ............................ |lookout-statusline|
+ 11. Highlights ........................................ |lookout-highlights|
+ 12. Integrations .................................... |lookout-integrations|
+ 13. Where state lives ................................. |lookout-state|
+ 14. Health, errors and the log ........................ |lookout-health|
+
+==============================================================================
+1. INTRODUCTION                                               *lookout-intro*
+
+lookout does two things for a GitHub repository:
+
+- While you browse any branch, it marks every line an open pull request
+  changes, so you see which PRs touch the code in front of you
+  (|lookout-overlay|).
+- It reviews code in a tab of its own: open, merged and closed PRs, single
+  commits, what landed on the default branch since your last look, and your
+  own branch before it has a PR (|lookout-review|).
+
+GitHub is reached only through the GitHub CLI (`gh`), so GitHub Enterprise
+works as `gh` does. lookout writes only under `refs/lookout/`, under
+`<git common dir>/lookout/` and in its private worktrees. It never checks
+out, stashes or resets, and never touches your index or your branches.
+
+The repository is the one of Neovim's current directory |getcwd()|; every
+worktree of a repository shares one session, one PR index and one state.
+
+==============================================================================
+2. SETUP                                                      *lookout-setup*
+
+Requirements:
+- Neovim 0.10 or later, with LuaJIT (every official build). LuaJIT's `ffi`
+  locks the state file; without it nothing can be saved (|lookout-state|).
+- git. Version 2.40 or later reads `linguist-generated` from the PR head's
+  `.gitattributes`; older versions recognize generated files by lockfile
+  name only.
+- The GitHub CLI `gh`, logged in to the repository's host (`gh auth login`).
+
+Optional: telescope.nvim, vim-fugitive, relay.nvim (|lookout-integrations|).
+
+With lazy.nvim: >lua
+    {
+      "peterstorm/lookout.nvim",
+      main = "lookout",
+      event = "VeryLazy",
+      opts = {},
+    }
+<
+                                                            *lookout.setup()*
+require("lookout").setup({opts})
+    Starts lookout with {opts} (|lookout-config|). Calling it again with
+    the same options changes nothing; other options rebuild everything with
+    them. An invalid option is named, with every other problem, in one
+    message, and lookout runs with the defaults.
+
+Run |:checkhealth| lookout to see what is reachable (|lookout-health|).
+
+==============================================================================
+3. THE OVERLAY                                              *lookout-overlay*
+
+Every file of the repository gets a sign on each line an open PR changes:
+
+  `▍`   the PR changes exactly this line
+  `┆`   nearby: the PR changes lines that have since been rewritten here
+  `⌄`   insert: the PR adds lines after this one
+
+One colour per PR kind: open, draft (dimmer) and yours (|lookout-highlights|).
+The first line of each PR's region carries a label at the end of the line:
+`#142 alice · refactor auth`, `#160 adds 12 lines` for a pure addition, and
+` +1` when more PRs share the line. Labels can be hidden (`<leader>rv`); the
+signs stay.
+
+The PR of the branch you have checked out is left out: the overlay shows the
+other PRs touching your code. Draft PRs are shown unless `include_drafts` is
+false. Lines are mapped from each PR's merge base with HEAD onto the lines in
+the buffer, unsaved edits included, and follow your edits
+`debounce_ms` after you stop typing.
+
+Refresh ~
+The open-PR index is one paged GraphQL query; only PR heads that moved since
+the last refresh are fetched, into `refs/lookout/pr/<n>`. It refreshes:
+- when Neovim gains focus,
+- when you enter a buffer, once `ttl_s` seconds passed since the last try,
+- on |:Review-refresh| (and `R` in a review panel).
+One refresh runs at a time; a trigger during one joins it. A failed refresh
+keeps the last good index, and the statusline reads `⎇ 3 PRs · stale 9m`. A
+background failure is announced once per kind per Neovim session. When
+GitHub's rate limit is spent no trigger calls GitHub until it resets;
+|:Review-refresh| then says when. No GitHub remote, no `gh`, or a directory
+outside git switches the overlay off quietly for that repository:
+|:Review-refresh| tries again, and |:checkhealth| lookout says why.
+
+Keys ~
+Global Normal-mode keys, each remappable or `false` (|lookout-keys|):
+
+  `]p` `[p`       `keys.next_pr`, `keys.prev_pr`
+                next / previous PR region; takes a count
+  `<leader>rp`    `keys.peek`
+                peek the PRs on the cursor line (|lookout-peek|)
+  `<leader>rP`    `keys.picker`
+                pick among the PRs touching this file, with a preview of
+                their changes here, then peek the chosen one at its first
+                marked line
+  `<leader>rv`    `keys.toggle_virt_text`
+                show or hide the labels in every buffer
+  `<leader>rb`    `keys.blame_pr`
+                which PR (or commit) last changed this line
+                (|lookout-blame|)
+
+A peek on a line no PR marks, or a pick in a file no PR touches, says so in
+one line.
+
+                                                               *lookout-peek*
+The peek float opens under the cursor, titled by the PR, and shows the PR's
+change against your lines. It takes the cursor. Its keys are
+`keys.views.peek`:
+
+  `<Tab>` `<S-Tab>`   `next`, `prev`: the next / previous PR on the line
+  `o`               `open`: close the float and open the review of the PR at
+                    this file and line
+  `y`               `yank`: copy the PR's URL (`+` and unnamed registers)
+  `q` `<Esc>`         `close`, `close_alt`: close the float
+
+==============================================================================
+4. COMMANDS                                                *lookout-commands*
+
+                                                                     *:Review*
+:Review [{target}]
+    Opens a review tab (|lookout-review|) of {target} in the current
+    directory's repository. Without {target}:
+    - on a branch with an open PR, that PR (lookout first waits for the PR
+      index when it has none yet);
+    - on the default branch, what landed since your last look
+      (|lookout-catch-up|);
+    - on any other branch or a detached HEAD, the branch against its merge
+      base with the default branch, as you have it now: a file loaded in a
+      buffer is its lines, unsaved edits included, and a file changed only
+      in a buffer is listed too. The review follows your edits.
+    An unborn branch has nothing to review and says so.
+
+:Review {number}                                           *:Review-number*
+:Review #{number}
+:Review {url}
+    The PR, open, merged or closed. A URL must be a PR page of this
+    repository (`https://<host>/<owner>/<name>/pull/<n>`).
+
+:Review {sha}                                                 *:Review-sha*
+    One commit, against its parent. {sha} is 7 or more hex characters.
+
+:Review since [{rev}]                                       *:Review-since*
+    The catch-up on the current branch (|lookout-catch-up|), from {rev} or,
+    without it, from your last look.
+
+:Review pick                                                 *:Review-pick*
+    A picker of the open PRs: review requested from you first, then yours,
+    then the rest, each most recently updated first. When `max_prs` leaves
+    some out, the header says `showing 200 of 340 open PRs`.
+
+:Review worktree                                         *:Review-worktree*
+    Reopens the current tab's open-PR review in a private checkout:
+    a detached worktree at the PR head, under
+    `<git common dir>/lookout/worktrees/`, with real, editable files. An
+    existing checkout is reused as it stands, your edits and commits in it
+    untouched. Says so when the tab reviews no open PR.
+
+:Review refresh                                           *:Review-refresh*
+    Refreshes the PR index now. Works while the repository's overlay is
+    off, and then tries again from the start.
+
+:Review done                                                 *:Review-done*
+    Marks the current tab's catch-up done: your last look moves to the head
+    the tab reviewed. Same as `D` in a catch-up's panel.
+
+:Review close                                               *:Review-close*
+    Closes the current review tab. |:tabclose| ends a review as well.
+
+Any other argument shows the accepted forms in one line.
+
+                                                      *:Lookout* *lookout-log*
+:Lookout log
+    The last 200 git and gh runs, oldest first, with their outcome,
+    duration against their timeout, operation and arguments, merged with
+    the current session's notes: a stored item the parser had to drop
+    (|lookout-dropped|), a GitHub record it could not read, your reviews
+    older than the newest 100 that were not read, and each part of a diff
+    lookout could not show (a section naming no file, a hunk cut short, an
+    `@@` line that is no hunk header, a line outside any hunk). Nothing is
+    written to disk and no token, body or source line is recorded.
+    `q` (`keys.views.log.close`) closes it.
+
+==============================================================================
+5. THE REVIEW TAB                                            *lookout-review*
+
+A review opens in a new last tab and leaves your other tabs alone. The first
+file appears in the pane on the right, then the panel on the left:
+>
+    #142 refactor auth
+    alice → main · ✓ checks · checked out
+    ⚠ local +2 / PR +1 (reviewing PR head)
+    ↻ 3 commits since your last look [i]
+    ▸ Description
+    Files  3/7 viewed
+      ✓ M src/auth.ts  💬1  +12 −4
+        M src/user.ts  +3 −1
+    Threads  2 open · 1 resolved
+    Pending  1 draft
+    Outdated  0
+    ▸ Commits (4)
+<
+                                                              *lookout-panel*
+The panel ~
+- The first line names the review: `#142 <title>`, a commit's short SHA and
+  subject, a branch, or `<branch> since your last look`.
+- The second line, for a PR: author, base branch, the head commit's check
+  status (`✓ checks`, `✗ checks`, `● checks`) and, for an open PR,
+  `snapshot`, `checked out` or `checked out · private`. A merged or closed PR
+  says who merged or closed it and when. A commit shows its author, a branch
+  `<branch> → <merge base>`, a catch-up `<branch> · <from>..<to>`.
+- `⚠ local +N / PR +M (reviewing PR head)` when your checkout of the PR has
+  diverged from GitHub's head; the review shows GitHub's head.
+- `↻ N commits since your last look [i]` when the PR moved since you last
+  reviewed it (|lookout-interdiff|).
+- Files: `✓` viewed, `•` changed since you viewed it, blank unviewed. A
+  file is viewed at its content, so a push that changes it turns `✓` into
+  `•`. Generated files (marked `linguist-generated`, or a lockfile)
+  collapse into one line; `<CR>` on it lists them.
+- Threads, Pending (drafts, or notes on a target without a PR), Outdated
+  and Commits. Description and Commits start collapsed.
+
+Every line acts on `<CR>`:
+- a file opens in the pane; on the file the pane already shows, `<CR>`
+  moves to its next change, so repeated `<CR>` walks its changes;
+- a hunk line under an expanded file (`=`) opens the file at that line;
+- a thread opens the thread view, a draft or note its composer;
+- a commit narrows the review to that commit (`<BS>` widens back);
+- a section header, Description or the generated line folds or unfolds;
+- the `↻` line enters the interdiff;
+- the first two lines open the PR, commit or compare view in the browser,
+  as `gx`.
+
+The tab label and |lookout.review_status()| read `#142 · 3/7 · 1 draft`.
+
+                                                               *lookout-pane*
+The pane ~
+The pane shows one changed file with the diff inline over it: the file's
+own lines, deleted lines as virtual lines above the change (so line numbers
+stay honest), added lines and changed words highlighted, unchanged runs
+folded. `t` switches to a side-by-side split, the base read-only on the
+left; the cursor line and open folds carry across.
+
+The file is
+- your real file, when you review a PR whose branch you have checked out, a
+  private checkout (|:Review-worktree|), a branch or a catch-up: LSP,
+  editing and `:w` work as usual;
+- otherwise a read-only buffer of the git object (`lookout://…`, or a
+  `fugitive://` buffer with vim-fugitive, |lookout-fugitive|).
+
+An object missing locally (after a force-push, say) is fetched once and
+read again before lookout gives up with `object_missing`.
+
+==============================================================================
+6. REVIEW KEYS                                          *lookout-review-keys*
+
+Buffer-local keys of the review tab. Each is remappable under its config
+name or disabled with `false` (|lookout-keys|). `g?` in the panel lists the
+keys active for the review at hand; an action that does not apply to it
+(`s` on a commit, `D` outside a catch-up) is neither mapped nor listed.
+
+In the panel, the pane's files and object buffers:
+
+  `]c` `[c`   `next_hunk`, `prev_hunk`
+            next / previous hunk, one stop per hunk; in split mode in
+            either window, the base window stopping at each hunk's base side
+  `]f` `[f`   `next_file`, `prev_file`
+  `]u`      `next_unviewed`         next unviewed file
+  `]t` `[t`   `next_thread`, `prev_thread`
+            next / previous thread or draft sign
+  `K`       `thread_peek`           the threads on the line in a float,
+                                    else the LSP hover
+  `gF`      `goto_worktree`         this line in your working tree's file,
+                                    in a new tab
+  `gx`      `browse`                open on GitHub: the file at this line,
+                                    or the panel line's PR, commit, file,
+                                    thread or compare view
+  `t`       `toggle_layout`         inline / side-by-side
+  `c`       `comment`               comment on the line, or the Visual
+                                    range
+  `S`       `suggest`               suggest a change to the line or range
+                                    (on the head's side)
+  `C`       `file_comment`          comment on the whole file; on a draft's
+                                    panel line, turn it into a file comment
+
+In the panel only:
+
+  `<CR>`     `open`            open the line (|lookout-panel|)
+  `<BS>`     `widen`           back from a narrowed or interdiff view
+  `=`        `expand_diff`     expand or collapse the file's diff in place
+  `<Space>`  `toggle_viewed`   toggle viewed, then go to the next unviewed
+  `s`        `submit`          submit the review (PRs, |lookout-submit|)
+  `R`        `refresh`         refresh the index, the PR, its threads and
+                             the review state
+  `i`        `interdiff`       what changed since your last review (open
+                             PRs, |lookout-interdiff|)
+  `D`        `caught_up`       mark the catch-up done (catch-ups)
+  `y`        `copy_notes`      copy the local notes as markdown (commits,
+                             branches, catch-ups)
+  `g?`       `help`            list the active keys
+  `q`        `close`           close the review
+
+                                                    *lookout-editable-files*
+In your real, editable files the bare `c`, `S`, `C` and `t` would shadow
+Vim's change, substitute, change-to-end and till, so there they bind under
+`keys.worktree`:
+
+  `<leader>rc`   `keys.worktree.comment`
+  `<leader>rS`   `keys.worktree.suggest`
+  `<leader>rC`   `keys.worktree.file_comment`
+  `<leader>rt`   `keys.worktree.toggle_layout`
+
+The panel and read-only buffers keep the bare keys. A key set by the user
+that clashes with another action's key in the same buffers is refused at
+setup with a message naming both.
+
+==============================================================================
+7. COMMENTS, THREADS AND SUBMITTING                        *lookout-comments*
+
+                                                           *lookout-composer*
+`c`, `S` and `C` open the composer under the line, titled with the place and
+showing the code it is about. Commenting again on the same lines resumes
+that draft.
+
+  `<C-s>` or `:w`   `keys.views.composer.save`: save; the float stays open
+  `q`             keep the text and close
+  `:q!`           discard the draft
+
+On a PR, a comment is a draft anchored to the PR's pushed head, kept on disk
+until you submit it. When the code under a draft changes (a push, or your
+edits in a branch review), the draft follows it (shown `↷` moved) or, when
+its lines were rewritten, lands in Outdated with the code it was written
+on. A draft is never placed on different code.
+
+On a commit, a branch or a catch-up there is no PR to post to: the same keys
+write local notes, kept the same way. `y` in the panel copies every note as
+markdown, each with its `path:line` and quoted code.
+
+                                                            *lookout-threads*
+GitHub's review threads show as signs (`●` open, `✓` resolved, `✎` your
+draft). `K` peeks the threads on the line without taking the cursor; the
+peek closes when the cursor moves. `<CR>` on a thread in the panel opens
+the thread view: the conversation, and a reply area below it.
+`keys.views.thread`:
+
+  `<C-s>` or `:w`   `send`: post the reply at once
+  `<C-r>`         `toggle_resolved`
+  `q`             `close`
+  `:q!`           in the reply area: discard the reply
+
+A reply GitHub refuses keeps its text, stored until it posts or you discard
+it.
+
+                                                             *lookout-submit*
+`s` opens the submit view: a summary of the drafts and an editor for the
+review body. `keys.views.submit`:
+
+  `<Tab>`   `next_event`: Comment, Approve or Request changes
+  `<C-s>`   `confirm`: post everything as one review
+  `q`       `cancel`
+
+Only Comment is offered on your own PR and on merged or closed PRs. A draft
+GitHub cannot place on the diff goes into the review body as `path:line`
+with its code quoted; the summary lists those under "Into the body" before
+you confirm. GitHub takes a review whole or not at all: a rejection keeps
+every draft and says why per thread.
+
+Submission is exactly once. Before posting, lookout records the submission
+in the review file. When GitHub gives no answer (a timeout, a lost
+connection) the record stays: the next `s` first asks GitHub for your
+reviews on the PR and, finding the one sent, settles it without posting.
+If none is found it waits until the earlier request is surely over
+(`timeouts.submit_ms` rounded up, plus 30 seconds) and then posts once.
+
+==============================================================================
+8. HISTORY: BLAME, CATCH-UP, INTERDIFF                      *lookout-history*
+
+                                                              *lookout-blame*
+`<leader>rb` (`keys.blame_pr`) on a line shows, in the peek float, the PR
+that last changed it (merged into the default branch), or the commit when
+it was a direct push, or that the line is not committed. `o` opens the
+review of that PR or commit, `y` copies its URL. A commit's PRs are cached
+for good in `lookout/commit-prs/<repo>.json` under the git common directory
+(|lookout-state|) once GitHub names a merged one. The same key works in
+vim-fugitive's `:Git blame` buffers, on the commit the line names
+(|lookout-fugitive|).
+
+                                                           *lookout-catch-up*
+A catch-up reviews what landed on a branch since your last look:
+`refs/lookout/last-look/<branch>`..the branch's head, grouped by the PR
+that landed each commit (a direct push says so). The first time, you pick
+the start among the 20 most recent merges. `D` in the panel, or
+|:Review-done|, moves your last look to the head the tab reviewed; when
+another Neovim moved it meanwhile, it stays where that one put it, and
+lookout says so.
+
+                                                          *lookout-interdiff*
+lookout remembers, per open PR, the head you last did review work at: the
+first time you mark a file viewed, save a draft, post a reply or submit at
+a head, `refs/lookout/reviewed/<n>` moves to it. Opening or reading records
+nothing. When the PR has moved on since, the panel shows
+`↻ N commits since your last look [i]`, and `i` shows only what changed
+between the two heads, over the PR's files. When the PR was rebased the
+header says so, since the interdiff then includes the base's changes.
+
+==============================================================================
+9. CONFIGURATION                                             *lookout-config*
+
+The defaults: >lua
+    require("lookout").setup({
+      include_drafts = true,  -- draft PRs in the overlay
+      max_prs = 200,          -- open PRs indexed, at least 1
+      ttl_s = 120,            -- buffer entry refreshes once this passed
+      debounce_ms = 150,      -- quiet time after an edit
+      virt_text = true,       -- overlay labels shown at start
+      timeouts = { gh_ms = 30000, fetch_ms = 120000,
+                   git_ms = 10000, submit_ms = 60000 },
+      repos = {},
+      generated = { lockfiles = { --[[ see below ]] } },
+      keys = { --[[ see lookout-keys ]] },
+    })
+<
+include_drafts                                       *lookout-include_drafts*
+    Draw draft PRs in the overlay, dimmer than ready ones.
+
+max_prs                                                     *lookout-max_prs*
+    How many open PRs the index holds, most recently updated first. PRs
+    beyond it are not drawn; |:Review-pick| and |:checkhealth| say how
+    many are left out.
+
+ttl_s                                                         *lookout-ttl_s*
+    Entering a buffer refreshes the index once this many seconds passed
+    since the last try. Focus and |:Review-refresh| always refresh.
+
+debounce_ms                                             *lookout-debounce_ms*
+    After an edit, how long lookout waits before the overlay, and a branch
+    review, follow it.
+
+virt_text                                                 *lookout-virt_text*
+    Whether the overlay's labels show at start (`<leader>rv` toggles).
+
+                                                           *lookout-timeouts*
+timeouts
+    Milliseconds, each a positive whole number. Every process lookout runs
+    is killed at its kind's timeout and answers a failure; nothing waits
+    forever and nothing blocks the editor.
+      `gh_ms`       one GitHub API call
+      `fetch_ms`    one `git fetch` of PR heads
+      `git_ms`      one local git command
+      `submit_ms`   a review submission; past it the outcome is unknown and
+                  the next `s` checks before posting (|lookout-submit|)
+
+                                                              *lookout-repos*
+repos
+    Which GitHub repository a checkout reviews, by its toplevel path or by
+    `origin`'s `owner/name`, as a remote name or an `owner/name`: >lua
+      repos = {
+        ["/home/me/src/app"] = "upstream",
+        ["me/app"] = "acme/app",
+      }
+<   Without an entry lookout uses the remote of `origin`'s fork parent when
+    you have one locally, else `origin`. An `owner/name` with no local
+    remote is fetched from `https://<host>/<owner>/<name>.git`.
+
+generated.lockfiles                                 *lookout-generated*
+    File names the panel collapses as generated, replacing the default
+    list: package-lock.json, npm-shrinkwrap.json, yarn.lock,
+    pnpm-lock.yaml, bun.lock, bun.lockb, deno.lock, Cargo.lock,
+    Gemfile.lock, poetry.lock, Pipfile.lock, pdm.lock, uv.lock, pixi.lock,
+    composer.lock, go.sum, go.work.sum, flake.lock, mix.lock, rebar.lock,
+    pubspec.lock, Podfile.lock, Package.resolved, Cartfile.resolved,
+    packages.lock.json, paket.lock, gradle.lockfile, MODULE.bazel.lock,
+    stack.yaml.lock, cabal.project.freeze, conan.lock, shard.lock,
+    lazy-lock.json. A file marked `linguist-generated` in the PR
+    head's `.gitattributes` is generated too; `-linguist-generated` or
+    `linguist-generated=false` shows a lockfile's diff.
+
+                                                               *lookout-keys*
+keys
+    Every key is a left-hand side, or `false` to leave it unmapped. Within
+    one place (the global keys, each buffer kind of the review tab, each
+    float) one key runs one action: a clash is refused at setup with a
+    message naming both settings. >lua
+      keys = {
+        -- overlay (global Normal mode)
+        next_pr = "]p", prev_pr = "[p",
+        peek = "<leader>rp", picker = "<leader>rP",
+        toggle_virt_text = "<leader>rv", blame_pr = "<leader>rb",
+
+        -- review tab, by action name (lookout-review-keys), e.g.
+        next_hunk = "]c", submit = "s", copy_notes = false,
+
+        -- the review keys that differ in editable files
+        worktree = { comment = "<leader>rc", suggest = "<leader>rS",
+                     file_comment = "<leader>rC",
+                     toggle_layout = "<leader>rt" },
+
+        -- floats and views
+        views = {
+          peek = { next = "<Tab>", prev = "<S-Tab>", yank = "y",
+                   open = "o", close = "q", close_alt = "<Esc>" },
+          thread = { send = "<C-s>", toggle_resolved = "<C-r>",
+                     close = "q" },
+          composer = { save = "<C-s>" },
+          submit = { next_event = "<Tab>", confirm = "<C-s>",
+                     cancel = "q" },
+          help = { close = "q" },
+          log = { close = "q" },
+        },
+      }
+<   The review actions: `next_hunk` `prev_hunk` `next_file` `prev_file`
+    `next_unviewed` `next_thread` `prev_thread` `thread_peek`
+    `goto_worktree` `toggle_layout` `browse` `help` `submit` `refresh`
+    `interdiff` `caught_up` `expand_diff` `toggle_viewed` `open` `widen`
+    `close` `comment` `suggest` `file_comment` `copy_notes`.
+
+==============================================================================
+10. STATUSLINE AND TABLINE                               *lookout-statusline*
+
+                                                    *lookout.overlay_status()*
+require("lookout").overlay_status()
+    The current buffer's overlay: `⎇ 3 PRs`, `⎇ 3 PRs · stale 9m` while the
+    last refresh failed, or "" (no PR touches it, or the overlay is off).
+
+                                                     *lookout.review_status()*
+require("lookout").review_status()
+    The current review tab's summary: label, viewed files of all files, and
+    drafts (notes on a target without a PR), `#142 · 3/7 · 1 draft`; "" in
+    a tab holding no review.
+
+                                                           *t:lookout_label*
+t:lookout_label
+    Each review tab's summary, as |lookout.review_status()| gives it, for a
+    tabline. The panel window's status line shows it too.
+
+User events, fired with |nvim_exec_autocmds()| (modelines off):
+
+  *LookoutRefreshed*        after every refresh of a repository's index
+  *LookoutOverlayChanged*   after the overlay of a buffer was drawn or
+                          cleared; data: `{ bufnr = <buffer> }`
+  *LookoutReviewChanged*    after a review tab's panel was drawn
+                          (`what = "panel"`), its pane showed a file
+                          (`"file"`) or its review state changed
+                          (`"state"`); data: `{ tab = <tabpage>, what = … }`
+
+A statusline: >lua
+    vim.o.statusline = "%f %m%="
+      .. "%{v:lua.require'lookout'.overlay_status()} "
+      .. "%{v:lua.require'lookout'.review_status()}"
+
+    vim.api.nvim_create_autocmd("User", {
+      pattern = { "LookoutRefreshed", "LookoutOverlayChanged",
+                  "LookoutReviewChanged" },
+      callback = function() vim.cmd.redrawstatus() end,
+    })
+<
+With lualine, use the two functions as components and redraw with
+`require("lualine").refresh()` on the same events.
+
+A tabline naming review tabs by their summary: >lua
+    function _G.lookout_tabline()
+      local s = ""
+      for i, tab in ipairs(vim.api.nvim_list_tabpages()) do
+        local label = vim.t[tab].lookout_label
+        if not label then
+          local win = vim.api.nvim_tabpage_get_win(tab)
+          local buf = vim.api.nvim_win_get_buf(win)
+          local name = vim.api.nvim_buf_get_name(buf)
+          label = name ~= "" and vim.fn.fnamemodify(name, ":t") or "[No Name]"
+        end
+        local hl = tab == vim.api.nvim_get_current_tabpage()
+          and "%#TabLineSel#" or "%#TabLine#"
+        s = s .. hl .. "%" .. i .. "T " .. label:gsub("%%", "%%%%") .. " "
+      end
+      return s .. "%#TabLineFill#%T"
+    end
+    vim.o.showtabline = 2
+    vim.o.tabline = "%!v:lua.lookout_tabline()"
+
+    vim.api.nvim_create_autocmd("User", {
+      pattern = "LookoutReviewChanged",
+      callback = function() vim.cmd.redrawtabline() end,
+    })
+<
+==============================================================================
+11. HIGHLIGHTS                                           *lookout-highlights*
+
+Defined as defaults: a group you or your colorscheme define keeps your
+definition. They are set again after |:colorscheme|.
+
+  LookoutOverlay{Exact,Nearby,Insert}{Open,Draft,Mine}
+        the overlay's nine sign groups, by mark kind and PR kind, such as
+        LookoutOverlayNearbyDraft; each Insert group links to the matching
+        Exact one
+  LookoutOverlayLabel         the overlay's labels (links to Comment)
+  LookoutChecksPass           `✓ checks` (links to DiagnosticOk)
+  LookoutChecksFail           `✗ checks` (links to DiagnosticError)
+  LookoutChecksPending        `● checks` (links to DiagnosticWarn)
+  LookoutThreadOpen           an open thread's sign
+  LookoutThreadResolved       a resolved thread's sign
+  LookoutThreadPending        a draft's sign
+
+The pane uses |hl-DiffAdd|, |hl-DiffDelete| and |hl-DiffText|.
+
+==============================================================================
+12. INTEGRATIONS                                       *lookout-integrations*
+
+All optional, detected when used, never required.
+
+                                                          *lookout-telescope*
+telescope.nvim ~
+The PR pickers (`<leader>rP`, |:Review-pick|) and the catch-up's start
+picker are Telescope's when it loads, previewing each PR's changes or
+summary; a lazily loaded Telescope is picked up at the next pick. Without
+it they are |vim.ui.select()|, beside a preview float listing every entry's
+preview under its number.
+
+                                                           *lookout-fugitive*
+vim-fugitive ~
+Read-only files are fugitive's own buffers,
+`fugitive://<git common dir>//<sha>/<path>`, so `:Gdiffsplit` and
+`:GBrowse` work in them; lookout first makes sure the object is present
+(fetching it once when not). Without fugitive, read-only files are
+lookout's own `lookout://<repo>/<sha>/<path>` buffers.
+
+In fugitive's `:Git blame` buffers (filetype `fugitiveblame`) the blame
+key (`keys.blame_pr`, `<leader>rb`) is mapped to the buffer. It answers in
+the peek float as |lookout-blame| does, for the commit the cursor line
+names: the PR merged into the default branch that brought it, else the
+commit itself. A line naming no commit shows that it is not committed. A
+blame fugitive ran in another repository than the current directory's is
+refused with one error line naming both. `keys.blame_pr = false` maps the
+key in neither place. |lookout-blame| itself needs no fugitive.
+
+                                                              *lookout-relay*
+relay.nvim ~
+In a review tab's files and thread floats, relay's own draft, ask and
+basket keys (whatever you mapped them to) send PR-aware items; lookout adds
+no key of its own and relay is not changed. A Visual selection sends its
+lines; Normal mode the whole buffer.
+- A real file sends a reference (`src/auth.ts:40-62`).
+- A read-only file, either side, sends text with its origin,
+  `#142:src/auth.ts:40-62 (head <sha>)` (or `(base <sha>)`) for a PR, else
+  `<short sha>:<path>:<range>`, then a fenced `diff` block. The block holds
+  the hunks of the target's diff (git's, no context lines, renames found)
+  that overlap the selected lines on their side; when no hunk overlaps,
+  the selected lines themselves as unchanged context lines; for a root
+  commit, the whole file as one added hunk. The diff is read at the first
+  send in a review and kept for the next ones (a branch's base side,
+  diffed against the working tree, is read at each send). The send waits
+  for it at most `timeouts.git_ms` plus `timeouts.fetch_ms`; a failed or
+  late read is one error line and nothing is sent.
+- A thread, from the `K` peek or the thread view, is quoted with
+  attribution, opener and replies: each comment introduced as
+  `Written by @<author> on GitHub, not by me:`. In a float showing
+  several threads, the selection's first line picks the thread.
+Every send ends with a context line naming the target. A PR's:
+  `PR #142 "refactor auth" by alice · base <short> · head <short> · see:
+  git diff <base>...<head> -- src/auth.ts`
+A catch-up's names every merged PR that changed the file (or `direct
+pushes, no PR`) and `git diff <from>..<to>`; a branch review's its merge
+base, `head: working tree, unsaved edits included` and
+`git diff <merge base>`; a commit's `Commit <short> "<subject>" by
+<author>`, its parent (`base none` for a root commit) and
+`git show <short>`.
+Titles are single-lined and control characters removed. Sending posts,
+writes and drafts nothing on GitHub. In a view narrowed to one commit, and
+in any buffer outside a review tab, relay's keys are relay's own.
+
+                                                       *lookout-relay-limits*
+Accepted limits:
+- The ask list is relay's default questions, not your own: relay exposes
+  no live configuration to read them from.
+- A basket item from a real file is text, not a reference: relay's basket
+  takes snapshots, so lookout gives it one holding the lines as text.
+
+==============================================================================
+13. WHERE STATE LIVES                                         *lookout-state*
+
+Everything is under the git common directory, so every worktree of a
+repository shares it:
+
+  `lookout/reviews/<repo>/<review>.json`   drafts, viewed marks, notes and
+                                         submission records, one file per
+                                         review
+  `lookout/commit-prs/<repo>.json`         blame's commit-to-PR cache
+  `lookout/saved/…`                        what this checkout last saved,
+                                         to detect edits replaced elsewhere
+  `lookout/worktrees/<repo>-<n>`           private checkouts
+
+                                                          *lookout-checkouts*
+A private checkout is removed when its PR is closed and it is clean, after
+any review tab of it closed. One with uncommitted changes is kept and
+listed by |:checkhealth| lookout.
+
+                                                               *lookout-refs*
+Refs: `refs/lookout/pr/<n>` and `refs/lookout/base/<n>` (PR heads and
+bases, deleted once the PR leaves the index), `refs/lookout/commit/<oid>`
+(objects fetched by id), `refs/lookout/reviewed/<n>` (|lookout-interdiff|)
+and `refs/lookout/last-look/<branch>` (|lookout-catch-up|). The reviewed
+and last-look refs move by compare-and-swap, so two Neovims never undo each
+other's move.
+
+Saving reads the file again under its lock and merges item by item, so two
+Neovims on one review keep each other's items as long as both can parse
+them (|lookout-dropped|). When another session replaced an item you
+wrote, lookout says so once. The review is read-only, announced once, when
+its file is not lookout's JSON, holds a submission record lookout cannot
+parse, or was written by a newer lookout: lookout never overwrites such a
+file.
+
+                                                            *lookout-dropped*
+Stored items that fail parsing are lost ~
+Every read parses each stored draft, viewed mark, note and refused reply
+on its own, and drops one that fails (a hand edit, or a field another
+lookout build writes and this one rejects); a section that is not an
+object is dropped whole. The rest of the file is used. A drop is one line
+in |lookout-log| and shows no message. The next write by any session that
+dropped the item (a save, or a submission's claim or settle) rebuilds the
+file from what parsed, so the item is erased from disk for good, and the
+session that wrote it is not told. lookout keeps no copy of a dropped
+item; whether it should is an open decision.
+
+                                                                *lookout-nfs*
+Locking ~
+The review file is locked with the kernel's `flock` while it is written
+(through LuaJIT `ffi`; held milliseconds, released when Neovim exits,
+however it exits). On NFS `flock` may not hold between machines: keep a
+repository two machines review at once on a local disk. Without `ffi`
+nothing is saved and every save says why.
+
+                                                           *lookout-modeline*
+Modelines ~
+Every buffer and float lookout makes has 'modeline' off and its text
+cleaned of control characters, and fugitive's object buffers are loaded
+with modelines off. Real files, including those in private checkouts, are
+your own buffers: their modelines follow your 'modeline' setting, as for
+any file you open.
+
+==============================================================================
+14. HEALTH, ERRORS AND THE LOG                               *lookout-health*
+
+|:checkhealth| lookout reports, each problem with how to fix it:
+- whether setup ran, or lookout failed to load;
+- the GitHub CLI, its version and the account logged in to the
+  repository's host;
+- the GitHub repository in use and how it was chosen (`origin`'s
+  repository, the one `origin` was forked from, or |lookout-repos|), the
+  state of its open-PR index, how many open PRs `max_prs` leaves out, and
+  the private checkouts kept because they have uncommitted changes;
+- Neovim (0.10 or later), git (2.40 or later for generated files) and
+  LuaJIT `ffi`;
+- the integrations (|lookout-integrations|). Each is optional: one not
+  installed is an info line, one installed that fails to load is a
+  warning (lookout works without it).
+  - relay.nvim: active, not active, or failed to load. When active, the
+    relay keys that send review context in review files and thread
+    floats, each with its action (`\as draft, \aa ask`), and that lookout
+    never posts or drafts what an agent writes; or, when relay's setup has
+    its keymaps off, that none of its selection keys is mapped
+    (|lookout-relay|).
+  - vim-fugitive: active or not active. When active, read-only review
+    files are its object buffers, so :Gdiffsplit and :GBrowse work in
+    them, and in its blame buffers the blame key (`keys.blame_pr`) shows
+    the line's pull request (|lookout-fugitive|).
+  - telescope.nvim: active (the pickers use it), not active (the pickers
+    use |vim.ui.select()|), or failed to load (a warning; the pickers use
+    |vim.ui.select()| meanwhile) (|lookout-telescope|).
+- the last failed run of each kind in |lookout-log|.
+It waits for the repository choice and for its own `gh` and `git` reads at
+most as long as |lookout-timeouts| allow. It changes nothing and notifies
+nothing.
+
+                                                             *lookout-errors*
+Every failure is one line naming what failed. The kinds:
+  not_git_repo, no_github_remote, gh_missing
+        the overlay switches off quietly for that repository
+  gh_unauthenticated   run `gh auth login --hostname <host>`
+  rate_limited         GitHub's rate limit is spent; says when it resets
+  fetch_failed         reading GitHub or the git remote failed, timeouts
+                       included. For a reply or a resolve whose outcome is
+                       unknown, the line says GitHub may have done it:
+                       check the thread before sending it again
+  pr_not_found         no such PR in this repository
+  object_missing       a git object is gone and one refetch did not help
+  submit_rejected      GitHub refused the review; nothing was posted
+  submit_unknown       no answer: the review may have posted, and the next
+                       `s` checks first. A cause other than GitHub's
+                       silence (`gh` missing, logged out) is named after
+                       the line and written to |lookout-log|
+  worktree_failed      the private checkout could not be made
+  reply_refused        GitHub refused a reply or a resolve
+  local_failed         a local operation failed: a save, a ref move, a
+                       lock wait over 2 seconds, a git command, or a
+                       saved-revs file read only in part (an edit another
+                       session replaced while this one was closed may then
+                       go unreported, see |lookout-state|)
+lookout never retries on its own, except one refetch of a missing object and
+the check before resubmitting.
+
+ vim:tw=78:ts=8:ft=help:norl:

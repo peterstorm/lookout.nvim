@@ -1,0 +1,10 @@
+.memory/
+.claude/cortex-memory.local.md
+.pi/cortex-memory.local.md
+.impeccable/
+tests/deps/
+.loom/completion-reports/
+
+# Loom run artifacts (review runs, engine state)
+.claude/reviews/
+.claude/state/

@@ -1,0 +1,195 @@
+-- Review:note_review_work, status, reload_state and pick (AD-20, FR-021, FR-064): the recorded head, the
+-- state reload and the PR picker.
+-- Driven through the shared world in orchestrator.support.review_world.
+
+local W = require("orchestrator.support.review_world")
+local result, review_doc, ok, err, sha, HEAD = W.result, W.review_doc, W.ok, W.err, W.sha, W.HEAD
+local C1, C2, BLOB_A, NOW, MERGED, pr_target = W.C1, W.C2, W.BLOB_A, W.NOW, W.MERGED, W.pr_target
+local world, open_pr, file_ctx = W.world, W.open_pr, W.file_ctx
+
+-- note_review_work, status, reload_state ------------------------------------------------------------------
+
+describe("Review:note_review_work", function()
+  it("records the loaded head the first time, and not again at that head", function()
+    local w = world()
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    w.review:handle(tab).note_review_work()
+    eq({ { pr = 142, head = HEAD, old = nil } }, w.reviewed.records)
+  end)
+
+  it("records nothing for a merged PR", function()
+    local w = world()
+    w.targets.answers.default = ok(pr_target(MERGED))
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    eq({}, w.reviewed.records)
+  end)
+
+  it("a lost reviewed-head CAS leaves the tab usable and records nothing again at that head", function()
+    local w = world()
+    w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 2, rebased = false } }
+    w.reviewed.record_answer = ok({ moved = false, now = C2 })
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    eq({ { pr = 142, head = HEAD, old = C1 } }, w.reviewed.records)
+    w.review:note_review_work(tab)
+    eq(1, #w.reviewed.records, "no second record against the stale old value")
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq("#142 · 1/3 · 0 drafts", w.view.labels[tab], "later work still runs")
+    eq({}, w.notes, "Reviewed passes its own failures to background; the tab says nothing")
+  end)
+
+  it("a failed reviewed-head record leaves the tab usable", function()
+    local w = world()
+    w.reviewed.record_answer = err({ kind = "local_failed", op = "update_ref", detail = "cannot lock ref" })
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    eq(1, #w.reviewed.records)
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq("#142 · 1/3 · 0 drafts", w.view.labels[tab])
+    eq({}, w.notes)
+  end)
+end)
+
+describe("Review:status and reload_state", function()
+  it("status is the review summary, empty for a tab that reviews nothing", function()
+    local w = world()
+    local tab = open_pr(w)
+    eq("#142 · 0/3 · 0 drafts", w.review:status(tab))
+    eq("", w.review:status(tab + 1000))
+  end)
+
+  it("reload_state reloads the tab's document and redraws it", function()
+    local w = world()
+    local tab = open_pr(w)
+    w.store.doc = review_doc.apply(review_doc.empty({ kind = "pr", n = 142 }), {
+      { kind = "put_viewed", viewed = { path = "src/a.lua", blob = BLOB_A } },
+    }, { now = NOW, rev_ids = { "elsewhere" } })
+    w.review:reload_state(tab)
+    eq(2, w.store.loads)
+    eq("#142 · 1/3 · 0 drafts", w.view.labels[tab])
+  end)
+end)
+
+-- pick ----------------------------------------------------------------------------------------------------
+
+describe("Review:pick", function()
+  local function summary(n, opts)
+    return vim.tbl_extend("force", {
+      number = n,
+      title = "PR " .. n,
+      author = { kind = "user", login = "alice" },
+      is_draft = false,
+      head_ref = "topic-" .. n,
+      head_oid = sha(0x200 + n),
+      base_ref = "main",
+      updated_at = NOW - n,
+      review_requested = false,
+      viewer_is_author = false,
+      files = { { path = "src/a.lua", additions = 3, deletions = 1 } },
+      files_truncated = false,
+    }, opts or {})
+  end
+
+  it("lists the index's PRs, review requested first, under the hidden-PR header, and opens the one chosen", function()
+    local w = world()
+    w.index = { kind = "fresh", index = { prs = { summary(1), summary(2, { review_requested = true }) }, total_open = 30, shown = 2 }, at = NOW, tried_at = NOW }
+    w.choose = 1
+    w.new():pick()
+    eq(1, #w.picks)
+    eq({ header = "showing 2 of 30 open PRs" }, w.picks[1].opts)
+    eq(2, w.picks[1].entries[1].pr.number)
+    truthy(w.picks[1].entries[1].text:find("#2 PR 2", 1, true), w.picks[1].entries[1].text)
+    eq({ kind = "pr", number = 2 }, w.targets.requests[1])
+  end)
+
+  it("from a stale index lists the PRs the stale index kept and opens the one chosen", function()
+    local w = world()
+    w.index = {
+      kind = "stale",
+      index = { prs = { summary(7), summary(8) }, total_open = 2, shown = 2 },
+      at = NOW - 600,
+      tried_at = NOW,
+      error = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "timeout" },
+    }
+    w.choose = 2
+    w.new():pick()
+    eq(1, #w.picks)
+    eq(
+      { 7, 8 },
+      vim.tbl_map(function(e)
+        return e.pr.number
+      end, w.picks[1].entries)
+    )
+    eq({ kind = "pr", number = 8 }, w.targets.requests[1])
+    eq({}, w.notes)
+  end)
+
+  it("a picker closed without a choice opens nothing, resolves nothing and says nothing", function()
+    local w = world()
+    w.index = { kind = "fresh", index = { prs = { summary(1), summary(2) }, total_open = 2, shown = 2 }, at = NOW, tried_at = NOW }
+    w.cancel = true
+    w.new():pick()
+    eq(1, #w.picks, "the picker was offered")
+    eq({}, w.targets.requests, "no PR resolved")
+    eq({}, w.view.tabs, "no tab")
+    eq({}, w.objects.pins, "nothing pinned")
+    eq({}, w.notes)
+  end)
+
+  it("with a good index asks the Session for no refresh", function()
+    local w = world()
+    w.index = { kind = "fresh", index = { prs = { summary(1) }, total_open = 1, shown = 1 }, at = NOW, tried_at = NOW }
+    w.new():pick()
+    eq({ {}, 1 }, { w.refreshes, #w.picks })
+  end)
+
+  it("without a good index refreshes manually first, then lists the index that refresh read", function()
+    for _, kind in ipairs({ "empty", "failing", "off" }) do
+      local w = world()
+      w.index = ({
+        empty = { kind = "empty" },
+        failing = { kind = "failing", tried_at = NOW, error = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "timeout" } },
+        off = { kind = "off", reason = { kind = "gh_missing" } },
+      })[kind]
+      w.refresh_answer = ok({ kind = "fresh", index = { prs = { summary(4) }, total_open = 1, shown = 1 }, at = NOW, tried_at = NOW })
+      w.new():pick()
+      eq({ "manual" }, w.refreshes, kind)
+      eq(1, #w.picks, kind)
+      eq(4, w.picks[1].entries[1].pr.number, kind)
+      eq({}, w.notes, kind)
+    end
+  end)
+
+  it("when the refresh fails loudly opens no picker and adds nothing to the Session's line: never no open PRs", function()
+    for _, e in ipairs({
+      { kind = "fetch_failed", from = "github", op = "open_prs", detail = "HTTP 502: Bad Gateway" },
+      { kind = "rate_limited", reset_at = NOW + 60 },
+    }) do
+      local w = world()
+      w.index = { kind = "failing", tried_at = NOW, error = e }
+      w.refresh_answer = err(e)
+      w.new():pick()
+      eq({ "manual" }, w.refreshes, e.kind)
+      eq({ 0, {} }, { #w.picks, w.notes }, e.kind .. ": the Session shows a manual refresh's loud failure, at ERROR")
+    end
+  end)
+
+  it("when the refresh fails quietly opens no picker and names why in one line, never no open PRs", function()
+    local w = world()
+    w.index = { kind = "off", reason = { kind = "gh_missing" } }
+    w.refresh_answer = err({ kind = "gh_missing" })
+    w.new():pick()
+    eq(0, #w.picks)
+    eq({ { msg = result.describe({ kind = "gh_missing" }), level = vim.log.levels.ERROR } }, w.notes)
+  end)
+
+  it("with no open PR opens no picker and says so in one line", function()
+    local w = world()
+    w.index = { kind = "fresh", index = { prs = {}, total_open = 0, shown = 0 }, at = NOW, tried_at = NOW }
+    w.new():pick()
+    eq(0, #w.picks)
+    eq({ { msg = "lookout: no open PRs", level = vim.log.levels.INFO } }, w.notes)
+  end)
+end)

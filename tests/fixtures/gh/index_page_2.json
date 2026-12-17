@@ -1,0 +1,84 @@
+{
+  "data": {
+    "repository": {
+      "pullRequests": {
+        "totalCount": 5,
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "Y3Vyc29yOnYyOpK5MjAyNi0xMS0zMFQxMjowMDowMFrOAAAAdw=="
+        },
+        "nodes": [
+          {
+            "number": 127,
+            "title": "Fix off-by-one in hunk header",
+            "author": null,
+            "isDraft": false,
+            "isCrossRepository": true,
+            "headRefName": "main",
+            "headRefOid": "658f22ec5a887596f010a8d64123825928795969",
+            "baseRefName": "main",
+            "updatedAt": "2026-12-09T08:30:12Z",
+            "viewerDidAuthor": false,
+            "viewerLatestReviewRequest": {
+              "requestedReviewer": {
+                "__typename": "User",
+                "login": "dana"
+              }
+            },
+            "files": {
+              "totalCount": 1,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": [
+                {
+                  "path": "lua/widgets/hunks.lua",
+                  "additions": 1,
+                  "deletions": 1,
+                  "changeType": "MODIFIED"
+                }
+              ]
+            }
+          },
+          {
+            "number": 119,
+            "title": "Docs: describe keymaps",
+            "author": {
+              "login": "carol"
+            },
+            "isDraft": false,
+            "isCrossRepository": false,
+            "headRefName": "carol/keymap-docs",
+            "headRefOid": "d3ffc037ae5275c15a6510e809495f6353afe0cf",
+            "baseRefName": "main",
+            "updatedAt": "2026-11-30T12:00:00Z",
+            "viewerDidAuthor": false,
+            "viewerLatestReviewRequest": null,
+            "files": {
+              "totalCount": 2,
+              "pageInfo": {
+                "hasNextPage": false,
+                "endCursor": null
+              },
+              "nodes": [
+                {
+                  "path": "doc/keymaps.txt",
+                  "additions": 0,
+                  "deletions": 57,
+                  "changeType": "DELETED"
+                },
+                {
+                  "path": "doc/widgets.txt",
+                  "additions": 61,
+                  "deletions": 0,
+                  "changeType": "ADDED"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

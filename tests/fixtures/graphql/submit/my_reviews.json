@@ -1,0 +1,52 @@
+{
+  "LookoutMyReviews": {
+    "data": {
+      "repository": {
+        "pullRequest": {
+          "number": 142,
+          "reviews": {
+            "pageInfo": { "hasPreviousPage": false, "startCursor": null },
+            "nodes": "$list"
+          }
+        }
+      }
+    }
+  },
+  "review": {
+    "id": "PRR_kwDOLookout${seq}",
+    "databaseId": "$seq",
+    "author": { "login": "octocat" },
+    "state": "COMMENTED",
+    "body": "$variables.body",
+    "submittedAt": "$now",
+    "commit": { "oid": "$variables.commitOID" },
+    "comments": { "totalCount": 0 },
+    "url": "https://github.com/lookout/demo/pull/142#pullrequestreview-${seq}"
+  },
+  "rejected": {
+    "stdout": {
+      "data": { "addPullRequestReview": null },
+      "errors": [
+        {
+          "type": "UNPROCESSABLE",
+          "path": ["addPullRequestReview", "threads", 0],
+          "locations": [{ "line": 2, "column": 3 }],
+          "message": "Pull request review thread line must be part of the diff"
+        },
+        {
+          "type": "UNPROCESSABLE",
+          "path": ["addPullRequestReview", "threads", 1],
+          "locations": [{ "line": 2, "column": 3 }],
+          "message": "Pull request review thread diff hunk can't be blank"
+        }
+      ]
+    },
+    "stderr": "GraphQL: Pull request review thread line must be part of the diff (addPullRequestReview.threads.0), Pull request review thread diff hunk can't be blank (addPullRequestReview.threads.1)\n",
+    "exit": 1
+  },
+  "lost": {
+    "stdout": "",
+    "stderr": "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n",
+    "exit": 1
+  }
+}

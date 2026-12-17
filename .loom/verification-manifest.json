@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 2,
+  "kind": "loom-verification-manifest",
+  "checks": [
+    {
+      "id": "project:suite",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "scripts/loom-test.ts",
+        "--junit",
+        ".loom/completion-reports/suite.junit.xml",
+        "--all"
+      ],
+      "cwd": ".",
+      "timeoutMs": 1800000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/suite.junit.xml"
+      }
+    }
+  ],
+  "acceptanceRunner": {
+    "executable": "bun",
+    "args": [
+      "scripts/loom-test.ts",
+      "--junit",
+      ".loom/completion-reports/acceptance.junit.xml",
+      "{files}"
+    ],
+    "cwd": ".",
+    "timeoutMs": 160000,
+    "report": {
+      "kind": "required-file",
+      "path": ".loom/completion-reports/acceptance.junit.xml"
+    }
+  },
+  "affectedRunner": {
+    "executable": "bun",
+    "args": [
+      "scripts/loom-test.ts",
+      "--junit",
+      ".loom/completion-reports/affected.junit.xml",
+      "{files}"
+    ],
+    "cwd": ".",
+    "timeoutMs": 100000,
+    "report": {
+      "kind": "required-file",
+      "path": ".loom/completion-reports/affected.junit.xml"
+    }
+  },
+  "testFileSuffixes": [
+    "_spec.lua"
+  ],
+  "distillPass": "on",
+  "taskMutationCheck": "off"
+}
