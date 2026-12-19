@@ -38,6 +38,13 @@ phase run in parallel and several modules are touched by more than one step:
 
 Each user wave ends on a coherent, green tree (NFR-022): no half-moved rule, no dead module, no second owner.
 
+**Budgets at every phase, not only at user gates.** Every Loom phase gate runs the same three manifest checks
+(Verification): both gate runs of the suite, each killed at 1.10 times its add7b10 wall time (NFR-003,
+SC-012), and the v1 latency specs at their declared budgets (NFR-002, FR-003). A latency or wall-time
+regression therefore fails the phase that introduced it. For example, W3's runtime check fails Phase 5 or
+Phase 6, not Phase 7. This replaces a W3 contract, which the user declined at the interview: the budgets are
+already decided by executable specs, and the manifest runs them at every phase.
+
 ---
 
 ## Architectural Decisions
@@ -63,7 +70,9 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   that span's reads), so no caller ever receives placements of a span the tab no longer shows.
 - LEFT-side drafts are placed against `span.base`, as the panel does in v1 (FR-024). For a PR's whole span
   that base is the merge base Comments used, so signs are unchanged; submission positioning (`placeable_of`,
-  `file_lines`) is untouched.
+  `file_lines`) is untouched. The FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`, written
+  and observed green on the W1 tree in Phase 3) hold this through setup: a narrowed and an interdiff view with
+  LEFT drafts keep the panel's lines, and post byte-identical positions read from the merge base.
 - The first range of each working-tree note (FR-064's moved mark ↷) is remembered by Placements for the
   tab's life, at `loaded(span)` and synchronously on entry to every `placed(cb)`, so Review's relocations
   (always after `loaded`, and after the fan-out that placed a newly created note) find it remembered.
@@ -152,8 +161,9 @@ line-translation primitive (ADR-0006).
 - `async.effect(fn, on_error)`: runs to its end whatever any tab does. The review document's save queue is
   the one tab-started effect flow (FR-032). The flows that belong to no tab and answer a caller (the internal
   flows of `shell/git.lua` and `shell/gh.lua`, Session's refresh, ObjectStore's three, HunkCache, Checkouts'
-  queue, `Targets.resolve`, `Reviewed.read`) are effect flows too (user ruling): FR-032's "exactly" is read as
-  "among work a tab or buffer starts", and ADR-0028 says so.
+  queue, `Targets.resolve`, `Reviewed.read`) are effect flows too (user ruling at the interview). The spec's
+  FR-032 and its Effect flow glossary entry were amended to match (change log, 2026-12-19). The save queue
+  stays the only effect flow a tab or buffer starts, and ADR-0028 records both halves.
 - `on_error` is required: `view` and `effect` raise at the call site when it is not a function, so starting a
   flow without one is impossible (FR-030). Named handlers in async (user ruling): `async.surface(msg)`
   re-raises on the next tick (ADR-0002's surfacing); `async.answering(cb, op, log)` logs, answers `cb` with
@@ -322,7 +332,8 @@ tests/orchestrator/branch_review_spec.lua — pure note cases deleted (moved)
 tests/matrix/drift_translation_spec.lua — anchor/drafts/notes/branch_review rows point at core/placement
 tests/acceptance/mapping_spec.lua       — requires core/placement for capture and relocate
 tests/harness/source_scan_spec.lua      — its nested-file example names a file that still exists
-tests/architecture/source_spec.lua      — scan: DraftDrift absent from lua/, tests/, doc/, README.md (SC-007)
+tests/architecture/refactor_spec.lua    — NEW: this refactor's structural scans, on architecture.source's tokenizer; W1: DraftDrift absent from lua/, tests/, doc/, README.md (SC-007)
+tests/architecture/core_tests_spec.lua  — NEW: SC-009 scan: the moved rules' specs start no git or gh process, make no buffer and no repository (below)
 CONTEXT.md                              — Item drift _Avoid_ names DraftDrift only as the retired name; Stale work _Mechanics_ names the save queue as the tab-started effect flow and the submission as a view flow (FR-034)
 docs/adr/0006-drift-line-translation-primitive.md — mentions of anchor.lua and DraftDrift pointed at core/placement and ItemDrift (historical text kept where it records the past)
 ```
@@ -332,6 +343,12 @@ docs/adr/0006-drift-line-translation-primitive.md — mentions of anchor.lua and
 ```
 lua/lookout/types/placements.lua        — NEW (---@meta): lookout.Placements, lookout.PlacementSpan, lookout.PlacedItems, lookout.PlacementsDeps, lookout.PlacementsModule
 tests/acceptance/placements_spec.lua    — NEW: CT-1's acceptance spec through setup
+```
+
+### W2 · Submission positioning rows (FR-024)
+
+```
+tests/matrix/left_positions_spec.lua    — NEW: the narrowed-span and interdiff rows with LEFT drafts (panel lines unchanged, posted positions byte-identical, read from the merge base) and the catch-all; written and observed green on the W1 tree
 ```
 
 ### W2 · Placements
@@ -361,7 +378,7 @@ CONTEXT.md                              — Placements _Mechanics_ (waits for th
 lua/lookout/async.lua                   — view, effect, await(start, dispose), all(starts, dispose), on_stale, surface, answering (run kept until Phase 7)
 lua/lookout/core/submit.lua             — replacement, record_of, typed_body, permitted_for
 lua/lookout/types/submit.lua            — lookout.Replacement, lookout.ReplacementInput
-tests/async_spec.lua                    — the flow kinds' rules (AS-023, AS-024, AS-025 runtime half, AS-027, AS-028)
+tests/async_spec.lua                    — the flow kinds' rules (AS-023, AS-024, AS-025 runtime half, AS-027, AS-028); a counting token: exactly one token call per answer a view flow awaits
 tests/core/submit_spec.lua              — replacement cases and properties (AS-030 to AS-032)
 ```
 
@@ -414,7 +431,7 @@ tests/shell/gh_spec.lua                 — as above
 ```
 lua/lookout/async.lua                   — run deleted
 tests/matrix/stale_work_spec.lua        — catch-all 1 rewritten (below); exemptions list replaced by the effect-flow list
-tests/architecture/source_spec.lua      — scans: no async.run; coroutine.create only in async.lua; no trial transition (SC-010)
+tests/architecture/refactor_spec.lua    — W3 scans: no async.run; coroutine.create only in async.lua; every async.view/async.effect call passes its handler (SC-008); no trial transition (SC-010)
 CONTEXT.md                              — Stale work _Mechanics_ names async.view / async.effect
 README.md                               — architecture notes, if they describe the async convention
 ```
@@ -691,6 +708,62 @@ existing line, settle rejected; on `unplaceable` take `reconcile_failed` and rep
 `placeable_of` and ask again; on `replace` claim and send with `{ won = "replaced", failed = "reconcile_failed" }`.
 **Depends on:** core/submit's existing plan, allowed_events, review_at
 
+### SC-009 scan: the moved rules are tested without processes (W1)
+
+**Responsibility:** Make "replace, don't layer" checkable. No test of a rule moved in this refactor may need a
+git or gh process, a buffer or a temporary repository (SC-009, AS-001, FR-004).
+**Files:** `tests/architecture/core_tests_spec.lua`
+**Rules** (read with `architecture.source`'s tokenizer, so comments and strings never trip it, as
+`tests/core/purity_spec.lua` does):
+- **Scanned specs:** a named list, `MOVED_RULE_SPECS`. It holds the specs of every core module that gains a moved
+  rule: `tests/core/{git_parse,gh_mutation,gh_parse,time,store_parse,store_merge,relay_item,threads,target,
+  history,review,drift,hunks,placement,submit_machine,submit}_spec.lua`. Each listed file must exist, so a
+  renamed spec fails the scan instead of leaving it. A Task that moves a rule into a core module not on the list
+  adds that module's spec to it.
+- **Requires fail closed:** a scanned spec may require only `lookout.core.*`, `core.support.*` and the named
+  pure helpers `support.gen`, `support.results`, `support.patch`, `support.display` and `architecture.source`.
+  Every other name is flagged: `support.world`, `support.repo`, `support.system`, `support.gh`,
+  `support.fake_git`, `support.driver`, `support.bench`, `acceptance.*`, `orchestrator.support.*`,
+  `lookout.shell.*`, `lookout.orchestrator.*`, `lookout.wiring.*`, `lookout`, `lookout.async`, and a computed
+  name.
+- **Forbidden reach:** a scanned spec references none of `vim.api`, `vim.system`, `vim.uv`, `vim.loop`,
+  `vim.fn.system`, `vim.fn.systemlist`, `vim.fn.jobstart`, `vim.fn.termopen`, `vim.fn.tempname`,
+  `vim.fn.bufadd`, `vim.fn.bufload`, `io.popen`, `os.execute` or `os.tmpname`.
+- **Helpers stay pure:** each allowed helper module is scanned for the same forbidden process, buffer and
+  temporary-file reach. `support.display` reads a window's config and is allowed that, but no buffer
+  creation, process or temporary file.
+- **Self-test:** fixtures in the spec show each flagged spelling is caught, and an allowed spec is clean.
+- **Controls:** fixture sources shaped like v1's edge tests (one requiring `support.repo` and running git, one
+  calling `vim.system`, one creating a buffer with `vim.api.nvim_create_buf`) are each flagged, so the scan
+  cannot pass vacuously.
+**Depends on:** `tests/architecture/source.lua`
+
+### FR-024 positioning rows (W2, written before Placements)
+
+**Responsibility:** Prove, through setup, that Placements moves where LEFT drafts are shown but never where
+they are posted (FR-024, spec Risks row 3).
+**Files:** `tests/matrix/left_positions_spec.lua`
+**Rows** (the CT-6 comments world, `tests/acceptance/support/comments_world.lua`; real git in a temporary
+repository with a bare origin; the stand-in gh's call log `LOOKOUT_FAKE_GH_LOG` and the fake git log
+`LOOKOUT_FAKE_GIT_LOG`):
+- **Narrowed view:** a PR of two commits, where the second commit's first parent is not the merge base. It has a
+  LEFT draft on merge-base lines 3 to 5, a RIGHT draft as control, and a LEFT draft written at the first commit.
+  The panel's draft lines are the same literal lines before narrowing, while narrowed to the second commit and
+  after widening back. `s` pressed while narrowed posts a Comment whose mutation `variables` JSON equals a
+  literal expected string byte for byte. The LEFT comment is at `side = "LEFT", startLine = 3, line = 5`, the
+  RIGHT one at its head lines. The git log shows `file_lines` and `placeable_of` reading the merge base, and no
+  read of the narrowed commit's parent for positioning.
+- **Interdiff view:** the same after a push, with a reviewed baseline and the interdiff view shown (set up as
+  `tests/acceptance/review_keys_spec.lua` sets up its interdiff): the same three checks.
+- **Catch-all:** the names `placeable_of` and `file_lines` appear only in `orchestrator/comments.lua`;
+  `orchestrator/placements.lua` names neither, nor `submit`, `placeable` or `review_at`. A Placements value
+  therefore cannot feed submission positioning.
+- **Frozen bytes:** the expected strings are literals written from the fixture's design and observed green on
+  the W1 tree in Phase 3, which equals v1 behaviour (the W1 gate passed). Phases 4 and 6 must keep them green
+  without editing them. A Task that changes an expected literal fails review (FR-001, FR-040).
+**Depends on:** the CT-6 comments world, `support.gh` (call log), `support.world` (git shim log),
+`support.source_scan`
+
 ---
 
 ## Data Flow
@@ -790,6 +863,7 @@ table records each changed row. A Task that changes a sibling updates its matrix
 | Stale work is dropped, never drawn (NFR-006) | `lua/lookout/async.lua` (`view`, `await`'s check) | view flows: `review.lua`, `comments.lua`, `history.lua`, `overlay.lua`, `placements.lua`, ReviewState's fan-out; effect flows: `review_state.lua` (save queue), `session.lua`, `object_store.lua`, `hunk_cache.lua`, `checkouts.lua`, `targets.lua`, `reviewed.lua`, `shell/git.lua`, `shell/gh.lua` | `tests/matrix/stale_work_spec.lua` | W2: Placements row (AS-021); W3: catch-all 1 becomes: (a) no `async.run` anywhere and `coroutine.create` only in `async.lua`; (b) every `async.view(` / `async.effect(` site passes a handler (runtime raise, plus a scan that each call has the required argument count); (c) no orchestrator calls a `lookout.Token` (`live()`, `current()`, `token()`, `.current()`) except Comments' `tab_of` and Review's key dispatch guards, which run outside any flow and are named in the spec; (d) no `await_current`/`answer_unless_stale`; catch-all 2 keeps "effect-flow files have no path to the screen" over the new effect list |
 | Approve and Request changes only through `allowed_events` (FR-055) | `lua/lookout/core/submit.lua` | `shell/submit_view.lua`, `orchestrator/comments.lua` (through `submit.replacement`), `core/gh_mutation.lua` | `tests/matrix/submit_events_spec.lua` | W3: Comments' row drives the replace through the decision; catch-all: `permitted_for` exists only in `core/submit.lua` |
 | Every notification is one clean line (AD-8) | `lua/lookout/shell/notify.lua` | adds `core/placement.lua` (`unreadable_notice`) | `tests/matrix/notify_text_spec.lua` | W2: rows for the combined line with hostile paths and reasons |
+| LEFT drafts are shown on the span base, posted from the merge base (FR-024) | `lua/lookout/orchestrator/comments.lua` (`file_lines`, `placeable_of`) | `orchestrator/placements.lua` (shows LEFT drafts on `span.base`, never positions), `orchestrator/review.lua` (narrow, widen, interdiff views) | `tests/matrix/left_positions_spec.lua` (NEW) | Phase 3: narrowed and interdiff rows plus catch-all, observed green on the W1 tree; Phases 4 and 6 keep them green with their expected literals unedited |
 | Missing objects refetch once (FR-074, AD-22) | `lua/lookout/orchestrator/object_store.lua` | Comments' placement read moves to `placements.lua` | `tests/matrix/object_refetch_spec.lua` | W2: the row moves |
 
 ---
@@ -799,6 +873,12 @@ table records each changed row. A Task that changes a sibling updates its matrix
 Each phase ends with a **Completes** line: the FR and AS ids whose last piece it builds. Every task's suite
 must stay green except CT-1's frozen acceptance spec between Phase 3 and Phase 4. The CT-1 contract task
 belongs to **Phase 3**, not Phase 1: W1's user gate (after Phase 2) requires a fully green suite (SC-001).
+
+**Every phase's gate** runs the three wave-scope manifest checks in Verification, in order:
+`project:suite`, `project:suite-seed2` and `project:latency`. Together they hold, at every phase, FR-002
+(the v1 suite), FR-003 and NFR-002 (latency at the declared budgets), and NFR-003 and SC-012 (each run within
+1.10 times its add7b10 wall time). They also run the stale-work matrix (SC-011), which is inside `--all`. A
+phase whose gate fails any check is not done. Each **Gate** line below names what that phase most risks.
 
 ### Phase 1: W1 pure rules and hunk primitive (no dependencies)
 
@@ -818,6 +898,8 @@ Tasks run in parallel, one per group; they touch disjoint files.
 - Move `worktree_files`' pure rule to `core/review.lua` (FR-008).
 - LC-1: `unmatched` returns `next`; Comments' `reconcile` uses it; properties (AS-033, AS-034).
 - **Files:** `lua/lookout/core/git_parse.lua`, `lua/lookout/shell/git.lua`, `tests/core/git_parse_spec.lua`, `tests/shell/git_spec.lua`, `lua/lookout/core/gh_mutation.lua`, `lua/lookout/core/gh_parse.lua`, `lua/lookout/core/time.lua`, `lua/lookout/shell/gh.lua`, `tests/core/gh_mutation_spec.lua`, `tests/core/gh_parse_spec.lua`, `tests/core/time_spec.lua`, `tests/shell/gh_spec.lua`, `lua/lookout/core/store_parse.lua`, `lua/lookout/core/store_merge.lua`, `lua/lookout/shell/store.lua`, `tests/core/store_parse_spec.lua`, `tests/core/store_merge_spec.lua`, `tests/shell/store_spec.lua`, `lua/lookout/core/relay_item.lua`, `lua/lookout/core/threads.lua`, `lua/lookout/core/target.lua`, `lua/lookout/wiring/integrations.lua`, `tests/core/relay_item_spec.lua`, `tests/core/threads_spec.lua`, `tests/core/target_spec.lua`, `tests/wiring/integrations_wiring_spec.lua`, `lua/lookout/core/history.lua`, `lua/lookout/shell/fugitive.lua`, `lua/lookout/wiring/history.lua`, `tests/core/history_spec.lua`, `tests/shell/fugitive_spec.lua`, `tests/wiring/history_wiring_spec.lua`, `lua/lookout/core/drift.lua`, `lua/lookout/core/hunks.lua`, `lua/lookout/core/inline.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/types/mapping.lua`, `tests/core/drift_spec.lua`, `tests/core/hunks_spec.lua`, `tests/core/inline_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `lua/lookout/core/review.lua`, `lua/lookout/orchestrator/review.lua`, `tests/core/review_spec.lua`, `tests/orchestrator/review_worktree_spec.lua`, `lua/lookout/core/submit_machine.lua`, `lua/lookout/types/submit.lua`, `lua/lookout/orchestrator/comments.lua`, `tests/core/submit_machine_spec.lua`
+- **Gate:** the three checks. The hunk derivation (`hunks.from_lines`, used by the inline view and the overlay)
+  is on the edit-remap (30 ms) and buffer-entry paths that `project:latency` measures.
 - **Completes:** FR-004, FR-005, FR-006, FR-007, FR-008, FR-011, FR-036, AS-001, AS-002, AS-003, AS-010, AS-011, AS-012, AS-033, AS-034
 
 ### Phase 2: W1 one placement rule and the rename (depends on Phase 1)
@@ -826,20 +908,30 @@ Tasks run in parallel, one per group; they touch disjoint files.
   branch_review's pure half; delete `core/anchor.lua`; `core/notes.lua` stops requiring `core/drafts`; the
   outdated relocation carries `cause`. Review, Comments and BranchReview call it. Property AS-006: a line draft
   and a line note with the same anchor and item drift get the same placement; AS-007, AS-008, AS-009 cases.
-- Rename `lookout.DraftDrift` to `lookout.ItemDrift` everywhere; add the SC-007 scan.
+- Rename `lookout.DraftDrift` to `lookout.ItemDrift` everywhere; add the SC-007 scan in the new
+  `tests/architecture/refactor_spec.lua`. `tests/architecture/source_spec.lua` stays the tokenizer's own
+  unit spec.
+- Add the SC-009 scan (`tests/architecture/core_tests_spec.lua`, Component Design) over `MOVED_RULE_SPECS`.
+  The task that creates `tests/core/placement_spec.lua` writes it, because that is the last moved rule's
+  spec W1 creates, so every listed file exists when the scan first runs.
 - Correct `CONTEXT.md`: Item drift's _Avoid_ names DraftDrift only as its retired name; the Stale work
   _Mechanics_ line names the review document's save queue as the tab-started effect flow and the submission
   as a view flow that ends with its tab (FR-034). Point ADR-0006's current-state mentions at core/placement.
-- Run the W1 user gate: full suite twice (5,000 ms wait at the default seed; a second seed at 300 property
-  cases), the stale-work matrix, and the wall time against add7b10 (NFR-003).
-- **Files:** `lua/lookout/core/placement.lua`, `lua/lookout/core/anchor.lua`, `lua/lookout/core/drafts.lua`, `lua/lookout/core/notes.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/mapping.lua`, `lua/lookout/types/comments.lua`, `tests/core/placement_spec.lua`, `tests/core/anchor_spec.lua`, `tests/core/drafts_spec.lua`, `tests/core/notes_spec.lua`, `tests/orchestrator/branch_review_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `tests/acceptance/mapping_spec.lua`, `tests/harness/source_scan_spec.lua`, `tests/architecture/source_spec.lua`, `CONTEXT.md`, `docs/adr/0006-drift-line-translation-primitive.md`
-- **Completes:** FR-009, FR-010, FR-012, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-013, AS-014
+- **Gate (W1 user gate):** the three checks. They are the two SC-001 runs at their wall-time budgets, the
+  stale-work matrix inside them, and the latency specs at declared budgets. Add the type checker (AS-014).
+- **Files:** `lua/lookout/core/placement.lua`, `lua/lookout/core/anchor.lua`, `lua/lookout/core/drafts.lua`, `lua/lookout/core/notes.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/mapping.lua`, `lua/lookout/types/comments.lua`, `tests/core/placement_spec.lua`, `tests/core/anchor_spec.lua`, `tests/core/drafts_spec.lua`, `tests/core/notes_spec.lua`, `tests/orchestrator/branch_review_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `tests/acceptance/mapping_spec.lua`, `tests/harness/source_scan_spec.lua`, `tests/architecture/refactor_spec.lua`, `tests/architecture/core_tests_spec.lua`, `CONTEXT.md`, `docs/adr/0006-drift-line-translation-primitive.md`
+- **Completes:** FR-009, FR-010, FR-012, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-013, AS-014, SC-007, SC-009
 
 ### Phase 3: W2 Placements contract (depends on Phase 2)
 
 - CT-1's contract task: write `lua/lookout/types/placements.lua` and `tests/acceptance/placements_spec.lua`;
   observed failing on the W1 tree, then frozen.
-- **Files:** `lua/lookout/types/placements.lua`, `tests/acceptance/placements_spec.lua`
+- The FR-024 positioning rows (a second task, in parallel): write `tests/matrix/left_positions_spec.lua`
+  (Component Design). It must be observed **green** on the W1 tree, because its expected panel lines and
+  posted bytes are v1's. Phase 4 must keep it green without editing its expected literals.
+- **Gate:** the three checks, with CT-1's frozen spec as the only expected failure. No production file
+  changes in this phase, so the checks re-confirm the W1 baseline the next phases are judged against.
+- **Files:** `lua/lookout/types/placements.lua`, `tests/acceptance/placements_spec.lua`, `tests/matrix/left_positions_spec.lua`
 - **Completes:** none
 
 ### Phase 4: W2 Placements (depends on Phase 3)
@@ -854,17 +946,25 @@ Tasks run in parallel, one per group; they touch disjoint files.
   code listed in File Structure; Comments' signs and `y` read it. Turn CT-1 green.
 - Update the notify-text, background-notice, stale-work and object-refetch matrix rows, `doc/lookout.txt`
   (FR-027), `CONTEXT.md`'s Placements _Mechanics_.
-- Run the W2 user gate (as in Phase 2).
+- `tests/matrix/left_positions_spec.lua` stays green, unedited (FR-024: submission positioning stays on the
+  merge base).
+- **Gate (W2 user gate):** the three checks. Placements sits on the panel's path (500 ms), the first file
+  diff (1 s) and the signs drawn on buffer entry, all of which `project:latency` measures.
 - **Files:** `lua/lookout/orchestrator/placements.lua`, `lua/lookout/core/placement.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/review.lua`, `lua/lookout/types/comments.lua`, `tests/orchestrator/placements_spec.lua`, `tests/core/placement_spec.lua`, `tests/orchestrator/review_spec.lua`, `tests/orchestrator/comments_spec.lua`, `tests/matrix/notify_text_spec.lua`, `tests/matrix/background_notice_spec.lua`, `tests/matrix/stale_work_spec.lua`, `tests/matrix/object_refetch_spec.lua`, `doc/lookout.txt`, `CONTEXT.md`
 - **Completes:** FR-020, FR-021, FR-022, FR-023, FR-024, FR-025, FR-026, FR-027, FR-041, AS-015, AS-016, AS-017, AS-018, AS-019, AS-020, AS-021, AS-022
 
 ### Phase 5: W3 flow runtime and the replace decision (depends on Phase 4)
 
 - Add `async.view`, `async.effect`, `await`/`all` with `dispose`, `on_stale`, `surface`, `answering` beside
-  `async.run` (kept for this phase so nothing breaks); unit-test every rule in `tests/async_spec.lua`.
+  `async.run` (kept for this phase so nothing breaks); unit-test every rule in `tests/async_spec.lua`,
+  including a counting token. A view flow calls its token exactly once per awaited answer, for an `await`
+  and for each answer of an `all`, so the runtime's cost stays the one token call that Security & NFR Notes
+  claim.
 - Add `submit.replacement` and move `record_of`, `typed_body`, `permitted_for` into `core/submit.lua`; cases
   and properties for every answer; the `replace` answer's record and plan equal the current flow's for the
   same inputs (an oracle of today's Comments code kept in the test, AS-030).
+- **Gate:** the three checks. The new runtime has no callers yet, so this gate is the baseline Phase 6's
+  conversions are judged against.
 - **Files:** `lua/lookout/async.lua`, `tests/async_spec.lua`, `lua/lookout/core/submit.lua`, `lua/lookout/types/submit.lua`, `tests/core/submit_spec.lua`
 - **Completes:** FR-035
 
@@ -881,21 +981,27 @@ when stale" returns that only carried staleness, and any helper that took a `liv
 - ReviewState: the save queue is an effect flow; its fan-out is a view flow on the tab's token (AS-025).
 - Session, ObjectStore, HunkCache, Checkouts, Targets, Reviewed, shell/git, shell/gh: effect flows with
   `async.answering` (or their current equivalent behaviour: Session logs and answers `local_failed{op}`).
+- `tests/matrix/left_positions_spec.lua` stays green, unedited: the replace now goes through
+  `submit.replacement`, and its positions must not move.
+- **Gate:** the three checks. Every flow on a budgeted path now runs through `async.view` or `async.effect`:
+  overlay marks on buffer entry and edit remap, the panel, the first file diff, and the index refresh
+  through Session. A runtime regression fails here, before Phase 7 deletes `async.run`.
 - **Files:** `lua/lookout/orchestrator/review.lua`, `tests/orchestrator/review_spec.lua`, `tests/orchestrator/review_dispatch_spec.lua`, `lua/lookout/orchestrator/comments.lua`, `tests/orchestrator/comments_spec.lua`, `tests/matrix/submit_events_spec.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/placements.lua`, `tests/orchestrator/history_spec.lua`, `tests/orchestrator/overlay_spec.lua`, `tests/orchestrator/placements_spec.lua`, `lua/lookout/orchestrator/review_state.lua`, `lua/lookout/orchestrator/session.lua`, `lua/lookout/orchestrator/object_store.lua`, `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/orchestrator/targets.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/shell/git.lua`, `lua/lookout/shell/gh.lua`, `tests/orchestrator/review_state_spec.lua`, `tests/shell/git_spec.lua`, `tests/shell/gh_spec.lua`
 - **Completes:** FR-031, FR-032, FR-034, FR-042, AS-023, AS-024, AS-025, AS-026, AS-028, AS-030, AS-031, AS-032
 
 ### Phase 7: W3 removal, scans and docs (depends on Phase 6)
 
-- Delete `async.run`; rewrite the stale-work catch-alls and add the source scans (no `async.run`,
-  `coroutine.create` only in `async.lua`, handler argument present, no token call in orchestrators outside the
-  named sync guards, no trial transition) (AS-027, SC-008, SC-010).
+- Delete `async.run`; rewrite the stale-work catch-alls and add the source scans to
+  `tests/architecture/refactor_spec.lua` (no `async.run`, `coroutine.create` only in `async.lua`, handler
+  argument present, no token call in orchestrators outside the named sync guards, no trial transition)
+  (AS-027, SC-008, SC-010).
 - `CONTEXT.md`'s Stale work _Mechanics_ names `async.view` / `async.effect`; README's architecture notes if
   they describe the async convention.
 - ADR tasks (decompose's final wave): ADR-0028 (AD-5) with ADR-0002's status line; ADR-0029 (AD-1);
   ADR-0030 (AD-2); ADR-0031 (AD-3); ADR-0006 amended (AD-4); ADR-0005 amended (AD-6, FR-037).
-- Run the W3 user gate (as in Phase 2), plus CI on the 4 configurations before merge (SC-002).
-- **Files:** `lua/lookout/async.lua`, `tests/matrix/stale_work_spec.lua`, `tests/architecture/source_spec.lua`, `CONTEXT.md`, `README.md`
-- **Completes:** FR-001, FR-002, FR-003, FR-030, FR-033, FR-037, FR-040, FR-050, FR-051, FR-052, AS-027, AS-029, AS-035, AS-036, AS-037
+- **Gate (W3 user gate):** the three checks, plus CI on the 4 configurations before merge (SC-002).
+- **Files:** `lua/lookout/async.lua`, `tests/matrix/stale_work_spec.lua`, `tests/architecture/refactor_spec.lua`, `CONTEXT.md`, `README.md`
+- **Completes:** FR-001, FR-002, FR-003, FR-030, FR-033, FR-037, FR-040, FR-050, FR-051, FR-052, NFR-002, NFR-003, AS-027, AS-029, AS-035, AS-036, AS-037, SC-008, SC-010, SC-012 (FR-003, NFR-002, NFR-003 and SC-012 are also held at every earlier phase's gate; this is their last)
 
 ---
 
@@ -918,7 +1024,10 @@ run raises it to 300.
 | core/placement | anchor capture and relocation, unreadable, file items, worktree notes, worktree relocations, unreadable_notice wording matrix | drift_translation matrix rows | AS-006; any changed or deleted anchored line → outdated, never placed on other code (AS-007) |
 | LC-1 | next on unmatched | comments' reconcile | AS-034; next replace iff entered replacing |
 | Placements | read counts per (side, commit, path), joins, spans, LEFT base, worktree notes, waiting before load, warn once and re-arm, stale span | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
-| async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
+| async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises; a counting token sees exactly one call per awaited answer | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
+| SC-009 scan (`tests/architecture/core_tests_spec.lua`) | fixtures: each forbidden require, process, buffer and temporary-file spelling is flagged; an allowed spec is clean; a missing listed spec fails | the real `MOVED_RULE_SPECS` and their allowed helpers, scanned | — |
+| FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`) | catch-all: `placeable_of`/`file_lines` only in comments.lua; placements.lua names no positioning | narrowed and interdiff views with LEFT drafts: panel lines unchanged, posted `variables` byte-identical, positions read from the merge base (green from Phase 3 on) | — |
+| Latency budgets (v1 CT-13, CT-14, CT-15) | — | `project:latency` at every phase gate: `overlay_latency_spec`, `review_latency_spec`, `session_spec`'s budget share, at the declared budgets (load factor 1) | — |
 | submit.replacement | each answer; asked twice keeps v1's I/O order | `submit_events_spec`, `tests/acceptance/submit_spec.lua` unchanged | `replace`'s record and plan equal the oracle's (AS-030) |
 
 ---
@@ -928,8 +1037,11 @@ run raises it to 300.
 - **Security:** No new trust boundary. The combined warning's path and reason are sanitized to one line
   (NFR-011) through `core/text`; the notify-text matrix holds it. Writes are unchanged (NFR-010).
 - **Performance:** Placements halves item-drift reads where panel and signs place the same items (NFR-001).
-  The runtime check is one token call per await. The gate times each run against add7b10 on the same machine
-  (NFR-003, SC-012); oracle and property tests use the default case count so the budget holds.
+  The runtime check is one token call per awaited answer, pinned by `tests/async_spec.lua`'s counting token.
+  Every phase gate runs the v1 latency specs at their declared budgets (`project:latency`: buffer entry 50 ms
+  cached and 300 ms on a miss, edit remap 30 ms, panel 500 ms, first file diff 1 s, index refresh 2 s, p95 over
+  20 samples on the v1 benchmark world, NFR-002 and FR-003). Both suite runs are killed at 1.10 times their
+  add7b10 wall time (NFR-003, SC-012). Oracle and property tests use the default case count, so the budget holds.
 - **Reliability:** Effect flows always answer their caller through `async.answering`, including on a defect
   (NFR-021); a view flow ends in a result, a silent stale end (with its cleanups) or a surfaced error.
 
@@ -937,14 +1049,38 @@ run raises it to 300.
 
 ## Verification
 
-1. `LOOKOUT_WAIT_MS=5000 nvim -l tests/run.lua --all`: 0 failures, at the end of each user wave (after Phases 2, 4 and 7).
-2. `LOOKOUT_WAIT_MS=5000 LOOKOUT_SEED=<second seed> LOOKOUT_PROPERTY_RUNS=300 nvim -l tests/run.lua --all`: 0 failures, at the same points.
-3. `nvim -l tests/run.lua tests/matrix/stale_work_spec.lua`: every row and control passes after each wave (SC-011).
-4. Wall time of runs 1 and 2 ≤ 1.10× the same runs at add7b10 on the same machine (NFR-003, SC-012).
-5. The type checker in the gate reports no new diagnostics after the rename (AS-014).
-6. CI's 4 configurations green on the PR before merge (SC-002).
-7. Manual: open a PR review with a draft and a note at an older commit whose file is unreadable; one combined line appears; R after restoring it places both.
+Every Loom phase gate (Phases 1 to 7) runs these wave-scope manifest checks. The engine runs a manifest's
+checks one after another under the operator's shell environment, and fails a check it kills at `timeoutMs`.
+Each check pins its own environment with `env`, so a variable left set in the shell cannot change what the
+check measures.
 
-**Prerequisites:** the schema-2 `.loom/verification-manifest.json` with JUnit-writing suite, acceptance and
-affected runners is already installed (ADR-0009). No owned `## Invariants` are declared and Loom's linter does
-not read Lua, so no lint rules are written.
+1. **`project:suite`** (SC-001 run 1, SC-011, FR-002, NFR-003):
+   `env -u LOOKOUT_SEED -u LOOKOUT_PROPERTY_RUNS LOOKOUT_WAIT_MS=5000 bun scripts/loom-test.ts --junit .loom/completion-reports/suite.junit.xml --all`.
+   0 failures. `timeoutMs` = ⌊1.10 × B1⌋, where B1 is this exact command's wall time at add7b10 on the gate
+   machine. The kill is the wall-time budget, and it fails closed, because a killed run writes no JUnit report.
+2. **`project:suite-seed2`** (SC-001 run 2, NFR-003):
+   `env LOOKOUT_WAIT_MS=5000 LOOKOUT_SEED=20261219 LOOKOUT_PROPERTY_RUNS=300 bun scripts/loom-test.ts --junit .loom/completion-reports/suite-seed2.junit.xml --all`.
+   0 failures. `timeoutMs` = ⌊1.10 × B2⌋, measured the same way.
+3. **`project:latency`** (FR-003, NFR-002):
+   `env -u LOOKOUT_WAIT_MS bun scripts/loom-test.ts --junit .loom/completion-reports/latency.junit.xml tests/acceptance/overlay_latency_spec.lua tests/acceptance/review_latency_spec.lua tests/acceptance/session_spec.lua`.
+   0 failures. With `LOOKOUT_WAIT_MS` unset, `support.budget.load()` is 1, so `tests/support/bench.lua` judges
+   every p95 against the declared v1 budget: buffer entry 50 ms cached and 300 ms on a miss, edit remap 30 ms,
+   panel 500 ms, first file diff 1 s, index refresh 2 s, and CT-15's budget share. Inside runs 1 and 2 the same
+   specs judge at 3.3 times the budget, which is why this separate run exists. It runs last, after the suite
+   runs, on an otherwise idle machine. `timeoutMs` 600000.
+4. The type checker in the gate reports no new diagnostics after the rename (AS-014), at the W1 gate and later.
+5. CI's 4 configurations green on the PR before merge (SC-002).
+6. Manual: open a PR review with a draft and a note at an older commit whose file is unreadable; one combined
+   line appears; R after restoring it places both.
+
+**Prerequisites (operator, before Tasks are populated):**
+- The schema-2 `.loom/verification-manifest.json` with JUnit-writing suite, acceptance and affected runners is
+  already installed (ADR-0009). Change its `checks` to the three above: replace `project:suite`'s args and
+  `timeoutMs`, and add `project:suite-seed2` and `project:latency` with `scope: "wave"`, `executable: "env"` and
+  a `required-file` report at the JUnit path each names.
+- Measure B1 and B2 before the first phase gate. Make a worktree at add7b10
+  (`git worktree add ../lookout.nvim-baseline add7b10`), fetch its test dependencies
+  (`scripts/fetch-test-deps.sh`), then run each command three times on the gate machine with nothing else
+  running, and take the median wall time. Record B1, B2 and the two `timeoutMs` values in the PR description,
+  so SC-012 is auditable, then remove the worktree.
+- No owned `## Invariants` are declared and Loom's linter does not read Lua, so no lint rules are written.
