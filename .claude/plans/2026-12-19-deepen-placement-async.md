@@ -61,22 +61,42 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
 - The span is the **whole target's span** (`t.full`). `loaded(span)` is called only when that span is
   (re)loaded: opening the tab, R, a FocusGained reload. Narrowing to a commit and widening back change only
   the view and read nothing, exactly as v1 (FR-001, FR-052); spec AS-020 is amended accordingly.
+- The span is a closed union, `lookout.PlacementSpan` = `{ kind = "commits", base, head, pr? }` or
+  `{ kind = "worktree", base, root }`. A span with neither a head nor a root, or with both, cannot be built,
+  and no `need` is stored beside `pr`: Placements derives each read's object need from the span and the item.
+  Review builds the value once, with the pure `placement.span_of(review_span, pr)`. It raises on a review span
+  that has neither head nor root, which is a defect, so the illegal shape is refused at the one boundary
+  where it could enter.
 - An item drift is keyed (side, commit, path) and read at most once per span; concurrent requests join the
   read in flight (the pattern `branch_review.base_of` already uses).
-- `placed(cb)` called before the first `loaded(span)` waits for it, so Comments' first sign drawing (it
-  attaches before Review has read the span) places against the span instead of drawing nothing.
-- A read that answers after `loaded` replaced its span answers into the old span's tables and is dropped;
-  every `placed(cb)` waiting on it is answered with a placement over the span current at that time (joining
-  that span's reads), so no caller ever receives placements of a span the tab no longer shows.
+- **Lifecycle as a closed state.** Placements holds one value, `lookout.placements.Holder`:
+  `{ kind = "unloaded", waiting }` or `{ kind = "loaded", span, reads, warned }`. `loaded(span)` is its only
+  transition. It always builds a new `loaded` value, with an empty `reads` table and an empty `warned` set,
+  and replaces the holder. Each read closes over the `loaded` value it was started for, not over the holder.
+  Its answer therefore lands in that span's `reads` and can never be written into another span's. A
+  warning is said only when that value is still the holder's current one, and the tab's token is true.
+- `placed(cb)` called while `unloaded` waits in `waiting` until the first `loaded(span)`. Comments' first sign
+  drawing attaches before Review has read the span, so it places against the span instead of drawing nothing.
+- A read that answers after `loaded` replaced its span is not drawn from. Every `placed(cb)` waiting on it is
+  answered with a placement over the holder's current `loaded` value (joining that span's reads), so no caller
+  ever receives placements of a span the tab no longer shows.
 - LEFT-side drafts are placed against `span.base`, as the panel does in v1 (FR-024). For a PR's whole span
   that base is the merge base Comments used, so signs are unchanged; submission positioning (`placeable_of`,
   `file_lines`) is untouched. The FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`, written
   and observed green on the W1 tree in Phase 3) hold this through setup: a narrowed and an interdiff view with
   LEFT drafts keep the panel's lines, and post byte-identical positions read from the merge base.
-- The first range of each working-tree note (FR-064's moved mark ↷) is remembered by Placements for the
-  tab's life, at `loaded(span)` and synchronously on entry to every `placed(cb)`, so Review's relocations
-  (always after `loaded`, and after the fan-out that placed a newly created note) find it remembered.
-  No fourth interface method is needed.
+- **First ranges have one owner, the relocation path, and `placed` writes nothing.** A working-tree note is
+  marked moved (↷, FR-064) when its stored range is not the range the tab first saw it at. That memory
+  belongs to the code that moves notes. Review's relocation path keeps `t.first_ranges`, as in v1, and
+  captures them only at its own points: when the span loads, before every relocation it applies
+  (`relocate`), and at every ReviewState fan-out before it draws. Each of v1's capture calls, made inside
+  `placements()`, was preceded by one of these points, so the marks are v1's (AS-009). Placements reads the
+  memory through a dependency, `PlacementsDeps.first_range(id)`. It passes `first_range(n.id) or n.range` to
+  `placement.place_worktree_note`. A note with no captured range has not been moved by this tab, so its
+  current range is its first, which is the value v1's capture-then-place computed. No call order across
+  Placements' interface matters, the interface keeps its three methods, and BranchReview's seen-content
+  cache stays what it is. That cache records file content last seen per working tree and path, for the
+  drift, not ranges of notes, so the two are not duplicates.
 **Why:** One owner per rule, testable alone on the shared fake ObjectStore (SC-006 measured directly), the same
 hand-off shape as the ReviewState (ADR-0024), and the same read-once cache shape as `branch_review`.
 **Rejected:**
@@ -166,9 +186,13 @@ line-translation primitive (ADR-0006).
   stays the only effect flow a tab or buffer starts, and ADR-0028 records both halves.
 - `on_error` is required: `view` and `effect` raise at the call site when it is not a function, so starting a
   flow without one is impossible (FR-030). Named handlers in async (user ruling): `async.surface(msg)`
-  re-raises on the next tick (ADR-0002's surfacing); `async.answering(cb, op, log)` logs, answers `cb` with
-  `local_failed{op, detail = first line}` unless it was already answered, then surfaces. A flow may pass its
-  own function (Comments' submission ends its LC-1 run first).
+  re-raises on the next tick (ADR-0002's surfacing). `local answer, on_error = async.answering(cb, op, log)`
+  answers a once-wrapper of the caller's `cb` together with its handler. The flow answers its caller only
+  through `answer`, and the wrapper and the handler share the one `answered` flag the wrapper owns. On a
+  defect the handler logs, answers `local_failed{op, detail = first line}` through the wrapper when `answered`
+  is still false, then surfaces. A defect raised after the flow has answered is surfaced once and never
+  answers twice. A flow that calls `answer` twice raises at that call, as the port double-answer guard does
+  today. A flow may pass its own function instead (Comments' submission ends its LC-1 run first).
 - Cleanup that must run when a view flow is dropped (a pinned target, a ReviewState that `open` loaded) is
   declared, not hand-checked: `async.await(start, dispose)` calls `dispose(answer)` when the flow ends at
   that await because the answer arrived stale (`release` of a target a stale `resolve` pinned), and
@@ -206,9 +230,16 @@ else the read's `Result`. Answers (`lookout.Replacement`):
   drafts cannot be planned at this PR, so the reconcile fails and the error is reported, as today;
 - `replace{plan, record, claim}` — the plan (sent drafts, typed body kept), the new record, the replace claim.
 `record_of`, `typed_body` and `permitted_for` move from `orchestrator/comments.lua` into `core/submit.lua`.
-LC-1's `transition` answers `{ ok = true, state, next? }`; only `unmatched` carries `next`:
-`{ kind = "replace", record }` when `queried_at >= record.settle_until`, else `{ kind = "wait", until =
-settle_until }`. Comments branches on `next` and never calls `transition` to probe (FR-036, SC-010).
+LC-1's `transition` answers a step whose `next` names the action, and whose variant fixes the state that
+goes with it, so the two cannot disagree:
+`{ ok = true, next = "none", state }` for every event but `unmatched`;
+`{ ok = true, next = "replace", state = { kind = "replacing", record } }` when `queried_at >= record.settle_until`;
+`{ ok = true, next = "wait", state = { kind = "unknown", wait_until = settle_until } }` otherwise.
+The record and the time come from the state the step already carries (`replacing.record`,
+`unknown.wait_until`, v1's state shapes), so nothing is copied into a second field, and no field is named
+with Lua's reserved word `until`. Comments branches on `step.next` and never calls `transition` to probe
+(FR-036, SC-010). The type cannot tie the variant to the event it answers. A property in
+`tests/core/submit_machine_spec.lua` holds that `next ~= "none"` exactly when the event is `unmatched`.
 **Why:** Keeps v1's order of I/O exactly (the placeable read happens only when the event is still offered, so
 no extra git read and no object_missing notice v1 never showed, FR-052), while one function holds the whole
 decision (FR-035).
@@ -297,7 +328,7 @@ tests/matrix/drift_translation_spec.lua — rows for hunks.from_lines; catch-all
 ### W1 · Worktree file selection
 
 ```
-lua/lookout/core/review.lua             — gains worktree_candidates, worktree_file, worktree_merge
+lua/lookout/core/review.lua             — gains worktree_candidates, worktree_file, worktree_merge (worktree_file takes the buffer's diff as input; no core/hunks dependency)
 lua/lookout/orchestrator/review.lua     — worktree_files keeps only the reads (show, hash_object) and calls the core
 tests/core/review_spec.lua              — the selection rule's cases and a property (deleted file never a candidate, unreported unchanged buffer skipped)
 tests/orchestrator/review_worktree_spec.lua — pure cases deleted (moved)
@@ -306,16 +337,16 @@ tests/orchestrator/review_worktree_spec.lua — pure cases deleted (moved)
 ### W1 · LC-1 next action
 
 ```
-lua/lookout/core/submit_machine.lua     — unmatched answers next (replace | wait)
-lua/lookout/types/submit.lua            — lookout.SubmitStep gains next; lookout.SubmitNext
+lua/lookout/core/submit_machine.lua     — every step names next: "none", or for unmatched "replace" (state replacing{record}) | "wait" (state unknown{wait_until})
+lua/lookout/types/submit.lua            — lookout.SubmitStep becomes the three-variant union keyed by next, plus the illegal step
 lua/lookout/orchestrator/comments.lua   — reconcile branches on the step's next; the trial transition is deleted
-tests/core/submit_machine_spec.lua      — properties: next is replace iff queried_at >= settle_until; no undeclared transition (AS-033, AS-034)
+tests/core/submit_machine_spec.lua      — properties: next ~= "none" iff the event is unmatched; "replace" iff queried_at >= settle_until; no undeclared transition (AS-033, AS-034)
 ```
 
 ### W1 · One placement rule and the ItemDrift rename
 
 ```
-lua/lookout/core/placement.lua          — NEW: capture, relocate, relocation, place_draft, place_drafts, place_note, place_worktree_note, worktree_relocations
+lua/lookout/core/placement.lua          — NEW: capture, relocate, relocation, place_file_draft, place_line_draft, place_drafts, place_file_note, place_line_note, place_worktree_note, worktree_relocations
 lua/lookout/core/anchor.lua             — DELETED (absorbed)
 lua/lookout/core/drafts.lua             — relocation, place, place_all deleted
 lua/lookout/core/notes.lua              — place deleted; no longer requires core/drafts
@@ -335,13 +366,12 @@ tests/harness/source_scan_spec.lua      — its nested-file example names a file
 tests/architecture/refactor_spec.lua    — NEW: this refactor's structural scans, on architecture.source's tokenizer; W1: DraftDrift absent from lua/, tests/, doc/, README.md (SC-007)
 tests/architecture/core_tests_spec.lua  — NEW: SC-009 scan: the moved rules' specs start no git or gh process, make no buffer and no repository (below)
 CONTEXT.md                              — Item drift _Avoid_ names DraftDrift only as the retired name; Stale work _Mechanics_ names the save queue as the tab-started effect flow and the submission as a view flow (FR-034)
-docs/adr/0006-drift-line-translation-primitive.md — mentions of anchor.lua and DraftDrift pointed at core/placement and ItemDrift (historical text kept where it records the past)
 ```
 
 ### W2 · Placements contract (CT-1)
 
 ```
-lua/lookout/types/placements.lua        — NEW (---@meta): lookout.Placements, lookout.PlacementSpan, lookout.PlacedItems, lookout.PlacementsDeps, lookout.PlacementsModule
+lua/lookout/types/placements.lua        — NEW (---@meta): lookout.Placements, lookout.PlacementSpan (commits | worktree union), lookout.PlacedItems, lookout.PlacementsDeps (with first_range), lookout.PlacementsModule
 tests/acceptance/placements_spec.lua    — NEW: CT-1's acceptance spec through setup
 ```
 
@@ -354,9 +384,9 @@ tests/matrix/left_positions_spec.lua    — NEW: the narrowed-span and interdiff
 ### W2 · Placements
 
 ```
-lua/lookout/orchestrator/placements.lua — NEW: the per-tab owner of placement (AD-1)
+lua/lookout/orchestrator/placements.lua — NEW: the per-tab owner of placement (AD-1); its Holder (unloaded | loaded) and Read (reading | read | unreadable) unions declared in the module, as branch_review declares its Base
 lua/lookout/core/placement.lua          — gains unreadable_notice(path, commit, counts, why): FR-021's line
-lua/lookout/orchestrator/review.lua     — builds Placements per tab, calls loaded(span) and forget_unreadable; panel reads placed(); missing_drifts, read_drift, say_unreadable, forget_unreadable, placements, drift_key, AT_HEAD, UNREADABLE and the tab's drifts, reading, first_ranges fields deleted
+lua/lookout/orchestrator/review.lua     — builds Placements per tab, calls loaded(span) and forget_unreadable; panel reads placed(); missing_drifts, read_drift, say_unreadable, forget_unreadable, placements, drift_key, AT_HEAD, UNREADABLE and the tab's drifts and reading fields deleted; first_ranges kept (captured at load, before relocate and at every fan-out) and read by Placements through first_range; the span built with placement.span_of
 lua/lookout/orchestrator/comments.lua   — signs and y read h.placements; drift_key, drift_between, draft_drift, read_drift, forget_unreadable, placed_drafts, AT_HEAD, UNREADABLE and the tab's drifts, reading fields deleted; copy_notes reads no drift itself
 lua/lookout/types/review.lua            — ReviewHandle gains placements: lookout.Placements
 lua/lookout/types/comments.lua          — header text: placement comes from the handle's Placements
@@ -375,7 +405,7 @@ CONTEXT.md                              — Placements _Mechanics_ (waits for th
 ### W3 · Flow runtime and replace decision
 
 ```
-lua/lookout/async.lua                   — view, effect, await(start, dispose), all(starts, dispose), on_stale, surface, answering (run kept until Phase 7)
+lua/lookout/async.lua                   — view, effect, await(start, dispose), all(starts, dispose), on_stale, surface, answering (answers a once-wrapper and its handler) (run kept until Phase 7)
 lua/lookout/core/submit.lua             — replacement, record_of, typed_body, permitted_for
 lua/lookout/types/submit.lua            — lookout.Replacement, lookout.ReplacementInput
 tests/async_spec.lua                    — the flow kinds' rules (AS-023, AS-024, AS-025 runtime half, AS-027, AS-028); a counting token: exactly one token call per answer a view flow awaits
@@ -433,7 +463,21 @@ lua/lookout/async.lua                   — run deleted
 tests/matrix/stale_work_spec.lua        — catch-all 1 rewritten (below); exemptions list replaced by the effect-flow list
 tests/architecture/refactor_spec.lua    — W3 scans: no async.run; coroutine.create only in async.lua; every async.view/async.effect call passes its handler (SC-008); no trial transition (SC-010)
 CONTEXT.md                              — Stale work _Mechanics_ names async.view / async.effect
-README.md                               — architecture notes, if they describe the async convention
+```
+
+`README.md` and `doc/lookout.txt` say nothing about the async convention, so W3 changes neither. `doc/lookout.txt`
+changes once, in Phase 4, for the combined warning (FR-027).
+
+### W3 · ADRs (decompose's final wave: one task per AD)
+
+```
+docs/adr/0028-view-and-effect-flows.md  — NEW (AD-5), superseding ADR-0002's staleness convention
+docs/adr/0002-coroutine-async-generation-tokens.md — Status: "Superseded in part by ADR-0028 (staleness and error handling)" (AD-5's task, FR-033)
+docs/adr/0029-placements-one-per-review-tab.md — NEW (AD-1)
+docs/adr/0030-pure-rules-in-the-functional-core.md — NEW (AD-2)
+docs/adr/0031-one-placement-rule-and-the-item-drift.md — NEW (AD-3)
+docs/adr/0006-drift-line-translation-primitive.md — amended in place (AD-4): changes and hunks.from_lines; current-state mentions of anchor.lua and DraftDrift pointed at core/placement and ItemDrift, historical text kept
+docs/adr/0005-exactly-once-submission.md — amended in place (AD-6, FR-037)
 ```
 
 ---
@@ -510,12 +554,22 @@ target.side_commits(t: lookout.ReviewTarget): { base: lookout.Sha?, head: lookou
 target.diff_key(t: lookout.ReviewTarget): string?
 history.foreign_blame(git_dir_real: string?, common_dir: string): lookout.Error?
 review.worktree_candidates(changes: lookout.FileChange[], loaded_paths: lookout.RepoPath[]): { candidates: lookout.FileChange[], unreported: table<lookout.RepoPath, true> }
-review.worktree_file(c: lookout.FileChange, base: string[]?, disk_diff: lookout.FileDiff?, lines: string[]?, unreported: boolean): { kind: "skip" } | { kind: "file", content: string[], diff: lookout.FileDiff? }
+review.worktree_file(input: {
+  change: lookout.FileChange,
+  base: string[]?,                                          -- the merge base's lines; nil: the path is new
+  disk_diff: lookout.FileDiff?,                             -- git's diff of the file on disk
+  buffer: { lines: string[], diff: lookout.FileDiff }?,     -- a loaded buffer's lines and their diff; nil: none loaded
+  unreported: boolean,
+}): { kind: "skip" } | { kind: "file", content: string[], diff: lookout.FileDiff? }
 review.worktree_merge(changes, diffs, candidates, files): { changes, blobs, contents, diffs }
 ```
 
 Exact shapes follow the moved code; an implementer keeps each function's current contract and documents it.
-**Depends on:** core/hunks (`from_lines` for worktree_file's edited diff), core/text, core/result
+`worktree_file` decides only: it takes a loaded buffer's diff as input. `orchestrator/review.lua` computes
+that diff with `branch_review.diff(path, base, lines)`, as v1 does at its line 760. The worktree rule
+therefore depends on no Phase 1 sibling: the hunk task changes how `branch_review.diff` derives its hunks
+(`hunks.from_lines`), and the worktree task never calls either.
+**Depends on:** core/text, core/result
 
 ### drift.changes and hunks.from_lines (W1)
 
@@ -556,13 +610,23 @@ generated pairs (AS-010).
 placement.capture(lines: string[], range: lookout.LineRange): lookout.LinesAnchor
 placement.relocate(a: lookout.LinesAnchor, d: lookout.Drift): lookout.Relocation
 placement.relocation(a: lookout.LinesAnchor, at: lookout.ItemDrift): lookout.Relocation
-placement.place_draft(d: lookout.Draft, at: lookout.ItemDrift?): lookout.PlacedDraft   -- file draft: at ignored
-placement.place_drafts(drafts: lookout.Draft[], drift_of: fun(side, commit, path): lookout.ItemDrift): lookout.PlacedDraft[]
-placement.place_note(n: lookout.Note, at: lookout.ItemDrift?): lookout.PlacedNote
-placement.place_worktree_note(n: lookout.Note, now: string[]?, first: lookout.LineRange?): lookout.PlacedNote
+-- One entry point per item kind: a line item cannot be placed without its ItemDrift, a file item takes none.
+placement.place_file_draft(d: lookout.FileDraft): lookout.PlacedFileDraft
+placement.place_line_draft(d: lookout.LineDraft, at: lookout.ItemDrift): lookout.PlacedLineDraft
+placement.place_drafts(drafts: lookout.Draft[], drift_of: fun(side: lookout.Side, commit: lookout.Sha, path: lookout.RepoPath): lookout.ItemDrift): lookout.PlacedDraft[]
+  -- dispatches on d.kind; drift_of is total and is called for line drafts only
+placement.place_file_note(n: lookout.FileNote): lookout.PlacedNote
+placement.place_line_note(n: lookout.LinesNote, at: lookout.ItemDrift): lookout.PlacedNote   -- rev commit
+placement.place_worktree_note(n: lookout.LinesNote, now: string[]?, first: lookout.LineRange): lookout.PlacedNote
+  -- rev worktree; now nil: the tab has no content for the file (placed on its stored range, as v1);
+  -- first is required: the caller passes the captured first range, or the note's range when none was captured
 placement.worktree_relocations(doc: lookout.ReviewDoc, path: lookout.RepoPath, seen: string[]?, now: string[]): lookout.DocChange[]
+placement.span_of(s: lookout.review.Span, pr: lookout.PrCore?): lookout.PlacementSpan  -- W2; raises on a span with neither head nor root
 placement.unreadable_notice(path: lookout.RepoPath, commit: lookout.Sha, counts: { drafts: integer, notes: integer }, why: string): string  -- W2
 ```
+
+The type checker in the gate (AS-014) rejects a call that places a line item with no ItemDrift, because no
+entry point takes an optional drift.
 
 `unreadable_notice` gives FR-021's line: kinds with a count of 0 left out, `1 draft` / `1 note` singular,
 drafts first joined by `and`, `is outdated` when exactly one item is named else `are outdated`, the path and
@@ -573,21 +637,23 @@ reason sanitized to one line (`text.single_line(text.sanitize(...))`, NFR-011), 
 
 ### LC-1 next action (W1)
 
-**Responsibility:** Make the unmatched step say what follows, so no caller probes the machine.
+**Responsibility:** Make every step say what follows, so no caller probes the machine.
 **Files:** `lua/lookout/core/submit_machine.lua`, `lua/lookout/types/submit.lua`
 **Interface:**
 
 ```lua
----@alias lookout.SubmitNext
----| { kind: "replace", record: lookout.SubmissionRecord }
----| { kind: "wait", until: integer }
 ---@alias lookout.SubmitStep
----| { ok: true, state: lookout.SubmitState, next: lookout.SubmitNext? }  -- next only on unmatched
----| { ok: false, illegal: { from: string, event: string } }
+---| { ok: true, next: "none", state: lookout.SubmitState }                                    -- every event but unmatched
+---| { ok: true, next: "replace", state: { kind: "replacing", record: lookout.SubmissionRecord } }  -- unmatched, queried_at >= settle_until
+---| { ok: true, next: "wait", state: { kind: "unknown", wait_until: integer } }               -- unmatched, inside the window
+---| { ok: false, illegal: { from: lookout.SubmitStateKind, event: lookout.SubmitEventKind } }
 ```
 
-`comments.lua`'s `step(t, event)` returns the step; `reconcile` replaces on `next.kind == "replace"` and says
-pending on `wait`. The replace's own body changes only in W3.
+The variant fixes the state that goes with each action, so `replace` cannot come with `unknown`, nor `wait`
+with `replacing`. The record and the time are read from the state, which uses v1's `replacing.record` and
+`unknown.wait_until`, so no field duplicates them and none is named with Lua's reserved word `until`.
+`comments.lua`'s `step(t, event)` returns the step. `reconcile` replaces from `step.state.record` on
+`next == "replace"` and says pending on `"wait"`. The replace's own body changes only in W3.
 **Depends on:** none
 
 ### Placements (W2)
@@ -598,12 +664,11 @@ and note, and warn once per (path, commit) when an item drift cannot be read.
 **Interface:**
 
 ```lua
----@class lookout.PlacementSpan
----@field need lookout.ObjectNeed
----@field base lookout.Sha
----@field head lookout.Sha?                                   -- nil: the working tree at root
----@field root string?
----@field pr { number: integer, base_oid: lookout.Sha }?      -- a PR's, for LEFT items and the need
+---The span placement reads against: commits from base to head (a PR's carries its number and base, for LEFT
+---items and object needs), or the working tree at root. Needs are derived per read, never stored.
+---@alias lookout.PlacementSpan
+---| { kind: "commits", base: lookout.Sha, head: lookout.Sha, pr: { number: integer, base_oid: lookout.Sha }? }
+---| { kind: "worktree", base: lookout.Sha, root: string }
 
 ---@class lookout.PlacedItems
 ---@field drafts lookout.PlacedDraft[]
@@ -615,6 +680,7 @@ and note, and warn once per (path, commit) when an item drift cannot be read.
 ---@field token lookout.Token                                 -- the tab's
 ---@field notify lookout.NotifyFn
 ---@field content_of fun(path: lookout.RepoPath): string[]?   -- the working-tree content the tab has
+---@field first_range fun(id: string): lookout.LineRange?      -- the range the tab first saw a working-tree note at (Review's relocation path owns it)
 
 ---@class lookout.Placements
 ---@field loaded fun(self: lookout.Placements, span: lookout.PlacementSpan)
@@ -625,31 +691,51 @@ and note, and warn once per (path, commit) when an item drift cannot be read.
 ---@field new fun(deps: lookout.PlacementsDeps): lookout.Placements
 ```
 
+Internal state (declared in `orchestrator/placements.lua`, not in the contract's types file):
+
+```lua
+---@alias lookout.placements.Read
+---| { kind: "reading", waiting: fun(at: lookout.ItemDrift)[] }
+---| { kind: "read", at: lookout.ItemDrift }                     -- head or drift
+---| { kind: "unreadable", error: lookout.Error }
+---@alias lookout.placements.Holder
+---| { kind: "unloaded", waiting: fun(p: lookout.PlacedItems)[] }
+---| { kind: "loaded", span: lookout.PlacementSpan, reads: table<string, lookout.placements.Read>, warned: table<string, true> }
+```
+
 Rules:
-- **Item drift per item.** File drafts and file notes read nothing. A line item written at `span.head`, or a
-  RIGHT item when the span is a working tree's with notes on it, takes `{ kind = "head" }`. A RIGHT draft or
-  a note at commit C (≠ head) takes the drift of `show(C, path)` to `show(span.head, path)`, need
-  `need.pr_oids(pr.number, { C })` for a PR else `need.oids({ C, span.head })`. A LEFT draft takes
-  `merge_base(pr.base_oid, C)` then the drift from that base's file to `show(span.base, path)`; with no PR it
-  is unreadable with `local_failed{op = "placements.drift"}` naming the missing PR base (as v1). A working-tree
-  note is placed by `placement.place_worktree_note(n, content_of(path), first_range[n.id])`. A commit-rev line
-  note on a span with no head is left out, as in v1.
-- **Read once.** Key `side|commit|path`; a read in flight is joined; a read answer is kept for the span; an
-  unreadable one until `forget_unreadable()`. `loaded(span)` starts empty tables; a read from an earlier span
-  answers into its own tables.
-- **Answers.** `placed(cb)` answers once with `PlacedItems` over the current span, after every item drift it
-  needs is read or known unreadable. Before the first `loaded`, it waits. If the span changed while it waited,
-  it places over the new span (joining that span's reads).
+- **One transition.** `loaded(span)` is the only way the holder changes. From `unloaded` it builds the first
+  `loaded` value and answers every `waiting` call over it. From `loaded` it builds a new value, with empty
+  `reads` and `warned`, and replaces the old one. A read started for a `loaded` value closes over that value,
+  so its answer is written into that span's `reads` and no other. `forget_unreadable()` deletes each
+  `unreadable` entry from the current value's `reads` and empties its `warned`.
+- **Item drift per item.** File drafts and file notes read nothing (`place_file_draft`, `place_file_note`).
+  On a `commits` span, a line item written at `span.head` takes `{ kind = "head" }`. A RIGHT draft or a note at
+  commit C (≠ head) takes the drift of `show(C, path)` to `show(span.head, path)`, with need
+  `need.pr_oids(pr.number, { C })` when `span.pr` is set, else `need.oids({ C, span.head })`. A LEFT draft takes
+  `merge_base(pr.base_oid, C)`, then the drift from that base's file to `show(span.base, path)`. With no
+  `span.pr` it is unreadable with `local_failed{op = "placements.drift"}` naming the missing PR base (as v1).
+  On a `worktree` span, a working-tree note is placed by
+  `placement.place_worktree_note(n, content_of(path), first_range(n.id) or n.range)`, and a commit-rev line
+  note is left out, as in v1.
+- **Read once.** Key `side|commit|path`. A `reading` entry is joined; a `read` entry is kept for the span; an
+  `unreadable` entry is kept until `forget_unreadable()`.
+- **Answers.** `placed(cb)` answers once with `PlacedItems` over the holder's current `loaded` value, after
+  every item drift it needs is `read` or `unreadable`. While `unloaded` it waits. If the holder changed while
+  it waited for a read, it places over the new value, joining that value's reads. `placed` writes nothing but
+  the `reads` entries it starts.
 - **Warning.** When a read fails, every live line draft and line note whose item drift is unreadable is
-  counted per (path, commit) across sides; one `notify(placement.unreadable_notice(...), WARN)` per (path,
-  commit) per span, with `why = result.describe(e)` minus its `lookout: ` prefix (the first failure's). Shown
-  only while the tab's token is true and the span is still the one read (FR-026). `forget_unreadable()`
-  re-arms it (AS-019).
-- **First ranges.** Remembered per working-tree lines note at `loaded` and on entry to `placed`, for the
-  tab's life (not reset by `loaded`).
-Review builds it in `new_tab` with `content_of` reading `t.full_files.contents`, calls `loaded(span)` as soon
-as `full_span` answers in `load_target` (before `follow_notes`), calls `forget_unreadable()` where it called
-its own (start of R, FocusGained), and renders the panel from `placed`. Comments draws signs from `placed`'s
+  counted per (path, commit), across sides. One `notify(placement.unreadable_notice(...), WARN)` is said per
+  (path, commit) whose key is not in `warned`, with `why = result.describe(e)` minus its `lookout: ` prefix
+  (the first failure's). It is said only when the failed read's `loaded` value is still the holder's, and the
+  tab's token is true (FR-026). `forget_unreadable()` re-arms it (AS-019).
+- **First ranges.** Read through `first_range(id)`. Placements keeps none (AD-1).
+Review builds it in `new_tab` with `content_of` reading `t.full_files.contents` and `first_range` reading
+`t.first_ranges`. It calls `loaded(placement.span_of(t.full, pr))` as soon as `full_span` answers in
+`load_target` (before `follow_notes`), and calls `forget_unreadable()` where it called its own (start of R,
+FocusGained). It renders the panel from `placed`. Review's `remember_ranges(t)` runs when the span loads,
+before every relocation it applies (`relocate`, as v1), and first in its ReviewState subscriber, before it
+draws. Comments draws signs from `placed`'s
 drafts (RIGHT only, as `threads.signs` keeps) and `y` copies from `placed`'s notes: a commit-rev note whose
 relocation is `drifted` is copied at, and written back to, its new range at `span.head`; its unread count is
 the notes with `cause = "unreadable"`. The copy message is unchanged.
@@ -670,9 +756,16 @@ async.await(start: fun(cb: lookout.Callback<T>), dispose: fun(answer: lookout.Re
 async.all(starts: fun(cb)[], dispose: fun(answers: lookout.Result<any>[])?): lookout.Result<any>[]
 async.on_stale(fn: fun()): fun()       -- inside a view flow; answers unregister
 async.surface(msg: string)             -- re-raise on the next tick
-async.answering(cb: lookout.Callback<any>, op: string, log: fun(line: string)?): fun(msg: string)
+async.answering(cb: lookout.Callback<T>, op: string, log: fun(line: string)?): lookout.Callback<T>, fun(msg: string)
+  -- answers (answer, on_error): answer is a once-wrapper of cb; on_error answers through it only while unanswered
 async.Generations                      -- unchanged
 ```
+
+Usage: `local answer, on_error = async.answering(cb, "objects.read", log)`, then
+`async.effect(function() ... answer(r) end, on_error)`. The flow never calls `cb` directly. `answer` raises on
+a second call. `on_error` logs, then answers `local_failed{op, detail}` through `answer` when the wrapper has
+not answered, then surfaces. A defect raised after the answer is surfaced once, and the caller is not
+answered twice.
 
 A view flow whose token is false at start runs nothing. A stale answer runs `dispose`, then the registered
 cleanups in reverse order, then drops the coroutine (never resumed). A port answering twice still raises in
@@ -780,8 +873,9 @@ W3  port answer → async.await → token true?  yes: resume the view flow
     s past the window → submit.replacement (pure) → needs_placeable? read placeable, ask again → claim and send
 ```
 
-Every decision is a pure core call between a shell read and a shell write; the only state Placements holds is
-the per-span item-drift tables, the warned set and the first ranges, all discarded with the span or the tab.
+Every decision is a pure core call between a shell read and a shell write. The only state Placements holds is
+its Holder: the current span's item-drift reads and its warned set, replaced by the next `loaded(span)` and
+discarded with the tab. First ranges stay with Review's relocation path.
 
 ---
 
@@ -810,11 +904,14 @@ the per-span item-drift tables, the warned set and the first ranges, all discard
 | reconcile_failed | reconciling, replacing | unknown |
 | clear | posted, rejected | idle |
 
-- The table is v1's; the only change is the step's answer: `unmatched` returns `next` — `replace{record}` into
-  `replacing` when `queried_at >= record.settle_until`, `wait{until}` into `unknown` otherwise (AD-6).
+- The table is v1's; the only change is the step's answer, which names `next` (AD-6). Every event but
+  `unmatched` answers `next = "none"`. `unmatched` answers `next = "replace"` with state `replacing{record}`
+  when `queried_at >= record.settle_until`, else `next = "wait"` with state `unknown{wait_until}`. The variant
+  ties each action to its state, so the two cannot disagree.
 - Properties (`tests/core/submit_machine_spec.lua`): no undeclared (state, event) pair is accepted (AS-034);
-  `next` is present on `unmatched` only, and is `replace` exactly when the step entered `replacing`; at most one
-  `send` follows each won claim over generated sequences; `hydrate` unchanged.
+  `next ~= "none"` exactly when the event is `unmatched`; `next == "replace"` exactly when
+  `queried_at >= record.settle_until`; at most one `send` follows each won claim over generated sequences;
+  `hydrate` unchanged.
 - The machine task lands in Phase 1 with its one consumer change (Comments' `reconcile`), so W1 ends with no
   trial transition.
 
@@ -871,14 +968,18 @@ table records each changed row. A Task that changes a sibling updates its matrix
 ## Implementation Phases
 
 Each phase ends with a **Completes** line: the FR and AS ids whose last piece it builds. Every task's suite
-must stay green except CT-1's frozen acceptance spec between Phase 3 and Phase 4. The CT-1 contract task
+must stay green except CT-1's acceptance testcases, from the Phase 3 freeze until Phase 4 turns them green.
+Loom's expected-RED rule excuses exactly those (Verification), and nothing else. The CT-1 contract task
 belongs to **Phase 3**, not Phase 1: W1's user gate (after Phase 2) requires a fully green suite (SC-001).
+Phase 1's groups are disjoint, both in files and in what they call: the worktree rule takes the buffer's
+diff as input, so it does not wait on the hunk task (Component Design).
 
 **Every phase's gate** runs the three wave-scope manifest checks in Verification, in order:
 `project:suite`, `project:suite-seed2` and `project:latency`. Together they hold, at every phase, FR-002
 (the v1 suite), FR-003 and NFR-002 (latency at the declared budgets), and NFR-003 and SC-012 (each run within
 1.10 times its add7b10 wall time). They also run the stale-work matrix (SC-011), which is inside `--all`. A
-phase whose gate fails any check is not done. Each **Gate** line below names what that phase most risks.
+phase whose gate fails any check with an unexcused failure is not done. Each **Gate** line below names what
+that phase most risks.
 
 ### Phase 1: W1 pure rules and hunk primitive (no dependencies)
 
@@ -895,7 +996,10 @@ Tasks run in parallel, one per group; they touch disjoint files.
   FR-051).
 - Add `drift.changes` and `hunks.from_lines`; delete the loops in `branch_review.lua`, `core/inline.lua`,
   `orchestrator/overlay.lua`; oracle properties for AS-010 and AS-011; matrix catch-all on `translate_line`.
-- Move `worktree_files`' pure rule to `core/review.lua` (FR-008).
+- Move `worktree_files`' pure rule to `core/review.lua` (FR-008). `review.worktree_file` takes a loaded
+  buffer's lines and diff as input. `orchestrator/review.lua` keeps computing that diff with
+  `branch_review.diff`, and the worktree task neither calls `hunks.from_lines` nor edits `branch_review.lua`.
+  That keeps it independent of the hunk task, which is what makes this phase's groups disjoint.
 - LC-1: `unmatched` returns `next`; Comments' `reconcile` uses it; properties (AS-033, AS-034).
 - **Files:** `lua/lookout/core/git_parse.lua`, `lua/lookout/shell/git.lua`, `tests/core/git_parse_spec.lua`, `tests/shell/git_spec.lua`, `lua/lookout/core/gh_mutation.lua`, `lua/lookout/core/gh_parse.lua`, `lua/lookout/core/time.lua`, `lua/lookout/shell/gh.lua`, `tests/core/gh_mutation_spec.lua`, `tests/core/gh_parse_spec.lua`, `tests/core/time_spec.lua`, `tests/shell/gh_spec.lua`, `lua/lookout/core/store_parse.lua`, `lua/lookout/core/store_merge.lua`, `lua/lookout/shell/store.lua`, `tests/core/store_parse_spec.lua`, `tests/core/store_merge_spec.lua`, `tests/shell/store_spec.lua`, `lua/lookout/core/relay_item.lua`, `lua/lookout/core/threads.lua`, `lua/lookout/core/target.lua`, `lua/lookout/wiring/integrations.lua`, `tests/core/relay_item_spec.lua`, `tests/core/threads_spec.lua`, `tests/core/target_spec.lua`, `tests/wiring/integrations_wiring_spec.lua`, `lua/lookout/core/history.lua`, `lua/lookout/shell/fugitive.lua`, `lua/lookout/wiring/history.lua`, `tests/core/history_spec.lua`, `tests/shell/fugitive_spec.lua`, `tests/wiring/history_wiring_spec.lua`, `lua/lookout/core/drift.lua`, `lua/lookout/core/hunks.lua`, `lua/lookout/core/inline.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/types/mapping.lua`, `tests/core/drift_spec.lua`, `tests/core/hunks_spec.lua`, `tests/core/inline_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `lua/lookout/core/review.lua`, `lua/lookout/orchestrator/review.lua`, `tests/core/review_spec.lua`, `tests/orchestrator/review_worktree_spec.lua`, `lua/lookout/core/submit_machine.lua`, `lua/lookout/types/submit.lua`, `lua/lookout/orchestrator/comments.lua`, `tests/core/submit_machine_spec.lua`
 - **Gate:** the three checks. The hunk derivation (`hunks.from_lines`, used by the inline view and the overlay)
@@ -916,21 +1020,34 @@ Tasks run in parallel, one per group; they touch disjoint files.
   spec W1 creates, so every listed file exists when the scan first runs.
 - Correct `CONTEXT.md`: Item drift's _Avoid_ names DraftDrift only as its retired name; the Stale work
   _Mechanics_ line names the review document's save queue as the tab-started effect flow and the submission
-  as a view flow that ends with its tab (FR-034). Point ADR-0006's current-state mentions at core/placement.
+  as a view flow that ends with its tab (FR-034). ADR-0006 is not touched here: AD-4's ADR task in Phase 7
+  owns every ADR-0006 change, the current-state mentions included (ADR text is outside SC-007's scan).
 - **Gate (W1 user gate):** the three checks. They are the two SC-001 runs at their wall-time budgets, the
   stale-work matrix inside them, and the latency specs at declared budgets. Add the type checker (AS-014).
-- **Files:** `lua/lookout/core/placement.lua`, `lua/lookout/core/anchor.lua`, `lua/lookout/core/drafts.lua`, `lua/lookout/core/notes.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/mapping.lua`, `lua/lookout/types/comments.lua`, `tests/core/placement_spec.lua`, `tests/core/anchor_spec.lua`, `tests/core/drafts_spec.lua`, `tests/core/notes_spec.lua`, `tests/orchestrator/branch_review_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `tests/acceptance/mapping_spec.lua`, `tests/harness/source_scan_spec.lua`, `tests/architecture/refactor_spec.lua`, `tests/architecture/core_tests_spec.lua`, `CONTEXT.md`, `docs/adr/0006-drift-line-translation-primitive.md`
+- **Files:** `lua/lookout/core/placement.lua`, `lua/lookout/core/anchor.lua`, `lua/lookout/core/drafts.lua`, `lua/lookout/core/notes.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/mapping.lua`, `lua/lookout/types/comments.lua`, `tests/core/placement_spec.lua`, `tests/core/anchor_spec.lua`, `tests/core/drafts_spec.lua`, `tests/core/notes_spec.lua`, `tests/orchestrator/branch_review_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `tests/acceptance/mapping_spec.lua`, `tests/harness/source_scan_spec.lua`, `tests/architecture/refactor_spec.lua`, `tests/architecture/core_tests_spec.lua`, `CONTEXT.md`
 - **Completes:** FR-009, FR-010, FR-012, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-013, AS-014, SC-007, SC-009
 
 ### Phase 3: W2 Placements contract (depends on Phase 2)
 
 - CT-1's contract task: write `lua/lookout/types/placements.lua` and `tests/acceptance/placements_spec.lua`;
-  observed failing on the W1 tree, then frozen.
+  observed failing on the W1 tree, then frozen. Every testcase name starts with its anchor and a colon
+  (`AS-017: …`), so the Wave Gate can classify it, because an unanchored testcase is never excused. Every
+  testcase must be collected: the file loads, and any module it requires exists on the W1 tree. A file that
+  fails to collect is no behavioural RED, and Loom refuses it. Each testcase waits on events both trees
+  produce (the tab's `LookoutReviewChanged`, the git shim's log settling, the captured notifications after
+  the panel draws), then asserts. None waits for the W2 outcome itself, so a RED testcase fails by
+  assertion in about the time a GREEN one takes. A wait that ran to its 5,000 ms limit on every testcase
+  would spend the 1.10x wall-time budget on the contract alone.
 - The FR-024 positioning rows (a second task, in parallel): write `tests/matrix/left_positions_spec.lua`
   (Component Design). It must be observed **green** on the W1 tree, because its expected panel lines and
   posted bytes are v1's. Phase 4 must keep it green without editing its expected literals.
-- **Gate:** the three checks, with CT-1's frozen spec as the only expected failure. No production file
-  changes in this phase, so the checks re-confirm the W1 baseline the next phases are judged against.
+- **Gate:** the three checks, judged by Loom's expected-RED rule (Verification). `project:suite` and
+  `project:suite-seed2` run `--all`, which collects `tests/acceptance/placements_spec.lua`. Its testcases fail
+  by design. The Wave Gate observes that RED in the same JUnit reports, stamps the Acceptance Freeze, and
+  excuses each check's non-zero exit only if every failing testcase in that report is a collected, anchored,
+  pending CT-1 testcase. No skip, filter or exclusion is added. Any other failure fails the gate, including
+  one in `left_positions_spec.lua`, which must pass. No production file changes in this phase, so the checks
+  also re-confirm the W1 baseline that later phases are judged against.
 - **Files:** `lua/lookout/types/placements.lua`, `tests/acceptance/placements_spec.lua`, `tests/matrix/left_positions_spec.lua`
 - **Completes:** none
 
@@ -938,10 +1055,15 @@ Tasks run in parallel, one per group; they touch disjoint files.
 
 - Build `orchestrator/placements.lua` and its unit spec on the shared fake ObjectStore: one read per
   (side, commit, path) per span, joins (AS-016), the 50% read count where panel and signs place the same
-  items (SC-006, NFR-001), LEFT against `span.base` (FR-024), working-tree notes (FR-025), waiting before the
-  first `loaded`, a span changed mid-read, warnings once per (path, commit) and re-armed by
-  `forget_unreadable`.
-- Add `placement.unreadable_notice` with the wording matrix.
+  items (SC-006, NFR-001), LEFT against `span.base` (FR-024), working-tree notes (FR-025), waiting while
+  `unloaded`, a span changed mid-read (the old value's read lands in its own `reads`, its waiters re-place over
+  the new value, and its failure warns nothing), warnings once per (path, commit) and re-armed by
+  `forget_unreadable`, and first ranges read only through `first_range` (`placed` captures nothing).
+- Add `placement.span_of` (both union variants; a review span with neither head nor root raises) and
+  `placement.unreadable_notice` with the wording matrix.
+- Review keeps `t.first_ranges` and its `remember_ranges`, now called when the span loads, in `relocate`
+  before apply (as v1), and first in its ReviewState subscriber. The AS-009 cases in `review_spec` hold the
+  moved marks unchanged.
 - Review builds one per tab and hands it in the ReviewHandle (FR-020); delete Review's and Comments' drift
   code listed in File Structure; Comments' signs and `y` read it. Turn CT-1 green.
 - Update the notify-text, background-notice, stale-work and object-refetch matrix rows, `doc/lookout.txt`
@@ -959,7 +1081,9 @@ Tasks run in parallel, one per group; they touch disjoint files.
   `async.run` (kept for this phase so nothing breaks); unit-test every rule in `tests/async_spec.lua`,
   including a counting token. A view flow calls its token exactly once per awaited answer, for an `await`
   and for each answer of an `all`, so the runtime's cost stays the one token call that Security & NFR Notes
-  claim.
+  claim. `async.answering` cases: a defect before the answer answers `local_failed{op}` once through the
+  wrapper, then surfaces; a defect after the answer surfaces and does not answer again; a flow answering twice
+  through the wrapper raises at the second call.
 - Add `submit.replacement` and move `record_of`, `typed_body`, `permitted_for` into `core/submit.lua`; cases
   and properties for every answer; the `replace` answer's record and plan equal the current flow's for the
   same inputs (an oracle of today's Comments code kept in the test, AS-030).
@@ -995,12 +1119,18 @@ when stale" returns that only carried staleness, and any helper that took a `liv
   `tests/architecture/refactor_spec.lua` (no `async.run`, `coroutine.create` only in `async.lua`, handler
   argument present, no token call in orchestrators outside the named sync guards, no trial transition)
   (AS-027, SC-008, SC-010).
-- `CONTEXT.md`'s Stale work _Mechanics_ names `async.view` / `async.effect`; README's architecture notes if
-  they describe the async convention.
-- ADR tasks (decompose's final wave): ADR-0028 (AD-5) with ADR-0002's status line; ADR-0029 (AD-1);
-  ADR-0030 (AD-2); ADR-0031 (AD-3); ADR-0006 amended (AD-4); ADR-0005 amended (AD-6, FR-037).
+- `CONTEXT.md`'s Stale work _Mechanics_ names `async.view` / `async.effect`. `README.md` and `doc/lookout.txt`
+  describe no async convention, so W3 changes neither. `doc/lookout.txt`'s only change is Phase 4's (FR-027).
+- ADR tasks (decompose's final wave), one per AD, each owning only its files:
+  AD-5 writes `docs/adr/0028-view-and-effect-flows.md` and adds ADR-0002's status line
+  (`docs/adr/0002-coroutine-async-generation-tokens.md`, FR-033);
+  AD-1 writes `docs/adr/0029-placements-one-per-review-tab.md`;
+  AD-2 writes `docs/adr/0030-pure-rules-in-the-functional-core.md`;
+  AD-3 writes `docs/adr/0031-one-placement-rule-and-the-item-drift.md`;
+  AD-4 amends `docs/adr/0006-drift-line-translation-primitive.md`, the only task that touches it;
+  AD-6 amends `docs/adr/0005-exactly-once-submission.md` (FR-037).
 - **Gate (W3 user gate):** the three checks, plus CI on the 4 configurations before merge (SC-002).
-- **Files:** `lua/lookout/async.lua`, `tests/matrix/stale_work_spec.lua`, `tests/architecture/refactor_spec.lua`, `CONTEXT.md`, `README.md`
+- **Files:** `lua/lookout/async.lua`, `tests/matrix/stale_work_spec.lua`, `tests/architecture/refactor_spec.lua`, `CONTEXT.md`, `docs/adr/0028-view-and-effect-flows.md`, `docs/adr/0002-coroutine-async-generation-tokens.md`, `docs/adr/0029-placements-one-per-review-tab.md`, `docs/adr/0030-pure-rules-in-the-functional-core.md`, `docs/adr/0031-one-placement-rule-and-the-item-drift.md`, `docs/adr/0006-drift-line-translation-primitive.md`, `docs/adr/0005-exactly-once-submission.md`
 - **Completes:** FR-001, FR-002, FR-003, FR-030, FR-033, FR-037, FR-040, FR-050, FR-051, FR-052, NFR-002, NFR-003, AS-027, AS-029, AS-035, AS-036, AS-037, SC-008, SC-010, SC-012 (FR-003, NFR-002, NFR-003 and SC-012 are also held at every earlier phase's gate; this is their last)
 
 ---
@@ -1021,10 +1151,10 @@ run raises it to 300.
 | core/history foreign_blame | none, foreign, same, linked worktree | fugitive pick with a symlinked repository | — |
 | core/review worktree rule | candidates, skip unchanged buffer, edited diff | `review_worktree_spec` keeps the reads | a deleted file is never a candidate |
 | drift.changes, hunks.from_lines | edge pairs (empty, all added, all deleted, trailing deletion) | inline, overlay and branch-review goldens unchanged (AS-012) | AS-010 against the three oracle loops; AS-011 |
-| core/placement | anchor capture and relocation, unreadable, file items, worktree notes, worktree relocations, unreadable_notice wording matrix | drift_translation matrix rows | AS-006; any changed or deleted anchored line → outdated, never placed on other code (AS-007) |
-| LC-1 | next on unmatched | comments' reconcile | AS-034; next replace iff entered replacing |
-| Placements | read counts per (side, commit, path), joins, spans, LEFT base, worktree notes, waiting before load, warn once and re-arm, stale span | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
-| async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises; a counting token sees exactly one call per awaited answer | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
+| core/placement | anchor capture and relocation, unreadable, the per-kind entry points (file items take no drift, line items require one), worktree notes with a captured and an uncaptured first range, worktree relocations, span_of over both variants and the raising shape, unreadable_notice wording matrix | drift_translation matrix rows | AS-006; any changed or deleted anchored line → outdated, never placed on other code (AS-007) |
+| LC-1 | next on every step; replace carries replacing{record}, wait carries unknown{wait_until} | comments' reconcile | AS-034; next ~= "none" iff unmatched; replace iff queried_at >= settle_until |
+| Placements | read counts per (side, commit, path), joins, spans, LEFT base, worktree notes through first_range, waiting while unloaded, warn once and re-arm, a read answering for a replaced loaded value (lands in its own reads, warns nothing, waiters re-place over the current value) | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
+| async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises; a counting token sees exactly one call per awaited answer; answering's wrapper answers once (defect before the answer: one local_failed; after: surfaced only) | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
 | SC-009 scan (`tests/architecture/core_tests_spec.lua`) | fixtures: each forbidden require, process, buffer and temporary-file spelling is flagged; an allowed spec is clean; a missing listed spec fails | the real `MOVED_RULE_SPECS` and their allowed helpers, scanned | — |
 | FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`) | catch-all: `placeable_of`/`file_lines` only in comments.lua; placements.lua names no positioning | narrowed and interdiff views with LEFT drafts: panel lines unchanged, posted `variables` byte-identical, positions read from the merge base (green from Phase 3 on) | — |
 | Latency budgets (v1 CT-13, CT-14, CT-15) | — | `project:latency` at every phase gate: `overlay_latency_spec`, `review_latency_spec`, `session_spec`'s budget share, at the declared budgets (load factor 1) | — |
@@ -1054,13 +1184,26 @@ checks one after another under the operator's shell environment, and fails a che
 Each check pins its own environment with `env`, so a variable left set in the shell cannot change what the
 check measures.
 
+**"0 failures" means 0 failures the Wave Gate does not excuse.** Loom's acceptance rule (Loom
+`docs/verification.md`, Acceptance Contracts; `judgeAcceptance` in the engine) excuses a check's non-zero
+exit only when every failing testcase in its JUnit report is a collected, anchored CT-1 testcase that is
+still pending. That covers RED in the contract wave (Phase 3) and pending until the wave that completes its
+anchors (Phase 4). Nothing else is excused: a failure in any other spec, a due CT-1 testcase (Phase 4 and
+later), an uncollected or unanchored acceptance file, or a run killed at `timeoutMs`, which writes no report.
+`scripts/loom-test.ts` is each check's last step (it runs `tests/run.lua` and exits with its code), which is
+the shape the rule requires: the report is the whole verdict. The same rule waives the per-task regression
+run while CT-1 is red, so Phase 3 and Phase 4 tasks are judged by these gate checks. No exclusion, skip or
+filter is added for the contract, so Phase 3 still proves RED and Phase 4 still proves GREEN on the same
+`--all` run.
+
 1. **`project:suite`** (SC-001 run 1, SC-011, FR-002, NFR-003):
    `env -u LOOKOUT_SEED -u LOOKOUT_PROPERTY_RUNS LOOKOUT_WAIT_MS=5000 bun scripts/loom-test.ts --junit .loom/completion-reports/suite.junit.xml --all`.
-   0 failures. `timeoutMs` = ⌊1.10 × B1⌋, where B1 is this exact command's wall time at add7b10 on the gate
-   machine. The kill is the wall-time budget, and it fails closed, because a killed run writes no JUnit report.
+   0 unexcused failures (above). `timeoutMs` = ⌊1.10 × B1⌋, where B1 is this exact command's wall time at
+   add7b10 on the gate machine. The kill is the wall-time budget, and it fails closed, because a killed run
+   writes no JUnit report and so is never excused.
 2. **`project:suite-seed2`** (SC-001 run 2, NFR-003):
    `env LOOKOUT_WAIT_MS=5000 LOOKOUT_SEED=20261219 LOOKOUT_PROPERTY_RUNS=300 bun scripts/loom-test.ts --junit .loom/completion-reports/suite-seed2.junit.xml --all`.
-   0 failures. `timeoutMs` = ⌊1.10 × B2⌋, measured the same way.
+   0 unexcused failures. `timeoutMs` = ⌊1.10 × B2⌋, measured the same way.
 3. **`project:latency`** (FR-003, NFR-002):
    `env -u LOOKOUT_WAIT_MS bun scripts/loom-test.ts --junit .loom/completion-reports/latency.junit.xml tests/acceptance/overlay_latency_spec.lua tests/acceptance/review_latency_spec.lua tests/acceptance/session_spec.lua`.
    0 failures. With `LOOKOUT_WAIT_MS` unset, `support.budget.load()` is 1, so `tests/support/bench.lua` judges
