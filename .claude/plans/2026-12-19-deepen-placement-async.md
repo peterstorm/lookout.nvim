@@ -987,6 +987,51 @@ discarded with the tab. First ranges stay with Review's relocation path.
   (the purity scan, INV-1 of v1, covers it). The Placements task in Phase 4 depends on it and imports it.
   Nothing calls the machine until Phase 4, which is still W2, so no wave ends with a dead module.
 
+## Invariants
+
+Every entry is `advisory` and unowned in Loom's grammar, by the user's ruling (2026-12-20). Loom's linter does
+not read Lua, so no rule can be `checkable`. Loom's owner verification reads only TypeScript and Java
+(`engine/src/core/owner-verification/language.ts`), so an owned Lua invariant blocks every Wave Gate as
+`unsupported-language`, whatever its tier (ADR-0009). Each rule does have one owner. Its statement names that
+owner, every sibling entry point, and the project matrix spec that runs the rule through all of them. That
+spec runs in the suite at every task and every Wave Gate. The engine does not verify these invariants;
+the matrix specs and review do.
+
+### INV-1: One placement rule for drafts and notes
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** Every placement of a stored line draft or line note, working-tree notes included, is decided by `lua/lookout/core/placement.lua` (FR-010, AD-3). Its siblings call it and never relocate an anchor themselves: `lua/lookout/orchestrator/placements.lua` from W2; `lua/lookout/orchestrator/branch_review.lua` through `placement.worktree_relocations`; and, in W1 only, `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua`, which from W2 read Placements instead. `core/notes.lua` requires no `core/drafts.lua`. Matrix spec: `tests/matrix/drift_translation_spec.lua`. It has a row per sibling. Its catch-all checks that `relocate`, `relocation` and `place_*` are defined only in `core/placement.lua`, and that from W2 `review.lua` and `comments.lua` call no `placement.place_*` and no `drift.compute`.
+
+### INV-2: Every line translation and hunk derivation goes through drift
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** Every translation of a line between two versions of a file, and every derivation of hunks from two line lists, uses `lua/lookout/core/drift.lua` (`compute`, `translate_line`, `changes`), with hunks built only by `hunks.from_lines` on `drift.changes` (FR-011, FR-053, AD-4, ADR-0006). Siblings: `lua/lookout/core/mapping.lua`, `lua/lookout/core/placement.lua`, `lua/lookout/core/hunks.lua` (`from_lines`), `lua/lookout/core/inline.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/orchestrator/placements.lua` and `lua/lookout/orchestrator/review.lua` (gF only). Matrix spec: `tests/matrix/drift_translation_spec.lua`. It has a row per sibling and the AS-010 and AS-011 oracle properties. Its catch-all checks that no hunk-rebuilding loop remains and that `drift.translate_line` is called only in `orchestrator/review.lua`.
+
+### INV-3: Every notification is one clean line
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** Every message lookout shows goes through `lua/lookout/shell/notify.lua`, as one line with no control character, and any path or reason it quotes is sanitized (AD-8 of v1, NFR-011). Every module that builds message text is its sibling. This plan adds one: `lua/lookout/core/placement.lua` (`unreadable_notice`, the combined warning of FR-021), whose only caller is `lua/lookout/orchestrator/placements.lua`. Matrix spec: `tests/matrix/notify_text_spec.lua`. It has a row for every message, including the combined warning with hostile paths and reasons and the 0/1/n wording rows (SC-004). Its catch-all checks that nothing outside `shell/notify.lua` calls `vim.notify`.
+
+### INV-4: LEFT drafts are shown on the span base and posted from the merge base
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** Where a LEFT draft is posted (the lines GitHub can comment on, and a LEFT comment's file lines) is decided only by `lua/lookout/orchestrator/comments.lua` (`placeable_of`, `file_lines`), from the PR's merge base. Where a LEFT draft is shown never changes it (FR-024). Siblings: `lua/lookout/orchestrator/placements.lua`, which shows LEFT drafts on `span.base` and never positions a submission, and `lua/lookout/orchestrator/review.lua`, whose narrow, widen and interdiff views change only what is shown. Matrix spec: `tests/matrix/left_positions_spec.lua`. Its narrowed-view and interdiff-view rows check that the panel lines are unchanged and that the posted `variables` are byte-identical and read from the merge base. Its catch-all checks that `placeable_of` and `file_lines` appear only in `comments.lua`, and that `placements.lua` names no `submit`, `placeable` or `review_at`.
+
+### INV-5: Each item drift is read once and warned once per span
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** Per loaded span, each item drift (side, commit, path) is read at most once, concurrent wants join that read, and an unreadable one is warned at most once per (path, commit) until R or FocusGained re-arms it (FR-021, FR-022, FR-023, NFR-001, SC-006). The rule is decided by LC-2's machine, `lua/lookout/core/placements_machine.lua`. The only module that performs its reads and warnings is `lua/lookout/orchestrator/placements.lua`. Siblings: the three consumers that need placements, Review's panel (`lua/lookout/orchestrator/review.lua`), Comments' signs and the note copy `y` (`lua/lookout/orchestrator/comments.lua`). From W2 each reads Placements and none reads an item drift or warns about one itself. Matrix specs: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-015 row has the panel, the signs and `y` agree while the file is read once, and its AS-017 and AS-018 rows show one warning and no second read. The catch-all in `tests/matrix/drift_translation_spec.lua` checks that no module but `placements.lua` computes an item drift. `tests/core/placements_machine_spec.lua` holds the rule's properties at the machine.
+
 ---
 
 ## Contracts
@@ -1022,8 +1067,22 @@ ADR-0015: the spec performs each seam call itself and support worlds inject no p
 
 ## Owned rules (project-suite matrix specs)
 
-As in v1 (ADR-0009), owned rules are not `## Invariants` entries, because Loom cannot verify a Lua owner; this
-table records each changed row. A Task that changes a sibling updates its matrix row.
+This table records each changed row of the project's matrix specs. A Task that changes a sibling updates its
+matrix row.
+
+**Decision (user, 2026-12-20, after plan alignment).** The five rules this refactor creates or reshapes are
+declared as `## Invariants`, one rule each: INV-1 placement, INV-2 drift and hunk derivation, INV-3 one-line
+notifications, INV-4 LEFT shown on the span base and posted from the merge base, and INV-5 read once and
+warn once.
+- Each is `**Tier:** advisory` with `**Owner module:** none`, and its `**Unowned reason:**` is ADR-0009's:
+  Loom's owner verification reads only TypeScript and Java, so an owned Lua invariant would block every
+  Wave Gate as `unsupported-language`.
+- Each statement names the real owner, the siblings and the matrix spec, which enforces the rule at every
+  gate.
+- This deviates from Loom's guidance, which reserves `none` for rules that have no owner. The user accepted
+  that deviation knowingly, so a reviewer who objects to `none` here is pointed to this record.
+- The other rows below (stale work, `allowed_events`, refetch once) are v1's owned rules. This plan extends
+  them, and they stay table rows, as v1's plan keeps them (ADR-0009).
 
 | Rule | Owner | Siblings (after this plan) | Matrix spec | Changes |
 |---|---|---|---|---|
@@ -1304,4 +1363,6 @@ filter is added for the contract, so Phase 3 still proves RED and Phase 4 still 
   (`scripts/fetch-test-deps.sh`), then run each command three times on the gate machine with nothing else
   running, and take the median wall time. Record B1, B2 and the two `timeoutMs` values in the PR description,
   so SC-012 is auditable, then remove the worktree.
-- No owned `## Invariants` are declared and Loom's linter does not read Lua, so no lint rules are written.
+- The five `## Invariants` are advisory and unowned (ADR-0009), so none needs a lint rule file, an owner
+  obligation or a mutation run. Loom's linter does not read Lua, so no lint rules are written. The existing
+  `affectedRunner` serves the stop checks as before.
