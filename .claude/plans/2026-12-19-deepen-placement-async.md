@@ -1032,6 +1032,27 @@ the matrix specs and review do.
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
 **Statement:** Per loaded span, each item drift (side, commit, path) is read at most once, concurrent wants join that read, and an unreadable one is warned at most once per (path, commit) until R or FocusGained re-arms it (FR-021, FR-022, FR-023, NFR-001, SC-006). The rule is decided by LC-2's machine, `lua/lookout/core/placements_machine.lua`. The only module that performs its reads and warnings is `lua/lookout/orchestrator/placements.lua`. Siblings: the three consumers that need placements, Review's panel (`lua/lookout/orchestrator/review.lua`), Comments' signs and the note copy `y` (`lua/lookout/orchestrator/comments.lua`). From W2 each reads Placements and none reads an item drift or warns about one itself. Matrix specs: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-015 row has the panel, the signs and `y` agree while the file is read once, and its AS-017 and AS-018 rows show one warning and no second read. The catch-all in `tests/matrix/drift_translation_spec.lua` checks that no module but `placements.lua` computes an item drift. `tests/core/placements_machine_spec.lua` holds the rule's properties at the machine.
 
+### INV-6: Stale work is dropped, never drawn
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** No async answer is drawn, said or signalled into a tab or buffer that has moved on (NFR-006 of v1, FR-026, FR-031, NFR-021). The check is owned by `lua/lookout/async.lua`: `async.view` and the token check in `await` and `all`, from W3. Until then v1's convention holds. Siblings are every flow. View flows: `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/placements.lua` and ReviewState's fan-out in `lua/lookout/orchestrator/review_state.lua`. Effect flows, which have no path to the screen: the save queue in `lua/lookout/orchestrator/review_state.lua`, plus `lua/lookout/orchestrator/session.lua`, `lua/lookout/orchestrator/object_store.lua`, `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/orchestrator/targets.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/shell/git.lua` and `lua/lookout/shell/gh.lua`. Matrix spec: `tests/matrix/stale_work_spec.lua`. Each row holds an async step while its tab or buffer moves on, has a control, and gains the Placements row in W2 (AS-021). Its first catch-all, from W3, checks: no `async.run`; `coroutine.create` only in `async.lua`; every `async.view(` and `async.effect(` call passes a handler; no token call in an orchestrator outside the named sync guards; and no `await_current` or `answer_unless_stale`. Its second catch-all checks that an effect-flow file has no path to the screen.
+
+### INV-7: Approve and Request changes are offered only through allowed_events
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** Approve and Request changes are impossible on one's own, a merged or a closed PR, in every submission path (FR-055 and NFR-013 of v1). `lua/lookout/core/submit.lua` owns the rule. Its `allowed_events` is the only constructor of a permitted event, and from W3 `permitted_for` and the replace decision `submit.replacement` live there too. Siblings: `lua/lookout/shell/submit_view.lua` offers exactly the issued events; `lua/lookout/orchestrator/comments.lua` posts the chosen event, and from W3 replaces only through `submit.replacement`; and `lua/lookout/core/gh_mutation.lua` sends only an issued event. Matrix spec: `tests/matrix/submit_events_spec.lua`, with a row per sibling; from W3 Comments' row drives the replace through the decision. Its catch-all checks that the event literals and `permitted = true` appear only in `core/submit.lua` (and the event names in `core/review_event.lua`), and from W3 that `permitted_for` exists only in `core/submit.lua`.
+
+### INV-8: A missing object is refetched once
+
+**Tier:** advisory
+**Owner module:** none
+**Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
+**Statement:** Every git object read goes through `lua/lookout/orchestrator/object_store.lua`, which refetches a missing commit once, through its serialized fetch queue, before answering `object_missing` (FR-074 of v1, ADR-0022, ADR-0023). Siblings are every module that reads objects through it. This plan moves the item-drift reads from `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua` to `lua/lookout/orchestrator/placements.lua`. The other readers keep their rows: `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/orchestrator/review.lua` (its file reads), `lua/lookout/orchestrator/comments.lua` (submission positioning: `placeable_of`, `file_lines`), `lua/lookout/orchestrator/targets.lua`, `lua/lookout/shell/object_buf.lua` and `lua/lookout/shell/fugitive.lua`. Matrix spec: `tests/matrix/object_refetch_spec.lua`. It has a row per reader, plus the owner's rows per ObjectNeed kind and the parallel-miss row. In W2, Comments' placement-read row moves to Placements.
+
 ---
 
 ## Contracts
@@ -1081,8 +1102,11 @@ warn once.
   gate.
 - This deviates from Loom's guidance, which reserves `none` for rules that have no owner. The user accepted
   that deviation knowingly, so a reviewer who objects to `none` here is pointed to this record.
-- The other rows below (stale work, `allowed_events`, refetch once) are v1's owned rules. This plan extends
-  them, and they stay table rows, as v1's plan keeps them (ADR-0009).
+- The same ruling covers every rule this plan owns. The three v1 owned rules this plan extends are declared
+  the same way (coordinator, applying the user's decision, 2026-12-20): INV-6 stale work dropped, INV-7
+  Approve and Request changes only through `allowed_events`, and INV-8 a missing object refetched once.
+- Every row of this table is therefore also an `INV-N`. The table remains the record of what each phase
+  changes in each matrix spec.
 
 | Rule | Owner | Siblings (after this plan) | Matrix spec | Changes |
 |---|---|---|---|---|
@@ -1363,6 +1387,6 @@ filter is added for the contract, so Phase 3 still proves RED and Phase 4 still 
   (`scripts/fetch-test-deps.sh`), then run each command three times on the gate machine with nothing else
   running, and take the median wall time. Record B1, B2 and the two `timeoutMs` values in the PR description,
   so SC-012 is auditable, then remove the worktree.
-- The five `## Invariants` are advisory and unowned (ADR-0009), so none needs a lint rule file, an owner
+- The eight `## Invariants` are advisory and unowned (ADR-0009), so none needs a lint rule file, an owner
   obligation or a mutation run. Loom's linter does not read Lua, so no lint rules are written. The existing
   `affectedRunner` serves the stop checks as before.
