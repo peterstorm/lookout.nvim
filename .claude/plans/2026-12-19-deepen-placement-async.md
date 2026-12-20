@@ -20,7 +20,8 @@ proven equal before the old code goes); W1 moves **all** pure readers, not only 
 places against the **whole target's span** (narrow and widen read nothing, spec AS-020 amended); executable
 models: **LC-1** and **a contract for W2** (no contract for W3); the flows not bound to a tab are **effect
 flows**; error handlers come as **named handlers in async**; the replace decision is **one function, asked
-twice**; approach **A: Placements module + runtime-guarded flows**.
+twice**; approach **A: Placements module + runtime-guarded flows**. After plan alignment (user, 2026-12-20):
+the Placements holder is **LC-2**, a pure typed reducer with a machine file and property tests.
 
 **Spec versus task text.** The task text listed the submission's claim, post and settle as an effect flow.
 The spec (FR-032, FR-034, from the user's clarify answer) makes the submission a view flow and the review
@@ -69,12 +70,16 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   where it could enter.
 - An item drift is keyed (side, commit, path) and read at most once per span; concurrent requests join the
   read in flight (the pattern `branch_review.base_of` already uses).
-- **Lifecycle as a closed state.** Placements holds one value, `lookout.placements.Holder`:
-  `{ kind = "unloaded", waiting }` or `{ kind = "loaded", span, reads, warned }`. `loaded(span)` is its only
-  transition. It always builds a new `loaded` value, with an empty `reads` table and an empty `warned` set,
-  and replaces the holder. Each read closes over the `loaded` value it was started for, not over the holder.
-  Its answer therefore lands in that span's `reads` and can never be written into another span's. A
-  warning is said only when that value is still the holder's current one, and the tab's token is true.
+- **Lifecycle as an executable machine (LC-2).** Placements' state is one value, `lookout.placements.Holder`:
+  `{ kind = "unloaded" }` or `{ kind = "loaded", generation, span, reads, warned }`, with each item-drift key's
+  Read `reading`, `read` or `unreadable` (absent: not wanted yet). Its transitions are the pure typed reducer
+  `lua/lookout/core/placements_machine.lua`. `orchestrator/placements.lua` imports it, runs it, and performs
+  the effect each step names (`next`): start a read, join one, answer waiting `placed` calls, warn. It never
+  edits the Holder itself. `load` is the only event that replaces the span: it always yields a fresh
+  `loaded` value with the next `generation`, empty `reads` and empty `warned`. A read's answer carries the
+  generation it was started for. An answer for an older generation is `stale`: the Holder is unchanged and
+  nothing is said, so no answer can land in another span's reads, and no warning can be said for a span the
+  tab no longer shows. The warning is also said only while the tab's token is true.
 - `placed(cb)` called while `unloaded` waits in `waiting` until the first `loaded(span)`. Comments' first sign
   drawing attaches before Review has read the span, so it places against the span instead of drawing nothing.
 - A read that answers after `loaded` replaced its span is not drawn from. Every `placed(cb)` waiting on it is
@@ -375,6 +380,14 @@ lua/lookout/types/placements.lua        — NEW (---@meta): lookout.Placements, 
 tests/acceptance/placements_spec.lua    — NEW: CT-1's acceptance spec through setup
 ```
 
+### W2 · Placements holder machine (LC-2)
+
+```
+lua/lookout/core/placements_machine.lua — NEW: LC-2, the pure typed reducer transition(holder, event) -> step, plus EMPTY (the unloaded holder)
+lua/lookout/types/placements_machine.lua — NEW (---@meta): lookout.placements.Holder, lookout.placements.Read, lookout.placements.Event, lookout.placements.Step
+tests/core/placements_machine_spec.lua  — NEW: LC-2's transition table written out independently, and its properties (below)
+```
+
 ### W2 · Submission positioning rows (FR-024)
 
 ```
@@ -384,7 +397,7 @@ tests/matrix/left_positions_spec.lua    — NEW: the narrowed-span and interdiff
 ### W2 · Placements
 
 ```
-lua/lookout/orchestrator/placements.lua — NEW: the per-tab owner of placement (AD-1); its Holder (unloaded | loaded) and Read (reading | read | unreadable) unions declared in the module, as branch_review declares its Base
+lua/lookout/orchestrator/placements.lua — NEW: the per-tab owner of placement (AD-1); runs LC-2 (core/placements_machine) and performs the effect each step names
 lua/lookout/core/placement.lua          — gains unreadable_notice(path, commit, counts, why): FR-021's line
 lua/lookout/orchestrator/review.lua     — builds Placements per tab, calls loaded(span) and forget_unreadable; panel reads placed(); missing_drifts, read_drift, say_unreadable, forget_unreadable, placements, drift_key, AT_HEAD, UNREADABLE and the tab's drifts and reading fields deleted; first_ranges kept (captured at load, before relocate and at every fan-out) and read by Placements through first_range; the span built with placement.span_of
 lua/lookout/orchestrator/comments.lua   — signs and y read h.placements; drift_key, drift_between, draft_drift, read_drift, forget_unreadable, placed_drafts, AT_HEAD, UNREADABLE and the tab's drifts, reading fields deleted; copy_notes reads no drift itself
@@ -635,7 +648,7 @@ reason sanitized to one line (`text.single_line(text.sanitize(...))`, NFR-011), 
 `placement.worktree_relocations(doc, path, seen[key], now)`.
 **Depends on:** core/drift, core/text
 
-### LC-1 next action (W1)
+### Submission machine: the next action (W1)
 
 **Responsibility:** Make every step say what follows, so no caller probes the machine.
 **Files:** `lua/lookout/core/submit_machine.lua`, `lua/lookout/types/submit.lua`
@@ -691,24 +704,16 @@ and note, and warn once per (path, commit) when an item drift cannot be read.
 ---@field new fun(deps: lookout.PlacementsDeps): lookout.Placements
 ```
 
-Internal state (declared in `orchestrator/placements.lua`, not in the contract's types file):
-
-```lua
----@alias lookout.placements.Read
----| { kind: "reading", waiting: fun(at: lookout.ItemDrift)[] }
----| { kind: "read", at: lookout.ItemDrift }                     -- head or drift
----| { kind: "unreadable", error: lookout.Error }
----@alias lookout.placements.Holder
----| { kind: "unloaded", waiting: fun(p: lookout.PlacedItems)[] }
----| { kind: "loaded", span: lookout.PlacementSpan, reads: table<string, lookout.placements.Read>, warned: table<string, true> }
-```
+State: LC-2's machine (`core/placements_machine.lua`, types in `types/placements_machine.lua`, Lifecycles).
+The Holder is plain data. The callbacks waiting on it are effects, so the orchestrator keeps them beside the
+Holder: a list of `placed` calls waiting for the first load, and the joiners of each `reading` key, by
+generation. The machine never sees a function.
 
 Rules:
-- **One transition.** `loaded(span)` is the only way the holder changes. From `unloaded` it builds the first
-  `loaded` value and answers every `waiting` call over it. From `loaded` it builds a new value, with empty
-  `reads` and `warned`, and replaces the old one. A read started for a `loaded` value closes over that value,
-  so its answer is written into that span's `reads` and no other. `forget_unreadable()` deletes each
-  `unreadable` entry from the current value's `reads` and empties its `warned`.
+- **Every change is a machine step.** `loaded(span)` runs `load`. A needed key runs `want`, and `next`
+  answers `start_read`, `join` or `none` (already known). A read's answer runs `answer{generation, key,
+  result, warn_key = path|commit}`. `forget_unreadable()` runs `forget_unreadable`. The orchestrator assigns
+  the step's `holder` and performs its `next`, and nothing else writes the Holder.
 - **Item drift per item.** File drafts and file notes read nothing (`place_file_draft`, `place_file_note`).
   On a `commits` span, a line item written at `span.head` takes `{ kind = "head" }`. A RIGHT draft or a note at
   commit C (≠ head) takes the drift of `show(C, path)` to `show(span.head, path)`, with need
@@ -718,17 +723,21 @@ Rules:
   On a `worktree` span, a working-tree note is placed by
   `placement.place_worktree_note(n, content_of(path), first_range(n.id) or n.range)`, and a commit-rev line
   note is left out, as in v1.
-- **Read once.** Key `side|commit|path`. A `reading` entry is joined; a `read` entry is kept for the span; an
-  `unreadable` entry is kept until `forget_unreadable()`.
-- **Answers.** `placed(cb)` answers once with `PlacedItems` over the holder's current `loaded` value, after
-  every item drift it needs is `read` or `unreadable`. While `unloaded` it waits. If the holder changed while
-  it waited for a read, it places over the new value, joining that value's reads. `placed` writes nothing but
-  the `reads` entries it starts.
-- **Warning.** When a read fails, every live line draft and line note whose item drift is unreadable is
-  counted per (path, commit), across sides. One `notify(placement.unreadable_notice(...), WARN)` is said per
-  (path, commit) whose key is not in `warned`, with `why = result.describe(e)` minus its `lookout: ` prefix
-  (the first failure's). It is said only when the failed read's `loaded` value is still the holder's, and the
-  tab's token is true (FR-026). `forget_unreadable()` re-arms it (AS-019).
+- **Read once.** Key `side|commit|path`. The machine answers `start_read` only for a key absent from the
+  current generation's `reads`, so each key is read at most once per span. A `reading` key is joined, a
+  `read` key is kept for the span, and an `unreadable` key is kept until `forget_unreadable`.
+- **Answers.** `placed(cb)` answers once with `PlacedItems` over the Holder's current `loaded` value, after
+  every item drift it needs is `read` or `unreadable`. While `unloaded` it waits. `load`'s step answers
+  `next = "flush"`, which answers those waiting calls over the new value. If the generation changed while a
+  call waited for a read, the call places over the new value, joining that value's reads. `placed` changes
+  the Holder only through `want` steps.
+- **Warning.** An `answer` whose result failed and whose generation is current marks the key `unreadable`. If
+  `warn_key` is not yet in `warned`, the machine adds it and answers `next = "warn"`; otherwise it answers
+  `"none"`. On `"warn"`, every live line draft and line note whose item drift is unreadable is counted for
+  that (path, commit), across sides. One `notify(placement.unreadable_notice(...), WARN)` is said, with
+  `why = result.describe(e)` minus its `lookout: ` prefix, and only while the tab's token is true (FR-026).
+  An answer from an older generation steps to `next = "stale"` with the Holder unchanged, so it never warns.
+  `forget_unreadable` empties `warned` and re-arms it (AS-019).
 - **First ranges.** Read through `first_range(id)`. Placements keeps none (AD-1).
 Review builds it in `new_tab` with `content_of` reading `t.full_files.contents` and `first_range` reading
 `t.first_ranges`. It calls `loaded(placement.span_of(t.full, pr))` as soon as `full_span` answers in
@@ -739,7 +748,7 @@ draws. Comments draws signs from `placed`'s
 drafts (RIGHT only, as `threads.signs` keeps) and `y` copies from `placed`'s notes: a commit-rev note whose
 relocation is `drifted` is copied at, and written back to, its new range at `span.head`; its unread count is
 the notes with `cause = "unreadable"`. The copy message is unchanged.
-**Depends on:** core/placement, core/drift, core/object_need, core/result, async; ObjectStore and ReviewState
+**Depends on:** core/placements_machine (LC-2), core/placement, core/drift, core/object_need, core/result, async; ObjectStore and ReviewState
 ports
 
 ### Flow runtime (W3)
@@ -874,7 +883,7 @@ W3  port answer → async.await → token true?  yes: resume the view flow
 ```
 
 Every decision is a pure core call between a shell read and a shell write. The only state Placements holds is
-its Holder: the current span's item-drift reads and its warned set, replaced by the next `loaded(span)` and
+its LC-2 Holder: the current generation's span, item-drift reads and warned set, replaced by the next `load` step and
 discarded with the tab. First ranges stay with Review's relocation path.
 
 ---
@@ -914,6 +923,69 @@ discarded with the tab. First ranges stay with Review's relocation path.
   `hydrate` unchanged.
 - The machine task lands in Phase 1 with its one consumer change (Comments' `reconcile`), so W1 ends with no
   trial transition.
+
+### LC-2: Placements holder
+
+**Machine file:** `lua/lookout/core/placements_machine.lua`
+**Kind:** typed-reducer
+**States:** unloaded, loaded
+
+| Event | From | To |
+|---|---|---|
+| load | unloaded, loaded | loaded |
+| want | loaded | loaded |
+| answer | loaded | loaded |
+| forget_unreadable | loaded | loaded |
+
+`transition(holder, event) -> step` is pure, over closed unions declared in
+`lua/lookout/types/placements_machine.lua`:
+
+```lua
+---@alias lookout.placements.Read
+---| { kind: "reading" }
+---| { kind: "read", at: lookout.ItemDrift }          -- head or drift
+---| { kind: "unreadable", error: lookout.Error }
+---@alias lookout.placements.Holder
+---| { kind: "unloaded" }
+---| { kind: "loaded", generation: integer, span: lookout.PlacementSpan, reads: table<string, lookout.placements.Read>, warned: table<string, true> }
+---@alias lookout.placements.Event
+---| { kind: "load", span: lookout.PlacementSpan }
+---| { kind: "want", key: string }
+---| { kind: "answer", generation: integer, key: string, result: lookout.Result<lookout.ItemDrift>, warn_key: string }
+---| { kind: "forget_unreadable" }
+---@alias lookout.placements.Step
+---| { ok: true, next: "flush", holder: lookout.placements.Holder }                    -- load
+---| { ok: true, next: "start_read", holder: lookout.placements.Holder, key: string }  -- want, key absent
+---| { ok: true, next: "join", holder: lookout.placements.Holder, key: string }        -- want, key reading
+---| { ok: true, next: "warn", holder: lookout.placements.Holder, warn_key: string }   -- answer failed, current generation, warn_key not yet warned
+---| { ok: true, next: "stale", holder: lookout.placements.Holder }                    -- answer for an older generation: holder returned unchanged
+---| { ok: true, next: "none", holder: lookout.placements.Holder }                     -- every other legal step
+---| { ok: false, illegal: { from: string, event: string } }
+```
+
+- The Read of one key moves through absent (no entry), `reading`, then `read` or `unreadable`:
+  `want` takes absent to `reading` (`start_read`), and leaves `reading` (`join`), `read` and `unreadable`
+  (`none`) as they are. An `answer` for the current generation takes `reading` to `read` when its result
+  is ok, else to `unreadable` (`warn` when `warn_key` is new to `warned`, else `none`). `forget_unreadable`
+  takes every `unreadable` key back to absent and empties `warned`. `load` gives a fresh `loaded` value,
+  generation 1 from `unloaded` or the previous generation plus 1, with every key absent and `warned` empty.
+- Illegal, answered `ok = false` and changing nothing: `want`, `answer` and `forget_unreadable` while
+  `unloaded`, and an `answer` for the current generation whose key is not `reading` (a port answering twice).
+- Properties (`tests/core/placements_machine_spec.lua`, the table written out independently of the machine,
+  as `submit_machine_spec` does):
+  - no undeclared (holder kind, event) pair is accepted;
+  - over generated event sequences, `start_read` is answered at most once per key per generation, which is
+    SC-006 and NFR-001 at the machine;
+  - a `stale` step returns the Holder unchanged, and no older-generation answer ever yields `warn`, which is
+    FR-026 and AS-021;
+  - `warn` is answered at most once per `warn_key` between two `load` or `forget_unreadable` steps
+    (FR-021, AS-018);
+  - after `load` every key is absent, and `warned` is empty, so a new span reads afresh (FR-023, AS-020);
+  - `forget_unreadable` changes only `unreadable` keys and `warned` (AS-019);
+  - the input Holder is never mutated: each step builds a new value.
+- The machine task lands in Phase 3, beside the CT-1 contract task, and imports nothing outside `lookout.core`
+  (the purity scan, INV-1 of v1, covers it). The Placements task in Phase 4 depends on it and imports it.
+  Nothing calls the machine until Phase 4, which is still W2, so no wave ends with a dead module.
 
 ---
 
@@ -1041,19 +1113,24 @@ Tasks run in parallel, one per group; they touch disjoint files.
 - The FR-024 positioning rows (a second task, in parallel): write `tests/matrix/left_positions_spec.lua`
   (Component Design). It must be observed **green** on the W1 tree, because its expected panel lines and
   posted bytes are v1's. Phase 4 must keep it green without editing its expected literals.
+- LC-2's machine task (a third task, in parallel): write `lua/lookout/core/placements_machine.lua`, its types
+  file `lua/lookout/types/placements_machine.lua` and `tests/core/placements_machine_spec.lua` with every
+  LC-2 property (Lifecycles). It is a pure core module with no caller until Phase 4.
 - **Gate:** the three checks, judged by Loom's expected-RED rule (Verification). `project:suite` and
   `project:suite-seed2` run `--all`, which collects `tests/acceptance/placements_spec.lua`. Its testcases fail
   by design. The Wave Gate observes that RED in the same JUnit reports, stamps the Acceptance Freeze, and
   excuses each check's non-zero exit only if every failing testcase in that report is a collected, anchored,
   pending CT-1 testcase. No skip, filter or exclusion is added. Any other failure fails the gate, including
-  one in `left_positions_spec.lua`, which must pass. No production file changes in this phase, so the checks
-  also re-confirm the W1 baseline that later phases are judged against.
-- **Files:** `lua/lookout/types/placements.lua`, `tests/acceptance/placements_spec.lua`, `tests/matrix/left_positions_spec.lua`
+  one in `left_positions_spec.lua`, which must pass. No production path changes in this phase (the LC-2
+  machine has no caller yet), so the checks also re-confirm the W1 baseline that later phases are judged
+  against.
+- **Files:** `lua/lookout/types/placements.lua`, `tests/acceptance/placements_spec.lua`, `tests/matrix/left_positions_spec.lua`, `lua/lookout/core/placements_machine.lua`, `lua/lookout/types/placements_machine.lua`, `tests/core/placements_machine_spec.lua`
 - **Completes:** none
 
 ### Phase 4: W2 Placements (depends on Phase 3)
 
-- Build `orchestrator/placements.lua` and its unit spec on the shared fake ObjectStore: one read per
+- Build `orchestrator/placements.lua` on LC-2's machine: it imports `core/placements_machine`, and every
+  Holder change is a machine step. Its unit spec runs on the shared fake ObjectStore: one read per
   (side, commit, path) per span, joins (AS-016), the 50% read count where panel and signs place the same
   items (SC-006, NFR-001), LEFT against `span.base` (FR-024), working-tree notes (FR-025), waiting while
   `unloaded`, a span changed mid-read (the old value's read lands in its own `reads`, its waiters re-place over
@@ -1153,7 +1230,8 @@ run raises it to 300.
 | drift.changes, hunks.from_lines | edge pairs (empty, all added, all deleted, trailing deletion) | inline, overlay and branch-review goldens unchanged (AS-012) | AS-010 against the three oracle loops; AS-011 |
 | core/placement | anchor capture and relocation, unreadable, the per-kind entry points (file items take no drift, line items require one), worktree notes with a captured and an uncaptured first range, worktree relocations, span_of over both variants and the raising shape, unreadable_notice wording matrix | drift_translation matrix rows | AS-006; any changed or deleted anchored line → outdated, never placed on other code (AS-007) |
 | LC-1 | next on every step; replace carries replacing{record}, wait carries unknown{wait_until} | comments' reconcile | AS-034; next ~= "none" iff unmatched; replace iff queried_at >= settle_until |
-| Placements | read counts per (side, commit, path), joins, spans, LEFT base, worktree notes through first_range, waiting while unloaded, warn once and re-arm, a read answering for a replaced loaded value (lands in its own reads, warns nothing, waiters re-place over the current value) | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
+| LC-2 placements machine | each event from each holder kind; the illegal steps; fresh holder per load | — (pure) | no undeclared transition; start_read at most once per key per generation; stale answers change nothing and never warn; warn at most once per warn_key between load/forget; load empties reads and warned; inputs never mutated |
+| Placements | read counts per (side, commit, path), joins, spans, LEFT base, worktree notes through first_range, waiting while unloaded, warn once and re-arm, a read answering for an older generation (holder unchanged, warns nothing, waiters re-place over the current value) | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
 | async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises; a counting token sees exactly one call per awaited answer; answering's wrapper answers once (defect before the answer: one local_failed; after: surfaced only) | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
 | SC-009 scan (`tests/architecture/core_tests_spec.lua`) | fixtures: each forbidden require, process, buffer and temporary-file spelling is flagged; an allowed spec is clean; a missing listed spec fails | the real `MOVED_RULE_SPECS` and their allowed helpers, scanned | — |
 | FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`) | catch-all: `placeable_of`/`file_lines` only in comments.lua; placements.lua names no positioning | narrowed and interdiff views with LEFT drafts: panel lines unchanged, posted `variables` byte-identical, positions read from the merge base (green from Phase 3 on) | — |
