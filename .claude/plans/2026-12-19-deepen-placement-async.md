@@ -80,14 +80,36 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   which answers a `lookout.Result`: a review span with neither head nor root is refused there as
   `local_failed{op = "placements.span"}`, at the one boundary where the shape could enter, and Review reports
   it as it reports a failed `full_span` (Placements stays unloaded until a later load succeeds).
-- **Which reads an item needs is a pure plan.** `placement_span.reads_needed(span, doc)` answers one typed
-  `lookout.placements.Plan` per item-drift key the document's live line items need on that span: `show` (a
-  RIGHT draft or a note at a commit other than the head: the drift from that commit's file to the head's),
-  `merge_base` (a LEFT draft on a PR span: the drift from the merge base of the PR base and its commit to
-  `span.base`), or `refused` (a LEFT draft on a span without a PR: v1's
-  `local_failed{op = "placements.drift"}`, decided without I/O). Items at the head, file items and, on a
-  worktree span, working-tree notes need no key. Each plan carries its key `{ side, commit, path }` and its
-  object need, so the read-once and LEFT-against-base rules are tested as plain data.
+- **One pure rule says what each item needs, and every caller uses it.** `placement_span.need_for(span, item)`
+  answers a closed union, `lookout.placements.ItemNeed`, per draft or note:
+  - `file`: a file draft or file note, placed with no drift;
+  - `head`: a line item written at `span.head`, on either side (a LEFT draft at the head included, as v1's
+    `commit == head and AT_HEAD`), placed as `{ kind = "head" }`;
+  - `worktree_note`: a working-tree lines note, on any span, placed on the tab's content for its file (or on
+    its stored range when the tab has none), as v1's `branch_review.place` did;
+  - `unplaceable`: a line item this span cannot place, left out of the placements as v1 left it out. That is
+    every line draft and every commit-rev line note on a `worktree` span, which has no head (v1's
+    `missing_drifts` returns `{}` without `span.head`, so those items never had a drift and were filtered);
+  - `keyed{ key }`: a line item at another commit on a `pr` or `commits` span, which needs the item drift of
+    `key = { side, commit, path }`.
+
+  `key_for(span, item)` is its projection (the key, or nil). Three callers use the one rule:
+  `reads_needed(span, doc)` plans the keys, `placements_machine.placed` chooses how each item is placed, and
+  the machine's warning counter finds the items of a (path, commit). So the three cannot disagree, and the
+  laws over `need_for` cover the planned, placed and warned sets alike.
+- **Which reads a key needs is a pure plan, built only from a span with a head.** `reads_needed(span, doc)`
+  answers no plans on a `worktree` span. On a `pr` or `commits` span it answers one typed
+  `lookout.placements.Plan` per distinct key, from `plan_for(span: lookout.placements.HeadSpan, key)`, whose
+  parameter type admits only the two variants with a head, so a plan reading to a head that does not exist
+  cannot be built:
+  - `show`: a RIGHT key, the drift from that commit's file to `span.head`'s;
+  - `merge_base`: a LEFT key on a `pr` span, the drift from the merge base of the PR base and the commit to
+    `span.base`;
+  - `refused`: decided without I/O, with v1's exact error. That is a LEFT key on a `commits` span,
+    `local_failed{op = "review.drift", detail = "a LEFT-side line at <commit> has no PR base"}`, and a key
+    whose object need cannot be built, answered that need's error, as v1's `missing_drifts` did.
+  Each plan carries its key and its object need, so the read-once and LEFT-against-base rules are tested as
+  plain data.
 - An item drift is keyed (side, commit, path) and read at most once per span; concurrent requests join the
   read in flight (the pattern `branch_review.base_of` already uses).
 - **Lifecycle as an executable machine (LC-2).** Placements' state is one value, `lookout.placements.Holder`.
@@ -103,7 +125,11 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   `generation`, empty `reads` and empty `warned`, carrying the waiters and the first ranges over. A read's
   answer carries the generation it was started for. An answer for an older generation is `stale`: the Holder
   is unchanged and nothing is said, so no answer can land in another span's reads, and no warning can be said
-  for a span the tab no longer shows. The warning is also said only while the tab's token is true.
+  for a span the tab no longer shows. A closed tab is the runtime's: in W2 (v1's convention) Placements calls
+  the tab's token once after each read's await and drops the answer when it is false; from Phase 6 that
+  read is awaited inside a view flow on the tab's token, the runtime ends the flow at the stale await, and
+  Phase 6 deletes the hand check (CT-2's FR-031 testcase for `placements.lua` requires it). Either way the
+  answer step never runs for a closed tab, so it can neither warn nor answer a waiter (FR-026).
 - `placed(cb)` called while `unloaded` is recorded as a waiter with no keys yet. `load` plans every waiter's
   keys over the new span. Comments' first sign drawing attaches before Review has read the span, so it places
   against the span instead of drawing nothing.
@@ -111,11 +137,14 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   waiting over the new span (joining that span's reads), so no caller ever receives placements of a span the
   tab no longer shows.
 - **The warning waits for every read of its file and commit.** A LEFT and a RIGHT key at one (path, commit)
-  are separate reads. The machine answers a warning for that (path, commit) only once no key of it is still
-  `reading` and at least one is `unreadable`, and it counts, over the document the step carries, every live
-  line draft and line note whose key of that (path, commit) is `unreadable`. A sibling read still in flight
-  is therefore counted when it settles, not dropped. A key first wanted after the warning was said stays
-  silent until `forget_unreadable` (R or FocusGained), which is FR-021's once per span.
+  are separate reads. After every step, for each (path, commit) not yet warned, the machine lists a warning
+  only when no key of it is still `reading`, at least one is `unreadable`, and the count, over the document
+  the step carries and through `need_for`, of live line drafts and line notes whose key of that pair is
+  `unreadable` is at least one. Listing the warning marks the pair warned; a pair whose count is 0 (its
+  items deleted while the read was in flight) lists nothing and stays unmarked, so an item that later comes
+  to use that unreadable key is warned at the next step. A sibling read still in flight is therefore
+  counted when it settles, not dropped. A key first wanted after the warning was said stays silent until
+  `forget_unreadable` (R or FocusGained), which is FR-021's once per span.
 - **Steps that are not legal are defects.** The machine answers `ok = false` only for an `answer` while
   `unloaded` (no read can have started) or an `answer` for the current generation whose key is not
   `reading` (a port answering twice). Placements raises on either, so the flow's handler surfaces it, as a
@@ -437,10 +466,10 @@ tests/acceptance/placements_spec.lua    — NEW: CT-1's acceptance spec through 
 
 ```
 lua/lookout/core/placements_machine.lua — NEW: LC-2, the pure typed reducer transition(holder, event) -> step (effects as data: start, ready, warn), placed(holder, doc, content_of), plus EMPTY (the unloaded holder)
-lua/lookout/types/placements_machine.lua — NEW (---@meta): lookout.placements.Key, Plan, Read, Entry, Holder (waiters and first_ranges included), Event, Effects, Warning, Step
-lua/lookout/core/placement_span.lua     — NEW: of(review_span, pr) -> Result<PlacementSpan>; reads_needed(span, doc) -> Plan[]; key_of
+lua/lookout/types/placements_machine.lua — NEW (---@meta): lookout.placements.Key, HeadSpan, ItemNeed, Plan, Read, Entry, Holder (waiters and first_ranges included), Event, Effects, Warning, Step
+lua/lookout/core/placement_span.lua     — NEW: of(review_span, pr) -> Result<PlacementSpan>; need_for / key_for (the one item-to-key rule); plan_for(HeadSpan, key); reads_needed(span, doc) -> Plan[]; key_of
 tests/core/placements_machine_spec.lua  — NEW: LC-2's transition table written out independently, and its properties (below)
-tests/core/placement_span_spec.lua      — NEW: of over every review span shape (the refused one included); reads_needed's laws over generated docs and all three span kinds
+tests/core/placement_span_spec.lua      — NEW: of over every review span shape (the refused one included); need_for's, plan_for's and reads_needed's laws over generated docs and all three span kinds (a LEFT draft at the head included)
 ```
 
 ### W2 · Submission positioning rows (FR-024)
@@ -508,7 +537,7 @@ tests/matrix/submit_events_spec.lua     — Comments' row: the replace looks the
 ```
 lua/lookout/orchestrator/history.lua    — view flows per bufnr; await_current and answer_unless_stale deleted
 lua/lookout/orchestrator/overlay.lua    — view flow per bufnr; the token check after hunks deleted
-lua/lookout/orchestrator/placements.lua — its reads run in a view flow on the tab's token
+lua/lookout/orchestrator/placements.lua — its reads run in a view flow on the tab's token; the token check after each read's await (Phase 4's FR-026 guard) is deleted, the runtime's stale end replacing it
 tests/orchestrator/history_spec.lua     — stale cases unchanged in outcome
 tests/orchestrator/overlay_spec.lua     — stale cases unchanged in outcome
 tests/orchestrator/placements_spec.lua  — stale cases unchanged in outcome
@@ -723,19 +752,44 @@ Plan and Key types in `types/placements_machine.lua`)
 placement_span.of(s: lookout.review.Span, pr: lookout.PrCore?): lookout.Result<lookout.PlacementSpan>
   -- head and pr: { kind = "pr" }; head, no pr: { kind = "commits" }; root: { kind = "worktree" };
   -- neither head nor root, or both: err local_failed{ op = "placements.span" }
+---@alias lookout.placements.HeadSpan  -- the PlacementSpan variants that have a head: { kind = "pr" } | { kind = "commits" }
+---@alias lookout.placements.ItemNeed
+---| { kind: "file" }                                  -- file draft or file note: no drift
+---| { kind: "head" }                                  -- line item written at span.head, either side
+---| { kind: "worktree_note" }                         -- working-tree lines note: placed on the tab's content
+---| { kind: "unplaceable" }                           -- line draft or commit-rev line note on a worktree span: left out
+---| { kind: "keyed", key: lookout.placements.Key }    -- line item at another commit on a pr or commits span
+placement_span.need_for(span: lookout.PlacementSpan, item: lookout.Draft | lookout.Note): lookout.placements.ItemNeed
+placement_span.key_for(span: lookout.PlacementSpan, item: lookout.Draft | lookout.Note): lookout.placements.Key?
+  -- need_for's key when it is keyed, else nil
+placement_span.plan_for(span: lookout.placements.HeadSpan, key: lookout.placements.Key): lookout.placements.Plan
 placement_span.reads_needed(span: lookout.PlacementSpan, doc: lookout.ReviewDoc): lookout.placements.Plan[]
-  -- one plan per distinct key the live line drafts and line notes need, in document order; none for
-  -- file items, items written at span.head, and working-tree notes on a worktree span
+  -- {} on a worktree span; else plan_for of each distinct key_for over the live drafts and notes, in document order
 placement_span.key_of(side: lookout.Side, commit: lookout.Sha, path: lookout.RepoPath): lookout.placements.Key
 ```
 
-Per plan: a RIGHT draft or a note at commit C (≠ head) is `show{ from = C, to = span.head }`, with need
-`need.pr_oids(pr.number, { C })` on a `pr` span, else `need.oids({ C, span.head })`. A LEFT draft on a `pr`
-span is `merge_base{ base_oid = pr.base_oid, commit = C, to = span.base }` with the PR's need. A LEFT draft on a
-`commits` span is `refused{ error = local_failed{ op = "placements.drift", detail = "<no PR base>" } }`, v1's
-outcome, decided without I/O. Laws (property-tested in `tests/core/placement_span_spec.lua`): every live line
-item not at the head has exactly one plan whose key is its (side, commit, path); no two plans share a key; a
-`pr` span never yields `refused`; a `commits` span never yields `merge_base`.
+`need_for` decides by span kind first, then item: on a `worktree` span a working-tree note is `worktree_note`, a
+file item `file`, and every other line item `unplaceable`; on a `pr` or `commits` span a file item is `file`, a
+working-tree note `worktree_note`, a line item whose commit is `span.head` `head` (LEFT or RIGHT), and any
+other line item `keyed{ key_of(side, commit, path) }`, a commit-rev note always on the RIGHT side as v1.
+
+`plan_for` only takes a span with a head, so `show.to` is always a real head. A RIGHT key at commit C is
+`show{ from = C, to = span.head }`, with need `need.pr_oids(pr.number, { C })` on a `pr` span, else
+`need.oids({ C, span.head })`. A LEFT key on a `pr` span is
+`merge_base{ base_oid = pr.base_oid, commit = C, to = span.base }` with the PR's need. A LEFT key on a
+`commits` span is `refused` with v1's exact error,
+`local_failed{ op = "review.drift", detail = "a LEFT-side line at <C> has no PR base" }`, and a key whose need
+cannot be built is `refused` with that need's error, as v1's `missing_drifts` answered it; both are decided
+without I/O, and FR-052's "unchanged" holds for the op and detail too.
+
+Laws (property-tested in `tests/core/placement_span_spec.lua`, over generated docs and all three span kinds):
+- `need_for` is total and decided per variant as above: on a `worktree` span no item is `keyed` or `head`;
+  on a span with a head no item is `unplaceable`, and a LEFT draft written at `span.head` is `head`;
+- on a span with a head, every live line item whose `need_for` is `keyed{ key }` has exactly one plan with
+  that key, every plan's key is some live item's `key_for`, and no two plans share a key;
+- `reads_needed` of a `worktree` span is empty;
+- a `commits` span never yields `merge_base`; a `pr` span yields `refused` only for a need that cannot be
+  built.
 **Depends on:** core/object_need, core/result
 
 ### core/notice gains the combined warning's wording (W2, Phase 4)
@@ -752,8 +806,9 @@ none. Its header is updated to say so.
 ---@field commit lookout.Sha
 ---@field drafts integer                  -- live line drafts of that (path, commit) whose key is unreadable
 ---@field notes integer                   -- live line notes of that (path, commit) whose key is unreadable
+                                          -- drafts + notes >= 1: the machine lists no warning with a count of 0
 ---@field error lookout.Error             -- the LEFT key's error when it is unreadable, else the RIGHT key's
-notice.unreadable_items(w: lookout.placements.Warning): string
+notice.unreadable_items(w: lookout.placements.Warning): string   -- raises on drafts + notes == 0 (a defect: the machine never lists one)
 ```
 
 It gives FR-021's line: kinds with a count of 0 left out, `1 draft` / `1 note` singular, drafts first joined by
@@ -849,12 +904,19 @@ Rules:
   ObjectStore with the plan's need and answers `drift.compute` of them; `merge_base` reads the merge base,
   then both files. Each answers `Result<lookout.Drift>`. A `refused` plan is never started: the machine
   settled it as `unreadable` when it planned it.
-- **Item drift per item.** `placements_machine.placed` gives file drafts and file notes no drift
-  (`place_file_draft`, `place_file_note`), items at `span.head` `{ kind = "head" }`, a `read` key
-  `{ kind = "drift", drift }`, and an `unreadable` key `{ kind = "unreadable" }`. On a `worktree` span a
-  working-tree note is placed by `placement.place_worktree_note(n, content_of(path), first_ranges[n.id] or
-  n.range)`, and a commit-rev line note is left out, as in v1. An item whose key is absent or still
-  `reading` (one added to the document after its waiter was planned) is left out until it is read, as v1.
+- **Item drift per item: the machine partitions, then places.** `placements_machine.placed` first takes
+  each live item's `placement_span.need_for(span, item)` and sorts it, with the Holder's Read for a `keyed`
+  item, into ready items and left-out items:
+  - **ready:** `file` (no drift); `head` (`{ kind = "head" }`); `keyed` whose key is `read`
+    (`{ kind = "drift", drift }`) or `unreadable` (`{ kind = "unreadable" }`); `worktree_note`;
+  - **left out:** `unplaceable` (a line item on a `worktree` span, as v1), and `keyed` whose key is absent or
+    still `reading` (one added to the document after its waiter was planned), until it is read, as v1.
+  Only ready items reach `core/placement`: drafts through `place_drafts(ready_drafts, drift_of)`, where
+  `drift_of` is the lookup of the drift the partition already chose and is total over exactly those drafts;
+  notes through `place_file_note`, `place_line_note` and `place_worktree_note(n, content_of(path),
+  first_ranges[n.id] or n.range)`. So `lookout.ItemDrift` keeps its three variants, no "pending" value is
+  ever faked as `unreadable`, and the left-out case lives in the one partition the machine's properties
+  cover.
 - **Read once.** The machine starts a key only when it is absent from the current generation's `reads`, so
   each key is read at most once per span. A `reading` key is joined (the waiter just lists it), a `read`
   key is kept for the span, and an `unreadable` key is kept until `forget_unreadable`.
@@ -862,10 +924,17 @@ Rules:
   waits with no keys, and `load` plans it over the new span. If the generation changed while it waited,
   `load` re-plans it over the new value, joining that value's reads.
 - **Warning.** See AD-1: a warning for a (path, commit) waits until no key of it is `reading`, then counts
-  every affected live line draft and line note over the step's document. The orchestrator says
-  `notify(notice.unreadable_items(w), WARN)` for each, only while the tab's token is true (FR-026). An answer
-  from an older generation is a stale step with the Holder unchanged, so it never warns. `forget_unreadable`
-  empties `warned` and takes every `unreadable` key back to absent (AS-019).
+  every affected live line draft and line note over the step's document through `need_for`, and is listed
+  only when that count is at least one. The orchestrator says `notify(notice.unreadable_items(w), WARN)` for
+  each listed warning. An answer from an older generation is a stale step with the Holder unchanged, so it
+  never warns. `forget_unreadable` empties `warned` and takes every `unreadable` key back to absent (AS-019).
+- **A closed tab (FR-026).** In Phase 4, on v1's convention (stale-work catch-all 1 still holds), each read
+  runs in an `async.run` flow that calls the tab's token right after the read's await and drops the answer
+  when it is false, so the `answer` step never runs and nothing is warned or answered. Phase 6 converts that
+  flow to `async.view(token, …, handler)`: the runtime ends it at the stale await before the `answer` step,
+  and the Phase 6 task deletes the hand check, which CT-2's FR-031 testcase for `placements.lua` requires.
+  The stale-work matrix's Placements row (AS-021: a read held while the tab closes draws, says and signals
+  nothing) passes unchanged before and after, which is how FR-026 is shown to survive the change.
 - **Illegal steps.** On `ok = false` Placements raises with the step's `illegal` pair, so the flow's handler
   surfaces it (AD-1).
 - **First ranges.** Captured only by machine steps (`load`, `ask`, `remember`), set if absent (AD-1).
@@ -1085,7 +1154,9 @@ ranges), plus the callbacks by waiter id the Holder names. It is discarded with 
 several reads, answer several waiters and say several warnings, and the orchestrator decides none of them:
 
 ```lua
----@class lookout.placements.Key          -- one item drift; built only by placement_span.key_of
+---@class lookout.placements.Key          -- one item drift; built only by placement_span.key_of, through need_for
+---@alias lookout.placements.HeadSpan     -- the PlacementSpan variants with a head (pr | commits); plan_for takes only these
+---@alias lookout.placements.ItemNeed     -- file | head | worktree_note | unplaceable | keyed{ key } (core/placement_span)
 ---@field side lookout.Side
 ---@field commit lookout.Sha
 ---@field path lookout.RepoPath
@@ -1138,12 +1209,15 @@ placements_machine.placed(h: lookout.placements.Holder, doc: lookout.ReviewDoc, 
   all known is ready in its own step. `load` plans every waiter still waiting (from `waiting`, or from the
   previous generation's `waiters`) over the new span, which is how a call that waited across a reload places
   over the new value.
-- **Warnings.** After a step settles a key, for that key's (path, commit): if no key of it is still
-  `reading`, at least one is `unreadable`, and the pair is not in `warned`, the machine adds the pair to
-  `warned` and lists one `Warning` that counts every live line draft and live line note in the step's `doc`
-  whose key of that (path, commit) is `unreadable`, with the LEFT key's error when it is unreadable, else the
-  RIGHT key's. A sibling read still in flight therefore delays the warning until it settles and is counted
-  in it. A key of that pair first wanted after the warning stays silent until `forget_unreadable`.
+- **Warnings.** After every non-stale step, for each (path, commit) of a key in `reads` that is not in
+  `warned`: the machine counts, over the step's `doc` and through `placement_span.key_for`, the live line
+  drafts and live line notes whose key is of that pair and `unreadable`. When no key of the pair is still
+  `reading` and that count is at least one, it adds the pair to `warned` and lists one `Warning` with those
+  counts and the LEFT key's error when it is unreadable, else the RIGHT key's. A count of 0 (the items were
+  deleted while the read was in flight) lists nothing and leaves the pair unmarked, so `drafts + notes >= 1`
+  holds for every listed Warning and an item later using that unreadable key is warned at the next step. A
+  sibling read still in flight therefore delays the warning until it settles and is counted in it. A key of
+  a warned pair first wanted after the warning stays silent until `forget_unreadable`.
 - **First ranges.** `load`, `ask` and `remember` record, for every live working-tree lines note in their
   `doc` with no entry in `first_ranges`, its current range. An entry is never overwritten or removed, and
   `load` carries the table over, as v1's `t.first_ranges` lived as long as the tab.
@@ -1153,9 +1227,12 @@ placements_machine.placed(h: lookout.placements.Holder, doc: lookout.ReviewDoc, 
 - **Illegal**, answered `ok = false` and changing nothing: an `answer` while `unloaded`, and an `answer` for
   the current generation whose key is not `reading` (a port answering twice). Placements raises on either
   (AD-1). An `answer` for an older generation is the `stale` step, not illegal.
-- **`placed(h, doc, content_of)`** builds `PlacedItems` through `core/placement`'s entry points over the
-  Holder's reads and first ranges (Placements component, "Item drift per item"). It is pure given
-  `content_of`'s answers.
+- **`placed(h, doc, content_of)`** partitions the live items by `placement_span.need_for` and the Holder's
+  reads into ready and left-out items, then places only the ready ones through `core/placement`'s entry
+  points, with a `drift_of` total over exactly the ready drafts (Placements component, "Item drift per
+  item"). It is pure given `content_of`'s answers.
+- **One item-to-key rule.** Planning (`reads_needed`), placing (`placed`) and warning (the counter) each map an
+  item to its key only through `placement_span.need_for` / `key_for`, so the three agree by construction.
 - Properties (`tests/core/placements_machine_spec.lua`, the table written out independently of the machine,
   as `submit_machine_spec` does; generated docs, spans and event sequences):
   - no undeclared (holder kind, event) pair is accepted;
@@ -1169,6 +1246,13 @@ placements_machine.placed(h: lookout.placements.Holder, doc: lookout.ReviewDoc, 
     its `drafts` and `notes` equal an independent count, over the step's `doc`, of the live line items whose
     key of that (path, commit) is `unreadable`; in particular a LEFT and a RIGHT key failing in either order
     yield one warning that counts both sides' items (INV-8, AS-017);
+  - **no empty warning:** every listed warning has `drafts + notes >= 1`, and a pair whose count is 0 is not
+    added to `warned`;
+  - **one rule, three uses:** for every Holder and doc, the items `placed` places with a drift or as
+    unreadable, the items the warning counter counts, and the keys `reads_needed` plans are all derived from
+    `need_for`: an item is placed from a key exactly when `key_for` gives that key, and left out exactly
+    when its `need_for` is `unplaceable` or its key is absent or `reading`. On a `worktree` span no line
+    draft or commit-rev line note is placed and none is ever counted or planned;
   - **waiters:** every id an `ask` issues is listed in `ready` exactly once unless a later `load` carries it,
     and a ready waiter's keys are all settled; the Holder's waiter ids are exactly the issued ids not yet
     ready;
@@ -1245,7 +1329,7 @@ the matrix specs and review do.
 **Tier:** advisory
 **Owner module:** none
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
-**Statement:** When item drifts cannot be read, exactly one warning is said per (path, commit) per loaded span, naming every affected draft and note, until R or FocusGained re-arms it (FR-021, FR-023, AS-017, AS-018, AS-019, AS-022). LC-2's machine, `lua/lookout/core/placements_machine.lua`, owns the rule: it lists a warning for a (path, commit) it derives from the key, only once no key of that pair is still `reading`, only when the pair is not yet in `warned`, and never for an older generation, and it counts the affected items over the step's document, so a sibling-side read in flight is counted rather than missed. Siblings: `lua/lookout/orchestrator/placements.lua`, the only module that says the warning (text from `notice.unreadable_items` in `lua/lookout/core/notice.lua`). `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua` lose v1's two separate warnings in W2 and say none. Matrix spec: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-017, AS-018, AS-019 and AS-022 rows show one combined line, none again in the same span, one again after R or FocusGained, and only the unreadable file named. `tests/matrix/background_notice_spec.lua` and `tests/matrix/notify_text_spec.lua` check that the drafts-only and notes-only lines are gone. `tests/core/placements_machine_spec.lua` holds the at-most-once and warning-completeness properties at the owner.
+**Statement:** When item drifts cannot be read, exactly one warning is said per (path, commit) per loaded span, naming every affected draft and note, until R or FocusGained re-arms it (FR-021, FR-023, AS-017, AS-018, AS-019, AS-022). LC-2's machine, `lua/lookout/core/placements_machine.lua`, owns the rule: it lists a warning for a (path, commit) it derives from the key, only once no key of that pair is still `reading`, only when the pair is not yet in `warned`, and never for an older generation, and it counts the affected items over the step's document through `placement_span.key_for`, the one item-to-key rule, so a sibling-side read in flight is counted rather than missed; a count of 0 lists no warning and leaves the pair unwarned. In W2 a closed tab's read answer is dropped by Placements' token check after the read's await; from Phase 6 the view flow's runtime check drops it and the hand check is deleted. Siblings: `lua/lookout/orchestrator/placements.lua`, the only module that says the warning (text from `notice.unreadable_items` in `lua/lookout/core/notice.lua`). `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua` lose v1's two separate warnings in W2 and say none. Matrix spec: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-017, AS-018, AS-019 and AS-022 rows show one combined line, none again in the same span, one again after R or FocusGained, and only the unreadable file named. `tests/matrix/background_notice_spec.lua` and `tests/matrix/notify_text_spec.lua` check that the drafts-only and notes-only lines are gone. `tests/core/placements_machine_spec.lua` holds the at-most-once and warning-completeness properties at the owner.
 
 ### INV-9: Stale work is dropped, never drawn
 
@@ -1512,7 +1596,9 @@ Tasks run in parallel, one per group; they touch disjoint files.
   - one read per (side, commit, path) per span, and joins (AS-016);
   - the 50% read count where panel and signs place the same items (SC-006, NFR-001);
   - LEFT against `span.base` on a `pr` span (FR-024), and a LEFT draft on a `commits` span outdated with
-    v1's `local_failed{op = "placements.drift"}` and no read;
+    v1's exact `local_failed{op = "review.drift", detail = "a LEFT-side line at <commit> has no PR base"}`
+    and no read; on a `worktree` span, line drafts and commit-rev line notes left out with no read and no
+    warning, as v1;
   - working-tree notes (FR-025), and waiting while `unloaded`;
   - a span changed mid-read: the old read's answer is stale, its waiters re-place over the new value, and
     its failure warns nothing;
@@ -1580,6 +1666,11 @@ when stale" returns that only carried staleness, and any helper that took a `liv
 - Comments: submission is a view flow on `h.current` with a handler that ends its LC-1 run and surfaces; the
   replace asks `submit.replacement` twice.
 - ReviewState: the save queue is an effect flow; its fan-out is a view flow on the tab's token (AS-025).
+- Placements (History, Overlay and Placements task): each read runs in `async.view(token, …, handler)`, and
+  the token check after its await, Phase 4's FR-026 guard on warnings and answers, is deleted. The runtime
+  ends a closed tab's flow at that await, before the `answer` step, so nothing is warned or answered; the
+  stale-work Placements row (AS-021) passes unedited, and CT-2's FR-031 testcase for `placements.lua` turns
+  green.
 - Session, ObjectStore, HunkCache, Checkouts, Targets, Reviewed, shell/git, shell/gh: effect flows whose
   handler is the one `async.answering` returns. Session passes its log, so it logs and answers
   `local_failed{op}` as today. The same task gives `tests/matrix/stale_work_spec.lua` INV-13's rows: per
@@ -1640,10 +1731,10 @@ run raises it to 300.
 | drift.changes, hunks.from_lines | edge pairs (empty, all added, all deleted, trailing deletion) | inline, overlay and branch-review goldens unchanged (AS-012) | AS-010 against the three oracle loops; AS-011 |
 | core/placement | anchor capture and relocation, unreadable, the per-kind entry points (file items take no drift, line items require one), worktree notes with a captured and an uncaptured first range, worktree relocations | drift_translation matrix rows | AS-006; any changed or deleted anchored line → outdated, never placed on other code (AS-007) |
 | LC-1 | unmatched: replace carries replacing{record}, wait carries unknown{wait_until}; transition on every other event, never replacing; transition raises on an unmatched event | comments' reconcile | AS-034; transition never answers replacing; replace iff queried_at >= settle_until |
-| core/placement_span | `of` over every review span shape: pr, commits, worktree, and the refused shape as an error Result; `reads_needed` per item kind and side on each span kind; `key_of` | — (pure) | one plan per distinct key of the live line items not at the head; no shared keys; `pr` spans never refuse; `commits` spans never plan a merge base |
-| core/notice unreadable_items | the 0/1/n wording matrix; hostile paths and reasons sanitized to one line | notify-text matrix rows | — |
-| LC-2 placements machine | each event from each holder kind; the illegal steps; fresh holder per load; forget_unreadable while unloaded changes nothing; a refused plan settles unreadable without a read | — (pure) | no undeclared transition; a key starts at most once per generation; stale answers change nothing, warn nothing and ready no waiter; a warning at most once per (path, commit) between load/forget, only once no key of it is reading, with counts equal to an independent count over the doc (LEFT and RIGHT failing in either order: one warning, both sides counted); every issued waiter ready exactly once unless carried by load; a recorded first range never changes; load empties reads and warned; inputs never mutated |
-| Placements | read counts per (side, commit, path), joins, spans of all three kinds, LEFT base, LEFT on a commits span outdated without a read, worktree notes and their moved mark (remember before a relocation; Comments placing first changes nothing), waiting while unloaded, warn once and re-arm, sibling-side failure counted in the one line, a read answering for an older generation (holder unchanged, warns nothing, waiters re-place over the current value), a double answer raising | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
+| core/placement_span | `of` over every review span shape: pr, commits, worktree, and the refused shape as an error Result; `need_for` per item kind, side and span kind (a LEFT draft at the head is `head`; a line draft or commit-rev note on a worktree span is `unplaceable`); `plan_for` per key kind on pr and commits spans, the LEFT-without-PR refusal carrying v1's `review.drift` op and detail, an unbuildable need refused with its error; `key_of` | — (pure) | `need_for` total and per variant; on a span with a head, one plan per distinct `key_for` of the live items and every plan's key some item's; no shared keys; `reads_needed` of a worktree span empty; `commits` spans never plan a merge base; `pr` spans refuse only an unbuildable need |
+| core/notice unreadable_items | the 0/1/n wording matrix; hostile paths and reasons sanitized to one line; a zero-count warning raises | notify-text matrix rows | — |
+| LC-2 placements machine | each event from each holder kind; the illegal steps; fresh holder per load; forget_unreadable while unloaded changes nothing; a refused plan settles unreadable without a read; a warning pair whose items were deleted lists nothing and stays unwarned | — (pure) | no undeclared transition; a key starts at most once per generation; stale answers change nothing, warn nothing and ready no waiter; a warning at most once per (path, commit) between load/forget, only once no key of it is reading, with counts equal to an independent count over the doc (LEFT and RIGHT failing in either order: one warning, both sides counted) and never both 0; planned, placed and counted items all agree with `need_for`, and a worktree span places, counts and plans no line draft or commit-rev note; every issued waiter ready exactly once unless carried by load; a recorded first range never changes; load empties reads and warned; inputs never mutated |
+| Placements | read counts per (side, commit, path), joins, spans of all three kinds, LEFT base, LEFT on a commits span outdated without a read (v1's `review.drift` op and detail), line items on a worktree span left out, a W2 token check dropping a closed tab's answer (deleted in Phase 6 when the view flow takes over), worktree notes and their moved mark (remember before a relocation; Comments placing first changes nothing), waiting while unloaded, warn once and re-arm, sibling-side failure counted in the one line, a read answering for an older generation (holder unchanged, warns nothing, waiters re-place over the current value), a double answer raising | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
 | async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises; a counting token sees exactly one call per awaited answer; answering's wrapper answers once (defect before the answer: one local_failed; after: surfaced only) | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
 | Refactor scans (`tests/architecture/refactor_spec.lua`) | SC-010 (Phase 1): fixtures, v1's `transition(...).ok` probe flagged, a bound step branched on `next` clean; SC-007 (Phase 2): the name built by concatenation, so the spec never matches itself | SC-010 over `lua/lookout/orchestrator/` (comments.lua still calls `transition` and reads `.next`); SC-007 over `lua/`, `tests/`, `doc/`, `README.md`, with `CONTEXT.md` and `docs/adr/` excluded by design | — |
 | CT-2 flow kinds (`tests/acceptance/flow_kinds_spec.lua`) | the RED observation on the Phase 5 tree is the scanner's proof: it detects the real `async.run` calls and token checks after awaits; per-module "starts at least one flow" and "has an await" assertions keep it from passing vacuously | per module: AS-027 (view flows through `async.view` with a handler), FR-031 (no token call after an await, named sync guards excepted), FR-032 (effect flows through `async.effect`, each handler from `async.answering`); whole tree: no `async.run` or `coroutine.create` outside `async.lua`; green from Phase 6 | — |
