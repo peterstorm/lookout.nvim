@@ -43,8 +43,17 @@ Each user wave ends on a coherent, green tree (NFR-022): no half-moved rule, no 
 (Verification): both gate runs of the suite, each killed at 1.10 times its add7b10 wall time (NFR-003,
 SC-012), and the v1 latency specs at their declared budgets (NFR-002, FR-003). A latency or wall-time
 regression therefore fails the phase that introduced it. For example, W3's runtime check fails Phase 5 or
-Phase 6, not Phase 7. This replaces a W3 contract, which the user declined at the interview: the budgets are
-already decided by executable specs, and the manifest runs them at every phase.
+Phase 6, not Phase 7. For the budgets this replaces a W3 contract, which the user declined at the interview:
+they are already decided by executable specs, and the manifest runs them at every phase.
+
+**Every scan lands with the code it judges.** A sealed wave cannot be judged later, so no scan waits for
+the end of W3:
+- SC-010's trial-transition scan lands in Phase 1, with LC-1's change.
+- SC-007's rename scan lands in Phase 2, with the rename.
+- W3's structural rules (AS-027, FR-031, FR-032, SC-008) are CT-2, a source-scan contract. Phase 5 writes it
+  and observes it RED on the unconverted flows, and Phase 6's conversions turn it green. The user's fifth
+  alignment ruling allows this contract.
+- Phase 7 judges only its own deletion: `async` exports no `run` (FR-030).
 
 ---
 
@@ -346,6 +355,7 @@ lua/lookout/core/submit_machine.lua     — every step names next: "none", or fo
 lua/lookout/types/submit.lua            — lookout.SubmitStep becomes the three-variant union keyed by next, plus the illegal step
 lua/lookout/orchestrator/comments.lua   — reconcile branches on the step's next; the trial transition is deleted
 tests/core/submit_machine_spec.lua      — properties: next ~= "none" iff the event is unmatched; "replace" iff queried_at >= settle_until; no undeclared transition (AS-033, AS-034)
+tests/architecture/refactor_spec.lua    — NEW: this refactor's structural scans, on architecture.source's tokenizer; Phase 1: no trial transition (SC-010, below)
 ```
 
 ### W1 · One placement rule and the ItemDrift rename
@@ -368,9 +378,9 @@ tests/orchestrator/branch_review_spec.lua — pure note cases deleted (moved)
 tests/matrix/drift_translation_spec.lua — anchor/drafts/notes/branch_review rows point at core/placement
 tests/acceptance/mapping_spec.lua       — requires core/placement for capture and relocate
 tests/harness/source_scan_spec.lua      — its nested-file example names a file that still exists
-tests/architecture/refactor_spec.lua    — NEW: this refactor's structural scans, on architecture.source's tokenizer; W1: DraftDrift absent from lua/, tests/, doc/, README.md (SC-007)
+tests/architecture/refactor_spec.lua    — gains the SC-007 scan: the retired name absent from lua/, tests/, doc/, README.md; CONTEXT.md and docs/adr/ are outside the scan by design (AS-013, SC-007 as amended)
 tests/architecture/core_tests_spec.lua  — NEW: SC-009 scan: the moved rules' specs start no git or gh process, make no buffer and no repository (below)
-CONTEXT.md                              — Item drift _Avoid_ names DraftDrift only as the retired name; Stale work _Mechanics_ names the save queue as the tab-started effect flow and the submission as a view flow (FR-034)
+CONTEXT.md                              — Item drift _Avoid_ keeps DraftDrift as the retired name (the one exempt mention); Stale work _Mechanics_ names the save queue as the tab-started effect flow and the submission as a view flow (FR-034)
 ```
 
 ### W2 · Placements contract (CT-1)
@@ -423,6 +433,13 @@ lua/lookout/core/submit.lua             — replacement, record_of, typed_body, 
 lua/lookout/types/submit.lua            — lookout.Replacement, lookout.ReplacementInput
 tests/async_spec.lua                    — the flow kinds' rules (AS-023, AS-024, AS-025 runtime half, AS-027, AS-028); a counting token: exactly one token call per answer a view flow awaits
 tests/core/submit_spec.lua              — replacement cases and properties (AS-030 to AS-032)
+tests/matrix/stale_work_spec.lua        — catch-all 1 (v1's token call after each await) and its scanner fixtures deleted, superseded by CT-2; catch-all 2 (no path to the screen) unchanged, its list renamed to the effect-flow orchestrators plus branch_review and interdiff
+```
+
+### W3 · Flow kinds contract (CT-2)
+
+```
+tests/acceptance/flow_kinds_spec.lua    — NEW: CT-2's source scans per flow-starting module (AS-027, FR-031, FR-032); written and observed RED on the Phase 5 tree, frozen, turned green by Phase 6
 ```
 
 ### W3 · Review's flows
@@ -469,12 +486,11 @@ tests/shell/git_spec.lua                — a defect in a flow answers local_fai
 tests/shell/gh_spec.lua                 — as above
 ```
 
-### W3 · Removal, scans and docs
+### W3 · Removal and docs
 
 ```
 lua/lookout/async.lua                   — run deleted
-tests/matrix/stale_work_spec.lua        — catch-all 1 rewritten (below); exemptions list replaced by the effect-flow list
-tests/architecture/refactor_spec.lua    — W3 scans: no async.run; coroutine.create only in async.lua; every async.view/async.effect call passes its handler (SC-008); no trial transition (SC-010)
+tests/async_spec.lua                    — case: async exports no run, only view, effect, await, all, on_stale, surface, answering (FR-030)
 CONTEXT.md                              — Stale work _Mechanics_ names async.view / async.effect
 ```
 
@@ -923,6 +939,15 @@ discarded with the tab. First ranges stay with Review's relocation path.
   `hydrate` unchanged.
 - The machine task lands in Phase 1 with its one consumer change (Comments' `reconcile`), so W1 ends with no
   trial transition.
+- The same task writes SC-010's scan, which creates `tests/architecture/refactor_spec.lua`, so the phase that
+  deletes the trial transition is the one that is judged on it.
+  - It runs over every file in `lua/lookout/orchestrator/` and flags any `submit_machine.transition(` call
+    whose result is not bound to a local: one read only through `).ok`, or one called inside an `if` or
+    `elseif` condition. v1's `comments.lua:1029` was such a call.
+  - It is not vacuous: `comments.lua` must still call `submit_machine.transition` at least once and read
+    `.next` at least once.
+  - Its fixtures are two inline sources, scanned by the same function. v1's probe line is flagged; a
+    `local s = submit_machine.transition(...)` followed by a branch on `s.next` is clean.
 
 ### LC-2: Placements holder
 
@@ -1058,7 +1083,12 @@ the matrix specs and review do.
 **Tier:** advisory
 **Owner module:** none
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
-**Statement:** No async answer is drawn, said or signalled into a tab or buffer that has moved on (NFR-006 of v1, FR-026, FR-031, NFR-021). The check is owned by `lua/lookout/async.lua`: `async.view` and the token check in `await` and `all`, from W3. Until then v1's convention holds. Siblings are every flow. View flows: `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/placements.lua` and ReviewState's fan-out in `lua/lookout/orchestrator/review_state.lua`. Effect flows, which have no path to the screen: the save queue in `lua/lookout/orchestrator/review_state.lua`, plus `lua/lookout/orchestrator/session.lua`, `lua/lookout/orchestrator/object_store.lua`, `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/orchestrator/targets.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/shell/git.lua` and `lua/lookout/shell/gh.lua`. Matrix spec: `tests/matrix/stale_work_spec.lua`. Each row holds an async step while its tab or buffer moves on, has a control, and gains the Placements row in W2 (AS-021). Its first catch-all, from W3, checks: no `async.run`; `coroutine.create` only in `async.lua`; every `async.view(` and `async.effect(` call passes a handler; no token call in an orchestrator outside the named sync guards; and no `await_current` or `answer_unless_stale`. Its second catch-all checks that an effect-flow file has no path to the screen.
+**Statement:** No async answer is drawn, said or signalled into a tab or buffer that has moved on (NFR-006 of v1, FR-026, FR-031, NFR-021). The check is owned by `lua/lookout/async.lua`: `async.view` and the token check in `await` and `all`, from W3. Until then v1's convention holds. Siblings are every flow. View flows: `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/placements.lua` and ReviewState's fan-out in `lua/lookout/orchestrator/review_state.lua`. Effect flows, which have no path to the screen: the save queue in `lua/lookout/orchestrator/review_state.lua`, plus `lua/lookout/orchestrator/session.lua`, `lua/lookout/orchestrator/object_store.lua`, `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/orchestrator/targets.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/shell/git.lua` and `lua/lookout/shell/gh.lua`. Matrix spec: `tests/matrix/stale_work_spec.lua`. Each row holds an async step while its tab or buffer moves on, has a control, and gains the Placements row in W2 (AS-021). From Phase 5 its v1 catch-all 1 (a token call right after each await) is deleted, and CT-2's acceptance spec `tests/acceptance/flow_kinds_spec.lua` takes over the W3 structural checks. It checks for:
+- no `async.run` and no `coroutine.create` outside `async.lua`;
+- a handler in every `async.view(` and `async.effect(` call;
+- no token call after an await outside the named sync guards;
+- no `await_current` and no `answer_unless_stale`.
+CT-2 is written RED in Phase 5 and turned green in Phase 6. The stale-work spec keeps the catch-all that checks an effect-flow orchestrator file has no path to the screen.
 
 ### INV-10: Approve and Request changes are offered only through allowed_events
 
@@ -1081,7 +1111,8 @@ the matrix specs and review do.
 The acceptance spec is a Lua spec run by `tests/run.lua`; every testcase name starts with the Requirement id
 it decides and a colon. Production modules are `require`d inside each `it`. The types file is a `---@meta`
 declaration file required by no module; no Export bindings (ADR-0009). Runtime seams follow ADR-0009 and
-ADR-0015: the spec performs each seam call itself and support worlds inject no port.
+ADR-0015: the spec performs each seam call itself and support worlds inject no port. CT-2 is a source-scan
+contract; its scope note says how these rules apply to it.
 
 ### CT-1: Placements per review tab
 
@@ -1104,6 +1135,39 @@ ADR-0015: the spec performs each seam call itself and support worlds inject no p
 - **Stale (AS-021, FR-026):** the read held by `LOOKOUT_SLOW_GIT` while the tab closes, or while R loads a new span: no warning, no sign, no panel line from it.
 - **Per file (AS-022):** two files at one commit, one unreadable: only its items are outdated and one line names it.
 - **Controls that must fail without Placements:** the v1 build shows two lines (drafts, then notes) for AS-017 and reads P twice for AS-015.
+
+### CT-2: Flow kinds in every flow-starting module
+
+**Types file:** none
+**No types reason:** The contract decides the structure of shipped source, not a new interface: the runtime's types (`async.view`, `async.effect`, `async.answering`) are built and unit-tested by Phase 5's runtime task, and no consumer implements against a frozen declaration.
+**Acceptance tests:**
+- `tests/acceptance/flow_kinds_spec.lua` — AS-027, FR-031, FR-032
+**Entry point:** `lua/lookout/async.lua`
+**Statement:** W3's structural rules (SC-008) are decided as a contract, so the scans exist before the code they judge and Phase 6, which builds that code, turns them green. The user's fifth-pass ruling allows this ("make it a contract Phase 6 turns green"). It replaces the interview's "no W3 contract" answer for these scans only; the budgets stay with the manifest checks (Summary). The spec is a set of source scans over the shipped modules that start asynchronous flows. It uses the existing `architecture.source` tokenizer and `support.source_scan`, with no new support module, so it collects on the Phase 5 tree. Its scanner is written inline, in the spec. There is one testcase per module and rule, each named `<ANCHOR>: <module> …`:
+- **View-flow modules** (`orchestrator/review.lua`, `orchestrator/comments.lua`, `orchestrator/history.lua`, `orchestrator/overlay.lua`, `orchestrator/placements.lua`):
+  - `AS-027: <module> starts every flow through async.view(token, fn, handler)`. It counts `async.run(` calls (must be 0) and `async.view(` calls missing their third argument (must be 0).
+  - `FR-031: <module> checks no lookout.Token after an await`. It finds:
+    - no token call (`live()`, `current()`, `token()`, `.current()`) in the statements that follow an `async.await` or `async.all` inside a flow;
+    - no `await_current` and no `answer_unless_stale`.
+    The sync guards outside any flow are named as exceptions: Comments' `tab_of` and Review's key-dispatch guards. This testcase takes over from v1's stale-work catch-all 1, including Comments' awaits that no stale-work row drives (the composer's read, the resolve toggle, `y`, and the claim, settle and my-reviews query).
+- **Effect-flow modules** (`orchestrator/session.lua`, `orchestrator/object_store.lua`, `orchestrator/hunk_cache.lua`, `orchestrator/checkouts.lua`, `orchestrator/targets.lua`, `orchestrator/reviewed.lua`, `shell/git.lua`, `shell/gh.lua`):
+  - `FR-032: <module> runs its flows as async.effect with a handler`. It counts 0 `async.run(` calls and 0 `async.effect(` calls missing their second argument.
+  - "No path to the screen" is not judged here. It stays in `tests/matrix/stale_work_spec.lua` (INV-9), green throughout.
+- **`orchestrator/review_state.lua`:**
+  - `FR-032: review_state.lua's save queue is an async.effect flow with a handler`;
+  - `FR-031: review_state.lua's fan-out runs as async.view on the tab's token, with no token call after a store answer`.
+- **Whole tree:**
+  - `AS-027: no file but lua/lookout/async.lua calls async.run or coroutine.create, so no flow starts without a handler`.
+  - It is anchored to AS-027, not FR-030, so that it is due at Phase 6's gate. FR-030 completes in Phase 7, when `async.run` is deleted. Its last piece is the `tests/async_spec.lua` case Phase 7 adds: `async` exports no `run`.
+- **Not vacuous:** each per-module testcase first asserts that the module exists and starts at least one flow. Each FR-031 testcase also asserts that the module has at least one await.
+- **RED on the Phase 5 tree, by construction:**
+  - Every listed module still starts its flows through `async.run`, and the view-flow modules and review_state still call their token after awaits. On v1's convention, `orchestrator/placements.lua`, which Phase 4 writes, does too. So every testcase fails.
+  - Observing that RED proves the frozen scanner detects the real hand checks and `async.run` calls in real code.
+  - Phase 6 turns each module's testcases green as its task converts that module, and the whole-tree testcase once all of them have.
+- **Scope note:** ADR-0015's production-path rule is for behaviour contracts. CT-2 decides the structure of shipped source, so:
+  - its entry point is the runtime whose two constructors the scans require;
+  - its "production path" is the source the scanner reads;
+  - it declares no runtime seams.
 
 ---
 
@@ -1139,7 +1203,7 @@ once.
 |---|---|---|---|---|
 | Every line translation and hunk derivation uses drift (FR-053, FR-011, AD-6) | `lua/lookout/core/drift.lua` | `core/mapping.lua`, `core/placement.lua` (replaces anchor, drafts, notes, branch_review's pure half), `core/hunks.lua` (`from_lines`), `core/inline.lua`, `orchestrator/overlay.lua`, `orchestrator/branch_review.lua`, `orchestrator/placements.lua`, `orchestrator/review.lua` (gF) | `tests/matrix/drift_translation_spec.lua` | W1: rows for placement and from_lines; catch-all adds: `drift.translate_line` is called only in `orchestrator/review.lua`; W2: Placements row |
 | One placement rule for drafts and notes (FR-010) | `lua/lookout/core/placement.lua` | `orchestrator/placements.lua` (W2), `orchestrator/branch_review.lua` (`worktree_relocations`); W1 interim: `review.lua`, `comments.lua` | `tests/matrix/drift_translation_spec.lua` | W1: catch-all: `relocate`/`relocation`/`place_*` defined only in `core/placement.lua`; `core/notes.lua` requires no `core/drafts`; W2: `review.lua`, `comments.lua` call no `placement.place_*` and no `drift.compute` (they read Placements) |
-| Stale work is dropped, never drawn (NFR-006) | `lua/lookout/async.lua` (`view`, `await`'s check) | view flows: `review.lua`, `comments.lua`, `history.lua`, `overlay.lua`, `placements.lua`, ReviewState's fan-out; effect flows: `review_state.lua` (save queue), `session.lua`, `object_store.lua`, `hunk_cache.lua`, `checkouts.lua`, `targets.lua`, `reviewed.lua`, `shell/git.lua`, `shell/gh.lua` | `tests/matrix/stale_work_spec.lua` | W2: Placements row (AS-021); W3: catch-all 1 becomes: (a) no `async.run` anywhere and `coroutine.create` only in `async.lua`; (b) every `async.view(` / `async.effect(` site passes a handler (runtime raise, plus a scan that each call has the required argument count); (c) no orchestrator calls a `lookout.Token` (`live()`, `current()`, `token()`, `.current()`) except Comments' `tab_of` and Review's key dispatch guards, which run outside any flow and are named in the spec; (d) no `await_current`/`answer_unless_stale`; catch-all 2 keeps "effect-flow files have no path to the screen" over the new effect list |
+| Stale work is dropped, never drawn (NFR-006) | `lua/lookout/async.lua` (`view`, `await`'s check) | view flows: `review.lua`, `comments.lua`, `history.lua`, `overlay.lua`, `placements.lua`, ReviewState's fan-out; effect flows: `review_state.lua` (save queue), `session.lua`, `object_store.lua`, `hunk_cache.lua`, `checkouts.lua`, `targets.lua`, `reviewed.lua`, `shell/git.lua`, `shell/gh.lua` | `tests/matrix/stale_work_spec.lua` | W2: Placements row (AS-021); Phase 5 (runtime task): catch-all 1, v1's "call the token right after each await", is deleted with its scanner fixtures, because CT-2 (`tests/acceptance/flow_kinds_spec.lua`) decides W3's scans from then on: no `async.run` and no `coroutine.create` outside `async.lua`, every `async.view(` / `async.effect(` call passes its handler, and no token call after an await outside Comments' `tab_of` and Review's key-dispatch guards. Catch-all 2, "no path to the screen", stays green unchanged over the same orchestrator files, its list renamed from the exemptions to the effect-flow orchestrators plus `branch_review` and `interdiff` |
 | Approve and Request changes only through `allowed_events` (FR-055) | `lua/lookout/core/submit.lua` | `shell/submit_view.lua`, `orchestrator/comments.lua` (through `submit.replacement`), `core/gh_mutation.lua` | `tests/matrix/submit_events_spec.lua` | W3: Comments' row drives the replace through the decision; catch-all: `permitted_for` exists only in `core/submit.lua` |
 | Every notification is one clean line (AD-8) | `lua/lookout/shell/notify.lua` | adds `core/placement.lua` (`unreadable_notice`) | `tests/matrix/notify_text_spec.lua` | W2: rows for the combined line with hostile paths and reasons |
 | LEFT drafts are shown on the span base, posted from the merge base (FR-024) | `lua/lookout/orchestrator/comments.lua` (`file_lines`, `placeable_of`) | `orchestrator/placements.lua` (shows LEFT drafts on `span.base`, never positions), `orchestrator/review.lua` (narrow, widen, interdiff views) | `tests/matrix/left_positions_spec.lua` (NEW) | Phase 3: narrowed and interdiff rows plus catch-all, observed green on the W1 tree; Phases 4 and 6 keep them green with their expected literals unedited |
@@ -1150,9 +1214,11 @@ once.
 ## Implementation Phases
 
 Each phase ends with a **Completes** line: the FR and AS ids whose last piece it builds. Every task's suite
-must stay green except CT-1's acceptance testcases, from the Phase 3 freeze until Phase 4 turns them green.
-Loom's expected-RED rule excuses exactly those (Verification), and nothing else. The CT-1 contract task
-belongs to **Phase 3**, not Phase 1: W1's user gate (after Phase 2) requires a fully green suite (SC-001).
+must stay green except two sets of acceptance testcases. CT-1's are excused from the Phase 3 freeze until
+Phase 4 turns them green; CT-2's from the Phase 5 freeze until Phase 6 does. Loom's expected-RED rule excuses
+exactly those (Verification), and nothing else. Both red windows sit inside one user wave, between its user
+gates, so every user gate sees a fully green suite (SC-001, NFR-022). The CT-1 contract task belongs to
+**Phase 3**, not Phase 1: W1's user gate (after Phase 2) requires a fully green suite (SC-001).
 Phase 1's groups are disjoint, both in files and in what they call: the worktree rule takes the buffer's
 diff as input, so it does not wait on the hunk task (Component Design).
 
@@ -1182,11 +1248,14 @@ Tasks run in parallel, one per group; they touch disjoint files.
   buffer's lines and diff as input. `orchestrator/review.lua` keeps computing that diff with
   `branch_review.diff`, and the worktree task neither calls `hunks.from_lines` nor edits `branch_review.lua`.
   That keeps it independent of the hunk task, which is what makes this phase's groups disjoint.
-- LC-1: `unmatched` returns `next`; Comments' `reconcile` uses it; properties (AS-033, AS-034).
-- **Files:** `lua/lookout/core/git_parse.lua`, `lua/lookout/shell/git.lua`, `tests/core/git_parse_spec.lua`, `tests/shell/git_spec.lua`, `lua/lookout/core/gh_mutation.lua`, `lua/lookout/core/gh_parse.lua`, `lua/lookout/core/time.lua`, `lua/lookout/shell/gh.lua`, `tests/core/gh_mutation_spec.lua`, `tests/core/gh_parse_spec.lua`, `tests/core/time_spec.lua`, `tests/shell/gh_spec.lua`, `lua/lookout/core/store_parse.lua`, `lua/lookout/core/store_merge.lua`, `lua/lookout/shell/store.lua`, `tests/core/store_parse_spec.lua`, `tests/core/store_merge_spec.lua`, `tests/shell/store_spec.lua`, `lua/lookout/core/relay_item.lua`, `lua/lookout/core/threads.lua`, `lua/lookout/core/target.lua`, `lua/lookout/wiring/integrations.lua`, `tests/core/relay_item_spec.lua`, `tests/core/threads_spec.lua`, `tests/core/target_spec.lua`, `tests/wiring/integrations_wiring_spec.lua`, `lua/lookout/core/history.lua`, `lua/lookout/shell/fugitive.lua`, `lua/lookout/wiring/history.lua`, `tests/core/history_spec.lua`, `tests/shell/fugitive_spec.lua`, `tests/wiring/history_wiring_spec.lua`, `lua/lookout/core/drift.lua`, `lua/lookout/core/hunks.lua`, `lua/lookout/core/inline.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/types/mapping.lua`, `tests/core/drift_spec.lua`, `tests/core/hunks_spec.lua`, `tests/core/inline_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `lua/lookout/core/review.lua`, `lua/lookout/orchestrator/review.lua`, `tests/core/review_spec.lua`, `tests/orchestrator/review_worktree_spec.lua`, `lua/lookout/core/submit_machine.lua`, `lua/lookout/types/submit.lua`, `lua/lookout/orchestrator/comments.lua`, `tests/core/submit_machine_spec.lua`
+- LC-1: `unmatched` returns `next`; Comments' `reconcile` uses it; properties (AS-033, AS-034). The same task
+  deletes the trial transition and creates `tests/architecture/refactor_spec.lua` with SC-010's scan
+  (Lifecycles, LC-1), so the scan lands with the change it judges.
+- **Files:** `lua/lookout/core/git_parse.lua`, `lua/lookout/shell/git.lua`, `tests/core/git_parse_spec.lua`, `tests/shell/git_spec.lua`, `lua/lookout/core/gh_mutation.lua`, `lua/lookout/core/gh_parse.lua`, `lua/lookout/core/time.lua`, `lua/lookout/shell/gh.lua`, `tests/core/gh_mutation_spec.lua`, `tests/core/gh_parse_spec.lua`, `tests/core/time_spec.lua`, `tests/shell/gh_spec.lua`, `lua/lookout/core/store_parse.lua`, `lua/lookout/core/store_merge.lua`, `lua/lookout/shell/store.lua`, `tests/core/store_parse_spec.lua`, `tests/core/store_merge_spec.lua`, `tests/shell/store_spec.lua`, `lua/lookout/core/relay_item.lua`, `lua/lookout/core/threads.lua`, `lua/lookout/core/target.lua`, `lua/lookout/wiring/integrations.lua`, `tests/core/relay_item_spec.lua`, `tests/core/threads_spec.lua`, `tests/core/target_spec.lua`, `tests/wiring/integrations_wiring_spec.lua`, `lua/lookout/core/history.lua`, `lua/lookout/shell/fugitive.lua`, `lua/lookout/wiring/history.lua`, `tests/core/history_spec.lua`, `tests/shell/fugitive_spec.lua`, `tests/wiring/history_wiring_spec.lua`, `lua/lookout/core/drift.lua`, `lua/lookout/core/hunks.lua`, `lua/lookout/core/inline.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/types/mapping.lua`, `tests/core/drift_spec.lua`, `tests/core/hunks_spec.lua`, `tests/core/inline_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `lua/lookout/core/review.lua`, `lua/lookout/orchestrator/review.lua`, `tests/core/review_spec.lua`, `tests/orchestrator/review_worktree_spec.lua`, `lua/lookout/core/submit_machine.lua`, `lua/lookout/types/submit.lua`, `lua/lookout/orchestrator/comments.lua`, `tests/core/submit_machine_spec.lua`, `tests/architecture/refactor_spec.lua`
 - **Gate:** the three checks. The hunk derivation (`hunks.from_lines`, used by the inline view and the overlay)
-  is on the edit-remap (30 ms) and buffer-entry paths that `project:latency` measures.
-- **Completes:** FR-004, FR-005, FR-006, FR-007, FR-008, FR-011, FR-036, AS-001, AS-002, AS-003, AS-010, AS-011, AS-012, AS-033, AS-034
+  is on the edit-remap (30 ms) and buffer-entry paths that `project:latency` measures. SC-010's scan runs
+  inside both suite runs and must pass.
+- **Completes:** FR-004, FR-005, FR-006, FR-007, FR-008, FR-011, FR-036, AS-001, AS-002, AS-003, AS-010, AS-011, AS-012, AS-033, AS-034, SC-010
 
 ### Phase 2: W1 one placement rule and the rename (depends on Phase 1)
 
@@ -1194,13 +1263,19 @@ Tasks run in parallel, one per group; they touch disjoint files.
   branch_review's pure half; delete `core/anchor.lua`; `core/notes.lua` stops requiring `core/drafts`; the
   outdated relocation carries `cause`. Review, Comments and BranchReview call it. Property AS-006: a line draft
   and a line note with the same anchor and item drift get the same placement; AS-007, AS-008, AS-009 cases.
-- Rename `lookout.DraftDrift` to `lookout.ItemDrift` everywhere; add the SC-007 scan in the new
-  `tests/architecture/refactor_spec.lua`. `tests/architecture/source_spec.lua` stays the tokenizer's own
-  unit spec.
+- Rename `lookout.DraftDrift` to `lookout.ItemDrift` everywhere. Add the SC-007 scan to
+  `tests/architecture/refactor_spec.lua`, which Phase 1 created. `tests/architecture/source_spec.lua` stays
+  the tokenizer's own unit spec.
+  - The scan reads `lua/`, `tests/`, `doc/` and `README.md`. By design it excludes `CONTEXT.md`, whose Item
+    drift _Avoid_ entry names the retired term, and `docs/adr/` (historical ADR text). These are the
+    exemptions of AS-013 and SC-007 as amended (spec change log, 2026-12-20).
+  - It builds the searched name by concatenation (`"Draft" .. "Drift"`), so its own source never matches.
+  - It is not vacuous: it asserts that it read at least one file under each scanned root.
 - Add the SC-009 scan (`tests/architecture/core_tests_spec.lua`, Component Design) over `MOVED_RULE_SPECS`.
   The task that creates `tests/core/placement_spec.lua` writes it, because that is the last moved rule's
   spec W1 creates, so every listed file exists when the scan first runs.
-- Correct `CONTEXT.md`: Item drift's _Avoid_ names DraftDrift only as its retired name; the Stale work
+- Correct `CONTEXT.md`: Item drift's _Avoid_ keeps DraftDrift, as its retired name, and that is the only
+  mention left (the scan above excludes `CONTEXT.md`, so this entry stays); the Stale work
   _Mechanics_ line names the review document's save queue as the tab-started effect flow and the submission
   as a view flow that ends with its tab (FR-034). ADR-0006 is not touched here: AD-4's ADR task in Phase 7
   owns every ADR-0006 change, the current-state mentions included (ADR text is outside SC-007's scan).
@@ -1262,7 +1337,7 @@ Tasks run in parallel, one per group; they touch disjoint files.
 - **Files:** `lua/lookout/orchestrator/placements.lua`, `lua/lookout/core/placement.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/review.lua`, `lua/lookout/types/comments.lua`, `tests/orchestrator/placements_spec.lua`, `tests/core/placement_spec.lua`, `tests/orchestrator/review_spec.lua`, `tests/orchestrator/comments_spec.lua`, `tests/matrix/notify_text_spec.lua`, `tests/matrix/background_notice_spec.lua`, `tests/matrix/stale_work_spec.lua`, `tests/matrix/object_refetch_spec.lua`, `doc/lookout.txt`, `CONTEXT.md`
 - **Completes:** FR-020, FR-021, FR-022, FR-023, FR-024, FR-025, FR-026, FR-027, FR-041, AS-015, AS-016, AS-017, AS-018, AS-019, AS-020, AS-021, AS-022
 
-### Phase 5: W3 flow runtime and the replace decision (depends on Phase 4)
+### Phase 5: W3 flow runtime, the replace decision and the flow-kinds contract (depends on Phase 4)
 
 - Add `async.view`, `async.effect`, `await`/`all` with `dispose`, `on_stale`, `surface`, `answering` beside
   `async.run` (kept for this phase so nothing breaks); unit-test every rule in `tests/async_spec.lua`,
@@ -1274,9 +1349,22 @@ Tasks run in parallel, one per group; they touch disjoint files.
 - Add `submit.replacement` and move `record_of`, `typed_body`, `permitted_for` into `core/submit.lua`; cases
   and properties for every answer; the `replace` answer's record and plan equal the current flow's for the
   same inputs (an oracle of today's Comments code kept in the test, AS-030).
-- **Gate:** the three checks. The new runtime has no callers yet, so this gate is the baseline Phase 6's
-  conversions are judged against.
-- **Files:** `lua/lookout/async.lua`, `tests/async_spec.lua`, `lua/lookout/core/submit.lua`, `lua/lookout/types/submit.lua`, `tests/core/submit_spec.lua`
+- The runtime task also deletes the stale-work catch-all 1 (v1's "call the token right after each await") and
+  its scanner fixtures from `tests/matrix/stale_work_spec.lua`, because CT-2 supersedes it. It renames
+  catch-all 2's list (no path to the screen) from the exemptions to the effect-flow orchestrators plus
+  `branch_review` and `interdiff`, with the same files, so catch-all 2 stays green. Catch-all 1 cannot
+  stay: every Phase 6 conversion deletes the token calls it requires.
+- CT-2's contract task (a third task, in parallel): write `tests/acceptance/flow_kinds_spec.lua` (Contracts,
+  CT-2). It is observed failing on this phase's tree, then frozen. Every testcase name starts with its
+  anchor and a colon. The file requires only `architecture.source`, `support.source_scan` and the scanned
+  files, all of which exist on this tree, so it collects.
+- **Gate:** the three checks, judged by Loom's expected-RED rule (Verification). `--all` collects
+  `tests/acceptance/flow_kinds_spec.lua`, and every CT-2 testcase fails by design. The Wave Gate observes
+  that RED and stamps CT-2's Acceptance Freeze. It excuses a check's non-zero exit only if every failing
+  testcase is a collected, anchored, pending CT-2 testcase. Any other failure fails the gate. The new runtime
+  has no callers yet, so these checks are also the baseline Phase 6's conversions are judged against. The
+  scan spec adds milliseconds to each suite run, well inside the 1.10x budget.
+- **Files:** `lua/lookout/async.lua`, `tests/async_spec.lua`, `tests/matrix/stale_work_spec.lua`, `lua/lookout/core/submit.lua`, `lua/lookout/types/submit.lua`, `tests/core/submit_spec.lua`, `tests/acceptance/flow_kinds_spec.lua`
 - **Completes:** FR-035
 
 ### Phase 6: W3 flows converted (depends on Phase 5)
@@ -1294,18 +1382,23 @@ when stale" returns that only carried staleness, and any helper that took a `liv
   `async.answering` (or their current equivalent behaviour: Session logs and answers `local_failed{op}`).
 - `tests/matrix/left_positions_spec.lua` stays green, unedited: the replace now goes through
   `submit.replacement`, and its positions must not move.
-- **Gate:** the three checks. Every flow on a budgeted path now runs through `async.view` or `async.effect`:
-  overlay marks on buffer entry and edit remap, the panel, the first file diff, and the index refresh
-  through Session. A runtime regression fails here, before Phase 7 deletes `async.run`.
+- Each task turns its own modules' CT-2 testcases green (`tests/acceptance/flow_kinds_spec.lua`, frozen; no
+  task edits it). The whole-tree AS-027 testcase turns green once every task has converted its modules.
+  While CT-2 is red the per-task regression run is waived, so each task is judged at this phase's gate.
+- **Gate:** the three checks. CT-2's testcases are due here, so every one must pass: no `async.run` or
+  `coroutine.create` outside `async.lua`, a handler at every flow start, and no token call after an await
+  (SC-008). Every flow on a budgeted path now runs through `async.view` or `async.effect`: overlay marks on
+  buffer entry and edit remap, the panel, the first file diff, and the index refresh through Session. A
+  runtime regression fails here, before Phase 7 deletes `async.run`.
 - **Files:** `lua/lookout/orchestrator/review.lua`, `tests/orchestrator/review_spec.lua`, `tests/orchestrator/review_dispatch_spec.lua`, `lua/lookout/orchestrator/comments.lua`, `tests/orchestrator/comments_spec.lua`, `tests/matrix/submit_events_spec.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/overlay.lua`, `lua/lookout/orchestrator/placements.lua`, `tests/orchestrator/history_spec.lua`, `tests/orchestrator/overlay_spec.lua`, `tests/orchestrator/placements_spec.lua`, `lua/lookout/orchestrator/review_state.lua`, `lua/lookout/orchestrator/session.lua`, `lua/lookout/orchestrator/object_store.lua`, `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/orchestrator/targets.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/shell/git.lua`, `lua/lookout/shell/gh.lua`, `tests/orchestrator/review_state_spec.lua`, `tests/shell/git_spec.lua`, `tests/shell/gh_spec.lua`
-- **Completes:** FR-031, FR-032, FR-034, FR-042, AS-023, AS-024, AS-025, AS-026, AS-028, AS-030, AS-031, AS-032
+- **Completes:** FR-031, FR-032, FR-034, FR-042, AS-023, AS-024, AS-025, AS-026, AS-027, AS-028, AS-030, AS-031, AS-032, SC-008
 
-### Phase 7: W3 removal, scans and docs (depends on Phase 6)
+### Phase 7: W3 removal and docs (depends on Phase 6)
 
-- Delete `async.run`; rewrite the stale-work catch-alls and add the source scans to
-  `tests/architecture/refactor_spec.lua` (no `async.run`, `coroutine.create` only in `async.lua`, handler
-  argument present, no token call in orchestrators outside the named sync guards, no trial transition)
-  (AS-027, SC-008, SC-010).
+- Delete `async.run`, and add the case that judges the deletion to `tests/async_spec.lua`: `async` exports
+  no `run`, only `view`, `effect`, `await`, `all`, `on_stale`, `surface` and `answering` (FR-030). No other
+  scan lands here. SC-010's scan landed in Phase 1 and SC-007's in Phase 2, and CT-2 (AS-027, FR-031,
+  FR-032, SC-008) was written in Phase 5 and turned green in Phase 6.
 - `CONTEXT.md`'s Stale work _Mechanics_ names `async.view` / `async.effect`. `README.md` and `doc/lookout.txt`
   describe no async convention, so W3 changes neither. `doc/lookout.txt`'s only change is Phase 4's (FR-027).
 - ADR tasks (decompose's final wave), one per AD, each owning only its files:
@@ -1317,8 +1410,8 @@ when stale" returns that only carried staleness, and any helper that took a `liv
   AD-4 amends `docs/adr/0006-drift-line-translation-primitive.md`, the only task that touches it;
   AD-6 amends `docs/adr/0005-exactly-once-submission.md` (FR-037).
 - **Gate (W3 user gate):** the three checks, plus CI on the 4 configurations before merge (SC-002).
-- **Files:** `lua/lookout/async.lua`, `tests/matrix/stale_work_spec.lua`, `tests/architecture/refactor_spec.lua`, `CONTEXT.md`, `docs/adr/0028-view-and-effect-flows.md`, `docs/adr/0002-coroutine-async-generation-tokens.md`, `docs/adr/0029-placements-one-per-review-tab.md`, `docs/adr/0030-pure-rules-in-the-functional-core.md`, `docs/adr/0031-one-placement-rule-and-the-item-drift.md`, `docs/adr/0006-drift-line-translation-primitive.md`, `docs/adr/0005-exactly-once-submission.md`
-- **Completes:** FR-001, FR-002, FR-003, FR-030, FR-033, FR-037, FR-040, FR-050, FR-051, FR-052, NFR-002, NFR-003, AS-027, AS-029, AS-035, AS-036, AS-037, SC-008, SC-010, SC-012 (FR-003, NFR-002, NFR-003 and SC-012 are also held at every earlier phase's gate; this is their last)
+- **Files:** `lua/lookout/async.lua`, `tests/async_spec.lua`, `CONTEXT.md`, `docs/adr/0028-view-and-effect-flows.md`, `docs/adr/0002-coroutine-async-generation-tokens.md`, `docs/adr/0029-placements-one-per-review-tab.md`, `docs/adr/0030-pure-rules-in-the-functional-core.md`, `docs/adr/0031-one-placement-rule-and-the-item-drift.md`, `docs/adr/0006-drift-line-translation-primitive.md`, `docs/adr/0005-exactly-once-submission.md`
+- **Completes:** FR-001, FR-002, FR-003, FR-030, FR-033, FR-037, FR-040, FR-050, FR-051, FR-052, NFR-002, NFR-003, AS-029, AS-035, AS-036, AS-037, SC-012 (FR-003, NFR-002, NFR-003 and SC-012 are also held at every earlier phase's gate; this is their last)
 
 ---
 
@@ -1343,6 +1436,8 @@ run raises it to 300.
 | LC-2 placements machine | each event from each holder kind; the illegal steps; fresh holder per load | — (pure) | no undeclared transition; start_read at most once per key per generation; stale answers change nothing and never warn; warn at most once per warn_key between load/forget; load empties reads and warned; inputs never mutated |
 | Placements | read counts per (side, commit, path), joins, spans, LEFT base, worktree notes through first_range, waiting while unloaded, warn once and re-arm, a read answering for an older generation (holder unchanged, warns nothing, waiters re-place over the current value) | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
 | async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises; a counting token sees exactly one call per awaited answer; answering's wrapper answers once (defect before the answer: one local_failed; after: surfaced only) | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
+| Refactor scans (`tests/architecture/refactor_spec.lua`) | SC-010 (Phase 1): fixtures, v1's `transition(...).ok` probe flagged, a bound step branched on `next` clean; SC-007 (Phase 2): the name built by concatenation, so the spec never matches itself | SC-010 over `lua/lookout/orchestrator/` (comments.lua still calls `transition` and reads `.next`); SC-007 over `lua/`, `tests/`, `doc/`, `README.md`, with `CONTEXT.md` and `docs/adr/` excluded by design | — |
+| CT-2 flow kinds (`tests/acceptance/flow_kinds_spec.lua`) | the RED observation on the Phase 5 tree is the scanner's proof: it detects the real `async.run` calls and token checks after awaits; per-module "starts at least one flow" and "has an await" assertions keep it from passing vacuously | per module: AS-027 (view flows through `async.view` with a handler), FR-031 (no token call after an await, named sync guards excepted), FR-032 (effect flows through `async.effect` with a handler); whole tree: no `async.run` or `coroutine.create` outside `async.lua`; green from Phase 6 | — |
 | SC-009 scan (`tests/architecture/core_tests_spec.lua`) | fixtures: each forbidden require, process, buffer and temporary-file spelling is flagged; an allowed spec is clean; a missing listed spec fails | the real `MOVED_RULE_SPECS` and their allowed helpers, scanned | — |
 | FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`) | catch-all: `placeable_of`/`file_lines` only in comments.lua; placements.lua names no positioning | narrowed and interdiff views with LEFT drafts: panel lines unchanged, posted `variables` byte-identical, positions read from the merge base (green from Phase 3 on) | — |
 | Latency budgets (v1 CT-13, CT-14, CT-15) | — | `project:latency` at every phase gate: `overlay_latency_spec`, `review_latency_spec`, `session_spec`'s budget share, at the declared budgets (load factor 1) | — |
@@ -1374,15 +1469,17 @@ check measures.
 
 **"0 failures" means 0 failures the Wave Gate does not excuse.** Loom's acceptance rule (Loom
 `docs/verification.md`, Acceptance Contracts; `judgeAcceptance` in the engine) excuses a check's non-zero
-exit only when every failing testcase in its JUnit report is a collected, anchored CT-1 testcase that is
-still pending. That covers RED in the contract wave (Phase 3) and pending until the wave that completes its
-anchors (Phase 4). Nothing else is excused: a failure in any other spec, a due CT-1 testcase (Phase 4 and
-later), an uncollected or unanchored acceptance file, or a run killed at `timeoutMs`, which writes no report.
-`scripts/loom-test.ts` is each check's last step (it runs `tests/run.lua` and exits with its code), which is
-the shape the rule requires: the report is the whole verdict. The same rule waives the per-task regression
-run while CT-1 is red, so Phase 3 and Phase 4 tasks are judged by these gate checks. No exclusion, skip or
-filter is added for the contract, so Phase 3 still proves RED and Phase 4 still proves GREEN on the same
-`--all` run.
+exit only when every failing testcase in its JUnit report is a collected, anchored contract testcase that
+is still pending. That covers two windows:
+- CT-1: RED in its contract wave (Phase 3), pending until the wave that completes its anchors (Phase 4).
+- CT-2: RED in Phase 5, pending until Phase 6.
+Nothing else is excused: a failure in any other spec, a due contract testcase (CT-1 from Phase 4, CT-2 from
+Phase 6), an uncollected or unanchored acceptance file, or a run killed at `timeoutMs`, which writes no
+report. `scripts/loom-test.ts` is each check's last step (it runs `tests/run.lua` and exits with its code),
+which is the shape the rule requires: the report is the whole verdict. The same rule waives the per-task
+regression run while a contract is red, so Phase 3 to Phase 6 tasks are judged by these gate checks. No
+exclusion, skip or filter is added for either contract, so each contract wave still proves RED, and the wave
+after it proves GREEN, on the same `--all` run.
 
 1. **`project:suite`** (SC-001 run 1, SC-011, FR-002, NFR-003):
    `env -u LOOKOUT_SEED -u LOOKOUT_PROPERTY_RUNS LOOKOUT_WAIT_MS=5000 bun scripts/loom-test.ts --junit .loom/completion-reports/suite.junit.xml --all`.
