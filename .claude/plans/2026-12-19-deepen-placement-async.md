@@ -55,6 +55,37 @@ the end of W3:
   alignment ruling allows this contract.
 - Phase 7 judges only its own deletion: `async` exports no `run` (FR-030).
 
+**A scan is kept only where the runtime, the types and the module graph cannot carry the rule.** Each scan is
+a backstop, never the owner: the owner is the runtime (`async.view`, `async.effect` and `async.answering`
+raise or answer), the typed machines (LC-1, LC-2), or the pure module that decides the rule. The plan keeps
+a scan only in three cases, and drops the rest:
+- **It guards a deleted or renamed name**, which no runtime check can see once the code is gone: CT-2's
+  whole-tree "no `async.run` or `coroutine.create` outside `async.lua`" and its per-module `async.run` count,
+  "no `await_current` or `answer_unless_stale`" (FR-031), SC-007's old name (Phase 2), and v1's item-drift
+  readers defined nowhere (INV-1, INV-7).
+- **It checks the module graph**, which Lua exposes only as `require` text: SC-009's purity scan (a moved
+  rule's spec requires no process, buffer or orchestrator module), and FR-024's "`placements.lua` requires
+  neither `lookout.core.submit` nor `lookout.orchestrator.comments`", so a Placements value cannot feed
+  submission positioning.
+- **It measures a rule no runtime check or type can observe:**
+  - FR-031, no token call after an await: a leftover hand check is harmless at run time, because the runtime
+    already ended the flow, so only the source shows it. The named sync guards (Comments' `tab_of`, Review's
+    key-dispatch guards) are its known exceptions. An aliased call the scan misses can only leave a
+    redundant check behind, never let a stale answer draw;
+  - FR-032, each `async.effect` handler comes from `async.answering`: whether an effect flow answers a
+    caller is intent, which `async.effect` cannot tell (the save queue is an effect flow that answers none);
+  - SC-010, no trial transition: a `transition(...).ok` probe on a legal event returns a step and raises
+    nothing, so only the source shows the result was discarded;
+  - the one-owner catch-alls already in v1's matrix specs (`relocate`, `relocation` and `place_*` defined only
+    in `core/placement.lua`; `placeable_of` and `file_lines` only in `comments.lua`; `drift.translate_line`
+    called only in Review's gF; `drift.compute` in Review and Comments only inside `goto_worktree` and
+    `on_file`): no type can say a rule is defined once.
+
+Dropped as duplicates of the runtime: CT-2's counts of `async.view(` calls missing their handler and of
+`async.effect(` calls missing theirs (the runtime raises at the start, and `tests/async_spec.lua` holds that,
+INV-12), and FR-024's text scan for the words `submit`, `placeable` and `review_at` in `placements.lua`,
+replaced by the require check above.
+
 ---
 
 ## Architectural Decisions
@@ -79,7 +110,19 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   value once, with the pure `placement_span.of(review_span, pr)` (`core/placement_span.lua`, beside the type),
   which answers a `lookout.Result`: a review span with neither head nor root is refused there as
   `local_failed{op = "placements.span"}`, at the one boundary where the shape could enter, and Review reports
-  it as it reports a failed `full_span` (Placements stays unloaded until a later load succeeds).
+  it as it reports a failed `full_span`.
+- **A failed load or reload is defined, and keeps v1's display.** In v1, `load_target` takes its
+  `unreadable` path when `full_span` or the file reads fail: the error is reported once, the panel is its
+  header alone, and `t.full` is not assigned, so it keeps the previous span. Review calls `loaded(span)` as
+  soon as `full_span` answers and `placement_span.of` accepts the span; when either fails, it takes v1's
+  `unreadable` path and Placements is not stepped. Before the first success Placements stays `unloaded`
+  (its waiting calls wait, and no sign is drawn, as v1 drew none without a span); on a failed R or
+  FocusGained reload it stays `loaded` on the last span that did load, which is the span `t.full` still
+  names. When `full_span` succeeds but the file reads then fail, Placements already holds the new span (the
+  target's, as v1's Comments read its drifts against the target's current head) while the panel is its
+  header alone, so the panel draws no placement either way, as v1. Placements therefore never holds a span
+  that was not built from a successful `full_span`, and the Holder's span is always the last one Review
+  loaded; a later successful load replaces it. No `unload` event is needed.
 - **One pure rule says what each item needs, and every caller uses it.** `placement_span.need_for(span, item)`
   answers a closed union, `lookout.placements.ItemNeed`, per draft or note:
   - `file`: a file draft or file note, placed with no drift;
@@ -93,18 +136,22 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   - `keyed{ key }`: a line item at another commit on a `pr` or `commits` span, which needs the item drift of
     `key = { side, commit, path }`.
 
-  `key_for(span, item)` is its projection (the key, or nil). Three callers use the one rule:
+  `placement_span` exports only `of`, `need_for` and `reads_needed`. The key constructor (`key_of`) and the
+  plan builder (`plan_for`) are module-private, so a `lookout.placements.Key` is built in one place and
+  reaches every other module only inside a `keyed` need or a plan. Three callers use the one rule:
   `reads_needed(span, doc)` plans the keys, `placements_machine.placed` chooses how each item is placed, and
-  the machine's warning counter finds the items of a (path, commit). So the three cannot disagree, and the
-  laws over `need_for` cover the planned, placed and warned sets alike.
+  the machine's warning counter finds the items of a (path, commit), the last two by matching `need_for`'s
+  `keyed` variant. So the three cannot disagree, and the laws over `need_for` cover the planned, placed and
+  warned sets alike.
 - **Which reads a key needs is a pure plan, built only from a span with a head.** `reads_needed(span, doc)`
   answers no plans on a `worktree` span. On a `pr` or `commits` span it answers one typed
-  `lookout.placements.Plan` per distinct key, from `plan_for(span: lookout.placements.HeadSpan, key)`, whose
-  parameter type admits only the two variants with a head, so a plan reading to a head that does not exist
-  cannot be built:
-  - `show`: a RIGHT key, the drift from that commit's file to `span.head`'s;
-  - `merge_base`: a LEFT key on a `pr` span, the drift from the merge base of the PR base and the commit to
-    `span.base`;
+  `lookout.placements.Plan` per distinct key, from the private `plan_for(span: lookout.placements.HeadSpan,
+  key)`, whose parameter type admits only the two variants with a head, so a plan reading to a head that does
+  not exist cannot be built. A plan holds no field its key already holds: where it reads from is
+  `key.commit`, and its path `key.path`.
+  - `show{ key, to, need }`: a RIGHT key, the drift from `key.commit`'s file to `to = span.head`'s;
+  - `merge_base{ key, base_oid, to, need }`: a LEFT key on a `pr` span, the drift from the merge base of
+    `base_oid` (the PR base) and `key.commit` to `to = span.base`;
   - `refused`: decided without I/O, with v1's exact error. That is a LEFT key on a `commits` span,
     `local_failed{op = "review.drift", detail = "a LEFT-side line at <commit> has no PR base"}`, and a key
     whose object need cannot be built, answered that need's error, as v1's `missing_drifts` did.
@@ -112,27 +159,39 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
   plain data.
 - An item drift is keyed (side, commit, path) and read at most once per span; concurrent requests join the
   read in flight (the pattern `branch_review.base_of` already uses).
-- **Lifecycle as an executable machine (LC-2).** Placements' state is one value, `lookout.placements.Holder`.
-  It holds the span and generation, each key's Read (`reading`, `read` with its drift, or `unreadable` with
-  its error; absent: not wanted yet), the warned (path, commit) pairs, the waiting `placed` calls as ids with
-  the keys each still needs, and the first ranges of working-tree notes. Its transitions are the pure typed
-  reducer `lua/lookout/core/placements_machine.lua`. Each step names its effects as data: the plans to start
-  reading, the waiter ids now ready to answer, and the warnings to say. `orchestrator/placements.lua` imports
-  the machine, runs it, and performs exactly those effects: it starts each read, answers each ready id's
-  callback with `placements_machine.placed(holder, doc, content_of)`, and says each warning. It keeps only
-  the callbacks by waiter id, because the machine never holds a function, and it never edits the Holder.
-  `load` is the only event that replaces the span: it yields a fresh `loaded` value with the next
-  `generation`, empty `reads` and empty `warned`, carrying the waiters and the first ranges over. A read's
-  answer carries the generation it was started for. An answer for an older generation is `stale`: the Holder
-  is unchanged and nothing is said, so no answer can land in another span's reads, and no warning can be said
-  for a span the tab no longer shows. A closed tab is the runtime's: in W2 (v1's convention) Placements calls
-  the tab's token once after each read's await and drops the answer when it is false; from Phase 6 that
-  read is awaited inside a view flow on the tab's token, the runtime ends the flow at the stale await, and
-  Phase 6 deletes the hand check (CT-2's FR-031 testcase for `placements.lua` requires it). Either way the
-  answer step never runs for a closed tab, so it can neither warn nor answer a waiter (FR-026).
-- `placed(cb)` called while `unloaded` is recorded as a waiter with no keys yet. `load` plans every waiter's
-  keys over the new span. Comments' first sign drawing attaches before Review has read the span, so it places
-  against the span instead of drawing nothing.
+- **Lifecycle as an executable machine (LC-2).** Placements' read state is one value,
+  `lookout.placements.Holder`. It holds the span and generation, each key's Read (`reading`, `read` with its
+  drift, or `unreadable` with its error; absent: not wanted yet), the warned (path, commit) pairs, and the
+  waiting `placed` calls. Its transitions are the pure typed reducer `lua/lookout/core/placements_machine.lua`.
+  Each step names its effects as data: the plans to start reading, the callers now ready to answer, and the
+  warnings to say. `orchestrator/placements.lua` imports the machine, runs it, and performs exactly those
+  effects: it starts each read, answers each ready caller with `placements_machine.placed(holder, doc, first,
+  content_of)`, and says each warning. It never edits the Holder.
+- **One store for waiting calls.** `ask` takes the caller as an opaque value (`lookout.placements.Caller`,
+  the table `{ answer = cb }` the orchestrator builds), and `ready` lists those same values. The machine
+  stores, carries and returns them but never reads a field of one or calls it, so it stays pure and its
+  properties run on plain tables. The orchestrator keeps no map beside the Holder; it calls
+  `caller.answer(placed)` for each ready caller. A waiting call exists in exactly one place.
+- `load` is the only event that replaces the span: it yields a fresh `loaded` value with the next
+  `generation`, empty `reads` and empty `warned`, carrying the waiting callers over. A read's answer carries
+  the generation it was started for. An answer for an older generation is `stale`: the Holder is unchanged
+  and nothing is said, so no answer can land in another span's reads, and no warning can be said for a span
+  the tab no longer shows.
+- **A closed tab, and why no read is left `reading` in a live tab.** A tab's token goes false only when the
+  tab closes: v1's Review gives each tab a fresh key at `open` (`gens:bump(key)`, with `key = {}`) and
+  drops it only in `close` (`gens:drop(t.key)`), and nothing re-keys a live tab, R and FocusGained included
+  (they step `load` instead). In W2 (v1's convention) Placements calls the tab's token once after each read's
+  await and drops the answer when it is false; from Phase 6 that read is awaited inside a view flow on the
+  tab's token, the runtime ends the flow at the stale await, and Phase 6 deletes the hand check (CT-2's
+  FR-031 testcase for `placements.lua` requires it). Either way the answer step never runs for a closed tab,
+  so it can neither warn nor answer a caller (FR-026). The key it leaves `reading` belongs to a Holder that
+  is discarded with the tab in the same `close`, so no later `ask` can join it, and no `abandon` event is
+  needed. `tests/orchestrator/placements_spec.lua` pins the premise: a dropped answer happens only with the
+  token false, and Review's `close` is the only place that makes it false.
+- `placed(cb)` called while `unloaded` is recorded as an unplanned caller, apart from the planned waiters: it
+  has no keys and is never ready while `unloaded`. `load` plans every caller over the new span. Comments'
+  first sign drawing attaches before Review has read the span, so it places against the span instead of
+  drawing nothing.
 - A read that answers after `load` replaced its span is not drawn from. `load` re-plans every waiter still
   waiting over the new span (joining that span's reads), so no caller ever receives placements of a span the
   tab no longer shows.
@@ -148,30 +207,34 @@ Comments' own drift reads, caches and warnings are deleted. Interface: `loaded(s
 - **Steps that are not legal are defects.** The machine answers `ok = false` only for an `answer` while
   `unloaded` (no read can have started) or an `answer` for the current generation whose key is not
   `reading` (a port answering twice). Placements raises on either, so the flow's handler surfaces it, as a
-  port's double answer does today. `remember` and `forget_unreadable` are legal while `unloaded`:
-  `forget_unreadable` then changes nothing, because nothing has been read or warned (R or FocusGained can fire
-  before the first load).
+  port's double answer does today. `forget_unreadable` is legal while `unloaded` and then changes nothing,
+  because nothing has been read or warned (R or FocusGained can fire before the first load).
 - LEFT-side drafts are placed against `span.base`, as the panel does in v1 (FR-024). For a PR's whole span
   that base is the merge base Comments used, so signs are unchanged; submission positioning (`placeable_of`,
   `file_lines`) is untouched. The FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`, written
   and observed green on the W1 tree in Phase 3) hold this through setup: a narrowed and an interdiff view with
   LEFT drafts keep the panel's lines, and post byte-identical positions read from the merge base.
-- **First ranges have one writer, LC-2's machine.** A working-tree note is marked moved (↷, FR-064) when its
-  stored range is not the range the tab first saw it at. The Holder keeps `first_ranges` by note id, and
-  every capture is a machine step that records a note's current range only if it has none ("set if absent",
-  never overwritten). The captures are v1's capture points (AS-009):
-  - `load` and every `ask` (a `placed` call) capture over the document they carry, which is v1's
-    `remember_ranges` at the top of `placements()`, made at span load and at every draw;
-  - `remember()`, a `remember` step over the current document, is called by Review's `relocate` before it
-    applies a relocation, as v1's `relocate` called `remember_ranges` first.
+- **First ranges are their own small pure value, with one writer.** A working-tree note is marked moved (↷,
+  FR-064) when its stored range is not the range the tab first saw it at. That memory lives as long as the
+  tab, while LC-2's read state is reset per span, so it is not in the Holder. It is a `lookout.FirstRanges`
+  value built by the pure `lua/lookout/core/first_ranges.lua`: `first_ranges.capture(first, doc)` answers a
+  new value that records, for every live working-tree lines note with no entry, its current range ("set if
+  absent", never overwritten), and `first_ranges.of(first, note)` answers the entry or the note's own range.
+  Placements holds the one current value and is its only writer. It captures at v1's capture points
+  (AS-009):
+  - in `loaded(span)` and in every `placed(cb)`, over the current document, which is v1's `remember_ranges`
+    at the top of `placements()`, made at span load and at every draw;
+  - in `remember()`, which Review's `relocate` calls before it applies a relocation, as v1's `relocate`
+    called `remember_ranges` first.
 
   Review's `t.first_ranges` and `remember_ranges` are deleted, and no dependency reads another module's
   table. Because every capture keeps the first range it records, the moved mark does not depend on which
   subscriber's `placed` runs first after a fan-out. The only range change no capture can see first is a
-  relocation, and that always goes through `remember()` before `apply`. `placements_machine.placed` passes
-  `first_ranges[n.id] or n.range` to `placement.place_worktree_note`. BranchReview's seen-content cache stays
-  what it is: it records file content last seen per working tree and path, for the drift, not ranges of
-  notes, so the two are not duplicates.
+  relocation, and that always goes through `remember()` before `apply`. `placements_machine.placed` takes the
+  value as an argument and passes `first_ranges.of(first, n)` to `placement.place_worktree_note`, so the
+  moved-mark rule is tested with no span or generation. BranchReview's seen-content cache stays what it is: it
+  records file content last seen per working tree and path, for the drift, not ranges of notes, so the two
+  are not duplicates.
 **Why:** One owner per rule, testable alone on the shared fake ObjectStore (SC-006 measured directly), the same
 hand-off shape as the ReviewState (ADR-0024), and the same read-once cache shape as `branch_review`.
 **Rejected:**
@@ -465,11 +528,13 @@ tests/acceptance/placements_spec.lua    — NEW: CT-1's acceptance spec through 
 ### W2 · Placements holder machine (LC-2)
 
 ```
-lua/lookout/core/placements_machine.lua — NEW: LC-2, the pure typed reducer transition(holder, event) -> step (effects as data: start, ready, warn), placed(holder, doc, content_of), plus EMPTY (the unloaded holder)
-lua/lookout/types/placements_machine.lua — NEW (---@meta): lookout.placements.Key, HeadSpan, ItemNeed, Plan, Read, Entry, Holder (waiters and first_ranges included), Event, Effects, Warning, Step
-lua/lookout/core/placement_span.lua     — NEW: of(review_span, pr) -> Result<PlacementSpan>; need_for / key_for (the one item-to-key rule); plan_for(HeadSpan, key); reads_needed(span, doc) -> Plan[]; key_of
+lua/lookout/core/placements_machine.lua — NEW: LC-2, the pure typed reducer transition(holder, event) -> step (effects as data: start, ready callers, warn), placed(holder, doc, first, content_of), plus EMPTY (the unloaded holder)
+lua/lookout/types/placements_machine.lua — NEW (---@meta): lookout.placements.Key (its fields under its class), HeadSpan, ItemNeed, Plan (no field its key holds), Read, Entry, Caller (opaque), Waiter, Holder (unplanned callers while unloaded, waiters while loaded), Event, Effects, Warning, Step
+lua/lookout/core/placement_span.lua     — NEW: exports of(review_span, pr) -> Result<PlacementSpan>, need_for (the one item-to-key rule) and reads_needed(span, doc) -> Plan[]; key_of and plan_for(HeadSpan, key) are module-private
+lua/lookout/core/first_ranges.lua       — NEW: lookout.FirstRanges, capture(first, doc) (set if absent), of(first, note); the tab's moved-mark memory, held by Placements
+tests/core/first_ranges_spec.lua        — NEW: capture never overwrites an entry, records only live working-tree lines notes, never mutates its input; of falls back to the note's range
 tests/core/placements_machine_spec.lua  — NEW: LC-2's transition table written out independently, and its properties (below)
-tests/core/placement_span_spec.lua      — NEW: of over every review span shape (the refused one included); need_for's, plan_for's and reads_needed's laws over generated docs and all three span kinds (a LEFT draft at the head included)
+tests/core/placement_span_spec.lua      — NEW: of over every review span shape (the refused one included); need_for's and reads_needed's laws, through the exports, over generated docs and all three span kinds (a LEFT draft at the head included)
 ```
 
 ### W2 · Submission positioning rows (FR-024)
@@ -481,13 +546,13 @@ tests/matrix/left_positions_spec.lua    — NEW: the narrowed-span and interdiff
 ### W2 · Placements
 
 ```
-lua/lookout/orchestrator/placements.lua — NEW: the per-tab owner of placement (AD-1); runs LC-2 (core/placements_machine) and performs the effect each step names
+lua/lookout/orchestrator/placements.lua — NEW: the per-tab owner of placement (AD-1); runs LC-2 (core/placements_machine) and performs the effect each step names; holds the Holder and the tab's FirstRanges, and no callback map
 lua/lookout/core/notice.lua             — gains unreadable_items(warning): FR-021's line; header says it holds notice wording too
 lua/lookout/orchestrator/review.lua     — builds Placements per tab, calls loaded(span), remember() first in relocate, and forget_unreadable; panel reads placed(); missing_drifts, read_drift, say_unreadable, forget_unreadable, placements, drift_key, AT_HEAD, UNREADABLE, the tab's drifts and reading fields, first_ranges and remember_ranges deleted; the span built with placement_span.of, its error reported as a failed full_span
 lua/lookout/orchestrator/comments.lua   — signs and y read h.placements; drift_key, drift_between, draft_drift, read_drift, forget_unreadable, placed_drafts, AT_HEAD, UNREADABLE and the tab's drifts, reading fields deleted; copy_notes reads no drift itself
 lua/lookout/types/review.lua            — ReviewHandle gains placements: lookout.Placements
 lua/lookout/types/comments.lua          — header text: placement comes from the handle's Placements
-tests/orchestrator/placements_spec.lua  — NEW: on tests/orchestrator/support/object_store.lua (read counts, joins, spans, warnings, first ranges, illegal steps raise)
+tests/orchestrator/placements_spec.lua  — NEW: on tests/orchestrator/support/object_store.lua (read counts, joins, spans, warnings, first ranges, illegal steps raise, a closed tab's token going false only through close, a failed reload keeping the previous span)
 tests/core/notice_spec.lua              — unreadable_items over the 0/1/n matrix and hostile paths and reasons
 tests/orchestrator/review_spec.lua      — the notes-only warning case replaced by the combined line
 tests/orchestrator/comments_spec.lua    — sign and copy cases read a fake Placements
@@ -760,37 +825,68 @@ placement_span.of(s: lookout.review.Span, pr: lookout.PrCore?): lookout.Result<l
 ---| { kind: "unplaceable" }                           -- line draft or commit-rev line note on a worktree span: left out
 ---| { kind: "keyed", key: lookout.placements.Key }    -- line item at another commit on a pr or commits span
 placement_span.need_for(span: lookout.PlacementSpan, item: lookout.Draft | lookout.Note): lookout.placements.ItemNeed
-placement_span.key_for(span: lookout.PlacementSpan, item: lookout.Draft | lookout.Note): lookout.placements.Key?
-  -- need_for's key when it is keyed, else nil
-placement_span.plan_for(span: lookout.placements.HeadSpan, key: lookout.placements.Key): lookout.placements.Plan
 placement_span.reads_needed(span: lookout.PlacementSpan, doc: lookout.ReviewDoc): lookout.placements.Plan[]
-  -- {} on a worktree span; else plan_for of each distinct key_for over the live drafts and notes, in document order
-placement_span.key_of(side: lookout.Side, commit: lookout.Sha, path: lookout.RepoPath): lookout.placements.Key
+  -- {} on a worktree span; else plan_for of each distinct keyed need over the live drafts and notes, in document order
+-- module-private (local functions, not exported):
+--   key_of(side, commit, path): lookout.placements.Key   -- the only constructor of a Key
+--   plan_for(span: lookout.placements.HeadSpan, key: lookout.placements.Key): lookout.placements.Plan
 ```
+
+The exports are exactly what other modules need: Review calls `of`, and the machine calls `need_for` (for
+`placed` and the warning counter) and `reads_needed` (for `ask` and `load`). A key projection (`key_for`) is
+not exported: a caller that wants the key matches `need_for`'s `keyed` variant, so every caller goes through
+the one rule and no module but this one can build a Key.
 
 `need_for` decides by span kind first, then item: on a `worktree` span a working-tree note is `worktree_note`, a
 file item `file`, and every other line item `unplaceable`; on a `pr` or `commits` span a file item is `file`, a
 working-tree note `worktree_note`, a line item whose commit is `span.head` `head` (LEFT or RIGHT), and any
 other line item `keyed{ key_of(side, commit, path) }`, a commit-rev note always on the RIGHT side as v1.
 
-`plan_for` only takes a span with a head, so `show.to` is always a real head. A RIGHT key at commit C is
-`show{ from = C, to = span.head }`, with need `need.pr_oids(pr.number, { C })` on a `pr` span, else
+`plan_for` only takes a span with a head, so `show.to` is always a real head, and a plan repeats nothing its
+key holds (it reads from `key.commit`, at `key.path`). A RIGHT key at commit C is
+`show{ key, to = span.head, need }`, with need `need.pr_oids(pr.number, { C })` on a `pr` span, else
 `need.oids({ C, span.head })`. A LEFT key on a `pr` span is
-`merge_base{ base_oid = pr.base_oid, commit = C, to = span.base }` with the PR's need. A LEFT key on a
+`merge_base{ key, base_oid = pr.base_oid, to = span.base, need }`, read as the merge base of `base_oid` and
+`key.commit`, with the PR's need. A LEFT key on a
 `commits` span is `refused` with v1's exact error,
 `local_failed{ op = "review.drift", detail = "a LEFT-side line at <C> has no PR base" }`, and a key whose need
 cannot be built is `refused` with that need's error, as v1's `missing_drifts` answered it; both are decided
 without I/O, and FR-052's "unchanged" holds for the op and detail too.
 
-Laws (property-tested in `tests/core/placement_span_spec.lua`, over generated docs and all three span kinds):
+Laws (property-tested in `tests/core/placement_span_spec.lua`, through the exports only, over generated docs
+and all three span kinds):
 - `need_for` is total and decided per variant as above: on a `worktree` span no item is `keyed` or `head`;
   on a span with a head no item is `unplaceable`, and a LEFT draft written at `span.head` is `head`;
+- a `keyed` need's key equals the item's (side, commit, path), RIGHT for a commit-rev note;
 - on a span with a head, every live line item whose `need_for` is `keyed{ key }` has exactly one plan with
-  that key, every plan's key is some live item's `key_for`, and no two plans share a key;
+  that key, every plan's key is some live item's `keyed` key, and no two plans share a key;
 - `reads_needed` of a `worktree` span is empty;
 - a `commits` span never yields `merge_base`; a `pr` span yields `refused` only for a need that cannot be
   built.
 **Depends on:** core/object_need, core/result
+
+### core/first_ranges (W2, Phase 3)
+
+**Responsibility:** Remember, for one tab, the range each working-tree lines note had when the tab first saw
+it, so a note placed elsewhere since is marked moved (↷, FR-064).
+**Files:** `lua/lookout/core/first_ranges.lua`
+**Interface:**
+
+```lua
+---@class lookout.FirstRanges            -- immutable; built only by this module
+---@field package by_id table<string, lookout.LineRange>
+first_ranges.EMPTY: lookout.FirstRanges
+first_ranges.capture(first: lookout.FirstRanges, doc: lookout.ReviewDoc): lookout.FirstRanges
+  -- a new value: every live working-tree lines note with no entry gains its current range; no entry changes
+first_ranges.of(first: lookout.FirstRanges, n: lookout.LinesNote): lookout.LineRange
+  -- the captured range, or the note's own range when none was captured (v1's capture-then-place value)
+```
+
+Laws (`tests/core/first_ranges_spec.lua`, property-tested): an entry, once recorded, is never changed by any
+later `capture`; only live working-tree lines notes are recorded; the input is never mutated; `of` of an
+uncaptured note is its range. It knows nothing of spans, generations or reads, so the moved-mark rule is
+tested alone. Placements holds the one current value per tab and is its only writer (AD-1).
+**Depends on:** none
 
 ### core/notice gains the combined warning's wording (W2, Phase 4)
 
@@ -886,24 +982,26 @@ and note, and warn once per (path, commit) when an item drift cannot be read.
 ---@field new fun(deps: lookout.PlacementsDeps): lookout.Placements
 ```
 
-State: LC-2's machine (`core/placements_machine.lua`, types in `types/placements_machine.lua`, Lifecycles).
-The Holder is plain data and holds all of Placements' state, the waiting `placed` calls included, as waiter
-ids with the keys each still needs. The orchestrator keeps only `callbacks: table<integer, fun(PlacedItems)>`
-by waiter id, because the machine never sees a function. A callback is added when `ask` issues its id and
-removed when a step lists that id as `ready`, so the map's ids are always the Holder's waiters.
+State: two values, each with one writer and one lifetime. LC-2's Holder (`core/placements_machine.lua`, types
+in `types/placements_machine.lua`, Lifecycles) holds the read state of the current span and the waiting
+`placed` calls, as opaque callers (`{ answer = cb }`) the machine returns in `ready`; the orchestrator keeps
+no callback map beside it. `first`, a `lookout.FirstRanges` (`core/first_ranges.lua`), holds the tab's
+moved-mark memory, which outlives every span.
 
 Rules:
-- **Every change is a machine step, and the step says what to do.** `loaded(span)` runs `load{span, doc}`,
-  `placed(cb)` runs `ask{doc}`, `remember()` runs `remember{doc}`, a read's answer runs
-  `answer{generation, key, result, doc}`, and `forget_unreadable()` runs `forget_unreadable`, with `doc` read
+- **Every change is a machine step or a capture, and the step says what to do.** `loaded(span)` captures
+  `first` over `doc`, then runs `load{span, doc}`; `placed(cb)` captures `first`, then runs
+  `ask{doc, caller = { answer = cb }}`; `remember()` only captures `first`; a read's answer runs
+  `answer{generation, key, result, doc}`; and `forget_unreadable()` runs `forget_unreadable`, with `doc` read
   from `state:loaded()` at that moment. The orchestrator assigns the step's `holder`, then performs its
-  effects in order: it starts a read for each plan in `start`, answers each id in `ready` with
-  `placements_machine.placed(holder, doc, content_of)`, and says each warning in `warn`. Nothing else writes
-  the Holder, and nothing the orchestrator does is a decision.
-- **Reads.** Each `start` plan is performed as its kind says: `show` reads both files through the
-  ObjectStore with the plan's need and answers `drift.compute` of them; `merge_base` reads the merge base,
-  then both files. Each answers `Result<lookout.Drift>`. A `refused` plan is never started: the machine
-  settled it as `unreadable` when it planned it.
+  effects in order: it starts a read for each plan in `start`, calls `caller.answer(placed)` for each caller
+  in `ready` with `placed = placements_machine.placed(holder, doc, first, content_of)`, and says each warning
+  in `warn`. Nothing else writes the Holder or `first`, and nothing the orchestrator does is a decision.
+- **Reads.** Each `start` plan is performed as its kind says: `show` reads `key.path` at `key.commit` and at
+  `to` through the ObjectStore with the plan's need and answers `drift.compute` of them; `merge_base` reads
+  the merge base of `base_oid` and `key.commit`, then `key.path` there and at `to`. Each answers
+  `Result<lookout.Drift>`, and the answer event carries the plan's own `key` back. A `refused` plan is never
+  started: the machine settled it as `unreadable` when it planned it.
 - **Item drift per item: the machine partitions, then places.** `placements_machine.placed` first takes
   each live item's `placement_span.need_for(span, item)` and sorts it, with the Holder's Read for a `keyed`
   item, into ready items and left-out items:
@@ -914,15 +1012,16 @@ Rules:
   Only ready items reach `core/placement`: drafts through `place_drafts(ready_drafts, drift_of)`, where
   `drift_of` is the lookup of the drift the partition already chose and is total over exactly those drafts;
   notes through `place_file_note`, `place_line_note` and `place_worktree_note(n, content_of(path),
-  first_ranges[n.id] or n.range)`. So `lookout.ItemDrift` keeps its three variants, no "pending" value is
+  first_ranges.of(first, n))`. So `lookout.ItemDrift` keeps its three variants, no "pending" value is
   ever faked as `unreadable`, and the left-out case lives in the one partition the machine's properties
   cover.
 - **Read once.** The machine starts a key only when it is absent from the current generation's `reads`, so
   each key is read at most once per span. A `reading` key is joined (the waiter just lists it), a `read`
   key is kept for the span, and an `unreadable` key is kept until `forget_unreadable`.
-- **Answers.** A waiter is `ready` once every key it lists is `read` or `unreadable`. While `unloaded` it
-  waits with no keys, and `load` plans it over the new span. If the generation changed while it waited,
-  `load` re-plans it over the new value, joining that value's reads.
+- **Answers.** A waiter is `ready` once every key it lists is `read` or `unreadable`; `ready` is computed only
+  for a `loaded` Holder. While `unloaded` a caller is unplanned and never ready, and `load` plans it over the
+  new span. If the generation changed while it waited, `load` re-plans it over the new value, joining that
+  value's reads.
 - **Warning.** See AD-1: a warning for a (path, commit) waits until no key of it is `reading`, then counts
   every affected live line draft and line note over the step's document through `need_for`, and is listed
   only when that count is at least one. The orchestrator says `notify(notice.unreadable_items(w), WARN)` for
@@ -937,17 +1036,18 @@ Rules:
   nothing) passes unchanged before and after, which is how FR-026 is shown to survive the change.
 - **Illegal steps.** On `ok = false` Placements raises with the step's `illegal` pair, so the flow's handler
   surfaces it (AD-1).
-- **First ranges.** Captured only by machine steps (`load`, `ask`, `remember`), set if absent (AD-1).
+- **First ranges.** Captured only by `first_ranges.capture` in `loaded`, `placed` and `remember`, set if
+  absent (AD-1).
 Review builds it in `new_tab` with `content_of` reading `t.full_files.contents`. It calls
 `loaded(span)` as soon as `full_span` answers in `load_target` (before `follow_notes`), with the span from
-`placement_span.of(t.full, pr)`; on that Result's error it reports as for a failed `full_span`, and Placements
-stays unloaded. It calls `forget_unreadable()` where it called its own (start of R, FocusGained), and
+`placement_span.of(span.value, pr)`; when `full_span` or `of` fails it takes v1's `unreadable` path and does
+not step Placements (AD-1, "A failed load or reload"). It calls `forget_unreadable()` where it called its own (start of R, FocusGained), and
 `remember()` first in `relocate`, before it applies a relocation. It renders the panel from `placed`. Its
 `t.first_ranges` and `remember_ranges` are deleted. Comments draws signs from `placed`'s
 drafts (RIGHT only, as `threads.signs` keeps) and `y` copies from `placed`'s notes: a commit-rev note whose
 relocation is `drifted` is copied at, and written back to, its new range at `span.head`; its unread count is
 the notes with `cause = "unreadable"`. The copy message is unchanged.
-**Depends on:** core/placements_machine (LC-2), core/placement_span, core/notice, core/drift, core/result, async; ObjectStore and ReviewState
+**Depends on:** core/placements_machine (LC-2), core/first_ranges, core/notice, core/drift, core/result, async; ObjectStore and ReviewState
 ports
 
 ### Flow runtime (W3)
@@ -1056,9 +1156,10 @@ repository with a bare origin; the stand-in gh's call log `LOOKOUT_FAKE_GH_LOG` 
   read of the narrowed commit's parent for positioning.
 - **Interdiff view:** the same after a push, with a reviewed baseline and the interdiff view shown (set up as
   `tests/acceptance/review_keys_spec.lua` sets up its interdiff): the same three checks.
-- **Catch-all:** the names `placeable_of` and `file_lines` appear only in `orchestrator/comments.lua`;
-  `orchestrator/placements.lua` names neither, nor `submit`, `placeable` or `review_at`. A Placements value
-  therefore cannot feed submission positioning.
+- **Catch-all:** the names `placeable_of` and `file_lines` appear only in `orchestrator/comments.lua` (one
+  owner), and `orchestrator/placements.lua` requires neither `lookout.core.submit` nor
+  `lookout.orchestrator.comments` (the module graph). A Placements value therefore cannot feed submission
+  positioning.
 - **Frozen bytes:** the expected strings are literals written from the fixture's design and observed green on
   the W1 tree in Phase 3, which equals v1 behaviour (the W1 gate passed). Phases 4 and 6 must keep them green
   without editing them. A Task that changes an expected literal fails review (FR-001, FR-040).
@@ -1083,9 +1184,9 @@ W3  port answer → async.await → token true?  yes: resume the view flow
     s past the window → submit.replacement (pure) → needs_placeable? read placeable, ask again → claim and send
 ```
 
-Every decision is a pure core call between a shell read and a shell write. The only state Placements holds is
-its LC-2 Holder (the current generation's span, item-drift reads, warned set, waiters and the tab's first
-ranges), plus the callbacks by waiter id the Holder names. It is discarded with the tab.
+Every decision is a pure core call between a shell read and a shell write. Placements holds two values: its
+LC-2 Holder (the current generation's span, item-drift reads, warned set, and the waiting callers, opaque to
+the machine) and the tab's `lookout.FirstRanges`. Both are discarded with the tab.
 
 ---
 
@@ -1145,23 +1246,24 @@ ranges), plus the callbacks by waiter id the Holder names. It is discarded with 
 |---|---|---|
 | load | unloaded, loaded | loaded |
 | ask | unloaded, loaded | unloaded, loaded (unchanged kind) |
-| remember | unloaded, loaded | unloaded, loaded (unchanged kind) |
 | forget_unreadable | unloaded, loaded | unloaded, loaded (unchanged kind) |
 | answer | loaded | loaded |
 
 `transition(holder, event) -> step` is pure, over closed unions declared in
 `lua/lookout/types/placements_machine.lua`. Every step carries its effects as data, so one step can start
-several reads, answer several waiters and say several warnings, and the orchestrator decides none of them:
+several reads, answer several callers and say several warnings, and the orchestrator decides none of them.
+The machine owns one lifecycle, the read state of a span; the tab-long moved-mark memory is
+`core/first_ranges` (AD-1), passed into `placed` as an argument:
 
 ```lua
----@class lookout.placements.Key          -- one item drift; built only by placement_span.key_of, through need_for
----@alias lookout.placements.HeadSpan     -- the PlacementSpan variants with a head (pr | commits); plan_for takes only these
----@alias lookout.placements.ItemNeed     -- file | head | worktree_note | unplaceable | keyed{ key } (core/placement_span)
+---@class lookout.placements.Key          -- one item drift; built only by placement_span's private key_of, reached through need_for
 ---@field side lookout.Side
 ---@field commit lookout.Sha
 ---@field path lookout.RepoPath
----@alias lookout.placements.Plan         -- how one key is read (placement_span.reads_needed)
----| { kind: "show", key: lookout.placements.Key, from: lookout.Sha, to: lookout.Sha, need: lookout.ObjectNeed }
+---@alias lookout.placements.HeadSpan     -- the PlacementSpan variants with a head (pr | commits); plan_for takes only these
+---@alias lookout.placements.ItemNeed     -- file | head | worktree_note | unplaceable | keyed{ key } (core/placement_span)
+---@alias lookout.placements.Plan         -- how one key is read (placement_span.reads_needed); reads from key.commit at key.path
+---| { kind: "show", key: lookout.placements.Key, to: lookout.Sha, need: lookout.ObjectNeed }
 ---| { kind: "merge_base", key: lookout.placements.Key, base_oid: lookout.Sha, to: lookout.Sha, need: lookout.ObjectNeed }
 ---| { kind: "refused", key: lookout.placements.Key, error: lookout.Error }       -- settled unreadable, never read
 ---@alias lookout.placements.Read
@@ -1171,68 +1273,76 @@ several reads, answer several waiters and say several warnings, and the orchestr
 ---@class lookout.placements.Entry            -- reads are indexed by an id the machine derives from the key
 ---@field key lookout.placements.Key
 ---@field read lookout.placements.Read
+---@class lookout.placements.Caller         -- opaque to the machine: stored, carried and returned, never read or called
+---@class lookout.placements.Waiter         -- a planned call: its caller and the ids of the keys it still needs
+---@field caller lookout.placements.Caller
+---@field keys string[]
 ---@alias lookout.placements.Holder
----| { kind: "unloaded", waiting: integer[], first_ranges: table<string, lookout.LineRange>, next_waiter: integer }
+---| { kind: "unloaded", unplanned: lookout.placements.Caller[] }   -- callers with no span: no keys, never ready
 ---| { kind: "loaded", generation: integer, span: lookout.PlacementSpan, reads: table<string, lookout.placements.Entry>,
----    warned: table<string, true>, waiters: table<integer, string[]>, first_ranges: table<string, lookout.LineRange>, next_waiter: integer }
+---    warned: table<string, true>, waiters: lookout.placements.Waiter[] }
 ---@alias lookout.placements.Event
 ---| { kind: "load", span: lookout.PlacementSpan, doc: lookout.ReviewDoc }
----| { kind: "ask", doc: lookout.ReviewDoc }                  -- a placed call
----| { kind: "remember", doc: lookout.ReviewDoc }             -- capture first ranges now (before a relocation)
+---| { kind: "ask", doc: lookout.ReviewDoc, caller: lookout.placements.Caller }   -- a placed call
 ---| { kind: "forget_unreadable" }
 ---| { kind: "answer", generation: integer, key: lookout.placements.Key, result: lookout.Result<lookout.Drift>, doc: lookout.ReviewDoc }
 ---@class lookout.placements.Effects
 ---@field start lookout.placements.Plan[]          -- reads to start (never a refused plan)
----@field ready integer[]                           -- waiter ids to answer now, each removed from the Holder
+---@field ready lookout.placements.Caller[]        -- callers to answer now, each removed from the Holder; always {} from an unloaded Holder
 ---@field warn lookout.placements.Warning[]         -- warnings to say (declared here; worded by core/notice)
 ---@alias lookout.placements.Step
----| { ok: true, holder: lookout.placements.Holder, effects: lookout.placements.Effects, waiter: integer? }  -- waiter: the id an ask issued
+---| { ok: true, holder: lookout.placements.Holder, effects: lookout.placements.Effects }
 ---| { ok: true, stale: true, holder: lookout.placements.Holder }   -- answer for an older generation: holder returned unchanged, no effects
 ---| { ok: false, illegal: { from: "unloaded" | "loaded", event: lookout.placements.Event["kind"] } }
-placements_machine.EMPTY: lookout.placements.Holder   -- { kind = "unloaded", waiting = {}, first_ranges = {}, next_waiter = 1 }
+placements_machine.EMPTY: lookout.placements.Holder   -- { kind = "unloaded", unplanned = {} }
 placements_machine.transition(h: lookout.placements.Holder, e: lookout.placements.Event): lookout.placements.Step
-placements_machine.placed(h: lookout.placements.Holder, doc: lookout.ReviewDoc, content_of: fun(path: lookout.RepoPath): string[]?): lookout.PlacedItems
+placements_machine.placed(h: lookout.placements.Holder, doc: lookout.ReviewDoc, first: lookout.FirstRanges,
+  content_of: fun(path: lookout.RepoPath): string[]?): lookout.PlacedItems
 ```
 
-- **Keys are structured; their ids are the machine's.** Events carry a `lookout.placements.Key`. The machine
-  derives the map id of a key (`side`, `commit` and `path` joined by NUL, which neither a sha nor a repository
-  path can contain) and the (path, commit) id of its warning itself, so no caller passes a second key that
-  could disagree with the first, and a hostile path cannot make two keys collide.
+- **Keys are structured, built in one place; their ids are the machine's.** Every Key the machine sees was
+  built by `placement_span`'s private `key_of` and reached it inside a `keyed` need or a plan; an `answer`
+  carries back the Key of the plan its read was started from. Lua cannot brand a table, so the guard is
+  structural: no other module can construct one, and the machine derives ids only from keys it took from
+  `need_for` or `reads_needed`. It derives the map id of a key (`side`, `commit` and `path` joined by NUL,
+  which neither a sha nor a repository path can contain) and the (path, commit) id of its warning itself,
+  so no caller passes a second key that could disagree with the first, and a hostile path cannot make two
+  keys collide.
 - **Reads.** A key's Read moves through absent (no entry), `reading`, then `read` or `unreadable`. `ask` and
   `load` plan keys with `placement_span.reads_needed(span, doc)`: an absent key with a `show` or `merge_base`
   plan becomes `reading` and its plan goes to `start`; an absent key with a `refused` plan becomes
   `unreadable` at once; a key already present is joined. An `answer` for the current generation takes
   `reading` to `read{drift}` when its result is ok, else to `unreadable{error}`.
-- **Waiters.** `ask` issues the next waiter id (`waiter`). While `unloaded` the id joins `waiting` with no
-  keys. While `loaded` the waiter lists the ids of every key its plan needs. After any step, each waiter
-  whose keys are all `read` or `unreadable` is removed and listed in `ready`, so an `ask` whose keys are
-  all known is ready in its own step. `load` plans every waiter still waiting (from `waiting`, or from the
-  previous generation's `waiters`) over the new span, which is how a call that waited across a reload places
-  over the new value.
+- **Waiters.** `ask` carries its caller. While `unloaded` the caller joins `unplanned`: it has no keys and is
+  not a waiter, so the "all keys settled" test is never applied to it, and a step from an `unloaded` Holder
+  lists no `ready` caller. While `loaded` the caller becomes a `Waiter` listing the ids of every key its plan
+  needs. After any step that yields a `loaded` Holder, each waiter whose keys are all `read` or `unreadable`
+  is removed and its caller listed in `ready`, so an `ask` whose keys are all known is ready in its own step.
+  `load` plans every caller still waiting (from `unplanned`, or from the previous generation's `waiters`)
+  over the new span, which is how a call that waited across a reload places over the new value. A caller is
+  held only here: the orchestrator keeps no map of its own.
 - **Warnings.** After every non-stale step, for each (path, commit) of a key in `reads` that is not in
-  `warned`: the machine counts, over the step's `doc` and through `placement_span.key_for`, the live line
-  drafts and live line notes whose key is of that pair and `unreadable`. When no key of the pair is still
+  `warned`: the machine counts, over the step's `doc` and through `placement_span.need_for`'s `keyed`
+  variant, the live line drafts and live line notes whose key is of that pair and `unreadable`. When no key of the pair is still
   `reading` and that count is at least one, it adds the pair to `warned` and lists one `Warning` with those
   counts and the LEFT key's error when it is unreadable, else the RIGHT key's. A count of 0 (the items were
   deleted while the read was in flight) lists nothing and leaves the pair unmarked, so `drafts + notes >= 1`
   holds for every listed Warning and an item later using that unreadable key is warned at the next step. A
   sibling read still in flight therefore delays the warning until it settles and is counted in it. A key of
   a warned pair first wanted after the warning stays silent until `forget_unreadable`.
-- **First ranges.** `load`, `ask` and `remember` record, for every live working-tree lines note in their
-  `doc` with no entry in `first_ranges`, its current range. An entry is never overwritten or removed, and
-  `load` carries the table over, as v1's `t.first_ranges` lived as long as the tab.
 - **Load and forget.** `load` gives a `loaded` value with generation 1 from `unloaded`, or the previous
-  generation plus 1, every key absent and `warned` empty, then plans the carried waiters. `forget_unreadable`
+  generation plus 1, every key absent and `warned` empty, then plans the carried callers. `forget_unreadable`
   takes every `unreadable` key back to absent and empties `warned`; while `unloaded` it changes nothing.
 - **Illegal**, answered `ok = false` and changing nothing: an `answer` while `unloaded`, and an `answer` for
   the current generation whose key is not `reading` (a port answering twice). Placements raises on either
   (AD-1). An `answer` for an older generation is the `stale` step, not illegal.
-- **`placed(h, doc, content_of)`** partitions the live items by `placement_span.need_for` and the Holder's
-  reads into ready and left-out items, then places only the ready ones through `core/placement`'s entry
-  points, with a `drift_of` total over exactly the ready drafts (Placements component, "Item drift per
-  item"). It is pure given `content_of`'s answers.
+- **`placed(h, doc, first, content_of)`** partitions the live items by `placement_span.need_for` and the
+  Holder's reads into ready and left-out items, then places only the ready ones through `core/placement`'s
+  entry points, with a `drift_of` total over exactly the ready drafts and `first_ranges.of(first, n)` for a
+  working-tree note (Placements component, "Item drift per item"). It is pure given `content_of`'s answers.
 - **One item-to-key rule.** Planning (`reads_needed`), placing (`placed`) and warning (the counter) each map an
-  item to its key only through `placement_span.need_for` / `key_for`, so the three agree by construction.
+  item to its key only through `placement_span.need_for`, the one export that yields a key, so the three
+  agree by construction.
 - Properties (`tests/core/placements_machine_spec.lua`, the table written out independently of the machine,
   as `submit_machine_spec` does; generated docs, spans and event sequences):
   - no undeclared (holder kind, event) pair is accepted;
@@ -1250,18 +1360,22 @@ placements_machine.placed(h: lookout.placements.Holder, doc: lookout.ReviewDoc, 
     added to `warned`;
   - **one rule, three uses:** for every Holder and doc, the items `placed` places with a drift or as
     unreadable, the items the warning counter counts, and the keys `reads_needed` plans are all derived from
-    `need_for`: an item is placed from a key exactly when `key_for` gives that key, and left out exactly
-    when its `need_for` is `unplaceable` or its key is absent or `reading`. On a `worktree` span no line
-    draft or commit-rev line note is placed and none is ever counted or planned;
-  - **waiters:** every id an `ask` issues is listed in `ready` exactly once unless a later `load` carries it,
-    and a ready waiter's keys are all settled; the Holder's waiter ids are exactly the issued ids not yet
-    ready;
-  - **first ranges:** an entry, once recorded, is never changed by any later step, `load` included;
+    `need_for`: an item is placed from a key exactly when its `need_for` is `keyed` with that key, and left
+    out exactly when its `need_for` is `unplaceable` or its key is absent or `reading`. On a `worktree` span
+    no line draft or commit-rev line note is placed and none is ever counted or planned;
+  - **callers:** every caller an `ask` carries is listed in `ready` exactly once, in some later or the same
+    step (a `load` carries it, never drops it), and a ready waiter's keys are all settled; the callers the
+    Holder holds (`unplanned` or `waiters`) are exactly the asked callers not yet ready, each once;
+  - **no ready before a span:** no step from, or yielding, an `unloaded` Holder lists a `ready` caller, and
+    every caller in `unplanned` has no keys;
+  - **keys from one place:** every Key in a `start` plan, a `reads` entry or a waiter is equal to the key
+    `need_for` gives some live item of the step's `doc` (or of the `ask` or `load` that planned it);
   - after `load` every key is absent, and `warned` is empty, so a new span reads afresh (FR-023, AS-020);
   - `forget_unreadable` changes only `unreadable` keys and `warned`, and nothing while `unloaded` (AS-019);
   - the input Holder is never mutated: each step builds a new value.
 - The machine task lands in Phase 3, beside the CT-1 contract task, together with `core/placement_span.lua`,
-  which the machine imports. Both import nothing outside `lookout.core` (v1's purity scan,
+  which the machine imports, and `core/first_ranges.lua`, whose type `placed` takes. All three import
+  nothing outside `lookout.core` (v1's purity scan,
   `tests/core/purity_spec.lua`, covers them). The Placements task in Phase 4 depends on them and imports the
   machine. Nothing calls either until Phase 4, which is still W2, so no wave ends with a dead module.
 
@@ -1280,7 +1394,7 @@ the matrix specs and review do.
 **Tier:** advisory
 **Owner module:** none
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
-**Statement:** Every placement of a stored line draft or line note, working-tree notes included, is decided by `lua/lookout/core/placement.lua` (FR-010, AD-3). Its siblings call it and never relocate an anchor themselves: from W2, `lua/lookout/core/placements_machine.lua` (LC-2's `placed`, which calls `placement.place_drafts`, `place_file_note`, `place_line_note` and `place_worktree_note` for the ready items only); `lua/lookout/orchestrator/branch_review.lua` through `placement.worktree_relocations`; and, in W1 only, `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua`, which from W2 read Placements instead. `lua/lookout/orchestrator/placements.lua` calls no `core/placement` function itself: it answers waiters with `placements_machine.placed`. `lua/lookout/core/placement_span.lua` (`need_for`) decides only which item drift an item is placed from, or that it is left out, never where it stands. `core/notes.lua` requires no `core/drafts.lua`. Matrix spec: `tests/matrix/drift_translation_spec.lua`. It has a row per sibling, `placements_machine.placed` included. Its catch-all checks that `relocate`, `relocation` and `place_*` are defined only in `core/placement.lua`, that from W2 `review.lua` and `comments.lua` call no `placement.place_*` and no `drift.compute`, and that from W2 `placement.place_*` is called only in `core/placements_machine.lua`.
+**Statement:** Every placement of a stored line draft or line note, working-tree notes included, is decided by `lua/lookout/core/placement.lua` (FR-010, AD-3). Its siblings call it and never relocate an anchor themselves: from W2, `lua/lookout/core/placements_machine.lua` (LC-2's `placed`, which calls `placement.place_drafts`, `place_file_note`, `place_line_note` and `place_worktree_note` for the ready items only); `lua/lookout/orchestrator/branch_review.lua` through `placement.worktree_relocations`; and, in W1 only, `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua`, which from W2 read Placements instead. `lua/lookout/orchestrator/placements.lua` calls no `core/placement` function itself: it answers waiters with `placements_machine.placed`. `lua/lookout/core/placement_span.lua` (`need_for`) decides only which item drift an item is placed from, or that it is left out, never where it stands. `core/notes.lua` requires no `core/drafts.lua`. Matrix spec: `tests/matrix/drift_translation_spec.lua`. It has a row per sibling, `placements_machine.placed` included. Its catch-all checks that `relocate`, `relocation` and `place_*` are defined only in `core/placement.lua`, that from W2 `review.lua` and `comments.lua` call no `placement.place_*` and read no item drift, and that from W2 `placement.place_*` is called only in `core/placements_machine.lua`. "Read no item drift" is checked as two facts a scan can see: v1's item-drift readers (`missing_drifts` and `read_drift` in `review.lua`, `drift_between`, `draft_drift` and `read_drift` in `comments.lua`) are defined nowhere, and every remaining `drift.compute` call in those two files lies inside a named function that translates a position rather than placing an item, namely Review's `goto_worktree` (gF, the cursor line into the working tree, INV-2's sibling) and Comments' `on_file` (a note's range over the content it was seen at and the content read now). Those two calls stay as v1 wrote them.
 
 ### INV-2: Every line translation goes through drift
 
@@ -1308,7 +1422,7 @@ the matrix specs and review do.
 **Tier:** advisory
 **Owner module:** none
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
-**Statement:** Where a LEFT draft is posted (the lines GitHub can comment on, and a LEFT comment's file lines) is decided only by `lua/lookout/orchestrator/comments.lua` (`placeable_of`, `file_lines`), from the PR's merge base, whatever view the tab shows (FR-024). Siblings: `lua/lookout/orchestrator/placements.lua`, which never positions a submission, and `lua/lookout/orchestrator/review.lua`, whose narrow, widen and interdiff views never change what is posted. Matrix spec: `tests/matrix/left_positions_spec.lua`. Its narrowed-view and interdiff-view rows check that `s` posts `variables` byte-identical to v1's, read from the merge base. Its catch-all checks that `placeable_of` and `file_lines` appear only in `comments.lua`, and that `placements.lua` names no `submit`, `placeable` or `review_at`.
+**Statement:** Where a LEFT draft is posted (the lines GitHub can comment on, and a LEFT comment's file lines) is decided only by `lua/lookout/orchestrator/comments.lua` (`placeable_of`, `file_lines`), from the PR's merge base, whatever view the tab shows (FR-024). Siblings: `lua/lookout/orchestrator/placements.lua`, which never positions a submission, and `lua/lookout/orchestrator/review.lua`, whose narrow, widen and interdiff views never change what is posted. Matrix spec: `tests/matrix/left_positions_spec.lua`. Its narrowed-view and interdiff-view rows check that `s` posts `variables` byte-identical to v1's, read from the merge base. Its catch-all checks that `placeable_of` and `file_lines` appear only in `comments.lua`, and that `placements.lua` requires neither `lookout.core.submit` nor `lookout.orchestrator.comments`.
 
 ### INV-6: LEFT drafts are shown on the span base
 
@@ -1322,14 +1436,14 @@ the matrix specs and review do.
 **Tier:** advisory
 **Owner module:** none
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
-**Statement:** Per loaded span, each item drift (side, commit, path) is read at most once, and concurrent wants join that read (FR-022, NFR-001, SC-006, AS-016). LC-2's machine, `lua/lookout/core/placements_machine.lua`, owns the rule: a key's plan goes to a step's `start` only when the key is absent from the current generation, and the keys come from the pure `lua/lookout/core/placement_span.lua` (`reads_needed`). Siblings: `lua/lookout/orchestrator/placements.lua` performs the reads the machine lists and nothing else. The three consumers, Review's panel (`lua/lookout/orchestrator/review.lua`) and Comments' signs and note copy `y` (`lua/lookout/orchestrator/comments.lua`), read Placements and from W2 never read an item drift themselves. Matrix spec: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-015 row has the panel, the signs and `y` agree while the file is read once, and its AS-018 and AS-020 rows show no second read in a span and a fresh read in a new one. The catch-all in `tests/matrix/drift_translation_spec.lua` checks that no module but `placements.lua` computes an item drift. `tests/core/placements_machine_spec.lua` holds the at-most-once property at the owner.
+**Statement:** Per loaded span, each item drift (side, commit, path) is read at most once, and concurrent wants join that read (FR-022, NFR-001, SC-006, AS-016). LC-2's machine, `lua/lookout/core/placements_machine.lua`, owns the rule: a key's plan goes to a step's `start` only when the key is absent from the current generation, and the keys come from the pure `lua/lookout/core/placement_span.lua` (`reads_needed`). Siblings: `lua/lookout/orchestrator/placements.lua` performs the reads the machine lists and nothing else. The three consumers, Review's panel (`lua/lookout/orchestrator/review.lua`) and Comments' signs and note copy `y` (`lua/lookout/orchestrator/comments.lua`), read Placements and from W2 never read an item drift themselves. Matrix spec: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-015 row has the panel, the signs and `y` agree while the file is read once, and its AS-018 and AS-020 rows show no second read in a span and a fresh read in a new one. The catch-all in `tests/matrix/drift_translation_spec.lua` checks that no consumer reads an item drift, in the same two facts as INV-1's: v1's item-drift readers (`missing_drifts` and `read_drift` in `review.lua`, `drift_between`, `draft_drift` and `read_drift` in `comments.lua`) are defined nowhere, and the only `drift.compute` calls left in `review.lua` and `comments.lua` are inside `goto_worktree` (gF) and `on_file`, which translate a cursor line and a note range, not an item drift. `tests/core/placements_machine_spec.lua` holds the at-most-once property at the owner.
 
 ### INV-8: An unreadable item drift is warned once per file and commit per span
 
 **Tier:** advisory
 **Owner module:** none
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
-**Statement:** When item drifts cannot be read, exactly one warning is said per (path, commit) per loaded span, naming every affected draft and note, until R or FocusGained re-arms it (FR-021, FR-023, AS-017, AS-018, AS-019, AS-022). LC-2's machine, `lua/lookout/core/placements_machine.lua`, owns the rule: it lists a warning for a (path, commit) it derives from the key, only once no key of that pair is still `reading`, only when the pair is not yet in `warned`, and never for an older generation, and it counts the affected items over the step's document through `placement_span.key_for`, the one item-to-key rule, so a sibling-side read in flight is counted rather than missed; a count of 0 lists no warning and leaves the pair unwarned. In W2 a closed tab's read answer is dropped by Placements' token check after the read's await; from Phase 6 the view flow's runtime check drops it and the hand check is deleted. Siblings: `lua/lookout/orchestrator/placements.lua`, the only module that says the warning (text from `notice.unreadable_items` in `lua/lookout/core/notice.lua`). `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua` lose v1's two separate warnings in W2 and say none. Matrix spec: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-017, AS-018, AS-019 and AS-022 rows show one combined line, none again in the same span, one again after R or FocusGained, and only the unreadable file named. `tests/matrix/background_notice_spec.lua` and `tests/matrix/notify_text_spec.lua` check that the drafts-only and notes-only lines are gone. `tests/core/placements_machine_spec.lua` holds the at-most-once and warning-completeness properties at the owner.
+**Statement:** When item drifts cannot be read, exactly one warning is said per (path, commit) per loaded span, naming every affected draft and note, until R or FocusGained re-arms it (FR-021, FR-023, AS-017, AS-018, AS-019, AS-022). LC-2's machine, `lua/lookout/core/placements_machine.lua`, owns the rule: it lists a warning for a (path, commit) it derives from the key, only once no key of that pair is still `reading`, only when the pair is not yet in `warned`, and never for an older generation, and it counts the affected items over the step's document through `placement_span.need_for`'s `keyed` variant, the one item-to-key rule, so a sibling-side read in flight is counted rather than missed; a count of 0 lists no warning and leaves the pair unwarned. In W2 a closed tab's read answer is dropped by Placements' token check after the read's await; from Phase 6 the view flow's runtime check drops it and the hand check is deleted. Siblings: `lua/lookout/orchestrator/placements.lua`, the only module that says the warning (text from `notice.unreadable_items` in `lua/lookout/core/notice.lua`). `lua/lookout/orchestrator/review.lua` and `lua/lookout/orchestrator/comments.lua` lose v1's two separate warnings in W2 and say none. Matrix spec: `tests/acceptance/placements_spec.lua` (CT-1, through setup). Its AS-017, AS-018, AS-019 and AS-022 rows show one combined line, none again in the same span, one again after R or FocusGained, and only the unreadable file named. `tests/matrix/background_notice_spec.lua` and `tests/matrix/notify_text_spec.lua` check that the drafts-only and notes-only lines are gone. `tests/core/placements_machine_spec.lua` holds the at-most-once and warning-completeness properties at the owner.
 
 ### INV-9: Stale work is dropped, never drawn
 
@@ -1357,7 +1471,7 @@ the matrix specs and review do.
 **Tier:** advisory
 **Owner module:** none
 **Unowned reason:** Loom's owner verification cannot read Lua (ADR-0009). The real owner, the siblings and the matrix spec are named in the statement and enforced by that project spec.
-**Statement:** Every asynchronous flow starts as a view flow or an effect flow and is given an error handler, so starting a flow without one is impossible (FR-030, SC-008, AS-027). `lua/lookout/async.lua` owns the rule from W3: `async.view(token, fn, handler)` and `async.effect(fn, handler)` raise when the handler is missing, only `async.lua` calls `coroutine.create`, and Phase 7 deletes `async.run`, the one start that takes no handler. Siblings are the fourteen flow-starting modules. The view flows are in `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/overlay.lua` and `lua/lookout/orchestrator/placements.lua`. `lua/lookout/orchestrator/review_state.lua` starts both kinds: its fan-out is a view flow and its save queue an effect flow. The other effect flows are in `lua/lookout/orchestrator/session.lua`, `lua/lookout/orchestrator/object_store.lua`, `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/orchestrator/targets.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/shell/git.lua` and `lua/lookout/shell/gh.lua`. Matrix spec: CT-2's acceptance spec `tests/acceptance/flow_kinds_spec.lua`, written RED in Phase 5 and green from Phase 6. It has an AS-027 or FR-032 testcase per sibling, counting `async.run(` calls and `async.view(` or `async.effect(` calls missing their handler. Its whole-tree AS-027 testcase is the catch-all: no file but `async.lua` calls `async.run` or `coroutine.create`. `tests/async_spec.lua` holds the rule at the owner: a missing handler raises at the start (Phase 5), and from Phase 7 `async` exports no `run` (FR-030).
+**Statement:** Every asynchronous flow starts as a view flow or an effect flow and is given an error handler, so starting a flow without one is impossible (FR-030, SC-008, AS-027). `lua/lookout/async.lua` owns the rule from W3: `async.view(token, fn, handler)` and `async.effect(fn, handler)` raise when the handler is missing, only `async.lua` calls `coroutine.create`, and Phase 7 deletes `async.run`, the one start that takes no handler. Siblings are the fourteen flow-starting modules. The view flows are in `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/orchestrator/history.lua`, `lua/lookout/orchestrator/overlay.lua` and `lua/lookout/orchestrator/placements.lua`. `lua/lookout/orchestrator/review_state.lua` starts both kinds: its fan-out is a view flow and its save queue an effect flow. The other effect flows are in `lua/lookout/orchestrator/session.lua`, `lua/lookout/orchestrator/object_store.lua`, `lua/lookout/orchestrator/hunk_cache.lua`, `lua/lookout/orchestrator/checkouts.lua`, `lua/lookout/orchestrator/targets.lua`, `lua/lookout/orchestrator/reviewed.lua`, `lua/lookout/shell/git.lua` and `lua/lookout/shell/gh.lua`. Matrix spec: CT-2's acceptance spec `tests/acceptance/flow_kinds_spec.lua`, written RED in Phase 5 and green from Phase 6. It has an AS-027 or FR-032 testcase per sibling, requiring no `async.run(` call and at least one start through the sibling's flow kind; a missing handler is not scanned, because the runtime raises on it. Its whole-tree AS-027 testcase is the catch-all: no file but `async.lua` calls `async.run` or `coroutine.create`. `tests/async_spec.lua` holds the rule at the owner: a missing handler raises at the start (Phase 5), and from Phase 7 `async` exports no `run` (FR-030).
 
 ### INV-13: An effect flow answers its caller even on a defect
 
@@ -1407,16 +1521,16 @@ contract; its scope note says how these rules apply to it.
 **Entry point:** `lua/lookout/async.lua`
 **Statement:** W3's structural rules (SC-008) are decided as a contract, so the scans exist before the code they judge and Phase 6, which builds that code, turns them green. The user's fifth-pass ruling allows this ("make it a contract Phase 6 turns green"). It replaces the interview's "no W3 contract" answer for these scans only; the budgets stay with the manifest checks (Summary). The spec is a set of source scans over the shipped modules that start asynchronous flows. It uses the existing `architecture.source` tokenizer and `support.source_scan`, with no new support module, so it collects on the Phase 5 tree. Its scanner is written inline, in the spec. There is one testcase per module and rule, each named `<ANCHOR>: <module> …`. The testcases are listed below.
 - **View-flow modules** (`orchestrator/review.lua`, `orchestrator/comments.lua`, `orchestrator/history.lua`, `orchestrator/overlay.lua`, `orchestrator/placements.lua`):
-  - `AS-027: <module> starts every flow through async.view(token, fn, handler)`. It counts `async.run(` calls (must be 0) and `async.view(` calls missing their third argument (must be 0).
+  - `AS-027: <module> starts every flow through async.view(token, fn, handler)`. It counts `async.run(` calls (must be 0) and `async.view(` calls (at least 1). A missing handler is not scanned: `async.view` raises at the start (`tests/async_spec.lua`), so the runtime carries it (Summary, "A scan is kept only where…").
   - `FR-031: <module> checks no lookout.Token after an await`. It finds:
     - no token call (`live()`, `current()`, `token()`, `.current()`) in the statements that follow an `async.await` or `async.all` inside a flow;
     - no `await_current` and no `answer_unless_stale`.
     The sync guards outside any flow are named as exceptions: Comments' `tab_of` and Review's key-dispatch guards. This testcase takes over from v1's stale-work catch-all 1, including Comments' awaits that no stale-work row drives (the composer's read, the resolve toggle, `y`, and the claim, settle and my-reviews query).
 - **Effect-flow modules** (`orchestrator/session.lua`, `orchestrator/object_store.lua`, `orchestrator/hunk_cache.lua`, `orchestrator/checkouts.lua`, `orchestrator/targets.lua`, `orchestrator/reviewed.lua`, `shell/git.lua`, `shell/gh.lua`):
-  - `FR-032: <module> runs its flows as async.effect with the handler async.answering returns`. It counts 0 `async.run(` calls and 0 `async.effect(` calls missing their second argument. Each `async.effect(` call's handler must be the second value of an `async.answering(` call in the same module, so every effect flow that answers a caller answers it on a defect (INV-13).
+  - `FR-032: <module> runs its flows as async.effect with the handler async.answering returns`. It counts 0 `async.run(` calls. A missing handler is the runtime's to raise and is not counted. Each `async.effect(` call's handler must be the second value of an `async.answering(` call in the same module, so every effect flow that answers a caller answers it on a defect (INV-13).
   - "No path to the screen" is not judged here. It stays in `tests/matrix/stale_work_spec.lua` (INV-9), green throughout.
 - **`orchestrator/review_state.lua`:**
-  - `FR-032: review_state.lua's save queue is an async.effect flow with a handler`;
+  - `FR-032: review_state.lua's save queue is an async.effect flow` (no `async.run(`; its handler is the runtime's to require);
   - `FR-031: review_state.lua's fan-out runs as async.view on the tab's token, with no token call after a store answer`.
 - **Whole tree:**
   - `AS-027: no file but lua/lookout/async.lua calls async.run or coroutine.create, so no flow starts without a handler`.
@@ -1468,7 +1582,7 @@ once.
 | Rule | Owner | Siblings (after this plan) | Matrix spec | Changes |
 |---|---|---|---|---|
 | Every line translation and hunk derivation uses drift (FR-053, FR-011, AD-6) | `lua/lookout/core/drift.lua` | `core/mapping.lua`, `core/placement.lua` (replaces anchor, drafts, notes, branch_review's pure half), `core/hunks.lua` (`from_lines`), `core/inline.lua`, `orchestrator/overlay.lua`, `orchestrator/branch_review.lua`, `orchestrator/placements.lua`, `orchestrator/review.lua` (gF) | `tests/matrix/drift_translation_spec.lua` | W1: rows for placement and from_lines; catch-all adds: `drift.translate_line` is called only in `orchestrator/review.lua`; W2: Placements row |
-| One placement rule for drafts and notes (FR-010) | `lua/lookout/core/placement.lua` | `core/placements_machine.lua` (`placed`, W2; `orchestrator/placements.lua` calls no `core/placement` itself), `orchestrator/branch_review.lua` (`worktree_relocations`); W1 interim: `review.lua`, `comments.lua` | `tests/matrix/drift_translation_spec.lua` | W1: catch-all: `relocate`/`relocation`/`place_*` defined only in `core/placement.lua`; `core/notes.lua` requires no `core/drafts`; W2: `review.lua`, `comments.lua` call no `placement.place_*` and no `drift.compute` (they read Placements) |
+| One placement rule for drafts and notes (FR-010) | `lua/lookout/core/placement.lua` | `core/placements_machine.lua` (`placed`, W2; `orchestrator/placements.lua` calls no `core/placement` itself), `orchestrator/branch_review.lua` (`worktree_relocations`); W1 interim: `review.lua`, `comments.lua` | `tests/matrix/drift_translation_spec.lua` | W1: catch-all: `relocate`/`relocation`/`place_*` defined only in `core/placement.lua`; `core/notes.lua` requires no `core/drafts`; W2: `review.lua`, `comments.lua` call no `placement.place_*` and read no item drift (they read Placements): v1's item-drift readers are defined nowhere, and their only `drift.compute` calls are inside `goto_worktree` (gF) and `on_file`, which stay |
 | Stale work is dropped, never drawn (NFR-006) | `lua/lookout/async.lua` (`view`, `await`'s check) | view flows: `review.lua`, `comments.lua`, `history.lua`, `overlay.lua`, `placements.lua`, ReviewState's fan-out; effect flows: `review_state.lua` (save queue), `session.lua`, `object_store.lua`, `hunk_cache.lua`, `checkouts.lua`, `targets.lua`, `reviewed.lua`, `shell/git.lua`, `shell/gh.lua` | `tests/matrix/stale_work_spec.lua` | W2: Placements row (AS-021); Phase 5 (runtime task): catch-all 1, v1's "call the token right after each await", is deleted with its scanner fixtures, because CT-2's FR-031 testcases (`tests/acceptance/flow_kinds_spec.lua`) decide from then on that no token call follows an await outside Comments' `tab_of` and Review's key-dispatch guards. Catch-all 2, "no path to the screen", stays green unchanged over the same orchestrator files, its list renamed from the exemptions to the effect-flow orchestrators plus `branch_review` and `interdiff` |
 | Every flow starts with an error handler (FR-030, SC-008; INV-12) | `lua/lookout/async.lua` (`view`, `effect`) | the fourteen flow-starting modules: `review.lua`, `comments.lua`, `history.lua`, `overlay.lua`, `placements.lua`, `review_state.lua` (both kinds), `session.lua`, `object_store.lua`, `hunk_cache.lua`, `checkouts.lua`, `targets.lua`, `reviewed.lua`, `shell/git.lua`, `shell/gh.lua` | `tests/acceptance/flow_kinds_spec.lua` (CT-2) | Phase 5: written RED (an AS-027 or FR-032 testcase per sibling; whole-tree catch-all: no `async.run` or `coroutine.create` outside `async.lua`); `tests/async_spec.lua`: a missing handler raises. Phase 6: green. Phase 7: `async` exports no `run` |
 | An effect flow answers its caller even on a defect (FR-032, NFR-021; INV-13) | `lua/lookout/async.lua` (`answering`) | `session.lua`, `object_store.lua` (three flows), `hunk_cache.lua`, `checkouts.lua`, `targets.lua`, `reviewed.lua`, `shell/git.lua`, `shell/gh.lua` | `tests/matrix/stale_work_spec.lua` | Phase 6 (effect-flow task): a defect row and its control per sibling; catch-all: CT-2's FR-032 testcases require each `async.effect(` handler to come from `async.answering` |
@@ -1570,13 +1684,16 @@ Tasks run in parallel, one per group; they touch disjoint files.
   (Component Design). It must be observed **green** on the W1 tree, because its expected panel lines and
   posted bytes are v1's. Phase 4 must keep it green without editing its expected literals.
 - LC-2's machine task (a third task, in parallel): write `lua/lookout/core/placement_span.lua` and
-  `tests/core/placement_span_spec.lua` (`of` returning a Result; `reads_needed`'s laws over all three span
-  kinds), then `lua/lookout/core/placements_machine.lua`, its types file
+  `tests/core/placement_span_spec.lua` (exports `of` returning a Result, `need_for` and `reads_needed`, with
+  `key_of` and `plan_for` module-private; the laws over all three span kinds, through the exports), and
+  `lua/lookout/core/first_ranges.lua` with `tests/core/first_ranges_spec.lua` (set-if-absent capture, no
+  span or generation), then `lua/lookout/core/placements_machine.lua`, its types file
   `lua/lookout/types/placements_machine.lua` and `tests/core/placements_machine_spec.lua` with every LC-2
-  property (Lifecycles), the warning-completeness, waiter and first-range properties included. The rule of
-  which reads an item needs moves here from Review's and Comments' drift code, so the task adds
-  `placement_span` to `MOVED_RULE_SPECS` in `tests/architecture/core_tests_spec.lua` (SC-009). Both are pure
-  core modules with no caller until Phase 4.
+  property (Lifecycles), the warning-completeness, caller and no-ready-before-a-span properties included.
+  The rules of which reads an item needs and of first ranges move here from Review's and Comments' code, so
+  the task adds `placement_span` and `first_ranges` to `MOVED_RULE_SPECS` in
+  `tests/architecture/core_tests_spec.lua` (SC-009). All three are pure core modules with no caller until
+  Phase 4.
 - **Gate:** the three checks, judged by Loom's expected-RED rule (Verification). `project:suite` and
   `project:suite-seed2` run `--all`, which collects `tests/acceptance/placements_spec.lua`. Its testcases fail
   by design. The Wave Gate observes that RED in the same JUnit reports, stamps the Acceptance Freeze, and
@@ -1585,14 +1702,16 @@ Tasks run in parallel, one per group; they touch disjoint files.
   one in `left_positions_spec.lua`, which must pass. No production path changes in this phase (the LC-2
   machine has no caller yet), so the checks also re-confirm the W1 baseline that later phases are judged
   against.
-- **Files:** `lua/lookout/types/placements.lua`, `tests/acceptance/placements_spec.lua`, `tests/matrix/left_positions_spec.lua`, `lua/lookout/core/placements_machine.lua`, `lua/lookout/types/placements_machine.lua`, `tests/core/placements_machine_spec.lua`, `lua/lookout/core/placement_span.lua`, `tests/core/placement_span_spec.lua`, `tests/architecture/core_tests_spec.lua`
+- **Files:** `lua/lookout/types/placements.lua`, `tests/acceptance/placements_spec.lua`, `tests/matrix/left_positions_spec.lua`, `lua/lookout/core/placements_machine.lua`, `lua/lookout/types/placements_machine.lua`, `tests/core/placements_machine_spec.lua`, `lua/lookout/core/placement_span.lua`, `tests/core/placement_span_spec.lua`, `lua/lookout/core/first_ranges.lua`, `tests/core/first_ranges_spec.lua`, `tests/architecture/core_tests_spec.lua`
 - **Completes:** none
 
 ### Phase 4: W2 Placements (depends on Phase 3)
 
 - Build `orchestrator/placements.lua` on LC-2's machine: it imports `core/placements_machine`, every Holder
-  change is a machine step, and it performs exactly the step's effects (start, ready, warn). It keeps only
-  the callbacks by waiter id. Its unit spec runs on the shared fake ObjectStore:
+  change is a machine step, and it performs exactly the step's effects (start, ready, warn). It passes each
+  `placed` callback into `ask` as an opaque caller and answers the callers `ready` returns, so it keeps no
+  callback map; beside the Holder it holds only the tab's `lookout.FirstRanges` value, which it captures in
+  `loaded`, `placed` and `remember`. Its unit spec runs on the shared fake ObjectStore:
   - one read per (side, commit, path) per span, and joins (AS-016);
   - the 50% read count where panel and signs place the same items (SC-006, NFR-001);
   - LEFT against `span.base` on a `pr` span (FR-024), and a LEFT draft on a `commits` span outdated with
@@ -1607,13 +1726,22 @@ Tasks run in parallel, one per group; they touch disjoint files.
   - a LEFT and a RIGHT read of one (path, commit) failing one after the other giving one line that counts
     both sides' items;
   - a port answering twice raising through the flow's handler;
+  - a closed tab: a read held while the tab's token goes false drops its answer and answers no caller, and
+    the token goes false only through Review's `close` (the spec drives `open`, R, FocusGained, a narrow and
+    an interdiff view and checks the token stays true through each), so no read is left `reading` in a live
+    tab;
+  - a failed reload: after a successful load, an R whose `full_span` fails leaves Placements on the previous
+    span (no step, a `placed` call answers from it) while the panel is its header alone, as v1; and before
+    any success, a failed `full_span` or a refused `placement_span.of` leaves it `unloaded` with its
+    callers waiting;
   - first ranges: `remember()` before a relocation keeps the old range, so the note is marked moved, and a
     Comments `placed` call that runs before Review's after a fan-out leaves the mark unchanged (AS-009, no
     subscriber order).
 - Add `notice.unreadable_items` to `core/notice.lua` with the wording matrix in `tests/core/notice_spec.lua`.
 - Review deletes `t.first_ranges` and `remember_ranges`, and calls `placements:remember()` first in
   `relocate`, before it applies. The AS-009 cases in `review_spec` hold the moved marks unchanged. Review
-  builds the span with `placement_span.of` and reports its error as it reports a failed `full_span`.
+  builds the span with `placement_span.of` and, when it or `full_span` fails, takes v1's `unreadable` path
+  without stepping Placements (AD-1, "A failed load or reload").
 - Review builds one per tab and hands it in the ReviewHandle (FR-020); delete Review's and Comments' drift
   code listed in File Structure; Comments' signs and `y` read it. Turn CT-1 green.
 - Update the notify-text, background-notice, stale-work and object-refetch matrix rows, `doc/lookout.txt`
@@ -1731,15 +1859,16 @@ run raises it to 300.
 | drift.changes, hunks.from_lines | edge pairs (empty, all added, all deleted, trailing deletion) | inline, overlay and branch-review goldens unchanged (AS-012) | AS-010 against the three oracle loops; AS-011 |
 | core/placement | anchor capture and relocation, unreadable, the per-kind entry points (file items take no drift, line items require one), worktree notes with a captured and an uncaptured first range, worktree relocations | drift_translation matrix rows | AS-006; any changed or deleted anchored line → outdated, never placed on other code (AS-007) |
 | LC-1 | unmatched: replace carries replacing{record}, wait carries unknown{wait_until}; transition on every other event, never replacing; transition raises on an unmatched event | comments' reconcile | AS-034; transition never answers replacing; replace iff queried_at >= settle_until |
-| core/placement_span | `of` over every review span shape: pr, commits, worktree, and the refused shape as an error Result; `need_for` per item kind, side and span kind (a LEFT draft at the head is `head`; a line draft or commit-rev note on a worktree span is `unplaceable`); `plan_for` per key kind on pr and commits spans, the LEFT-without-PR refusal carrying v1's `review.drift` op and detail, an unbuildable need refused with its error; `key_of` | — (pure) | `need_for` total and per variant; on a span with a head, one plan per distinct `key_for` of the live items and every plan's key some item's; no shared keys; `reads_needed` of a worktree span empty; `commits` spans never plan a merge base; `pr` spans refuse only an unbuildable need |
+| core/placement_span | `of` over every review span shape: pr, commits, worktree, and the refused shape as an error Result; `need_for` per item kind, side and span kind (a LEFT draft at the head is `head`; a line draft or commit-rev note on a worktree span is `unplaceable`); `reads_needed`'s plan per key kind on pr and commits spans (`show` carrying no `from`, reading from `key.commit`; `merge_base` carrying `base_oid` and no commit), the LEFT-without-PR refusal carrying v1's `review.drift` op and detail, an unbuildable need refused with its error; the module exports exactly `of`, `need_for` and `reads_needed` | — (pure) | `need_for` total and per variant; a `keyed` need's key equals the item's (side, commit, path); on a span with a head, one plan per distinct `keyed` key of the live items and every plan's key some item's; no shared keys; `reads_needed` of a worktree span empty; `commits` spans never plan a merge base; `pr` spans refuse only an unbuildable need |
+| core/first_ranges | capture over a doc with working-tree lines notes, commit-rev notes and drafts (only the first are recorded); a second capture after a range change keeps the first; `of` for a captured and an uncaptured note | — (pure; Placements' moved-mark cases are in its row) | an entry, once recorded, never changes under any capture sequence; the input is never mutated |
 | core/notice unreadable_items | the 0/1/n wording matrix; hostile paths and reasons sanitized to one line; a zero-count warning raises | notify-text matrix rows | — |
-| LC-2 placements machine | each event from each holder kind; the illegal steps; fresh holder per load; forget_unreadable while unloaded changes nothing; a refused plan settles unreadable without a read; a warning pair whose items were deleted lists nothing and stays unwarned | — (pure) | no undeclared transition; a key starts at most once per generation; stale answers change nothing, warn nothing and ready no waiter; a warning at most once per (path, commit) between load/forget, only once no key of it is reading, with counts equal to an independent count over the doc (LEFT and RIGHT failing in either order: one warning, both sides counted) and never both 0; planned, placed and counted items all agree with `need_for`, and a worktree span places, counts and plans no line draft or commit-rev note; every issued waiter ready exactly once unless carried by load; a recorded first range never changes; load empties reads and warned; inputs never mutated |
-| Placements | read counts per (side, commit, path), joins, spans of all three kinds, LEFT base, LEFT on a commits span outdated without a read (v1's `review.drift` op and detail), line items on a worktree span left out, a W2 token check dropping a closed tab's answer (deleted in Phase 6 when the view flow takes over), worktree notes and their moved mark (remember before a relocation; Comments placing first changes nothing), waiting while unloaded, warn once and re-arm, sibling-side failure counted in the one line, a read answering for an older generation (holder unchanged, warns nothing, waiters re-place over the current value), a double answer raising | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
+| LC-2 placements machine | each event from each holder kind; the illegal steps; fresh holder per load; forget_unreadable while unloaded changes nothing; a refused plan settles unreadable without a read; a warning pair whose items were deleted lists nothing and stays unwarned | — (pure) | no undeclared transition; a key starts at most once per generation; stale answers change nothing, warn nothing and ready no waiter; a warning at most once per (path, commit) between load/forget, only once no key of it is reading, with counts equal to an independent count over the doc (LEFT and RIGHT failing in either order: one warning, both sides counted) and never both 0; planned, placed and counted items all agree with `need_for`, and a worktree span places, counts and plans no line draft or commit-rev note; every asked caller listed ready exactly once and held until then (load carries, never drops); no step from or to an unloaded holder lists a ready caller; every key in start, reads and waiters is some item's `need_for` key; load empties reads and warned; inputs never mutated |
+| Placements | read counts per (side, commit, path), joins, spans of all three kinds, LEFT base, LEFT on a commits span outdated without a read (v1's `review.drift` op and detail), line items on a worktree span left out, a W2 token check dropping a closed tab's answer (deleted in Phase 6 when the view flow takes over) and the token going false only through `close`, a failed reload keeping the previous span and a failed first load staying unloaded, worktree notes and their moved mark (remember before a relocation; Comments placing first changes nothing), waiting while unloaded, warn once and re-arm, sibling-side failure counted in the one line, a read answering for an older generation (holder unchanged, warns nothing, waiters re-place over the current value), a double answer raising | CT-1 acceptance; stale-work, notify-text, background-notice, object-refetch rows | read count ≤ 1 per key over generated item sets (SC-006) |
 | async runtime | view ends silently at a stale await (async and sync answers), dispose and on_stale order, effect completes, handler required, defect to handler with traceback, double answer raises; a counting token sees exactly one call per awaited answer; answering's wrapper answers once (defect before the answer: one local_failed; after: surfaced only) | stale-work matrix rows and controls (AS-029) | random interleavings of answers and token drops: a flow resumes only while current |
 | Refactor scans (`tests/architecture/refactor_spec.lua`) | SC-010 (Phase 1): fixtures, v1's `transition(...).ok` probe flagged, a bound step branched on `next` clean; SC-007 (Phase 2): the name built by concatenation, so the spec never matches itself | SC-010 over `lua/lookout/orchestrator/` (comments.lua still calls `transition` and reads `.next`); SC-007 over `lua/`, `tests/`, `doc/`, `README.md`, with `CONTEXT.md` and `docs/adr/` excluded by design | — |
-| CT-2 flow kinds (`tests/acceptance/flow_kinds_spec.lua`) | the RED observation on the Phase 5 tree is the scanner's proof: it detects the real `async.run` calls and token checks after awaits; per-module "starts at least one flow" and "has an await" assertions keep it from passing vacuously | per module: AS-027 (view flows through `async.view` with a handler), FR-031 (no token call after an await, named sync guards excepted), FR-032 (effect flows through `async.effect`, each handler from `async.answering`); whole tree: no `async.run` or `coroutine.create` outside `async.lua`; green from Phase 6 | — |
+| CT-2 flow kinds (`tests/acceptance/flow_kinds_spec.lua`) | the RED observation on the Phase 5 tree is the scanner's proof: it detects the real `async.run` calls and token checks after awaits; per-module "starts at least one flow" and "has an await" assertions keep it from passing vacuously | per module: AS-027 (view flows through `async.view`, no `async.run`), FR-031 (no token call after an await, named sync guards excepted), FR-032 (effect flows through `async.effect`, each handler from `async.answering`); whole tree: no `async.run` or `coroutine.create` outside `async.lua`; a missing handler is not scanned (the runtime raises, `tests/async_spec.lua`); green from Phase 6 | — |
 | SC-009 scan (`tests/architecture/core_tests_spec.lua`) | fixtures: each forbidden require, process, buffer and temporary-file spelling is flagged; an allowed spec is clean; a missing listed spec fails | the real `MOVED_RULE_SPECS` and their allowed helpers, scanned | — |
-| FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`) | catch-all: `placeable_of`/`file_lines` only in comments.lua; placements.lua names no positioning | narrowed and interdiff views with LEFT drafts: panel lines unchanged, posted `variables` byte-identical, positions read from the merge base (green from Phase 3 on) | — |
+| FR-024 positioning rows (`tests/matrix/left_positions_spec.lua`) | catch-all: `placeable_of`/`file_lines` only in comments.lua; placements.lua requires neither `lookout.core.submit` nor `lookout.orchestrator.comments` | narrowed and interdiff views with LEFT drafts: panel lines unchanged, posted `variables` byte-identical, positions read from the merge base (green from Phase 3 on) | — |
 | Latency budgets (v1 CT-13, CT-14, CT-15) | — | `project:latency` at every phase gate: `overlay_latency_spec`, `review_latency_spec`, `session_spec`'s budget share, at the declared budgets (load factor 1) | — |
 | submit.replacement | each answer; asked twice keeps v1's I/O order | `submit_events_spec`, `tests/acceptance/submit_spec.lua` unchanged | `replace`'s record and plan equal the oracle's (AS-030) |
 
