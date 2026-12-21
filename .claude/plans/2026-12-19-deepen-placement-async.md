@@ -645,7 +645,7 @@ docs/adr/0002-coroutine-async-generation-tokens.md — Status: "Superseded in pa
 docs/adr/0029-placements-one-per-review-tab.md — NEW (AD-1)
 docs/adr/0030-pure-rules-in-the-functional-core.md — NEW (AD-2)
 docs/adr/0031-one-placement-rule-and-the-item-drift.md — NEW (AD-3)
-docs/adr/0006-drift-line-translation-primitive.md — amended in place (AD-4): changes and hunks.from_lines; current-state mentions of anchor.lua and DraftDrift pointed at core/placement and ItemDrift, historical text kept
+docs/adr/0006-drift-line-translation-primitive.md — amended in place in two tasks: Phase 2's rename task points the current-state mentions of anchor.lua and DraftDrift (two Decision bullets) at core/placement and ItemDrift; AD-4's Phase 7 task adds changes and hunks.from_lines and the deleted loops; historical text kept
 docs/adr/0005-exactly-once-submission.md — amended in place (AD-6, FR-037)
 ```
 
@@ -1662,11 +1662,18 @@ Tasks run in parallel, one per group; they touch disjoint files.
 - Correct `CONTEXT.md`: Item drift's _Avoid_ keeps DraftDrift, as its retired name, and that is the only
   mention left (the scan above excludes `CONTEXT.md`, so this entry stays); the Stale work
   _Mechanics_ line names the review document's save queue as the tab-started effect flow and the submission
-  as a view flow that ends with its tab (FR-034). ADR-0006 is not touched here: AD-4's ADR task in Phase 7
-  owns every ADR-0006 change, the current-state mentions included (ADR text is outside SC-007's scan).
+  as a view flow that ends with its tab (FR-034).
+- Update ADR-0006's current-state mentions with the rename, so none survives W1 (AS-013, FR-012, SC-007):
+  in `docs/adr/0006-drift-line-translation-primitive.md`, the two Decision bullets that describe the code as
+  it stands, the `core/anchor.lua` (`relocate`) bullet and the `drafts.relocation` / `lookout.DraftDrift`
+  bullet, are rewritten to name `core/placement.lua` and `lookout.ItemDrift`. That is this task's whole
+  share of ADR-0006. The rest of the amendment (Decision gains `changes` and `hunks.from_lines`,
+  Consequences name the deleted loops) stays with AD-4's ADR task in Phase 7, which leaves these two
+  bullets as Phase 2 wrote them. The phases run in sequence, so the two edits never meet. Because
+  `docs/adr/` stays outside the scan, the W1 gate's review checks these two bullets by reading them.
 - **Gate (W1 user gate):** the three checks. They are the two SC-001 runs at their wall-time budgets, the
   stale-work matrix inside them, and the latency specs at declared budgets. Add the type checker (AS-014).
-- **Files:** `lua/lookout/core/placement.lua`, `lua/lookout/core/anchor.lua`, `lua/lookout/core/drafts.lua`, `lua/lookout/core/notes.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/mapping.lua`, `lua/lookout/types/comments.lua`, `tests/core/placement_spec.lua`, `tests/core/anchor_spec.lua`, `tests/core/drafts_spec.lua`, `tests/core/notes_spec.lua`, `tests/orchestrator/branch_review_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `tests/acceptance/mapping_spec.lua`, `tests/harness/source_scan_spec.lua`, `tests/architecture/refactor_spec.lua`, `tests/architecture/core_tests_spec.lua`, `CONTEXT.md`
+- **Files:** `lua/lookout/core/placement.lua`, `lua/lookout/core/anchor.lua`, `lua/lookout/core/drafts.lua`, `lua/lookout/core/notes.lua`, `lua/lookout/orchestrator/branch_review.lua`, `lua/lookout/orchestrator/review.lua`, `lua/lookout/orchestrator/comments.lua`, `lua/lookout/types/mapping.lua`, `lua/lookout/types/comments.lua`, `tests/core/placement_spec.lua`, `tests/core/anchor_spec.lua`, `tests/core/drafts_spec.lua`, `tests/core/notes_spec.lua`, `tests/orchestrator/branch_review_spec.lua`, `tests/matrix/drift_translation_spec.lua`, `tests/acceptance/mapping_spec.lua`, `tests/harness/source_scan_spec.lua`, `tests/architecture/refactor_spec.lua`, `tests/architecture/core_tests_spec.lua`, `CONTEXT.md`, `docs/adr/0006-drift-line-translation-primitive.md`
 - **Completes:** FR-009, FR-010, FR-012, AS-004, AS-005, AS-006, AS-007, AS-008, AS-009, AS-013, AS-014, SC-007, SC-009
 
 ### Phase 3: W2 Placements contract (depends on Phase 2)
@@ -1833,7 +1840,8 @@ when stale" returns that only carried staleness, and any helper that took a `liv
   AD-1 writes `docs/adr/0029-placements-one-per-review-tab.md`;
   AD-2 writes `docs/adr/0030-pure-rules-in-the-functional-core.md`;
   AD-3 writes `docs/adr/0031-one-placement-rule-and-the-item-drift.md`;
-  AD-4 amends `docs/adr/0006-drift-line-translation-primitive.md`, the only task that touches it;
+  AD-4 amends `docs/adr/0006-drift-line-translation-primitive.md` (`changes`, `hunks.from_lines`, the
+  deleted loops), leaving the two current-state bullets Phase 2's rename task rewrote;
   AD-6 amends `docs/adr/0005-exactly-once-submission.md` (FR-037).
 - **Gate (W3 user gate):** the three checks, plus CI on the 4 configurations before merge (SC-002).
 - **Files:** `lua/lookout/async.lua`, `tests/async_spec.lua`, `CONTEXT.md`, `docs/adr/0028-view-and-effect-flows.md`, `docs/adr/0002-coroutine-async-generation-tokens.md`, `docs/adr/0029-placements-one-per-review-tab.md`, `docs/adr/0030-pure-rules-in-the-functional-core.md`, `docs/adr/0031-one-placement-rule-and-the-item-drift.md`, `docs/adr/0006-drift-line-translation-primitive.md`, `docs/adr/0005-exactly-once-submission.md`
