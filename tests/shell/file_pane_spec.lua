@@ -671,6 +671,32 @@ describe("file_pane leaves the user's file as it was", function()
   end)
 end)
 
+describe("file_pane after the user closed the split's head window", function()
+  it("shows the next file, or the same one again, in either layout: no error, no window left over, the cursor back in the pane", function()
+    for _, kind in ipairs({ object, worktree }) do
+      for _, path in ipairs({ "src/a.lua", "src/b.lua" }) do
+        for _, layout in ipairs({ "split", "inline" }) do
+          local what = ("%s, %s"):format(path, layout)
+          local page, pane = fresh()
+          local first = kind("src/a.lua")
+          local old = assert(pane:show_file(page, first, "split"))
+          local wins = windows(page)
+          vim.api.nvim_set_current_win(wins[2])
+          vim.api.nvim_win_close(wins[3], false)
+          local shown = assert(pane:show_file(page, path == "src/a.lua" and first or kind(path), layout), what)
+          local now = windows(page)
+          eq(layout == "split" and 3 or 2, #now, what .. ": windows")
+          eq(shown.head, vim.api.nvim_win_get_buf(now[#now]), what .. ": the head on the right")
+          eq(layout == "split" and shown.base or nil, layout == "split" and vim.api.nvim_win_get_buf(now[2]) or nil, what)
+          eq(false, vim.api.nvim_buf_is_valid(old.base), what .. ": the old base is wiped")
+          eq(now[#now], vim.api.nvim_get_current_win(), what .. ": the cursor was in the pane")
+          eq(2, pane:jump_hunk(page, 1), what .. ": the record is the new file's")
+        end
+      end
+    end
+  end)
+end)
+
 describe("file_pane hunk jumps", function()
   it("]c and [c move the pane's cursor among the render's hunks, with a count", function()
     local page, pane = fresh()

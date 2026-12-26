@@ -532,11 +532,15 @@ vim.api.nvim_create_autocmd("WinClosed", {
 function FilePane:show_file(page, file, layout, line)
   forget_closed()
   local current = vim.api.nvim_get_current_win()
+  local prev, carry, in_pane = shown[page], nil, false
   local win = tab.pane(page)
+  if win and prev and prev.layout == "split" and win == prev.base.win then
+    close_base(prev.base) -- the user closed the head's window: what is left of the split is no pane
+    win = tab.pane(page)
+  end
   if not win then
     return nil
   end
-  local prev, carry, in_pane = shown[page], nil, false
   local prev_win = prev and head_window(page, prev)
   if prev then
     in_pane = (prev_win and current == prev_win) or (prev.layout == "split" and current == prev.base.win)
