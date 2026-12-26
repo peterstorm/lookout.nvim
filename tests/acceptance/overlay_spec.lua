@@ -675,10 +675,10 @@ describe("overlay failures", function()
     local t = start({ index = { { prs = { 142 } } } })
     local auth = t.buf
     autocmd("BufEnter", auth)
-    wait_until("the PR heads fetched", function()
-      return #world.git_calls("fetch") > 0
+    wait_until("the merge base, which the diff comes after", function()
+      return #world.git_calls("merge-base") > 0
     end)
-    settle(100)
+    eq(0, #world.git_calls("diff"), "the diff has not ended when the buffer is left")
     local third = switch_to(t, THIRD)
     wait_until("a git diff call", function()
       return #world.git_calls("diff") > 0
