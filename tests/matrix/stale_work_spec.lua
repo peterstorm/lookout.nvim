@@ -1047,7 +1047,7 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
         return tab
       end,
       reached = function(seen)
-        return #seen.messages > 0 and vim.tbl_contains(seen.view, "thread_view.show")
+        return #seen.messages > 0 and vim.tbl_contains(seen.view, "thread_view.update")
       end,
     },
     {

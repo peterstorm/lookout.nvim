@@ -10,8 +10,8 @@
 -- handle), and what needs no await is done there and then. Work that awaits runs in a view flow (async.view)
 -- on the tab's token, handle.current: the runtime ends it at the first await answered after the tab closed, so
 -- a closed tab gets no float, sign or notification (NFR-006, tests/matrix/stale_work_spec.lua). No flow checks
--- the token itself but through show_thread, whose guard is for a tab closed in the same step, with no await in
--- between.
+-- the token itself but through update_thread, whose guard is for a tab closed in the same step, with no await
+-- in between.
 --
 --   attach       a PR's threads read into state:set_threads and the signs drawn; the panel's thread and
 --                draft lines (a note's line is a draft line carrying the note's id) open the thread view and
@@ -24,11 +24,14 @@
 --                ObjectStore and the requested lines translated from the buffer they were picked in (both
 --                compared sanitized, as the object buffer shows them; the draft keeps git's code); on a
 --                target without a PR, a local note on the reviewed commit or the working tree. A draft or
---                note on the same lines is resumed. The composer's save and q store the text, :q! deletes
---                what was stored.
---   threads      a reply and a resolve toggle post at once. GitHub's refusal is one message; a refused
---                reply's text stays in the reply area and is stored (put_refused) until a retry posts or
---                :q! drops it; after a failed toggle the threads are read again.
+--                note that the Placements stand on exactly those lines is resumed, whatever line numbers it
+--                was written with. The composer's save and q store the text, :q! deletes what was stored. A
+--                note is saved onto the note as the document then holds it, which Review may have moved.
+--   threads      a reply and a resolve toggle post at once, each at most one in flight per thread and tab: a
+--                further one posts nothing and says so. GitHub's refusal is one message. The text of a reply
+--                that did not post is stored (put_refused) until a retry posts or :q! drops it; after a
+--                failed toggle the threads are read again. An answer redraws the thread's view only while
+--                that view is open: it opens none and closes none.
 --   submission   LC-1 (core/submit_machine.lua) over AD-5's claims and settles, branching only on the steps
 --                the machine answers. At rest the tab's LC-1 state is hydrate(live record); a press runs
 --                one submission from there, and a step the machine refuses is a defect, raised. s with no
@@ -38,31 +41,31 @@
 --                match settles posted; no match inside the record's window waits (naming settle_until);
 --                past it submit.replacement decides what the record becomes, usually a replace claim that
 --                sends the same drafts once. A submission ends with its tab like any other flow (FR-034): a
---                post already started completes, and the record stays live for the next s.
+--                post already started completes, and the record stays live for the next s. Every ending of
+--                a submission says one line. The body typed in the submit view is kept, and the view opens
+--                with it again, until a review holding it is posted.
 --   copy_notes   y: every local note as markdown into the unnamed register; in the review of a commit or a
 --                catch-up, a note whose lines moved to the commit reviewed (a catch-up's last) is copied, and
 --                written back, at its new lines; one whose drift cannot be read is outdated, copied at the
 --                lines it was written on, and the message counts it.
 
 local async = require("lookout.async")
+local compose_core = require("lookout.core.compose")
 local drafts = require("lookout.core.drafts")
-local drift = require("lookout.core.drift")
 local need = require("lookout.core.object_need")
 local notes = require("lookout.core.notes")
-local placement = require("lookout.core.placement")
 local result = require("lookout.core.result")
 local submit = require("lookout.core.submit")
 local submit_machine = require("lookout.core.submit_machine")
-local text = require("lookout.core.text")
 local threads = require("lookout.core.threads")
 
 local M = {}
 
 local ERROR, WARN, INFO = vim.log.levels.ERROR, vim.log.levels.WARN, vim.log.levels.INFO
 
----What the thread view does with its reply area: keep what the user typed, or empty it (a reply posted).
----@type lookout.ReplyArea, lookout.ReplyArea
-local LEAVE, EMPTY = { kind = "leave" }, { kind = "empty" }
+---The reply area as the user left it.
+---@type lookout.ReplyArea
+local LEAVE = { kind = "leave" }
 
 -- Pure ----------------------------------------------------------------------------------------------------
 
@@ -97,13 +100,6 @@ local function live_record(doc)
   return doc and live_values(doc.submissions)[1] or nil
 end
 
----`n` for one line, `first-last` for more.
----@param r lookout.LineRange
----@return string
-local function span(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
-end
-
 ---@param list lookout.Thread[]
 ---@param id string
 ---@return lookout.Thread?
@@ -125,124 +121,6 @@ local function with_thread(list, id, change)
   return vim.tbl_map(function(t)
     return t.id == id and change(t) or t
   end, list)
-end
-
----Where a target's new comments go: a PR's are drafts at its pushed head (FR-039); a commit's and a
----catch-up's are local notes on the commit reviewed (a catch-up's last); a branch review's are notes on
----the working tree (FR-058, FR-107).
----@alias lookout.comments.Origin
----| { kind: "draft", pr: lookout.PrCore }
----| { kind: "note", rev: lookout.NoteRev }
-
----@param target lookout.PrTarget
----@return lookout.comments.Origin
-local function pr_origin(target)
-  return { kind = "draft", pr = target.pr }
-end
-
----ReviewTarget kind -> where its comments go (the closed set; a kind outside it is a defect).
----@type table<lookout.ReviewTargetKind, fun(target: lookout.ReviewTarget): lookout.comments.Origin>
-local ORIGIN = {
-  open_pr = pr_origin,
-  merged_pr = pr_origin,
-  closed_pr = pr_origin,
-  commit = function(target)
-    return { kind = "note", rev = { kind = "commit", sha = target.sha } }
-  end,
-  since_last_look = function(target)
-    return { kind = "note", rev = { kind = "commit", sha = target.to } }
-  end,
-  branch = function()
-    return { kind = "note", rev = { kind = "worktree" } }
-  end,
-}
-
----@param target lookout.ReviewTarget
----@return lookout.comments.Origin
-local function origin_of(target)
-  return assert(ORIGIN[target.kind], "ReviewTarget kind outside the closed set")(target)
-end
-
----What the lines a comment counts are, for the message refusing lines they lack.
----@param origin lookout.comments.Origin
----@return string
-local function file_name(origin)
-  if origin.kind == "draft" then
-    return "the PR's pushed head " .. origin.pr.head_oid:sub(1, 7)
-  end
-  return origin.rev.kind == "commit" and ("commit " .. origin.rev.sha:sub(1, 7)) or "the working tree"
-end
-
----The request on `file`, the lines a draft or note counts, instead of `shown`, the buffer it was made in
----(nil: that buffer is the file): the same request when the two agree, else its lines translated through
----their drift (FR-039: a checked-out branch that differs from the pushed head). nil when `file` lacks or
----changed one of its lines, so nothing anchors there. Both are compared sanitized: an object buffer shows
----git's lines through shell/safe_buf, so a line holding an escape or a form feed is the same line there.
----@param req lookout.ComposeRequest
----@param shown string[]?
----@param file string[]
----@return lookout.ComposeRequest?
-local function on_file(req, shown, file)
-  if req.kind == "file" then
-    return req
-  end
-  local r = req.range
-  local seen, read = shown and vim.tbl_map(text.sanitize, shown), vim.tbl_map(text.sanitize, file)
-  if seen == nil or vim.deep_equal(seen, read) then
-    return (r.first >= 1 and r.last <= #file) and req or nil
-  end
-  if r.first < 1 or r.last > #seen then
-    return nil
-  end
-  local t = drift.translate_range(drift.compute(seen, read), r)
-  if t.kind ~= "same" and t.kind ~= "moved" then
-    return nil
-  end
-  return vim.tbl_extend("force", req, { range = t.range })
-end
-
----The note req would edit: the path's file note for C, else the lines note on the same lines.
----@param list lookout.Note[]
----@param req lookout.ComposeRequest
----@return lookout.Note?
-local function resume_note(list, req)
-  for _, n in ipairs(list) do
-    if n.path == req.path and (req.kind == "file") == (n.kind == "file") then
-      if n.kind == "file" or (n.range.first == req.range.first and n.range.last == req.range.last) then
-        return n
-      end
-    end
-  end
-  return nil
-end
-
----A fresh note: on the whole file for C, else on req's lines with the code they hold in `file_lines`. S
----makes a lines note too: a local note proposes a change to no one.
----@param id string
----@param req lookout.ComposeRequest
----@param rev lookout.NoteRev
----@param file_lines string[]
----@return lookout.Note
-local function start_note(id, req, rev, file_lines)
-  if req.kind == "file" then
-    return { kind = "file", id = id, path = req.path, rev = rev, body = "" }
-  end
-  local a = placement.capture(file_lines, req.range)
-  return { kind = "lines", id = id, path = req.path, rev = rev, range = a.range, snapshot = a.snapshot, body = "" }
-end
-
----The draft a note is composed as: the composer shows a draft's place, code and text, which a note has
----on the side it was written on, and drafts.with_text reads the note's text back.
----@param n lookout.Note
----@return lookout.Draft
-local function as_draft(n)
-  local at = { id = n.id, path = n.path, side = "RIGHT", commit = n.rev.kind == "commit" and n.rev.sha or "", body = n.body }
-  if n.kind == "file" then
-    return vim.tbl_extend("force", at, { kind = "file" })
-  elseif n.range.first == n.range.last then
-    return vim.tbl_extend("force", at, { kind = "line", line = n.range.first, snapshot = n.snapshot })
-  end
-  return vim.tbl_extend("force", at, { kind = "range", range = n.range, snapshot = n.snapshot })
 end
 
 -- Shell ---------------------------------------------------------------------------------------------------
@@ -276,15 +154,46 @@ end
 ---@class lookout.comments.Tab
 ---@field h lookout.ReviewHandle
 ---@field submission lookout.comments.Submission
+---@field body string                               the review body typed and not posted yet ("" for none)
+---@field replying table<string, true>              the threads with a reply in flight, by id
+---@field toggling table<string, true>              the threads with a resolve toggle in flight, by id
 ---@field signed table<lookout.RepoPath, true>       the paths whose signs are drawn
 ---@field drawing integer                           the latest sign drawing started
 ---@field unsubscribe fun()
 
----Starts a flow of the tab: it ends with the tab, and a defect in it surfaces.
+---Starts a flow of the tab: it ends with the tab, and a defect in it surfaces. `ended` runs when the flow
+---returns or raises, not when it ends with its tab.
 ---@param t lookout.comments.Tab
 ---@param fn fun()
-local function run(t, fn)
-  async.view(t.h.current, fn, async.surface)
+---@param ended fun()?
+local function run(t, fn, ended)
+  ended = ended or function() end
+  async.view(t.h.current, function()
+    fn()
+    ended()
+  end, function(msg)
+    ended()
+    async.surface(msg)
+  end)
+end
+
+---Starts a flow for the thread `id` that is the only one of its kind in flight: false, and nothing started,
+---while `flights`, the tab's threads with one, holds the thread. A thread is held before the flow's first
+---step and let go however the flow ends.
+---@param t lookout.comments.Tab
+---@param flights table<string, true>
+---@param id string
+---@param fn fun()
+---@return boolean started
+local function run_once(t, flights, id, fn)
+  if flights[id] then
+    return false
+  end
+  flights[id] = true
+  run(t, fn, function()
+    flights[id] = nil
+  end)
+  return true
 end
 
 ---@param objects lookout.ObjectStore
@@ -352,7 +261,7 @@ function M.new(objects, ports)
 
   ---The lines of `path` a new comment on `side` counts, at the commit `origin` names: a PR's RIGHT side
   ---at its pushed head, its LEFT side at the merge base GitHub diffs against; a note's commit.
-  ---@param origin lookout.comments.Origin  not the working tree
+  ---@param origin lookout.CommentOrigin  not the working tree
   ---@param side lookout.Side
   ---@param path lookout.RepoPath
   ---@param cb lookout.Callback<string[]>
@@ -513,23 +422,30 @@ function M.new(objects, ports)
     end)
   end
 
-  ---The local note `n` in the composer, shown as the draft it would be (as_draft).
+  ---The local note `n` in the composer, shown as the draft it would be (notes.as_draft). Its text is stored in
+  ---the note the document then holds: Review may have moved it with its code while the composer was open.
   ---@param t lookout.comments.Tab
   ---@param n lookout.Note
   ---@param at lookout.ComposerAnchor
   ---@param stored boolean
   local function compose_note(t, n, at, stored)
-    open_composer(t, as_draft(n), at, stored, function(text)
-      apply(t, { { kind = "put_note", note = vim.tbl_extend("force", n, { body = text.body }) } })
+    open_composer(t, notes.as_draft(n), at, stored, function(text)
+      local doc = doc_of(t)
+      local live = doc and live_value(doc.notes, n.id) or n
+      apply(t, { { kind = "put_note", note = vim.tbl_extend("force", live, { body = text.body }) } })
     end)
   end
 
-  ---c, S, C: the composer on the draft or note `req` resumes, or on a fresh one.
+  ---c, S, C: the composer on the draft or note that stands on `req`'s lines, or on a fresh one.
   ---@param t lookout.comments.Tab
   ---@param req lookout.ComposeRequest
   ---@param at lookout.ComposerAnchor
   local function compose(t, req, at)
-    local origin = origin_of(t.h.target)
+    local origin = compose_core.origin(t.h.target)
+    local refusal = compose_core.refusal(origin, req)
+    if refusal then
+      return notify(refusal, WARN)
+    end
     local shown = shown_lines(at.win)
     local lines = shown or {}
     if req.kind ~= "file" and not (origin.kind == "note" and origin.rev.kind == "worktree") then
@@ -541,21 +457,23 @@ function M.new(objects, ports)
       end
       lines = r.value
     end
-    local placed = on_file(req, shown, lines)
-    if not placed then
-      local where = req.range and span(req.range) or "?"
-      return notify(("lookout: lines %s of %s are not in %s, so a comment cannot be anchored there"):format(where, req.path, file_name(origin)), WARN)
+    local wanted = compose_core.on_file(req, shown, lines)
+    if not wanted then
+      return notify(compose_core.unanchored(origin, req), WARN)
     end
-    local doc = doc_of(t)
-    if not doc then
+    if not doc_of(t) then
       return
     end
-    if origin.kind == "draft" then
-      local found = drafts.resume(live_values(doc.drafts), placed)
-      return compose_draft(t, found or drafts.start(ports.new_id(), placed, origin.pr.head_oid, lines), at, found ~= nil)
+    local placed = placed_items(t)
+    if not vim.api.nvim_win_is_valid(at.win) then
+      return notify(("lookout: the window showing %s closed before the composer could open, so nothing was started"):format(req.path), WARN)
     end
-    local found = resume_note(live_values(doc.notes), placed)
-    compose_note(t, found or start_note(ports.new_id(), placed, origin.rev, lines), at, found ~= nil)
+    if origin.kind == "draft" then
+      local found = drafts.resume(placed.drafts, wanted)
+      return compose_draft(t, found or drafts.start(ports.new_id(), wanted, origin.pr.head_oid, lines), at, found ~= nil)
+    end
+    local found = notes.resume(placed.notes, wanted)
+    compose_note(t, found or notes.start(ports.new_id(), wanted, origin.rev, lines), at, found ~= nil)
   end
 
   -- Threads (AS-039 to AS-041) --------------------------------------------------------------------------------
@@ -570,28 +488,18 @@ function M.new(objects, ports)
     end
   end
 
-  ---Opens the thread's view, or updates it when open; nothing for a closed tab. A flow draws right after it
-  ---set the tab's threads or said a message, and what that ran (a subscriber, the user's notify) may have
-  ---closed the tab with no await in between.
+  ---Redraws the thread `id` as the tab's state now holds it, if its view is still open; the user may have
+  ---closed it or opened another thread since. Nothing for a closed tab: a flow draws right after it set the
+  ---tab's threads or said a message, and what that ran (a subscriber, the user's notify) may have closed the
+  ---tab with no await in between.
   ---@param t lookout.comments.Tab
-  ---@param thread lookout.Thread
+  ---@param id string
   ---@param reply lookout.ReplyArea
-  local function show_thread(t, thread, reply)
-    if not t.h.current() then
-      return
+  local function update_thread(t, id, reply)
+    local thread = find_thread(t.h.state:threads(), id)
+    if thread and t.h.current() then
+      view.thread.update(t.h.tab, { thread = thread, markdown = threads.markdown(thread), reply = reply })
     end
-    local tab = t.h.tab
-    view.thread.show(tab, { thread = thread, markdown = threads.markdown(thread), reply = reply }, {
-      send = function(text)
-        self:reply(tab, thread.id, text)
-      end,
-      toggle_resolved = function()
-        self:toggle_resolved(tab, thread.id)
-      end,
-      discard = function()
-        drop_refused(t, thread.id)
-      end,
-    })
   end
 
   -- Submission (LC-1, AD-5) -----------------------------------------------------------------------------------
@@ -642,42 +550,54 @@ function M.new(objects, ports)
   ---@param flow fun()
   local function submission(t, flow)
     t.submission = { kind = "running", state = submit_machine.hydrate(live_record(doc_of(t))) }
-    local function finish()
+    run(t, flow, function()
       t.submission = { kind = "resting" }
-    end
-    async.view(t.h.current, function()
-      flow()
-      finish()
-    end, function(msg)
-      finish()
-      async.surface(msg)
     end)
   end
 
-  ---Settles the record (AD-5). False when the settle failed, so the record stays live and the next s
-  ---reconciles.
+  ---Settles the record (AD-5). Answers why not when the settle failed: the record then stays live, so the
+  ---next s reconciles.
   ---@param t lookout.comments.Tab
   ---@param s lookout.SubmissionSettle
-  ---@return boolean
+  ---@return string? failure
   local function settle(t, s)
     local r = async.await(function(cb)
       t.h.state:settle_submission(s, cb)
     end)
-    if not r.ok then
-      report(r.error)
-      return false
-    end
-    return true
+    return not r.ok and result.reason(r.error) or nil
   end
 
-  ---Settles posted: GitHub holds the review (succeed, match).
+  ---Settles posted: GitHub holds the review (succeed, match), so its body needs no keeping.
   ---@param t lookout.comments.Tab
   ---@param record lookout.SubmissionRecord
   local function posted(t, record)
     t.h.note_review_work()
-    if settle(t, { kind = "posted", record_id = record.id }) then
-      step(t, { kind = "clear" })
+    if submit.holds_body(record, t.body) then
+      t.body = ""
     end
+    local line = ("lookout: the review on PR #%d was posted"):format(record.pr)
+    local failure = settle(t, { kind = "posted", record_id = record.id })
+    if failure then
+      return notify(("%s, but its record could not be settled (%s); s finishes it, posting nothing"):format(line, failure), WARN)
+    end
+    step(t, { kind = "clear" })
+    notify(line, INFO)
+  end
+
+  ---Settles rejected, saying `line`, why nothing was posted, and with it that the record stayed when its settle
+  ---failed. True once it is settled.
+  ---@param t lookout.comments.Tab
+  ---@param record lookout.SubmissionRecord
+  ---@param line string
+  ---@param level integer
+  ---@return boolean
+  local function rejected(t, record, line, level)
+    local failure = settle(t, { kind = "rejected", record_id = record.id })
+    if failure then
+      line = ("%s; its record could not be settled (%s), so s asks GitHub about it again first"):format(line, failure)
+    end
+    notify(line, level)
+    return failure == nil
   end
 
   ---addPullRequestReview of `plan`, whose record a won claim stored. Posted and rejected settle; any other
@@ -697,8 +617,7 @@ function M.new(objects, ports)
       return posted(t, record)
     elseif r.error.kind == "submit_rejected" then
       step(t, { kind = "reject" })
-      report(r.error)
-      if settle(t, { kind = "rejected", record_id = record.id }) then
+      if rejected(t, record, result.describe(r.error), ERROR) then
         step(t, { kind = "clear" })
       end
       return
@@ -713,20 +632,24 @@ function M.new(objects, ports)
     notify(("%s; the cause: %s"):format(unknown, cause), WARN)
   end
 
-  ---A lost claim: another session's live record won (unknown, named with its window), or none is live
-  ---(idle; a new claim whose drafts another session changed says so).
+  ---A lost claim, in which nothing was sent. The claim's step goes by the document: unknown while a record is
+  ---live in it, idle when none is. What is said goes by why the claim lost:
+  ---  drafts_changed   another session changed the drafts it would have sent; a replace leaves its old record
+  ---                   live, so the next s asks GitHub again
+  ---  another record   its session's submission is out: named with its window
+  ---  none             a replace found its old record already settled by another session
   ---@param t lookout.comments.Tab
   ---@param outcome lookout.ClaimOutcome
   local function lost(t, outcome)
     local existing = live_record(outcome.doc)
-    if existing then
-      step(t, { kind = "claim_lost_record", existing = existing })
+    step(t, existing and { kind = "claim_lost_record", existing = existing } or { kind = "claim_lost_none" })
+    if outcome.kind == "drafts_changed" then
+      local next_s = existing and "s asks GitHub about it again, then sends them as they are now" or "s shows them again"
+      return notify(("lookout: the drafts changed in another session before the review was sent, so nothing was sent; %s"):format(next_s), WARN)
+    elseif existing then
       return say_pending(existing.pr, existing.settle_until)
     end
-    step(t, { kind = "claim_lost_none" })
-    if outcome.kind == "drafts_changed" then
-      notify("lookout: the drafts changed in another session before the review was sent, so nothing was sent; s shows them again", WARN)
-    end
+    notify("lookout: another session settled the recorded review meanwhile, so nothing was sent; s shows the drafts still pending", WARN)
   end
 
   ---Claims `claim`; a won claim sends `plan`, a lost or failed one ends the press. The claim's kind names its
@@ -811,8 +734,7 @@ function M.new(objects, ports)
       return report(answer.error)
     end
     assert(answer.kind == "unofferable", "submit.replacement asked again for the placeable lines it was given")
-    notify(("lookout: the review recorded for PR #%d never reached GitHub and this PR no longer takes its event, so it was not sent; its drafts stay pending"):format(old.pr), WARN)
-    settle(t, { kind = "rejected", record_id = old.id })
+    rejected(t, old, ("lookout: the review recorded for PR #%d never reached GitHub and this PR no longer takes its event, so it was not sent; its drafts stay pending"):format(old.pr), WARN)
   end
 
   ---s with a live record (AS-051): the viewer's reviews first. A match settles posted; no match ends
@@ -859,6 +781,9 @@ function M.new(objects, ports)
     if not placeable.ok then
       return report(placeable.error)
     end
+    if t.submission.kind == "running" then
+      return -- an earlier s opened a view, already confirmed: a second would offer what is being sent
+    end
     local doc = assert(doc_of(t), "a review tab's document is loaded")
     local plan = submit.plan(live_values(doc.drafts), placeable.value, events[1], "", at.value)
     local model = {
@@ -868,63 +793,47 @@ function M.new(objects, ports)
         return live_value(doc.drafts, thread.draft_id)
       end, plan.inline),
       to_body = plan.to_body,
+      body = t.body,
     }
     view.submit.open(h.tab, model, {
       confirm = function(choice, body)
         self:confirm(h.tab, choice, body)
       end,
-      cancel = function() end,
+      cancel = function(body)
+        t.body = body
+      end,
     })
   end
 
   -- Local notes (FR-058, FR-107) ------------------------------------------------------------------------------
 
   ---y: every note as markdown into the unnamed register. In the review of a commit or a catch-up, whose notes
-  ---are on the commit reviewed (a catch-up's last), a lines note written at another commit stands where the
-  ---tab's Placements put it: when its lines moved it is copied, and stored, at its new lines (notes' markdown
-  ---prints the stored range). An outdated one, its lines rewritten or its drift unreadable, is copied at the
-  ---lines it was written on, quoting the code it was written on, and the message counts the notes whose drift
-  ---could not be read. Notes of the other reviews are copied as stored: a branch review's stored range already
-  ---follows the working tree, and a PR's comments are drafts.
+  ---are on the commit reviewed (a catch-up's last), the notes are first brought to that commit by where the
+  ---tab's Placements stand them (notes.follow): the moved ones are stored there too, and the message counts
+  ---those whose drift could not be read. Notes of the other reviews are copied as stored: a branch review's
+  ---stored range already follows the working tree, and a PR's comments are drafts.
   ---@param t lookout.comments.Tab
   local function copy_notes(t)
-    local origin = origin_of(t.h.target)
+    local origin = compose_core.origin(t.h.target)
     local head = origin.kind == "note" and origin.rev.kind == "commit" and origin.rev.sha or nil
-    local placed = {} ---@type lookout.PlacedNote[]
-    if head then
-      placed = placed_items(t).notes
-    end
-    local moved, changes, unread = {}, {}, 0 ---@type table<string, lookout.LinesNote>, lookout.DocChange[], integer
-    for _, p in ipairs(placed) do
-      if p.kind == "lines" and p.note.rev.kind == "commit" then
-        local n, at = p.note, p.relocation
-        if at.kind == "drifted" then
-          moved[n.id] = vim.tbl_extend("force", n, { range = at.range, rev = { kind = "commit", sha = head } })
-          changes[#changes + 1] = { kind = "put_note", note = moved[n.id] }
-        elseif at.kind == "outdated" and at.cause == "unreadable" then
-          unread = unread + 1
-        end
-      end
-    end
+    local placed = head and placed_items(t).notes
     -- the document as it is now, which the placements were answered from: an edit made meanwhile is copied
     local list = live_values(assert(doc_of(t), "a review tab's document is loaded").notes)
-    local copied = vim.tbl_map(function(n)
-      return moved[n.id] or n
-    end, list)
-    vim.fn.setreg('"', notes.markdown(copied))
-    if #copied > 0 then
-      local line = ("lookout: copied %d local note%s as markdown"):format(#copied, #copied == 1 and "" or "s")
-      if unread == 0 then
+    local copy = placed and notes.follow(list, placed, head) or { notes = list, changes = {}, unread = 0 }
+    vim.fn.setreg('"', notes.markdown(copy.notes))
+    if #list > 0 then
+      local line = ("lookout: copied %d local note%s as markdown"):format(#list, #list == 1 and "" or "s")
+      if copy.unread == 0 then
         notify(line, INFO)
       else
-        local one = unread == 1
+        local one = copy.unread == 1
         notify(("%s; %d could not be placed on commit %s (%s code could not be read), so %s copied as outdated, at the lines %s written on"):format(
-          line, unread, head:sub(1, 7), one and "its" or "their", one and "it is" or "they are", one and "it was" or "they were"
+          line, copy.unread, head:sub(1, 7), one and "its" or "their", one and "it is" or "they are", one and "it was" or "they were"
         ), WARN)
       end
     end
-    if #changes > 0 then
-      apply(t, changes)
+    if #copy.changes > 0 then
+      apply(t, copy.changes)
     end
   end
 
@@ -950,7 +859,7 @@ function M.new(objects, ports)
   -- Public ----------------------------------------------------------------------------------------------------
 
   function self:attach(h)
-    local t = { h = h, submission = { kind = "resting" }, signed = {}, drawing = 0 }
+    local t = { h = h, submission = { kind = "resting" }, body = "", replying = {}, toggling = {}, signed = {}, drawing = 0 }
     local unsubscribe_state = h.state:subscribe(function(_, why)
       on_change(t, why)
     end)
@@ -1059,39 +968,47 @@ function M.new(objects, ports)
     end
     local doc = doc_of(t)
     local kept = doc and live_value(doc.refused, thread_id)
-    show_thread(t, thread, kept and { kind = "restore", text = kept.text } or LEAVE)
+    local reply = kept and { kind = "restore", text = kept.text } or LEAVE
+    view.thread.show(tab, { thread = thread, markdown = threads.markdown(thread), reply = reply }, {
+      send = function(text)
+        return self:reply(tab, thread_id, text)
+      end,
+      toggle_resolved = function()
+        self:toggle_resolved(tab, thread_id)
+      end,
+      discard = function()
+        drop_refused(t, thread_id)
+      end,
+    })
   end
 
   function self:reply(tab, thread_id, text)
     local t = tab_of(tab)
     if not t then
-      return
+      return false
     end
-    run(t, function()
+    local started = run_once(t, t.replying, thread_id, function()
       local r = async.await(function(cb)
         gh.reply(thread_id, text, cb)
       end)
       if r.ok then
-        local list = with_thread(t.h.state:threads(), thread_id, function(th)
+        t.h.state:set_threads(with_thread(t.h.state:threads(), thread_id, function(th)
           return vim.tbl_extend("force", th, { comments = vim.list_extend(vim.list_slice(th.comments), { r.value }) })
-        end)
-        t.h.state:set_threads(list)
-        local thread = find_thread(list, thread_id)
-        if thread then
-          show_thread(t, thread, EMPTY)
-        end
+        end))
+        update_thread(t, thread_id, { kind = "posted", text = text })
         t.h.note_review_work()
         return drop_refused(t, thread_id)
       end
       report(r.error)
-      if r.error.kind == "reply_refused" then
-        local thread = find_thread(t.h.state:threads(), thread_id)
-        if thread then
-          show_thread(t, thread, { kind = "restore", text = text })
-        end
-        apply(t, { { kind = "put_refused", refused = { id = thread_id, text = text, reason = r.error.reason } } })
-      end
+      -- Kept whatever the cause: the view it was typed in may be closed by now.
+      update_thread(t, thread_id, { kind = "restore", text = text })
+      local reason = r.error.kind == "reply_refused" and r.error.reason or result.reason(r.error)
+      apply(t, { { kind = "put_refused", refused = { id = thread_id, text = text, reason = reason } } })
     end)
+    if not started then
+      notify("lookout: the last reply to this thread is still being sent, so this one was not; send it once GitHub has answered", WARN)
+    end
+    return started
   end
 
   function self:toggle_resolved(tab, thread_id)
@@ -1103,7 +1020,7 @@ function M.new(objects, ports)
     if not thread then
       return
     end
-    run(t, function()
+    local started = run_once(t, t.toggling, thread_id, function()
       local r = async.await(function(cb)
         gh.set_resolved(thread_id, not thread.resolved, cb)
       end)
@@ -1111,15 +1028,18 @@ function M.new(objects, ports)
         t.h.state:set_threads(with_thread(t.h.state:threads(), thread_id, function(th)
           return vim.tbl_extend("force", th, { resolved = r.value })
         end))
-      else
-        report(r.error)
-        read_threads(t) -- the state GitHub has (AS-041)
+        return update_thread(t, thread_id, LEAVE)
       end
-      local now = find_thread(t.h.state:threads(), thread_id)
-      if now then
-        show_thread(t, now, LEAVE)
-      end
+      report(r.error)
+      -- the state GitHub has (AS-041), read in a flow of its own: GitHub answered, so the next toggle may go
+      run(t, function()
+        read_threads(t)
+        update_thread(t, thread_id, LEAVE)
+      end)
     end)
+    if not started then
+      notify("lookout: GitHub has not answered the last resolve or unresolve of this thread yet, so nothing was sent", WARN)
+    end
   end
 
   function self:submit(tab)
@@ -1148,6 +1068,7 @@ function M.new(objects, ports)
     if not t then
       return
     end
+    t.body = body -- the view that held it is closed: kept until a review holding it is posted
     local doc = doc_of(t)
     if not (doc and t.h.target.pr) or t.submission.kind == "running" then
       return

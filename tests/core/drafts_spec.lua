@@ -300,15 +300,23 @@ end)
 -- resume --------------------------------------------------------------------------------------------------
 
 describe("resume", function()
+  ---`d` where it was written, or at `relocation`; a file draft has none.
+  local function placed(d, relocation)
+    if d.kind == "file" then
+      return { kind = "file", draft = d }
+    end
+    return { kind = "lines", draft = d, relocation = relocation or { kind = "anchored", range = d.range or R(d.line, d.line) } }
+  end
+
   local function stored()
     local d = drafts()
-    return {
+    return vim.tbl_map(placed, {
       d.start("line", comment(R(2, 2)), COMMIT, FILE),
       d.start("range", comment(R(2, 4)), COMMIT, FILE),
       d.start("left", comment(R(2, 2), "LEFT"), COMMIT, FILE),
       d.start("sugg", suggestion(R(3, 4)), COMMIT, FILE),
       d.start("file", file_req(), COMMIT, FILE),
-    }
+    })
   end
 
   local function id_of(d)
@@ -321,6 +329,27 @@ describe("resume", function()
     eq("range", id_of(d.resume(all, comment(R(2, 4)))))
     eq("left", id_of(d.resume(all, comment(R(2, 2), "LEFT"))))
     eq("sugg", id_of(d.resume(all, suggestion(R(3, 4)))))
+  end)
+
+  it("a draft that moved is resumed on the lines it stands on, never at the numbers it was written with, and comes back as stored", function()
+    local d = drafts()
+    for name, req in pairs({ line = comment, sugg = suggestion }) do
+      local draft = d.start(name, req(R(2, 2)), COMMIT, FILE)
+      local all = { placed(draft, { kind = "drifted", range = R(5, 5) }) }
+      eq(nil, d.resume(all, req(R(2, 2))), name)
+      eq(draft, d.resume(all, req(R(5, 5))), name .. ": its own commit, lines and code")
+      eq(nil, d.resume(all, req(R(5, 6))), name)
+    end
+  end)
+
+  it("an outdated draft is resumed by no request on lines, whatever outdated it", function()
+    local d = drafts()
+    for _, cause in ipairs({ "changed", "unreadable" }) do
+      for name, req in pairs({ line = comment, sugg = suggestion }) do
+        local all = { placed(d.start(name, req(R(2, 2)), COMMIT, FILE), { kind = "outdated", cause = cause }) }
+        eq(nil, d.resume(all, req(R(2, 2))), name .. ", " .. cause)
+      end
+    end
   end)
 
   it("C resumes the path's file draft (AS-043)", function()

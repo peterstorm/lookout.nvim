@@ -29,6 +29,7 @@ local gh = require("support.gh")
 local driver = require("support.driver")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local disk = require("acceptance.support.disk")
 local rd = require("acceptance.support.review_driver")
 local sv = require("acceptance.support.submit_view")
 local submit_peer = require("acceptance.support.submit_peer")
@@ -329,20 +330,6 @@ local function timed(fn)
   local t0 = vim.uv.hrtime()
   fn()
   return (vim.uv.hrtime() - t0) / 1e6
-end
-
----Runs `fn` with vim.uv.fs_fsync answering success at once, and restores it even when `fn` raises.
----@param fn fun()
-local function without_disk_flush(fn)
-  local fsync = vim.uv.fs_fsync
-  vim.uv.fs_fsync = function()
-    return true
-  end
-  local ok, err = pcall(fn)
-  vim.uv.fs_fsync = fsync
-  if not ok then
-    error(err, 0)
-  end
 end
 
 -- The submit view ----------------------------------------------------------------------------------------------------------
@@ -980,7 +967,7 @@ describe("dispatches return at once", function()
     local ms, done, gap
     -- This case bounds the wait for GitHub. The store also flushes the review file and its directory
     -- synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
-    without_disk_flush(function()
+    disk.without_flush(function()
       local monitor = tick_monitor()
       ms = timed(function()
         press("<C-s>")

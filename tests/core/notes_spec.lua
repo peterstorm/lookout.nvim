@@ -1,6 +1,7 @@
--- core/notes: local notes on targets without a PR (FR-058, FR-064, FR-107). Pure: every note as
--- markdown with `path:line` and the code it was written on (AS-058, AS-068). Where a note stands is
--- core/placement's (placement_spec).
+-- core/notes: local notes on targets without a PR (FR-058, FR-064, FR-107). Pure: starting and resuming one,
+-- the draft it is composed as, the notes brought to the commit reviewed, and every note as markdown with
+-- `path:line` and the code it was written on (AS-058, AS-068). Where a note stands is core/placement's
+-- (placement_spec).
 
 local SHA = ("a"):rep(40)
 
@@ -15,6 +16,130 @@ end
 local function file_note(id, path, body)
   return { kind = "file", id = id, path = path, rev = { kind = "worktree" }, body = body }
 end
+
+local WORKTREE = { kind = "worktree" }
+local HEAD = ("b"):rep(40)
+
+local function anchored(first, last)
+  return { kind = "anchored", range = R(first, last) }
+end
+
+local function drifted(first, last)
+  return { kind = "drifted", range = R(first, last) }
+end
+
+---`n` standing at `relocation`; a file note has none.
+local function placed(n, relocation)
+  return { kind = n.kind, note = n, relocation = relocation }
+end
+
+local function on_lines(kind, first, last, path)
+  return { kind = kind, path = path or "a.lua", side = "RIGHT", range = R(first, last) }
+end
+
+describe("start", function()
+  it("a note on lines takes their range and code from the file; S makes a lines note too", function()
+    local notes = require("lookout.core.notes")
+    for _, kind in ipairs({ "comment", "suggestion" }) do
+      eq(
+        { kind = "lines", id = "n1", path = "a.lua", rev = WORKTREE, range = R(2, 3), snapshot = { "two", "three" }, body = "" },
+        notes.start("n1", on_lines(kind, 2, 3), WORKTREE, { "one", "two", "three", "four" }),
+        kind
+      )
+    end
+  end)
+
+  it("C makes a note on the whole file, which needs none of its lines", function()
+    eq({ kind = "file", id = "n1", path = "a.lua", rev = WORKTREE, body = "" }, require("lookout.core.notes").start("n1", { kind = "file", path = "a.lua" }, WORKTREE, {}))
+  end)
+end)
+
+describe("resume", function()
+  local n = lines_note("n1", "a.lua", R(3, 3), { "three" }, "why?")
+  local f = file_note("f1", "a.lua", "split it")
+
+  it("a lines note is resumed on exactly the lines it stands on, as stored, never at the numbers it was written with", function()
+    local notes = require("lookout.core.notes")
+    eq(n, notes.resume({ placed(f), placed(n, anchored(3, 3)) }, on_lines("comment", 3, 3)))
+    local moved = { placed(f), placed(n, drifted(7, 7)) }
+    eq(n, notes.resume(moved, on_lines("suggestion", 7, 7)))
+    eq(nil, notes.resume(moved, on_lines("comment", 3, 3)))
+    eq(nil, notes.resume(moved, on_lines("comment", 7, 8)))
+    eq(nil, notes.resume(moved, on_lines("comment", 7, 7, "b.lua")))
+  end)
+
+  it("an outdated note is resumed by no request on lines", function()
+    local notes = require("lookout.core.notes")
+    for _, cause in ipairs({ "changed", "unreadable" }) do
+      eq(nil, notes.resume({ placed(n, { kind = "outdated", cause = cause }) }, on_lines("comment", 3, 3)), cause)
+    end
+  end)
+
+  it("C resumes the path's file note and no lines note", function()
+    local notes = require("lookout.core.notes")
+    eq(f, notes.resume({ placed(n, anchored(3, 3)), placed(f) }, { kind = "file", path = "a.lua" }))
+    eq(nil, notes.resume({ placed(n, anchored(3, 3)) }, { kind = "file", path = "a.lua" }))
+    eq(nil, notes.resume({ placed(f) }, { kind = "file", path = "b.lua" }))
+  end)
+end)
+
+describe("as_draft", function()
+  it("shows a note at its place with its code and text, as a line, range or file draft", function()
+    local notes = require("lookout.core.notes")
+    eq(
+      { kind = "line", id = "n1", path = "a.lua", side = "RIGHT", commit = SHA, line = 3, snapshot = { "three" }, body = "why?" },
+      notes.as_draft(lines_note("n1", "a.lua", R(3, 3), { "three" }, "why?"))
+    )
+    eq(
+      { kind = "range", id = "n1", path = "a.lua", side = "RIGHT", commit = SHA, range = R(3, 4), snapshot = { "three", "four" }, body = "why?" },
+      notes.as_draft(lines_note("n1", "a.lua", R(3, 4), { "three", "four" }, "why?"))
+    )
+    eq({ kind = "file", id = "f1", path = "a.lua", side = "RIGHT", commit = "", body = "split it" }, notes.as_draft(file_note("f1", "a.lua", "split it")))
+  end)
+end)
+
+describe("follow", function()
+  it("a note whose lines moved is copied and stored at its new lines on the commit reviewed, its code and text kept", function()
+    local n = lines_note("n1", "a.lua", R(3, 3), { "three" }, "why?")
+    local now = vim.tbl_extend("force", n, { range = R(7, 7), rev = { kind = "commit", sha = HEAD } })
+    eq({ notes = { now }, changes = { { kind = "put_note", note = now } }, unread = 0 }, require("lookout.core.notes").follow({ n }, { placed(n, drifted(7, 7)) }, HEAD))
+    eq(R(3, 3), n.range, "the note given is left alone")
+  end)
+
+  it("every other note is copied as stored and stores nothing; those whose drift could not be read are counted", function()
+    local list = {
+      lines_note("a", "a.lua", R(1, 1), { "one" }, ""),
+      lines_note("b", "a.lua", R(2, 2), { "two" }, ""),
+      lines_note("c", "a.lua", R(3, 3), { "three" }, ""),
+      file_note("f", "a.lua", ""),
+      lines_note("new", "a.lua", R(4, 4), { "four" }, "added since the placements were read"),
+    }
+    eq(
+      { notes = list, changes = {}, unread = 1 },
+      require("lookout.core.notes").follow(list, {
+        placed(list[1], anchored(1, 1)),
+        placed(list[2], { kind = "outdated", cause = "changed" }),
+        placed(list[3], { kind = "outdated", cause = "unreadable" }),
+        placed(list[4]),
+      }, HEAD)
+    )
+  end)
+
+  it("a note edited since it was placed moves with the text it has now; one deleted since does not come back", function()
+    local n, gone = lines_note("n1", "a.lua", R(3, 3), { "three" }, "old"), lines_note("n2", "a.lua", R(4, 4), { "four" }, "")
+    local got = require("lookout.core.notes").follow(
+      { vim.tbl_extend("force", n, { body = "new" }) },
+      { placed(n, drifted(7, 7)), placed(gone, drifted(8, 8)) },
+      HEAD
+    )
+    eq({ 1, 1, "new" }, { #got.notes, #got.changes, got.changes[1].note.body })
+  end)
+
+  it("a working-tree note is never moved to a commit", function()
+    local n = vim.tbl_extend("force", lines_note("n1", "a.lua", R(3, 3), { "three" }, ""), { rev = WORKTREE })
+    eq({ notes = { n }, changes = {}, unread = 0 }, require("lookout.core.notes").follow({ n }, { placed(n, drifted(7, 7)) }, HEAD))
+  end)
+end)
 
 describe("markdown", function()
   it("no notes copy as nothing", function()

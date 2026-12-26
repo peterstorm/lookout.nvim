@@ -46,6 +46,7 @@ local gh = require("support.gh")
 local driver = require("support.driver")
 local closed = require("acceptance.support.closed_set")
 local confinement = require("acceptance.support.confinement")
+local disk = require("acceptance.support.disk")
 local nb = require("acceptance.support.nonblocking")
 
 local PR = 7
@@ -768,20 +769,6 @@ local function assert_non_blocking(o, what)
   nb.assert_non_blocking(o, what, LIMITS)
 end
 
----Runs `fn` with vim.uv.fs_fsync answering success at once, and restores it even when `fn` raises.
----@param fn fun()
-local function without_disk_flush(fn)
-  local fsync = vim.uv.fs_fsync
-  vim.uv.fs_fsync = function()
-    return true
-  end
-  local ok, err = pcall(fn)
-  vim.uv.fs_fsync = fsync
-  if not ok then
-    error(err, 0)
-  end
-end
-
 ---The first stand-in gh call of GraphQL operation `op`, or nil.
 local function first_call(op)
   for _, c in ipairs(gh.calls()) do
@@ -1452,7 +1439,7 @@ describe("CT-10 GitHub only through the user's gh", function()
     local o
     -- This case bounds the wait for gh. The store also flushes the review file and its directory
     -- synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
-    without_disk_flush(function()
+    disk.without_flush(function()
       o = observe(function()
         press("<C-s>")
       end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")

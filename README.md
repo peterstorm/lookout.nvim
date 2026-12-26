@@ -132,12 +132,13 @@ In editable files (checked-out PRs, private checkouts, branch reviews and catch-
 On a PR, `c`, `S` and `C` open a composer float: `<C-s>` or `:w` saves the draft, `q` keeps it
 and closes, `:q!` discards it. Drafts are anchored to the PR's pushed head and stored on disk
 until you submit; when the code under one changes they follow it, or land in the panel's
-Outdated section with the code they were written on, never on different code. A thread opens
-in a thread view: type a reply, `<C-s>` (or `:w`) posts it, `<C-r>` toggles resolved, `q`
-closes.
+Outdated section with the code they were written on, never on different code. Commenting on
+the lines a draft now stands on resumes it. A thread opens in a thread view: type a reply,
+`<C-s>` (or `:w`) posts it, `<C-r>` toggles resolved, `q` closes.
 
 `s` opens the submit view: `<Tab>` chooses Comment, Approve or Request changes (only Comment on
-your own PR and on merged or closed ones), `<C-s>` posts everything as one review, `q` cancels.
+your own PR and on merged or closed ones), `<C-s>` posts everything as one review, `q` cancels
+and keeps the body you typed for the next `s`.
 Drafts GitHub cannot place on the diff go into the review body, quoted with their code, and the
 view lists them before you confirm. Submission is exactly once: when GitHub gives no answer,
 the next `s` first asks GitHub whether the review arrived and never posts it twice.

@@ -13,8 +13,8 @@
 --
 -- What CT-7's acceptance tests observe (tests/acceptance/submit_spec.lua) is declared in the sections
 -- "On screen: the submit view" and "The GitHub boundary" below; the rest is the cross-module surface
--- consumers import. core/submit.lua (allowed_events, review_at, plan, match, settle_until, record_of,
--- replacement) and core/submit_machine.lua (transition, unmatched, hydrate) are the pure modules these
+-- consumers import. core/submit.lua (allowed_events, review_at, plan, match, holds_body, settle_until,
+-- record_of, replacement) and core/submit_machine.lua (transition, unmatched, hydrate) are the pure modules these
 -- shapes are read and built by.
 
 -- Events (FR-054, FR-055, NFR-013) -----------------------------------------------------------------------------
@@ -276,21 +276,28 @@
 --                                  "  <path>:<line>[-<last>][ (LEFT)]  <first body line>" followed by its
 --                                  snapshot, each line as "    > <code>" (FR-056); a file draft "  <path>  <first body line>"
 --     Both section headers are present, with 0 when empty.
---   The body editor, a buffer with buftype=acwrite: the current window when the view opens, empty. The
---   review body is its lines joined with "\n", trailing empty lines dropped.
+--   The body editor, a buffer with buftype=acwrite: the current window when the view opens. It starts with
+--   the review body typed before and not posted yet, else empty. The review body is its lines joined with
+--   "\n", trailing empty lines dropped. The tab keeps it, however the view closes but :q!, until a review
+--   holding it is posted.
 -- Its keys (keys.views.submit), in normal mode in the body editor:
 --   <Tab>  next_event: choose the next offered event, wrapping; with one offered event it stays
 --   <C-s>  confirm: submit the chosen event with the body; the view closes
---   q      cancel: close the view; nothing is sent
+--   q      cancel: close the view; nothing is sent, and the body is kept for the next s
+--   :q!    in the body editor: close the view and discard the body
 -- `s` with a live record opens no view: it reconciles (LC-1 retry). While a submission is in recorded,
 -- sent, reconciling or replacing, `s` does nothing.
 --
--- Outcomes, as the user sees them:
---   posted:   the sent drafts leave the panel ("Pending  0 drafts" when none other is left)
---   rejected: one line, result.describe(submit_rejected{per_thread, reason?}), naming each refused
---             thread's reason; every draft stays pending
---   unknown:  one line, result.describe(submit_unknown{pr, retry_after?}); after an in-window query found
---             no match, retry_after is the record's settle_until
+-- Outcomes, as the user sees them. Each ending of a submission says one line:
+--   posted:   that it was posted; the sent drafts leave the panel ("Pending  0 drafts" when none other is
+--             left). When the record could not be settled the line says that too, and that s finishes it:
+--             the drafts stay until then
+--   rejected: result.describe(submit_rejected{per_thread, reason?}), naming each refused thread's reason;
+--             every draft stays pending
+--   unknown:  result.describe(submit_unknown{pr, retry_after?}); after an in-window query found no match,
+--             retry_after is the record's settle_until
+--   lost:     a claim another session beat, nothing sent: that the drafts changed, that its submission is out
+--             (as unknown), or that it settled the record
 
 ---The label the submit view shows for an event.
 ---@alias lookout.ReviewEventLabel "Comment" | "Approve" | "Request changes"
@@ -307,11 +314,12 @@
 ---@field events lookout.NonEmptyPermittedEvents   allowed_events' answer in its order
 ---@field inline lookout.Draft[]            the drafts going inline (plan.inline's drafts, in its order)
 ---@field to_body lookout.Draft[]           plan.to_body, in body order
+---@field body string                       the body the editor starts with: typed before and not posted yet, or ""
 
 ---What the submit view reports.
 ---@class lookout.SubmitViewEvents
 ---@field confirm fun(choice: lookout.PermittedEvent, body: string)   <C-s>: one of model.events, itself (never a copy)
----@field cancel fun()                                                 q, or the view closed otherwise
+---@field cancel fun(body: string)                                     q, or the view closed otherwise: the body as typed, "" after :q!
 
 ---@class lookout.SubmitView
 ---@field open fun(tab: integer, model: lookout.SubmitViewModel, on: lookout.SubmitViewEvents)   opens the view, or redraws it when open (keeping the body and the chosen event when still offered)

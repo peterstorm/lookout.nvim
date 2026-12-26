@@ -201,6 +201,7 @@
 ---changed/gone → outdated (changed).
 ---relocation(a, at): head → its own lines; a drift whose old side holds them → relocate; one whose old side
 ---lacks them → outdated (changed); unreadable → outdated (unreadable).
+---stands_on(at, range): anchored or drifted at exactly `range`; never for an outdated one.
 ---place_line_draft(d, at): `at` runs from the file d's numbers count (its side at d.commit) to the same
 ---side's file loaded: the head file's drift for a RIGHT draft; for a LEFT one the base file's, from the base
 ---d.commit was diffed against to the base the tab loaded (identity when the base did not move).
@@ -217,6 +218,7 @@
 ---@field capture fun(lines: string[], range: lookout.LineRange): lookout.LinesAnchor
 ---@field relocate fun(a: lookout.LinesAnchor, d: lookout.Drift): lookout.Relocation
 ---@field relocation fun(a: lookout.LinesAnchor, at: lookout.ItemDrift): lookout.Relocation
+---@field stands_on fun(at: lookout.Relocation, range: lookout.LineRange): boolean
 ---@field place_file_draft fun(d: lookout.FileDraft): lookout.PlacedFileDraft
 ---@field place_line_draft fun(d: lookout.LineDraft, at: lookout.ItemDrift): lookout.PlacedLineDraft
 ---@field place_drafts fun(drafts: lookout.Draft[], drift_of: fun(side: lookout.Side, commit: lookout.Sha, path: lookout.RepoPath): lookout.ItemDrift): lookout.PlacedDraft[]

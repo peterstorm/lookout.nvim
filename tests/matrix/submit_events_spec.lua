@@ -244,7 +244,7 @@ describe("sibling: shell/submit_view", function()
   end
 
   local function model(events)
-    return { pr = 142, events = events, inline = {}, to_body = {} }
+    return { pr = 142, events = events, inline = {}, to_body = {}, body = "" }
   end
 
   for _, row in ipairs(ROWS) do
@@ -569,7 +569,9 @@ describe("through setup", function()
     local calls = cw.calls(OPS.submit)
     eq({ 1, 1 }, { #calls, #gh.list(REVIEWS) })
     eq("APPROVE", calls[1].variables.event)
-    eq({}, r.said())
+    eq({ "lookout: the review on PR #142 was posted" }, vim.tbl_map(function(n)
+      return n.msg
+    end, r.said()))
   end)
 end)
 

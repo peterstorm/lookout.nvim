@@ -932,6 +932,24 @@ describe("submit.match", function()
   end)
 end)
 
+describe("submit.holds_body", function()
+  it("a review holds the text typed for it: as its whole body, or before the sections of the drafts in it", function()
+    local submit = require("lookout.core.submit")
+    local typed = "Two blockers.\n\nSee below."
+    eq(true, submit.holds_body(record({ body = typed }), typed))
+    eq(true, submit.holds_body(record({ body = typed .. "\n\nsrc/a.lua:4\n```\nx\n```\nwhy?" }), typed))
+    eq(true, submit.holds_body(record({ body = "" }), ""))
+  end)
+
+  it("holds no other text: another body, a longer one, or one it only starts like", function()
+    local submit = require("lookout.core.submit")
+    for _, typed in ipairs({ "Other.", "Two blockers.\n\nMore", "Two", "Two blockers.\n" }) do
+      eq(false, submit.holds_body(record({ body = "Two blockers." }), typed), typed)
+    end
+    eq(false, submit.holds_body(record({ body = "" }), "typed"))
+  end)
+end)
+
 -- record_of and replacement ------------------------------------------------------------------------
 
 local ID, NOW, SUBMIT_MS = "rec-2", 1765450000, 60000

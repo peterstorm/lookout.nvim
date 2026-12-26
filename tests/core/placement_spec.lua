@@ -17,6 +17,19 @@ end
 
 local raises_precondition = require("core.support.contract").raises_precondition
 
+describe("stands_on", function()
+  it("anchored or drifted at exactly the lines asked about; an outdated item stands on none", function()
+    local p = placement()
+    for _, kind in ipairs({ "anchored", "drifted" }) do
+      local at = { kind = kind, range = R(3, 4) }
+      eq({ true, false, false, false }, { p.stands_on(at, R(3, 4)), p.stands_on(at, R(3, 3)), p.stands_on(at, R(4, 4)), p.stands_on(at, R(2, 5)) }, kind)
+    end
+    for _, cause in ipairs({ "changed", "unreadable" }) do
+      eq(false, p.stands_on({ kind = "outdated", cause = cause }, R(3, 4)), cause)
+    end
+  end)
+end)
+
 -- Items ---------------------------------------------------------------------------------------------------
 
 ---A draft on `range` of `lines`, written at COMMIT: a `line` or `range` comment, or a suggestion.

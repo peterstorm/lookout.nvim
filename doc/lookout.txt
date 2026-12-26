@@ -350,8 +350,8 @@ setup with a message naming both.
 
                                                            *lookout-composer*
 `c`, `S` and `C` open the composer under the line, titled with the place and
-showing the code it is about. Commenting again on the same lines resumes
-that draft.
+showing the code it is about. Commenting again on the lines a draft or note
+now stands on resumes it; an outdated one opens from the panel (`<CR>`).
 
   `<C-s>` or `:w`   `keys.views.composer.save`: save; the float stays open
   `q`             keep the text and close
@@ -378,7 +378,8 @@ until `R` in the panel, or Neovim regaining focus, reads the change again.
 
 On a commit, a branch or a catch-up there is no PR to post to: the same keys
 write local notes, kept the same way. `y` in the panel copies every note as
-markdown, each with its `path:line` and quoted code.
+markdown, each with its `path:line` and quoted code. In a branch review a
+note is on the working tree, so `c` on the base's side is refused.
 
                                                             *lookout-threads*
 GitHub's review threads show as signs (`●` open, `✓` resolved, `✎` your
@@ -392,8 +393,10 @@ the thread view: the conversation, and a reply area below it.
   `q`             `close`
   `:q!`           in the reply area: discard the reply
 
-A reply GitHub refuses keeps its text, stored until it posts or you discard
-it.
+One reply per thread is sent at a time: another `<C-s>` before GitHub has
+answered posts nothing and says so, and keeps what you typed. A reply that
+does not post (GitHub refuses it, or the call fails) keeps its text, stored
+until it posts or you discard it.
 
                                                              *lookout-submit*
 `s` opens the submit view: a summary of the drafts and an editor for the
@@ -401,7 +404,11 @@ review body. `keys.views.submit`:
 
   `<Tab>`   `next_event`: Comment, Approve or Request changes
   `<C-s>`   `confirm`: post everything as one review
-  `q`       `cancel`
+  `q`       `cancel`; the body is kept for the next `s`
+  `:q!`     in the editor: cancel and discard the body
+
+The review body you typed is kept while the review tab is open, whatever
+stops the submission, until a review holding it is posted.
 
 Only Comment is offered on your own PR and on merged or closed PRs. A draft
 GitHub cannot place on the diff goes into the review body as `path:line`
@@ -415,6 +422,8 @@ connection) the record stays: the next `s` first asks GitHub for your
 reviews on the PR and, finding the one sent, settles it without posting.
 If none is found it waits until the earlier request is surely over
 (`timeouts.submit_ms` rounded up, plus 30 seconds) and then posts once.
+Each submission ends with one message: posted, rejected and why, not known
+yet, or not sent because another session changed the drafts or was first.
 
 ==============================================================================
 8. HISTORY: BLAME, CATCH-UP, INTERDIFF                      *lookout-history*

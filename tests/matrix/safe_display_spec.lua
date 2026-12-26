@@ -1205,6 +1205,7 @@ describe("sibling: shell/submit_view", function()
         to_body = {
           { kind = "range", id = "d3", path = PATH, side = "LEFT", commit = SHA, range = { first = 1, last = #HOSTILE }, snapshot = HOSTILE, body = HOSTILE[7] },
         },
+        body = body,
       }
       local _, marks = record_extmarks(function()
         require("lookout.shell.submit_view").new(CONFIG).open(vim.api.nvim_get_current_tabpage(), model, { confirm = function() end, cancel = function() end })

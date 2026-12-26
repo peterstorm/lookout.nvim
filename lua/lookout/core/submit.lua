@@ -417,6 +417,15 @@ function M.match(record, reviews)
   return nil
 end
 
+---Whether the review `record` sent holds `typed`, the text of a review body: it is the whole body, or its
+---start, before the sections of the drafts sent in it (M.plan joins them so).
+---@param record lookout.SubmissionRecord
+---@param typed string
+---@return boolean
+function M.holds_body(record, typed)
+  return record.body == typed or vim.startswith(record.body, typed .. "\n\n")
+end
+
 -- Record and replacement ------------------------------------------------------------------------------
 
 ---The revision `doc` holds of a draft the plan sends. A draft it lacks is a defect, raised at

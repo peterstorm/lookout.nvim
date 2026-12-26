@@ -22,7 +22,7 @@ local MOVED_RULE_SPECS = vim.tbl_map(function(name)
 end, {
   "git_parse", "gh_mutation", "gh_parse", "time", "store_parse", "store_merge", "relay_item", "threads", "target",
   "history", "review", "drift", "hunks", "placement", "placement_span", "first_ranges", "submit_machine",
-  "submit",
+  "submit", "compose", "drafts", "notes",
 })
 
 local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "architecture.source" }

@@ -1,7 +1,7 @@
 -- core/drafts: review comments not yet submitted (FR-052, FR-053, FR-105, AD-27). Pure: ids and file lines
 -- arrive as parameters. A draft is created per kind (line, range, suggestion, file) and resumed by the
--- request that would edit it; an outdated one can become a file draft (to_file). Where a draft stands on the
--- loaded head is core/placement's to decide.
+-- request on the lines it now stands on; an outdated one can become a file draft (to_file). Where a draft
+-- stands on the loaded head is core/placement's to decide.
 
 local placement = require("lookout.core.placement")
 local text = require("lookout.core.text")
@@ -159,38 +159,34 @@ end
 
 -- Resuming ------------------------------------------------------------------------------------------------
 
----@param a lookout.LineRange
----@param b lookout.LineRange
----@return boolean
-local function same_range(a, b)
-  return a.first == b.first and a.last == b.last
-end
-
 ---Whether a draft on req's path is the one req would edit, per request kind.
----@type table<string, fun(d: lookout.Draft, req: lookout.ComposeRequest): boolean>
+---@type table<string, fun(p: lookout.PlacedDraft, req: lookout.ComposeRequest): boolean>
 local EDITS = {
-  comment = function(d, req)
-    return (d.kind == "line" or d.kind == "range") and d.side == req.side and same_range(range_of(d), req.range)
+  comment = function(p, req)
+    local d = p.draft
+    return (d.kind == "line" or d.kind == "range") and d.side == req.side and placement.stands_on(p.relocation, req.range)
   end,
-  suggestion = function(d, req)
-    return d.kind == "suggestion" and same_range(d.range, req.range)
+  suggestion = function(p, req)
+    return p.draft.kind == "suggestion" and placement.stands_on(p.relocation, req.range)
   end,
-  file = function(d)
-    return d.kind == "file"
+  file = function(p)
+    return p.kind == "file"
   end,
 }
 
----The draft req would edit: a comment on the same path, side and lines; a suggestion on the same path
----and lines; for a file request, the path's file draft (whichever side it was written on). nil when
----there is none.
----@param drafts lookout.Draft[]
+---The draft req would edit: a comment on the same path and side that now stands on req's lines; a
+---suggestion on the same path that does; for a file request, the path's file draft (whichever side it was
+---written on). nil when there is none. The line numbers a draft was written with decide nothing: they count
+---the file at its own commit, and may name other code here. The draft comes back as stored, its commit and
+---code its own.
+---@param placed lookout.PlacedDraft[]  where the drafts stand on the content req's lines count
 ---@param req lookout.ComposeRequest
 ---@return lookout.Draft?
-function M.resume(drafts, req)
+function M.resume(placed, req)
   local edits = assert(EDITS[req.kind], "resume needs a comment, suggestion or file request")
-  for _, d in ipairs(drafts) do
-    if d.path == req.path and edits(d, req) then
-      return d
+  for _, p in ipairs(placed) do
+    if p.draft.path == req.path and edits(p, req) then
+      return p.draft
     end
   end
   return nil

@@ -1,12 +1,14 @@
 -- core/placement: where a stored line draft or line note stands on the loaded content (FR-010, FR-053,
 -- FR-064, FR-107, AD-3, AD-6). The one placement rule, pure: anchors, item drifts and file lines arrive as
 -- parameters, and every relocation goes through core/drift. What a place_* function answers is recomputed at
--- each call, never stored. The one place written back is a working-tree note's own range, which
--- worktree_relocations moves with its code (below).
+-- each call, never stored. A stored range has two writers, both of notes: worktree_relocations moves a
+-- working-tree note's range with its code (below), and the note copy (`y`, core/notes.follow) puts a commit
+-- note whose lines moved at its new lines on the commit reviewed. A draft's lines never change.
 --
 --   capture, relocate      an anchor (lines and the code on them), and where a drift puts it
 --   relocation             the same through an item drift (lookout.ItemDrift): written on the loaded
 --                          content, a drift to it, or a drift that could not be read
+--   stands_on              whether a relocation is exactly the lines asked about: what a comment resumes
 --   place_line_draft, place_line_note, place_drafts
 --                          a draft, or a note written at a commit, through its item drift
 --   place_worktree_note    a branch review's note, on the working tree's content
@@ -75,6 +77,14 @@ function M.relocation(a, at)
   end
   assert(kind == "unreadable", "placing a line item needs its ItemDrift: head, drift or unreadable")
   return { kind = "outdated", cause = "unreadable" }
+end
+
+---Whether an item relocated to `at` stands on exactly `range`. An outdated one stands on no line.
+---@param at lookout.Relocation
+---@param range lookout.LineRange  counted on the content the item was placed on
+---@return boolean
+function M.stands_on(at, range)
+  return at.kind ~= "outdated" and at.range.first == range.first and at.range.last == range.last
 end
 
 -- Drafts --------------------------------------------------------------------------------------------------

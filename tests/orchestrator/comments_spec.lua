@@ -369,20 +369,38 @@ local function shared()
   return s
 end
 
+---The events the latest drawing of `tab`'s thread view holds.
+---@param shown { tab: integer, on: lookout.ThreadViewEvents }[]
+---@param tab integer
+---@return lookout.ThreadViewEvents
+local function last_on(shown, tab)
+  return vim.iter(shown):rev():find(function(s)
+    return s.tab == tab
+  end).on
+end
+
 ---One Neovim: its Comments and recording views. `on_notify`, when a test sets it, runs as each message shows.
 local function session(s)
   s.sessions = s.sessions + 1
   local me = s.sessions
-  local n = { s = s, notified = {}, logged = {}, hovers = 0, work = 0, ids = 0, composers = {}, shown = {}, peeks = {}, submits = {}, signs = {} }
+  local n = { s = s, notified = {}, logged = {}, hovers = 0, work = 0, ids = 0, composers = {}, shown = {}, viewing = {}, peeks = {}, submits = {}, signs = {} }
   n.view = {
     composer = {
       open = function(model, at, on)
         n.composers[#n.composers + 1] = { model = model, at = at, on = on }
       end,
     },
+    -- One view per tab, as shell/thread_view keeps it: `n.viewing` is the thread each tab's view shows (a test
+    -- closes it by clearing that), and an update of any other thread draws nothing. `n.shown` is every drawing.
     thread = {
       show = function(tab, model, on)
+        n.viewing[tab] = model.thread.id
         n.shown[#n.shown + 1] = { tab = tab, model = model, on = on }
+      end,
+      update = function(tab, model)
+        if n.viewing[tab] == model.thread.id then
+          n.shown[#n.shown + 1] = { tab = tab, model = model, on = last_on(n.shown, tab) }
+        end
       end,
       peek = function(list, at)
         n.peeks[#n.peeks + 1] = { threads = list, at = at }
@@ -753,6 +771,66 @@ describe("composing", function()
     end, s.store.live(PR_KEY, "drafts")))
   end)
 
+  -- group.resume-by-placement: OLD's line 3 is line 5 of the head the tab shows, and its line 7 was rewritten.
+  describe("group.resume-by-placement", function()
+    local PR_SPAN = { kind = "pr", base = MB, head = HEAD, pr = { number = PR, base_oid = BASE } }
+    local COMMITS_SPAN = { kind = "commits", base = OLD, head = HEAD }
+
+    it("c on the old line number of a draft that moved starts a draft on the code there now; c where the draft stands resumes it, its commit and code kept", function()
+      local s = shared()
+      local old = line_draft("old3", 3, "about l3", OLD)
+      seed_drafts(s, { old })
+      local n = session(s)
+      local tab = open_tab(n, pr_target(), { span = PR_SPAN })
+
+      local fresh = comment(n, tab, 3)
+      truthy(fresh.model.draft.id ~= "old3", "line 3 now holds other code, so another draft")
+      eq({ { "" }, { HEAD_LINES[3] } }, { fresh.model.lines, fresh.model.code })
+      fresh.on.save({ "about l1" })
+      local again = comment(n, tab, 5)
+      eq({ "old3", { "about l3" } }, { again.model.draft.id, again.model.lines })
+      again.on.save({ "about l3, still" })
+
+      local stored = {}
+      for _, d in ipairs(s.store.live(PR_KEY, "drafts")) do
+        stored[d.id] = { d.commit, d.line, d.snapshot, d.body }
+      end
+      eq({
+        old3 = { OLD, 3, { "l3" }, "about l3, still" },
+        [fresh.model.draft.id] = { HEAD, 3, { "l1" }, "about l1" },
+      }, stored)
+    end)
+
+    it("c on the line number of an outdated draft starts a new draft, and the outdated one stays as it was", function()
+      local s = shared()
+      local old = line_draft("old7", 7, "about l7", OLD)
+      seed_drafts(s, { old })
+      local n = session(s)
+      local tab = open_tab(n, pr_target(), { span = PR_SPAN })
+      local fresh = comment(n, tab, 7)
+      truthy(fresh.model.draft.id ~= "old7", "an outdated draft stands on no line")
+      fresh.on.save({ "about l5" })
+      eq(2, #s.store.live(PR_KEY, "drafts"))
+      eq(old, vim.iter(s.store.live(PR_KEY, "drafts")):find(function(d)
+        return d.id == "old7"
+      end))
+    end)
+
+    it("a note is resumed where it stands, never at the line number it was written at", function()
+      local s = shared()
+      local key = repo.review_key(SINCE_TARGET)
+      local old = { kind = "lines", id = "n3", path = PATH, rev = { kind = "commit", sha = OLD }, range = { first = 3, last = 3 }, snapshot = { "l3" }, body = "about l3" }
+      s.store.seed(key, { { kind = "put_note", note = old } })
+      local n = session(s)
+      local tab = open_tab(n, SINCE_TARGET, { span = COMMITS_SPAN })
+      truthy(comment(n, tab, 3).model.draft.id ~= "n3", "line 3 now holds other code")
+      local again = comment(n, tab, 5)
+      eq({ "n3", { "about l3" } }, { again.model.draft.id, again.model.lines })
+      again.on.save({ "still" })
+      eq({ vim.tbl_extend("force", old, { body = "still" }) }, s.store.live(key, "notes"))
+    end)
+  end)
+
   it("AS-043: q keeps the text; :q! deletes a stored draft and stores nothing for a draft never saved", function()
     local s = shared()
     local n = session(s)
@@ -892,6 +970,51 @@ describe("composing", function()
     eq({}, s.objects.needs, "no object read for the working tree")
   end)
 
+  it("c on the base's side of a branch review says why and opens nothing; C there still notes the whole file", function()
+    local s = shared()
+    local n = session(s)
+    local tab = open_tab(n, BRANCH_TARGET)
+    local at = { win = pane(OLD_LINES), line = 2 }
+    n.c:compose(tab.tab, { kind = "comment", path = PATH, side = "LEFT", range = { first = 2, last = 2 } }, at)
+    eq({ {}, 1 }, { n.composers, #n.notified })
+    truthy(n.notified[1]:find("working tree", 1, true), n.notified[1])
+    n.c:compose(tab.tab, { kind = "file", path = PATH, side = "LEFT" }, at)
+    eq({ 1, 1 }, { #n.composers, #n.notified })
+  end)
+
+  it("saving a note keeps the lines Review moved it to while the composer was open, and changes only its text", function()
+    local s = shared()
+    local key = repo.review_key(BRANCH_TARGET)
+    local n = session(s)
+    local tab = open_tab(n, BRANCH_TARGET)
+    local composer = comment(n, tab, 2, 2, { "x", "y", "z" })
+    composer.on.save({ "why y?" })
+    local moved = vim.tbl_extend("force", s.store.live(key, "notes")[1], { range = { first = 6, last = 6 } })
+    tab.state:apply({ { kind = "put_note", note = moved } }, function() end)
+    composer.on.keep({ "why y, really?" })
+    eq({ vim.tbl_extend("force", moved, { body = "why y, really?" }) }, s.store.live(key, "notes"))
+
+    n.c:discard(tab.tab, moved.id)
+    composer.on.keep({ "typed on" })
+    eq({ "typed on" }, vim.tbl_map(function(note)
+      return note.body
+    end, s.store.live(key, "notes")), "deleted meanwhile: the text is stored all the same")
+  end)
+
+  it("a window closed while c reads the lines gets no composer, and one line says so", function()
+    local s = shared()
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    vim.cmd("split")
+    local win = pane(HEAD_LINES)
+    s.objects.hold = true
+    n.c:compose(tab.tab, { kind = "comment", path = PATH, side = "RIGHT", range = { first = 5, last = 5 } }, { win = win, line = 5 })
+    vim.api.nvim_win_close(win, true)
+    s.objects.release()
+    eq({ {}, 1 }, { n.composers, #n.notified })
+    truthy(n.notified[1]:find("window", 1, true) and n.notified[1]:find(PATH, 1, true), n.notified[1])
+  end)
+
   it("AS-046: <CR> edits an outdated draft; C turns it into a file-level draft with the same id; :q! there keeps it", function()
     local s = shared()
     seed_drafts(s, { line_draft("old7", 7, "was here", OLD) })
@@ -955,11 +1078,107 @@ describe("threads", function()
     last(n.shown).on.send("thanks, done")
     eq({ id = "PRRT_open", body = "thanks, done" }, { id = s.gh.calls[#s.gh.calls].id, body = s.gh.calls[#s.gh.calls].body })
     local model = last(n.shown).model
-    eq({ kind = "empty" }, model.reply)
+    eq({ kind = "posted", text = "thanks, done" }, model.reply)
     eq(2, #model.thread.comments)
     eq(2, #tab.state:threads()[1].comments, "the state holds the reply")
     eq(1, n.work)
     eq({}, s.store.live(PR_KEY, "drafts"), "a reply is no draft")
+  end)
+
+  describe("group.reply-once", function()
+    ---The reply calls GitHub got, by body.
+    local function replies(s)
+      return vim.iter(s.gh.calls):filter(function(c)
+        return c.op == "reply"
+      end):map(function(c)
+        return c.body
+      end):totable()
+    end
+
+    it("a second send while the first reply is in flight posts nothing and says it is still being sent", function()
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      n.c:open_thread(tab.tab, "PRRT_open")
+      local on = last(n.shown).on
+      s.g.holding.reply = true
+      on.send("thanks")
+      eq({}, n.notified)
+      on.send("thanks")
+      eq({ "thanks" }, replies(s), "one mutation")
+      eq(1, #n.notified)
+      truthy(n.notified[1]:find("still being sent", 1, true), n.notified[1])
+      s.g.release("reply")
+      eq(2, #s.gh.list[1].comments, "GitHub holds one reply beside the opener")
+      on.send("and more")
+      eq({ "thanks", "and more" }, replies(s), "answered: the next reply goes out")
+    end)
+
+    it("another thread's reply goes out while one is in flight", function()
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      s.g.holding.reply = true
+      n.c:reply(tab.tab, "PRRT_open", "one")
+      n.c:reply(tab.tab, "PRRT_done", "two")
+      eq({ { "one", "two" }, {} }, { replies(s), n.notified })
+    end)
+
+    it("a refusal, a lost answer and a defect each end the flight: the next send goes out", function()
+      for name, fails in pairs({
+        refused = function(cb)
+          cb(err({ kind = "reply_refused", action = "reply", reason = "locked" }))
+        end,
+        lost = function(cb)
+          cb(err({ kind = "fetch_failed", from = "github", op = "reply", detail = "timed out" }))
+        end,
+        raised = function()
+          error("gh broke")
+        end,
+      }) do
+        local s = shared()
+        local n = session(s)
+        local tab = open_tab(n, pr_target())
+        local real = s.gh.reply
+        s.gh.reply = function(_, _, cb)
+          fails(cb)
+        end
+        surfaced(function()
+          n.c:reply(tab.tab, "PRRT_open", "first")
+        end)
+        s.gh.reply = real
+        n.c:reply(tab.tab, "PRRT_open", "second")
+        eq({ "second" }, replies(s), name)
+      end
+    end)
+
+    it("a second resolve toggle while one is in flight sends nothing and says so; the next one goes out", function()
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      n.c:open_thread(tab.tab, "PRRT_open")
+      local on = last(n.shown).on
+      s.g.holding.resolve = true
+      on.toggle_resolved()
+      on.toggle_resolved()
+      eq({ 1, 0, 1 }, { s.gh.count("resolve"), s.gh.count("unresolve"), #n.notified })
+      s.g.release("resolve")
+      on.toggle_resolved()
+      eq({ 1, 1, 1 }, { s.gh.count("resolve"), s.gh.count("unresolve"), #n.notified })
+    end)
+
+    it("a refused toggle is answered: the next one goes out while the threads are still being read again", function()
+      local s = shared()
+      s.gh.refuse.resolve = "no permission"
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      s.g.holding.threads = true
+      n.c:toggle_resolved(tab.tab, "PRRT_open")
+      eq(1, #s.g.held, "the threads are being read again")
+      n.c:toggle_resolved(tab.tab, "PRRT_open")
+      eq({ 2, 2 }, { s.gh.count("resolve"), #n.notified })
+      eq(n.notified[1], n.notified[2], "the refusal, not that it is in flight")
+    end)
   end)
 
   it("AS-041: a refused reply shows GitHub's reason once, keeps its text and stores it; reopening restores it; a retry that posts ends it", function()
@@ -979,9 +1198,69 @@ describe("threads", function()
     eq({ kind = "restore", text = "please reconsider" }, last(again.shown).model.reply)
     s.gh.refuse.reply = nil
     last(again.shown).on.send("please reconsider")
-    eq({ kind = "empty" }, last(again.shown).model.reply)
+    eq({ kind = "posted", text = "please reconsider" }, last(again.shown).model.reply)
     eq({}, s.store.live(PR_KEY, "refused"))
     eq(0, n.work, "a refused reply is no review work")
+  end)
+
+  it("a late answer to a reply or a toggle opens no view the user closed and replaces no other thread's", function()
+    for _, act in ipairs({ "send", "toggle_resolved" }) do
+      for _, refuse in ipairs({ false, "locked" }) do
+        for _, now in ipairs({ false, "PRRT_done" }) do
+          local case = ("%s, %s, then %s"):format(act, refuse or "taken", now or "closed")
+          local s = shared()
+          local call = act == "send" and "reply" or "resolve"
+          s.gh.refuse[call] = refuse or nil
+          local n = session(s)
+          local tab = open_tab(n, pr_target())
+          n.c:open_thread(tab.tab, "PRRT_open")
+          s.g.holding[call] = true
+          last(n.shown).on[act]("too late?")
+          if now then
+            n.c:open_thread(tab.tab, now)
+          else
+            n.viewing[tab.tab] = nil
+          end
+          local shown = #n.shown
+          s.g.release(call)
+          eq({ shown, now or nil }, { #n.shown, n.viewing[tab.tab] }, case)
+          eq((act == "send" and refuse) and { "too late?" } or {}, vim.tbl_map(function(r)
+            return r.text
+          end, s.store.live(PR_KEY, "refused")), case .. ": refused text is stored all the same")
+        end
+      end
+    end
+  end)
+
+  it("a reply whose call fails keeps its text too: stored, and in the reply area when the thread is opened again", function()
+    local s = shared()
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    n.c:open_thread(tab.tab, "PRRT_open")
+    local FAILED = { kind = "fetch_failed", from = "github", op = "reply", detail = "timed out" }
+    local real, answer = s.gh.reply, nil
+    s.gh.reply = function(_, _, cb)
+      answer = cb
+    end
+    last(n.shown).on.send("a long reply")
+    n.viewing[tab.tab] = nil -- q
+    answer(err(FAILED))
+    s.gh.reply = real
+    eq({ result.describe(FAILED) }, n.notified)
+    n.c:open_thread(tab.tab, "PRRT_open")
+    eq({ kind = "restore", text = "a long reply" }, last(n.shown).model.reply)
+    last(n.shown).on.send("a long reply")
+    eq({}, s.store.live(PR_KEY, "refused"), "posted: nothing kept")
+  end)
+
+  it("send answers whether the reply went out", function()
+    local s = shared()
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    s.g.holding.reply = true
+    eq({ true, false }, { n.c:reply(tab.tab, "PRRT_open", "one"), n.c:reply(tab.tab, "PRRT_open", "two") })
+    tab.close()
+    eq(false, n.c:reply(tab.tab, "PRRT_done", "three"))
   end)
 
   it("AS-041: :q! in the reply area drops a kept refused reply", function()
@@ -1189,7 +1468,7 @@ describe("submission", function()
     eq("PR_142", call.plan.pr_id)
     eq({}, s.store.live(PR_KEY, "drafts"))
     eq({}, s.store.live(PR_KEY, "submissions"))
-    eq({ 1, 1, {} }, { #s.gh.reviews, n.work, n.notified })
+    eq({ 1, 1, { "lookout: the review on PR #142 was posted" } }, { #s.gh.reviews, n.work, n.notified })
   end)
 
   it("FR-057: s while the submission is in flight opens nothing and queries nothing", function()
@@ -1365,7 +1644,7 @@ describe("submission", function()
     view.on.confirm(view.model.events[1], "From a stale tab.")
     eq({ 1, 1 }, { s.gh.count("submit"), #s.gh.reviews })
     truthy(stale_tab.state:loaded().doc.drafts.a.deleted, "the stale tab adopted the posted drafts' end")
-    eq(1, #stale.notified)
+    eq({ "lookout: the drafts changed in another session before the review was sent, so nothing was sent; s shows them again" }, stale.notified)
   end)
 
   it("FR-057: two sessions pressing s past the window on a record with no review post one review", function()
@@ -1447,8 +1726,8 @@ describe("submission", function()
   -- Each await of a submission but the post (AS-026). `held`: the call left unanswered as the tab closes.
   -- `first`: how the post of an earlier review ended (its `pick`th event), its record live, so the press is an
   -- s past its window, in a tab of `target` when given. `answer`: how the press's own post ends (default
-  -- posted). Before the close the press has said `said` messages and sent `sends` reviews; after it the file
-  -- holds `drafts` and `records`.
+  -- posted). Before the close the press has sent `sends` reviews and said nothing, its one line being its end's;
+  -- after it the file holds `drafts` and `records`.
   for _, case in ipairs({
     { name = "the login read of s", held = "viewer", press = "s", drafts = 3, records = 0 },
     { name = "the merge base read of s", held = "merge_base", press = "s", drafts = 3, records = 0 },
@@ -1458,15 +1737,15 @@ describe("submission", function()
     { name = "the diff read of a confirm", held = "diff", press = "confirm", drafts = 3, records = 0 },
     { name = "its claim", held = "claim", press = "confirm", drafts = 3, records = 1 },
     { name = "its settle", held = "settle", press = "confirm", sends = 1, drafts = 0, records = 0 },
-    { name = "the settle of a rejection", held = "settle", press = "confirm", answer = "rejected", said = 1, sends = 1, drafts = 3, records = 0 },
+    { name = "the settle of a rejection", held = "settle", press = "confirm", answer = "rejected", sends = 1, drafts = 3, records = 0 },
     { name = "the check of my reviews", held = "my_reviews", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the settle of a match", held = "settle", press = "s", first = "lands", drafts = 0, records = 0 },
     { name = "the merge base read of a replace", held = "merge_base", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the diff read of a replace", held = "diff", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the claim of a replace", held = "claim", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the settle of a replace", held = "settle", press = "s", first = "lost", sends = 1, drafts = 0, records = 0 },
-    { name = "the settle of a rejected replace", held = "settle", press = "s", first = "lost", answer = "rejected", said = 1, sends = 1, drafts = 3, records = 0 },
-    { name = "the settle of an unofferable replace", held = "settle", press = "s", first = "lost", pick = 2, target = pr_target(MERGED), said = 1, drafts = 3, records = 0 },
+    { name = "the settle of a rejected replace", held = "settle", press = "s", first = "lost", answer = "rejected", sends = 1, drafts = 3, records = 0 },
+    { name = "the settle of an unofferable replace", held = "settle", press = "s", first = "lost", pick = 2, target = pr_target(MERGED), drafts = 3, records = 0 },
   }) do
     it("FR-034: a submission whose tab closes at " .. case.name .. " ends there: nothing is said, shown or sent, and one review is posted in the end", function()
       local s = shared()
@@ -1502,7 +1781,7 @@ describe("submission", function()
       s.objects.defer = nil
       s.objects.release()
       s.g.release()
-      eq({ views, notified + (case.said or 0), sends + (case.sends or 0) }, { #n.submits, #n.notified, s.gh.count("submit") })
+      eq({ views, notified, sends + (case.sends or 0) }, { #n.submits, #n.notified, s.gh.count("submit") })
       eq({ case.drafts, case.records }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") })
 
       s.now = s.now + WINDOW
@@ -1710,7 +1989,200 @@ describe("submission", function()
     eq({ drafts = 0, records = 0, reviews = 1 }, held_in(w.s))
   end)
 
-  it("LC-1: a posted review whose settle fails says so once and keeps the record and the drafts; the next s, inside the window or past it, settles it without a second submit", function()
+  ---Runs `other` just before `store`'s next claim, as another session writing the file first would.
+  local function beaten(store, other)
+    local claim = store.claim_submission
+    store.claim_submission = function(...)
+      store.claim_submission = claim
+      other()
+      return claim(...)
+    end
+  end
+
+  it("LC-1: a replace beaten by another session's edit of a draft says that the drafts changed and nothing was sent; the next s sends them as they are now", function()
+    local w = past_window(1, pr_target())
+    beaten(w.s.store, function()
+      w.s.store.seed(PR_KEY, { { kind = "put_draft", draft = line_draft("a", 3, "edited elsewhere") } })
+    end)
+    w.n.c:submit(w.tab.tab)
+    eq({ "lookout: the drafts changed in another session before the review was sent, so nothing was sent; s asks GitHub about it again, then sends them as they are now" }, w.n.notified)
+    eq({ "my_reviews" }, w.s.gh.ops(w.from))
+    eq({ drafts = 3, records = 1, reviews = 0 }, held_in(w.s))
+    w.n.c:submit(w.tab.tab)
+    eq({ drafts = 0, records = 0, reviews = 1 }, held_in(w.s))
+    eq("edited elsewhere", w.s.gh.reviews[1].plan.inline[1].body)
+  end)
+
+  it("LC-1: a replace that finds its record settled by another session says so and sends nothing; the next s opens the view", function()
+    local w = past_window(1, pr_target())
+    beaten(w.s.store, function()
+      w.s.store.settle_submission(PR_KEY, { kind = "rejected", record_id = w.old.id }, function() end)
+    end)
+    w.n.c:submit(w.tab.tab)
+    eq({ "lookout: another session settled the recorded review meanwhile, so nothing was sent; s shows the drafts still pending" }, w.n.notified)
+    eq({ "my_reviews" }, w.s.gh.ops(w.from))
+    w.n.c:submit(w.tab.tab)
+    eq({ 1, 1 }, { #w.n.submits, #w.n.notified })
+  end)
+
+  it("LC-1: a replace beaten by another session's replace names that one's window", function()
+    local w = past_window(1, pr_target())
+    local other = other_record(NOW + WINDOW, NOW + 2 * WINDOW)
+    beaten(w.s.store, function()
+      w.s.store.claim(PR_KEY, { kind = "replace", expected_id = w.old.id, record = other })
+    end)
+    w.n.c:submit(w.tab.tab)
+    eq({ unknown_line(NOW + 2 * WINDOW) }, w.n.notified)
+    eq({ { "my_reviews" }, { other } }, { w.s.gh.ops(w.from), w.s.store.live(PR_KEY, "submissions") })
+  end)
+
+  it("LC-1: a rejection whose settle fails says both in one line and keeps the record; the next s asks GitHub before anything else", function()
+    local FAILED = { kind = "local_failed", op = "store.settle", detail = "disk full" }
+    local s = shared()
+    seed_three(s)
+    s.gh.submits = { "rejected" }
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    local restore = failing(s.store, "settle_submission", FAILED)
+    submit(n, tab)
+    eq(1, #n.notified)
+    for _, part in ipairs({ "line must be part of the diff", result.reason(FAILED), "s asks GitHub about it again first" }) do
+      truthy(n.notified[1]:find(part, 1, true), n.notified[1])
+    end
+    eq({ drafts = 3, records = 1, reviews = 0 }, held_in(s))
+    restore()
+    local calls = #s.gh.calls
+    n.c:submit(tab.tab)
+    eq({ "my_reviews" }, s.gh.ops(calls))
+  end)
+
+  it("LC-1: an unofferable replace whose settle fails says both in one line and keeps the record and the drafts", function()
+    local FAILED = { kind = "local_failed", op = "store.settle", detail = "disk full" }
+    local w = past_window(2, pr_target(MERGED))
+    local restore = failing(w.s.store, "settle_submission", FAILED)
+    w.n.c:submit(w.tab.tab)
+    eq(1, #w.n.notified)
+    for _, part in ipairs({ "never reached GitHub", result.reason(FAILED) }) do
+      truthy(w.n.notified[1]:find(part, 1, true), w.n.notified[1])
+    end
+    eq({ drafts = 3, records = 1, reviews = 0 }, held_in(w.s))
+    restore()
+    w.n.c:submit(w.tab.tab)
+    eq({ drafts = 3, records = 0, reviews = 0 }, held_in(w.s))
+  end)
+
+  describe("the typed review body", function()
+    local FAILED = { kind = "local_failed", op = "any", detail = "disk full" }
+
+    ---The body the next s opens its view with.
+    local function offered(n, tab)
+      local before = #n.submits
+      n.c:submit(tab.tab)
+      eq(before + 1, #n.submits, "the submit view opened")
+      return last(n.submits).model.body
+    end
+
+    it("is offered again after a confirm that sent nothing: a failed login, diff or claim, a lost claim, a rejection", function()
+      for name, case in pairs({
+        login = { port = function(s) return s.gh, "viewer" end, fresh = true },
+        diff = { port = function(s) return s.objects.answers, "diff" end },
+        claim = { port = function(s) return s.store, "claim_submission" end },
+        ["lost claim"] = { beat = true },
+        rejection = { outcome = "rejected" },
+      }) do
+        local s = shared()
+        seed_three(s)
+        s.gh.submits = { case.outcome }
+        local n = session(s)
+        local tab = open_tab(n, pr_target())
+        local restore = function() end
+        if case.port then
+          local port, call = case.port(s)
+          if call == "diff" then
+            local real = port.diff
+            port.diff = function()
+              return err(FAILED)
+            end
+            restore = function()
+              port.diff = real
+            end
+          else
+            restore = failing(port, call, FAILED)
+          end
+        elseif case.beat then
+          beaten(s.store, function()
+            s.store.seed(PR_KEY, { { kind = "put_draft", draft = line_draft("a", 3, "edited elsewhere") } })
+          end)
+        end
+        n.c:confirm(tab.tab, submit_core.allowed_events(pr_target(), "dave")[1], "Long typed body.")
+        restore()
+        eq(0, #s.gh.reviews, name)
+        eq("Long typed body.", offered(n, tab), name)
+      end
+    end)
+
+    it("is offered again after a cancel, as the view reported it, and is empty at first", function()
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      eq("", offered(n, tab))
+      last(n.submits).on.cancel("half a thought")
+      eq("half a thought", offered(n, tab))
+      last(n.submits).on.cancel("")
+      eq("", offered(n, tab), "discarded")
+    end)
+
+    it("is dropped once a review holding it is posted, answered at once or found by the next s", function()
+      for _, outcome in ipairs({ "posted", "lands" }) do
+        local s = shared()
+        seed_three(s) -- one draft goes into the body, after the typed text
+        s.gh.submits = { outcome }
+        local n = session(s)
+        local tab = open_tab(n, pr_target())
+        submit(n, tab, "Typed body.")
+        if outcome == "lands" then
+          n.c:submit(tab.tab)
+        end
+        eq({ 1, "" }, { #s.gh.reviews, offered(n, tab) }, outcome)
+      end
+    end)
+
+    it("outlives another session's review: posting that one does not drop it", function()
+      local s = shared()
+      seed_three(s)
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      n.c:submit(tab.tab)
+      local view = last(n.submits)
+      local peer = session(s)
+      s.gh.submits = { "lands" }
+      submit(peer, open_tab(peer, pr_target()), "From the peer.")
+      view.on.confirm(view.model.events[1], "Mine, unsent.")
+      eq(1, s.gh.count("submit"))
+      n.c:submit(tab.tab) -- finds and settles the peer's
+      eq({ 1, {} }, { #s.gh.reviews, s.store.live(PR_KEY, "submissions") })
+      eq("Mine, unsent.", offered(n, tab))
+    end)
+  end)
+
+  it("an s whose diff is read only after an earlier s's view was confirmed opens no second view", function()
+    local s = shared()
+    seed_three(s)
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    n.c:submit(tab.tab)
+    local view = last(n.submits)
+    s.objects.hold = true
+    n.c:submit(tab.tab)
+    s.g.holding.submit = true
+    view.on.confirm(view.model.events[1], "Once.")
+    s.objects.release()
+    eq({ 1, 1 }, { #n.submits, s.gh.count("submit") })
+    s.g.release("submit")
+    eq(1, #s.gh.reviews)
+  end)
+
+  it("LC-1: a posted review whose settle fails says that it was posted and that s finishes it, and keeps the record and the drafts; the next s, inside the window or past it, settles it without a second submit", function()
     local FAILED = { kind = "local_failed", op = "store.settle", detail = "disk full" }
     for _, later in ipairs({ 2, WINDOW }) do
       local s = shared()
@@ -1719,7 +2191,7 @@ describe("submission", function()
       local tab = open_tab(n, pr_target())
       local restore = failing(s.store, "settle_submission", FAILED)
       submit(n, tab)
-      eq({ result.describe(FAILED) }, n.notified)
+      eq({ ("lookout: the review on PR #142 was posted, but its record could not be settled (%s); s finishes it, posting nothing"):format(result.reason(FAILED)) }, n.notified)
       eq({ drafts = 3, records = 1, reviews = 1 }, held_in(s))
 
       restore()
@@ -1727,7 +2199,7 @@ describe("submission", function()
       local calls, views = #s.gh.calls, #n.submits
       n.c:submit(tab.tab)
       eq({ "my_reviews" }, s.gh.ops(calls), "no second submit")
-      eq({ 1, views }, { #n.notified, #n.submits }, "nothing more is said, no submit view opens")
+      eq({ 2, "lookout: the review on PR #142 was posted", views }, { #n.notified, last(n.notified), #n.submits }, "no submit view opens")
       eq({ drafts = 0, records = 0, reviews = 1 }, held_in(s))
     end
   end)
