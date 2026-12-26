@@ -29,6 +29,10 @@ Siblings and side effects:
 - **Shared state, on purpose:** `architecture.md` flags mutable shared state. The claims table and the record of what each tab shows are module state all the same: key maps and marks belong to the buffer, which Neovim shares between Sessions, and a copy per Session is what went wrong.
 - `scripts/typecheck-baseline.txt` shrinks by 37: the `GitOp` alias lists one op per line now, which LuaLS reads whole.
 
+## A blocked run
+
+`pr5-last-C-rem` was blocked: two new cases of `tests/shell/file_pane_spec.lua` failed in the check, which runs many specs in one process. The spec kept the module it loaded first, after another spec had made lookout load again. It asks for the module in each case now, and `pr5-last-C-rem2` installed the repair. The plugin's code did not change between the two.
+
 ## Deferred advisories
 
 A `architecture-tech-lead-2` went with `group.shared-keys`. The rest is offered to the user as one issue. The full texts are in each run's `result.json`.

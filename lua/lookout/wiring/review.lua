@@ -162,6 +162,7 @@ function M.attach(deps)
       open_tab = tab_view.open,
       close_tab = function(tab)
         tabs[tab] = nil
+        file_pane.release(tab) -- first: a window hands its options to its buffer as it closes
         tab_view.close(tab)
       end,
       set_label = tab_view.set_label,

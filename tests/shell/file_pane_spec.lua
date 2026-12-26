@@ -9,9 +9,14 @@
 -- lines. Highlight groups for the three sign states. A worktree file that moved on from the version
 -- reviewed: the marks on the lines both have, the line asked for and the stops answered in its own lines.
 
-local file_pane = require("lookout.shell.file_pane")
 local inline = require("lookout.core.inline")
 local tab = require("lookout.shell.tab")
+
+---The module, asked for in each case: another spec in the same run unloads lookout, and only the copy loaded
+---last hears autocommands.
+local function file_pane()
+  return require("lookout.shell.file_pane")
+end
 
 local SHA = ("a"):rep(40)
 local OBJECTS = { repo_key = "github.com/o/r", common_dir = "/tmp/lookout-file-pane-git" }
@@ -112,7 +117,7 @@ end
 ---@return integer page
 ---@return table pane
 local function fresh()
-  return tab.open(), file_pane.new(OBJECTS)
+  return tab.open(), file_pane().new(OBJECTS)
 end
 
 -- Observing ----------------------------------------------------------------------------------------------
@@ -330,7 +335,7 @@ describe("file_pane inline", function()
   end)
 
   it("does nothing for a tab that is not a review tab or is gone", function()
-    local pane = file_pane.new(OBJECTS)
+    local pane = file_pane().new(OBJECTS)
     local plain = vim.api.nvim_get_current_tabpage()
     eq(nil, pane:show_file(plain, object("src/a.lua"), "inline"))
     local page = tab.open()
@@ -498,6 +503,116 @@ describe("file_pane worktree files", function()
 end)
 
 -- ]c / [c -----------------------------------------------------------------------------------------------------
+
+describe("file_pane leaves the user's file as it was", function()
+  local LAYOUTS = { "inline", "split" }
+
+  ---What a window has of the options the pane sets, and whether the file is folded in it.
+  local function looks(win)
+    local o = {}
+    for _, name in ipairs({ "foldmethod", "foldenable", "foldlevel", "signcolumn", "scrollbind", "cursorbind", "diff" }) do
+      o[name] = vim.wo[win][name]
+    end
+    return { options = o, folds = fold_states(win, FOLD_PROBE) }
+  end
+
+  ---How the user sees `buf` in a window of a new tab.
+  local function opened(buf)
+    vim.cmd("tabnew")
+    vim.api.nvim_win_set_buf(0, buf)
+    return looks(vim.api.nvim_get_current_win())
+  end
+
+  ---How the user sees a file no pane ever showed.
+  local function untouched()
+    local file = vim.fn.tempname()
+    vim.fn.writefile(HEAD, file)
+    temp_files[#temp_files + 1] = file
+    return opened(vim.fn.bufadd(file))
+  end
+
+  local ENDS = {
+    ["release, then the tab closed"] = function(page)
+      file_pane().release(page)
+      tab.close(page)
+    end,
+    ["the user's :tabclose, then release"] = function(page)
+      vim.api.nvim_set_current_tabpage(page)
+      vim.cmd("tabclose")
+      file_pane().release(page)
+    end,
+  }
+
+  it("once the review ends: no mark, fold, diff mode or window option of the pane is left, in either layout, however the tab closed", function()
+    local want = untouched()
+    for _, layout in ipairs(LAYOUTS) do
+      for how, finish in pairs(ENDS) do
+        local what = layout .. ", " .. how
+        local page, pane = fresh()
+        local head = assert(pane:show_file(page, worktree("src/a.lua"), layout)).head
+        pane:set_signs(page, "src/a.lua", { { line = 3, state = "open" } })
+        truthy(#marks(head) > 0, what .. ": drawn while it shows")
+        finish(page)
+        eq({}, marks(head), what)
+        eq(want, opened(head), what)
+      end
+    end
+  end)
+
+  it("once another file takes its place in the pane, while the pane keeps its own look", function()
+    local want = untouched()
+    for _, layout in ipairs(LAYOUTS) do
+      local page, pane = fresh()
+      local head = assert(pane:show_file(page, worktree("src/a.lua"), layout)).head
+      pane:show_file(page, worktree("src/b.lua"), layout)
+      eq({}, marks(head), layout)
+      eq("yes", vim.wo[windows(page)[layout == "split" and 3 or 2]].signcolumn, layout .. ": the pane's own")
+      eq(want, opened(head), layout)
+    end
+  end)
+
+  it("once the user closes only the pane's window", function()
+    local want = untouched()
+    local page, pane = fresh()
+    local head = assert(pane:show_file(page, worktree("src/a.lua"), "inline")).head
+    vim.api.nvim_win_close(windows(page)[2], false)
+    file_pane().release(page)
+    eq({}, marks(head))
+    eq(want, opened(head))
+  end)
+
+  it("release of a tab that shows nothing, or again, does nothing", function()
+    local page, pane = fresh()
+    file_pane().release(page)
+    pane:show_file(page, worktree("src/a.lua"), "inline")
+    file_pane().release(page)
+    file_pane().release(page)
+  end)
+
+  it("a buffer another review tab's pane, of another Session too, still shows keeps that tab's marks, not the leaving one's", function()
+    local file = worktree("src/a.lua")
+    local first, a = fresh()
+    local head = assert(a:show_file(first, file, "inline")).head
+    a:set_signs(first, "src/a.lua", { { line = 3, state = "open" } })
+    local alone = marks(head)
+    local leaves = {
+      release = function(page)
+        file_pane().release(page)
+        tab.close(page)
+      end,
+      ["another file"] = function(page, pane)
+        pane:show_file(page, object("src/b.lua"), "inline")
+      end,
+    }
+    for how, leave in pairs(leaves) do
+      local second, b = fresh()
+      eq(head, assert(b:show_file(second, file, "inline")).head, "one buffer for both")
+      b:set_signs(second, "src/a.lua", { { line = 9, state = "open" } })
+      leave(second, b)
+      eq(alone, marks(head), how)
+    end
+  end)
+end)
 
 describe("file_pane hunk jumps", function()
   it("]c and [c move the pane's cursor among the render's hunks, with a count", function()
@@ -756,7 +871,7 @@ end
 describe("file_pane.base_hunks", function()
   it("clamps an insertion ending the file to the base's last line", function()
     local base, head = { "a", "b", "c" }, { "a", "b", "c", "d" }
-    eq({ 3 }, file_pane.base_hunks(inline.render(base, head), #base))
+    eq({ 3 }, file_pane().base_hunks(inline.render(base, head), #base))
   end)
 
   it("gives two hunks with one base side a single stop", function()
@@ -764,15 +879,15 @@ describe("file_pane.base_hunks", function()
     local base, head = { "a", "b", "c" }, { "a", "b", "X", "c", "Y" }
     local r = inline.render(base, head)
     eq({ 3, 5 }, r.hunks, "two hunks in the head")
-    eq({ 3 }, file_pane.base_hunks(r, #base))
+    eq({ 3 }, file_pane().base_hunks(r, #base))
   end)
 
   it("stops on line 1 of an empty base", function()
-    eq({ 1 }, file_pane.base_hunks(inline.render({}, { "x", "y" }), 0))
+    eq({ 1 }, file_pane().base_hunks(inline.render({}, { "x", "y" }), 0))
   end)
 
   it("answers no stop for an unchanged file", function()
-    eq({}, file_pane.base_hunks(inline.render(BASE, BASE), #BASE))
+    eq({}, file_pane().base_hunks(inline.render(BASE, BASE), #BASE))
   end)
 
   it("stops once on each change's base side, strictly ascending, never past the base", function()
@@ -781,7 +896,7 @@ describe("file_pane.base_hunks", function()
       local sides, walked = base_sides(case.head, r)
       eq(#case.base, walked, "the walk passed every base line")
       local last = math.max(1, #case.base)
-      local stops = file_pane.base_hunks(r, #case.base)
+      local stops = file_pane().base_hunks(r, #case.base)
       local want = {}
       for _, side in ipairs(sides) do
         want[math.min(side, last)] = true
@@ -954,7 +1069,7 @@ describe("file_pane signs", function()
   end)
 
   it("keeps each tab's signs apart", function()
-    local pane = file_pane.new(OBJECTS)
+    local pane = file_pane().new(OBJECTS)
     local one, two = tab.open(), tab.open()
     pane:set_signs(one, "src/a.lua", SIGNS)
     local shown = assert(pane:show_file(two, worktree("src/a.lua"), "inline"))
@@ -990,7 +1105,7 @@ describe("file_pane.define_highlights", function()
     for _, g in ipairs({ "LookoutThreadOpen", "LookoutThreadResolved", "LookoutThreadPending" }) do
       vim.api.nvim_set_hl(0, g, {})
     end
-    file_pane.define_highlights()
+    file_pane().define_highlights()
     local defs = {}
     for _, g in ipairs({ "LookoutThreadOpen", "LookoutThreadResolved", "LookoutThreadPending" }) do
       defs[#defs + 1] = vim.api.nvim_get_hl(0, { name = g, link = false })
@@ -999,7 +1114,7 @@ describe("file_pane.define_highlights", function()
     truthy(not vim.deep_equal(defs[1], defs[2]) and not vim.deep_equal(defs[1], defs[3]) and not vim.deep_equal(defs[2], defs[3]))
 
     vim.api.nvim_set_hl(0, "LookoutThreadOpen", { fg = 0x123456 })
-    file_pane.define_highlights()
+    file_pane().define_highlights()
     eq(0x123456, vim.api.nvim_get_hl(0, { name = "LookoutThreadOpen" }).fg, "the user's definition kept")
   end)
 end)

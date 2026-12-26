@@ -615,6 +615,43 @@ end)
 -- What a review leaves in the user's Neovim -----------------------------------------------------------------------
 
 describe("review wiring: the buffers a review shares", function()
+  ---Every extmark of lookout's namespaces in `buf`.
+  local function lookout_marks(buf)
+    local n = 0
+    for name, ns in pairs(vim.api.nvim_get_namespaces()) do
+      if name:find("^lookout") then
+        n = n + #vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {})
+      end
+    end
+    return n
+  end
+
+  for how, close in pairs({
+    [":Review close"] = function()
+      review("close")
+    end,
+    [":tabclose"] = function()
+      vim.api.nvim_cmd({ cmd = "tabclose" }, {})
+    end,
+  }) do
+    case(("AS-033: %s leaves no highlight, deleted line, sign, fold or window option of the review in the checked-out file"):format(how), function()
+      local w = start({ checkout = {} })
+      local signcolumn = vim.wo.signcolumn
+      open_review()
+      local _, buf = open_file(AUTH, HEAD)
+      eq(w:path(AUTH), rw.buf_path(buf), "the real file")
+      truthy(lookout_marks(buf) > 0, "drawn while the review shows it")
+      close()
+      wait_for("no review panel", function()
+        return rw.panel() == nil
+      end)
+      settle(300)
+      eq(0, lookout_marks(buf))
+      vim.api.nvim_win_set_buf(0, buf)
+      eq({ signcolumn, -1 }, { vim.wo.signcolumn, vim.fn.foldclosed(1) })
+    end)
+  end
+
   case("AS-033: two worktrees' reviews of one PR share its buffers, and each tab's keys stay its own when the other closes", function()
     local w = start()
     local wt = assert(vim.uv.fs_realpath(w.repo:add_worktree("second", "main").dir))
@@ -650,6 +687,7 @@ describe("review wiring: the buffers a review shares", function()
     wait_for("the second review closed", function()
       return not vim.api.nvim_tabpage_is_valid(second)
     end)
+    truthy(lookout_marks(buf) > 0, "the first tab's marks stay")
     next_file_moves(first)
   end)
 end)

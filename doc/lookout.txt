@@ -201,7 +201,8 @@ change against your lines. It takes the cursor. Its keys are
     the tab reviewed. Same as `D` in a catch-up's panel.
 
 :Review close                                               *:Review-close*
-    Closes the current review tab. |:tabclose| ends a review as well.
+    Closes the current review tab. |:tabclose| ends a review as well. A real
+    file it showed keeps your edits and none of the review's marks or folds.
 
 Any other argument shows the accepted forms in one line.
 
