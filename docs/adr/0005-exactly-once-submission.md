@@ -1,12 +1,12 @@
 # ADR-0005: Exactly-once submission, a compare-and-swap claim before the effect
 
 ## Status
-Accepted (2026-12-14)
+Accepted (2026-12-14). Text corrected 2026-12-24 for the replace decision and LC-1's unmatched step (AD-6 of plan `2026-12-19-deepen-placement-async`); the protocol is unchanged.
 
 ## Context
 Submitting a review sends every pending draft to GitHub in one `addPullRequestReview` mutation. That call takes no idempotency key and has three outcomes: posted, rejected (all or nothing), or unknown when the client times out at `submit_ms` or the connection drops. A blind retry after an unknown outcome can post the review twice. Clearing the drafts on an unknown outcome can lose them when the review never arrived (FR-057, FR-102, AS-051).
 
-Several Neovim sessions and worktrees share one review file (ADR-0004). Two of them can confirm the same drafts at once, or both try to repair the same unknown submission. A tab may restart at any point between the claim and the answer. A draft may also be edited, here or in another session, while its submission is in flight. That edit must survive the settle (AS-052). The rule has to hold after any number of restarts, and it has to be testable without a real GitHub. The decision seed is AD-5 of `.claude/plans/2026-12-11-lookout-nvim.md`.
+Several Neovim sessions and worktrees share one review file (ADR-0004). Two of them can confirm the same drafts at once, or both try to repair the same unknown submission. A tab may restart at any point between the claim and the answer. A draft edited during the send, here or in another session, must survive the settle (AS-052). The rule must hold after any number of restarts and be testable without a real GitHub. The seed is AD-5 of `.claude/plans/2026-12-11-lookout-nvim.md`.
 
 ## Options Considered
 
@@ -28,18 +28,18 @@ Several Neovim sessions and worktrees share one review file (ADR-0004). Two of t
 
 5. **The settle window as a check each caller makes**
    - Pros: Fewer types.
-   - Cons: A code path that skips the check still type-checks. Recomputing the window from the retrying session's config can end it early when that session has a smaller `submit_ms`.
+   - Cons: A code path that skips the check still type-checks. A retrying session with a smaller `submit_ms` could end the window early.
 
 6. **A compare-and-swap claim of a stored record before the effect, a typed reducer whose `send` needs a won claim, and reconciliation by querying GitHub (chosen)**
-   - Pros: Every send is preceded by a won, serialized claim. An unknown outcome stays pending. The window travels with the record. A premature replace is unrepresentable in the reducer.
-   - Cons: Correctness rests on a timing assumption (see Consequences). Each submission costs a claim write and a settle write. A user may wait up to the window before an unconfirmed review is re-sent.
+   - Pros: Every send is preceded by a won, serialized claim. An unknown outcome stays pending. A premature replace is unrepresentable in the reducer.
+   - Cons: Correctness rests on a timing assumption (see Negative). Each submission costs a claim write and a settle write.
 
 ## Decision
 **A `SubmissionRecord` is claimed under the review-file lock before the mutation, LC-1 lets `send` follow only a won claim, and an unsettled record is reconciled by a `my_reviews` query before anything is sent again.**
 
 - **Plan** (`lua/lookout/core/submit.lua`, pure). `allowed_events(target, viewer)` is the only constructor of a `PermittedEvent`. On the viewer's own PR, and on merged or closed PRs, it offers Comment only. It registers each value it issues in a weak table, and `is_permitted` rejects copies or forgeries. `plan` places each draft inline or in the body (FR-056) and computes a SHA-256 fingerprint over the login, PR, commit, event, final body and the inline threads in draft-id order. `settle_until(started_at, submit_ms) = started_at + ceil(submit_ms/1000) + 30`.
 - **Match** (`submit.match`). A review on GitHub is the recorded submission when its author is the recorded login (any case), its commit is the recorded commit, its inline count is equal, it was submitted at or after `started_at` minus 5 minutes, and its body equals the recorded body after one normalization (CRLF and lone CR become LF, trailing whitespace is dropped from each line and the end). Its state must be one the event posts: `COMMENTED` for Comment; `APPROVED` or `DISMISSED` for Approve; `CHANGES_REQUESTED` or `DISMISSED` for Request changes, since a dismissed review was still posted.
-- **Record** (`lua/lookout/types/submit.lua`, CT-7). The record holds an id, login, PR, commit, event, body, inline count, `draft_revs` (draft id to the revision the plan read), the fingerprint, `started_at` and `settle_until`. The claiming session writes `settle_until` once, from its own `submit_ms`. The record carries no state. A live record means "sent or about to be, outcome not settled".
+- **Record** (`lua/lookout/types/submit.lua`, CT-7). The record holds an id, login, PR, commit, event, body, inline count, `draft_revs` (draft id to the revision the plan read), the fingerprint, `started_at` and `settle_until`. The claiming session writes `settle_until` once, from its own `submit_ms`, so no later session can shorten it. The record holds no state: live means "sent or about to be, outcome not settled".
 - **Claim and settle** (`lua/lookout/core/review_doc.lua` `claim`/`settle`, run by `shell/store.lua` under the lock on the freshly parsed file in one tmp+rename write, reached only through `orchestrator/review_state.lua`):
   - A `new{record}` claim wins only when no record is live.
   - A `replace{expected_id, record}` claim wins only when the live record's id is `expected_id`, and it tombstones that record in the same write.
@@ -50,24 +50,32 @@ Several Neovim sessions and worktrees share one review file (ADR-0004). Two of t
 - **LC-1** (`lua/lookout/core/submit_machine.lua`, pure reducer).
   - Start: `hydrate(record?)` gives `idle`, or `unknown` when a record is live, however many restarts there have been.
   - Normal path: `idle -record-> recorded -send-> sent`, then `succeed`, `reject` or `lose`.
-  - Reconciling: `unknown -retry-> reconciling`. A `match` goes to `posted`. An `unmatched{queried_at}` goes to `replacing` only when `queried_at >= record.settle_until`, and otherwise back to `unknown{wait_until}`. A won replace goes `replacing -replaced-> recorded`. `reconciling` and `replacing` carry the record.
+  - Reconciling: `unknown -retry-> reconciling`. A `match` goes to `posted`. A won replace goes `replacing -replaced-> recorded`. `reconciling` and `replacing` carry the record.
+  - No match is its own step, `unmatched(state, queried_at)`, whose answer names the next action: `replace` with state `replacing{record}` when `queried_at >= record.settle_until`, else `wait` with state `unknown{wait_until}`. `transition` takes every other event and never answers `replacing`.
   - Failure exits: `reconcile_failed`, `claim_lost_record{existing}` (another live record won) and `claim_lost_none` (lost, and no record is live).
-  - Any other (state, event) pair is an illegal step and does nothing. Pressing `s` while a submission is in flight is one.
-- **Orchestration** (`lua/lookout/orchestrator/comments.lua`). The orchestrator branches only on `transition`'s steps. It reads `queried_at` just before the query. A replace re-plans the drafts the old record sent with the old event, through `allowed_events` of the current target. If the target no longer offers that event (an Approve on a PR merged since), it steps `reconcile_failed`, shows one warning line and settles the record rejected: nothing posts and every draft stays pending.
+  - Any other (state, event) pair is illegal and changes no state.
+- **Replace decision** (`submit.replacement`, pure): what an unmatched record past its window becomes, checked in this order.
+  - `unofferable`: the current target's `allowed_events` no longer hold the recorded event (an Approve, the PR since merged).
+  - `unplaceable{error}`: `review_at` refuses the PR, or the placeable lines were read and the read failed.
+  - `needs_placeable`: the placeable lines have not been read.
+  - `replace{plan, record, claim}`: the old record's still-live drafts, planned again with its event and typed body, and the claim that stores the new record. The record keeps only the final body. The typed text is that body without the sent drafts' sections when they still end it, and all of it otherwise: no text is lost, but the section of a draft changed or deleted since can be sent again.
+- **Orchestration** (`lua/lookout/orchestrator/comments.lua`). `s` and confirm do nothing while a submission runs. Otherwise `s` on a live record reads `queried_at`, then queries. A match settles posted. With no match, Comments branches on the step's `next` and never makes a trial transition.
+  - `wait` sends nothing and shows `settle_until`. `replace` asks `submit.replacement` without the placeable lines. Only on `needs_placeable` does it read them, then it asks again with them and the document and clock as the read ended.
+  - A `replace` answer is claimed, and a won claim is sent. The other two step `reconcile_failed`. `unofferable` shows one warning line and settles the record rejected: nothing posts and every draft stays pending. `unplaceable` reports its error and leaves the record live.
+- **Unknown outcome.** A send that ends in anything but a posted answer or `submit_rejected` leaves the outcome unknown and the record live. The next `s` reconciles it.
 
-**Exactly-once argument.** Only `send` leaves `recorded`. Only `record` (a won `new`) and `replaced` (a won `replace`) enter it, and each entry sends once. A second send of the same drafts needs a second won claim. A `new` claim fails while the first record is live, and also after it settles posted, because the drafts at their planned revisions are then tombstoned. A `replace` claim needs the record still live, a query started at or after `settle_until`, and no match. Claims serialize on the lock, so when two sessions replace one record, one wins and the other gets `record_changed` and posts nothing.
+**Exactly-once argument.** `send` leaves only `recorded`. Only `record` (a won `new`) and `replaced` (a won `replace`) enter it, and each entry sends once. A second send of the same drafts needs a second won claim. A `new` claim fails while the first record is live, and also after it settles posted, because the drafts at their planned revisions are then tombstoned. A `replace` claim wins only while the old record is live and its drafts are unchanged. Neither the claim nor `submit.replacement` checks that a query started at or after `settle_until` found no match. Comments holds that, by asking for a replacement only when `unmatched` answers `replace`. Claims serialize on the lock, so of two sessions replacing one record, one wins and the other gets `record_changed` and posts nothing.
 
 ## Consequences
 
 **Positive:**
-- The tests can check the property directly. `tests/core/submit_machine_spec.lua` shows by property that no undeclared transition is accepted. `tests/core/review_doc_spec.lua` covers claim and settle. `tests/acceptance/submit_spec.lua` drives two sessions, timeouts, lost connections and edits during a send through the production path. `tests/matrix/submit_events_spec.lua` checks that no other path builds a review event.
-- An unknown outcome never loses drafts and never posts blind. A failed settle, or an answer that arrives after the tab closed, leaves the record live. The next `hydrate` then gives `unknown`, and the next `s` reconciles.
-- The window is stored with the record, so a later session with a smaller `submit_ms` cannot shorten it.
+- The property is tested directly. `tests/core/submit_machine_spec.lua` shows by property that no undeclared transition is accepted, `tests/core/submit_spec.lua` checks `submit.replacement` against a reference model, and `tests/acceptance/submit_spec.lua` drives two sessions, timeouts and lost connections through the production path.
+- An unknown outcome never loses drafts and never posts blind. A failed query, replace claim or settle leaves the record and its drafts live, and so does a tab closed during the send ([ADR-0028](0028-view-and-effect-flows.md)). The next `s` reconciles and finishes without a second post, under the timing assumption below.
 - Matching on the recorded login keeps a changed `gh` account from matching someone else's review.
 
 **Negative:**
-- **Timing assumption accepted.** The design assumes that by `settle_until` the earlier request has ended at GitHub. The client kills it at `submit_ms`, GitHub ends requests within about 10 s, and 30 s of margin also covers the gap between claim and send. If GitHub posts later than that, a replace can post twice.
+- **Timing assumption accepted.** The design assumes that by `settle_until` the earlier request has ended at GitHub. The client kills it at `submit_ms`, GitHub ends requests within about 10 s, and the 30 s margin also covers the gap from claim to send. If GitHub posts later than that, a replace can post twice.
 - If the review never arrived, the user waits until `settle_until` before `s` re-sends it. `submit_unknown{retry_after}` tells them when.
-- Each submission costs a claim write and a settle write under the lock.
-- Matching relies on GitHub's review fields. If GitHub changes a body beyond the normalization `submit.match` applies, a posted review goes unmatched, and after the window it is re-sent.
-- A recorded event the target no longer allows is reported as a warning line, not as a `submit_rejected` error, so it carries no per-thread reasons.
+- If GitHub changes a body beyond the normalization `submit.match` applies, a posted review goes unmatched, and after the window it is re-sent.
+- One replace asks `submit.replacement` twice. Reading the lines first would need one call, but an unofferable replace would then read a diff for nothing.
+- An unofferable replace is a warning line, not a `submit_rejected` error.

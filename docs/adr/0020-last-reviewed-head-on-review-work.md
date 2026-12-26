@@ -1,7 +1,7 @@
 # ADR-0020: The last-reviewed head is recorded on review work
 
 ## Status
-Accepted (2026-12-14)
+Accepted (2026-12-14). Text corrected 2026-12-24: the runtime makes the stale check (ADR-0028).
 
 ## Context
 FR-063 asks that an open PR reviewed before offers the interdiff between the last-reviewed head and the current head, limited to the PR's files, and says so when a rebase pulled in base-branch changes. AS-064 adds the `↻ N commits since your last look [i]` line in the panel header (ADR-0019). Both need a durable answer to "which head did this reviewer last review?". That answer has to survive Neovim restarts, be shared by every worktree of the repository, and be written by more than one Neovim session at once without corrupting it.
@@ -40,7 +40,7 @@ Only an open PR has a meaningful "next head". Merged and closed PRs, commits, br
 - **Read.** `orchestrator/reviewed.lua` (`Reviewed.new(objects, { git, background })`, collaborator of Review per ADR-0025) answers `reviewed:read(pr, head)`: `none` with no ref, `at_head` when the ref is the head, otherwise `behind` with `commits = rev_list_count(reviewed, head)` and `rebased = not is_ancestor(reviewed, head)`. Both object reads go through `objects:reads(need.pr_oids(pr, { reviewed }))`, so a missing object costs the single refetch FR-074 allows. `load_target` in `orchestrator/review.lua` calls it on open and whenever a reload brings a new head, and stores it with `review_core.with_ref`, which resets `recorded` to false. The header's count and rebase flag, the `↻` line, the CAS old value and the interdiff (`orchestrator/interdiff.lua`) all derive from that one answer for the life of that head in the tab.
 - **When to write.** Pure `review_core.should_record(r)` holds iff the review is tracked, has not recorded at this head, and the ref is not `at_head`. The triggers are: `<Space>` (`decide` emits a `record_reviewed` effect and marks the review recorded), and a composer-saved draft, a posted thread reply, and a submission settled `posted` under LC-1 (ADR-0005). These last three call `ReviewHandle.note_review_work()` from `orchestrator/comments.lua`, which reaches `Review:note_review_work(tab)`. Both paths mark the review `recorded` before the write, so a head is written at most once per tab.
 - **Write.** `reviewed:record(pr, head, review_core.cas_old(r))` runs `update-ref --no-deref refs/lookout/reviewed/<n> <head> <old>` through `core/gitcmd.update_ref`. `cas_old` is nil for `none`, which `gitcmd` turns into the zero OID of the head's length ("must not exist yet"), and the baseline's `reviewed` for `behind`. When git refuses, `shell/git.lua` re-reads the ref. If it no longer holds `old`, another session won and the answer is `{ moved = false, now }`, with no notice. Any other failure is `local_failed` (ADR-0007), passed to `background` (one notice per kind per session) inside `reviewed.lua` and then answered, so callers never notify it again.
-- **Stale work.** `reviewed.lua` draws nothing and is a stale-work exemption (`tests/matrix/stale_work_spec.lua`). Review checks its own generation token after each await (ADR-0002).
+- **Stale work.** `reviewed.lua` draws nothing: its reads and writes are effect flows, which no closed tab ends. Review awaits them in view flows on the tab's token, and the runtime ends a stale one at the await (ADR-0028, `tests/matrix/stale_work_spec.lua`).
 
 ## Consequences
 
