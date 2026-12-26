@@ -156,6 +156,7 @@ local ACTIONS = {
 ---@field span lookout.review.Span
 ---@field stops lookout.PaneStop[]
 ---@field line integer   the pane's cursor line as the pane last put it there or Review saw it in a pane key
+---@field head integer   the buffer holding its head
 
 ---Where the tab's target files stand, and so what its panel shows: nothing while they are read (the panel
 ---appears with its files, never claiming a count it has not read), the header alone when they could not
@@ -984,7 +985,7 @@ function M.new(deps, ports)
     elseif not shown then
       return -- the tab is gone
     end
-    t.shown = { file = file, span = span, line = shown.line, stops = shown.stops }
+    t.shown = { file = file, span = span, line = shown.line, stops = shown.stops, head = shown.head }
     attach(t, shown.head, file.kind)
     attach(t, shown.base, "object")
   end
@@ -1248,10 +1249,13 @@ function M.new(deps, ports)
 
   ---gF: the cursor's line in the user's working tree, translated through drift from the head the file's
   ---lines were read at: the shown file's own span (a narrowed view keeps the file it had), else the view's.
+  ---Pressed in a real file, `line` is that file's own, which may have moved on from the head: it is the answer
+  ---when gF opens that very file, and is taken back to the head's line first when it opens another checkout's.
   ---@param t lookout.review.Tab
   ---@param path lookout.RepoPath
   ---@param line integer
-  local function goto_worktree(t, path, line)
+  ---@param kind lookout.ReviewBufKind   of the buffer gF was pressed in
+  local function goto_worktree(t, path, line, kind)
     local target = t.review.target
     local root = target.kind == "branch" and target.root or session:facts().toplevel
     local abs = root .. "/" .. path
@@ -1261,6 +1265,16 @@ function M.new(deps, ports)
       return view.goto_worktree(abs, line)
     end
     local lines = shown and shown.file.lines
+    local own ---@type integer?  the line, when gF opens the file it was pressed in
+    if shown and kind == "worktree" then
+      if shown.file.abs == abs then
+        own = line
+      else
+        local snap = view.snapshot(root, shown.head)
+        local version = shown.file.lines
+        line = snap and inline.line_in(content.of_buffer(snap.lines, version), version, line) or line
+      end
+    end
     if not lines then
       local read = read_lines(t, find(t.review.files, path))
       if not read.ok then
@@ -1278,8 +1292,7 @@ function M.new(deps, ports)
     if changed and changed.status == "D" then
       return notify(("lookout: %s is not in the working tree"):format(text.single_line(text.sanitize(path))), WARN)
     end
-    local now = review_core.apply_diff(lines, changed)
-    view.goto_worktree(abs, inline.line_in(lines, now, line))
+    view.goto_worktree(abs, own or inline.line_in(lines, review_core.apply_diff(lines, changed), line))
   end
 
   ---What an interdiff view shows: Interdiff's diffs, over the whole target's entries of those files.
@@ -1346,10 +1359,10 @@ function M.new(deps, ports)
     reload(t)
   end
 
-  ---Each ReviewEffect, run in order by dispatch with the pane show its key claimed (if it opens a file);
-  ---`false` when it did not happen, which ends the run.
+  ---Each ReviewEffect, run in order by dispatch with the pane show its key claimed (if it opens a file) and the
+  ---key press; `false` when it did not happen, which ends the run.
   ---`close` is always a decision's only effect (review_core.decide), so none runs on the tab it closed.
-  ---@type table<string, fun(t: lookout.review.Tab, e: lookout.ReviewEffect, claim: integer?): boolean?>
+  ---@type table<string, fun(t: lookout.review.Tab, e: lookout.ReviewEffect, claim: integer?, ctx: lookout.ReviewKeyCtx): boolean?>
   local EFFECTS = {
     apply = function(t, e, claim)
       local saved = settle(function(cb)
@@ -1383,8 +1396,8 @@ function M.new(deps, ports)
         return read_interdiff(t, e.view.baseline, e.paths)
       end)
     end,
-    goto_worktree = function(t, e)
-      goto_worktree(t, e.path, e.line)
+    goto_worktree = function(t, e, _, ctx)
+      goto_worktree(t, e.path, e.line, ctx.buf_kind)
     end,
     open_url = function(_, e)
       open_url(e.url)
@@ -1716,7 +1729,7 @@ function M.new(deps, ports)
     end
     async.view(t.live, function()
       for _, e in ipairs(effects) do
-        if EFFECTS[e.kind](t, e, claim) == false then
+        if EFFECTS[e.kind](t, e, claim, ctx) == false then
           return
         end
       end

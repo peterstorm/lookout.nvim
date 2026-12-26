@@ -112,7 +112,7 @@
 ---| { kind: "open_file", path: lookout.RepoPath, line: integer? }
 ---| { kind: "load_files", view: lookout.ReviewView }      -- the review in `view` once its files are read (narrow, widen)
 ---| { kind: "interdiff", view: lookout.ReviewView, paths: lookout.RepoPath[] }   -- the same for an interdiff view, over `paths`
----| { kind: "goto_worktree", path: lookout.RepoPath, line: integer }   -- an untranslated line of the version shown (the pane's cursor line, a panel hunk line's diff line, or 1 for a panel file line): Review translates it through drift when it runs the effect
+---| { kind: "goto_worktree", path: lookout.RepoPath, line: integer }   -- an untranslated line: the pane's cursor line (in a real file that file's own, elsewhere the version's), a panel hunk line's diff line, or 1 for a panel file line. Review translates it through drift when it runs the effect
 ---| { kind: "open_url", url: string }                     -- built only by core/urls.lua
 ---| { kind: "panel_item", action: lookout.PanelAction }   -- a thread or draft line: handed to ReviewHandle.on_panel_item subscribers
 ---| { kind: "refresh" }                                   -- R: session:refresh("manual"), PR detail, threads, head, state reload

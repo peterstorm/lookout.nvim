@@ -237,6 +237,32 @@ describe("Review:dispatch", function()
     eq({ { abs = "/repo/src/a.lua", line = 4 } }, w.view.gotos)
   end)
 
+  -- The pane's real file is the PR head's src/a.lua with two lines added above it.
+  local private = "/common/lookout/worktrees/r-142"
+  for _, case in ipairs({
+    { name = "the user's checkout opens the cursor's own line, unsaved edits and all", root = "/repo", disk = {}, goes = 4 },
+    { name = "a private worktree goes back to the version's line, then to the user's working tree", root = private,
+      disk = { { old_start = 0, old_count = 0, new_start = 1, new_count = 1, old_lines = {}, new_lines = { "w" } } }, goes = 3 },
+  }) do
+    it("gF in the real file of " .. case.name, function()
+      local w = world()
+      if case.root ~= private then
+        w.head = { kind = "branch", name = "feature/auth", oid = HEAD }
+      end
+      local tab = open_pr(w)
+      if case.root == private then
+        w.worktrees = { { dir = private, head = HEAD } }
+        w.review:worktree(tab)
+      end
+      eq(case.root .. "/src/a.lua", last_shown(w).file.abs, "precondition: the pane shows the real file")
+      local bufnr = W.worktree_buf(w)
+      w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/a.lua", lines = { "x", "y", "one", "TWO", "three" }, changedtick = 1 }
+      w.objects.diffs[key(HEAD, nil)] = { { path = "src/a.lua", status = "M", binary = false, hunks = case.disk } }
+      w.review:dispatch(tab, "goto_worktree", { tab = tab, buf_kind = "worktree", line = 4 })
+      eq({ { abs = "/repo/src/a.lua", line = case.goes } }, w.view.gotos)
+    end)
+  end
+
   it("gF on a file the narrowed view leaves out opens nothing", function()
     local w = world()
     local tab = open_pr(w, { path = "src/b.lua", line = 1 })
