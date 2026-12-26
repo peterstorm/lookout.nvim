@@ -5,8 +5,8 @@
 --   read(pr, head)         the ref against the head a tab loaded: none, at_head, or behind{baseline}.
 --                          A baseline's commit count and rebase flag are object reads, both through
 --                          objects:reads(need.pr_oids(pr, { reviewed })), so FR-074's one refetch covers
---                          them; every failure is answered as is (the ObjectStore already noticed an
---                          object_missing; the caller owns the rest).
+--                          them; every failure, object_missing included, is answered as is, for the
+--                          caller to show (Review).
 --   record(pr, head, old)  compare-and-swap update-ref from `old` (nil: the zero OID, "no ref yet").
 --                          A lost CAS (another session moved the ref) answers { moved = false, now } and
 --                          is no error. Any other failure is work no user action waits on: it is passed

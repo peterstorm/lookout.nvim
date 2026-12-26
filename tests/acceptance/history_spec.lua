@@ -397,7 +397,7 @@ local function mutation_answers()
         stdout = {
           data = {
             addPullRequestReview = {
-              pullRequestReview = { id = "PRR_9002", databaseId = 9002, state = "COMMENTED", url = url .. "#pullrequestreview-9002" },
+              pullRequestReview = { id = "PRR_9002", databaseId = 9002, state = "COMMENTED", submittedAt = "2026-12-10T15:20:00Z", url = url .. "#pullrequestreview-9002" },
             },
           },
         },

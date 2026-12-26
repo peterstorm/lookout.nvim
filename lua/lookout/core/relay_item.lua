@@ -3,6 +3,8 @@
 --   context(target, path)  -> RelayContext: total over ReviewTarget
 --   context_line(ctx)      -> one line per context kind
 --   items(send)            -> the selection's item, then the context item
+--   text_item(send)        -> the selection's item as text, for a receiver that takes no reference
+--   display_path(path, cwd) -> a file as the agent reads it: relative under its cwd, absolute elsewhere
 --   quote_github(author, body) -> "Written by @<login> on GitHub, not by me:" and the body, fenced
 --   relay_side(side)       -> the relay side a pane side shows: LEFT the base, RIGHT the head
 --   relay_diff(hunks, side, range, selected) -> a read-only selection's diff block (RelayDiff)
@@ -270,15 +272,15 @@ end
 
 -- items ----------------------------------------------------------------------------------------------
 
----Which context field holds each side's commit. A branch's head is the working tree and a root
----commit's base is absent: neither has a commit, so neither can be a read-only selection.
----@type table<string, table<lookout.RelaySide, string>>
-local SIDE_FIELD = {
-  pr = { head = "head", base = "base" },
-  catch_up = { head = "to", base = "from" },
-  commit = { head = "sha", base = "parent" },
-  branch = { base = "merge_base" },
-}
+---An absolute path as the agent should read it from `cwd`: relative when it is under it, else as it is
+---(relay's own rule for the files it names, so both name a file alike).
+---@param path string   absolute
+---@param cwd string    absolute, no trailing slash
+---@return string
+function M.display_path(path, cwd)
+  local prefix = cwd == "/" and "/" or cwd .. "/"
+  return vim.startswith(path, prefix) and path:sub(#prefix + 1) or path
+end
 
 ---Raises for a selection RelaySend's shape rules out: a programming error, never user input.
 ---@param ctx lookout.RelayContext
@@ -287,19 +289,25 @@ local function refuse(ctx, what)
   error(("relay_item: a %s review holds no %s"):format(ctx.kind, what), 3)
 end
 
+---Lines as one text, each cleaned.
+---@param lines string[]
+---@return string
+local function clean_lines(lines)
+  return table.concat(vim.tbl_map(text.sanitize, lines), "\n")
+end
+
 ---@param ctx lookout.RelayContext
 ---@param sel lookout.RelayObjectSelection
 ---@return lookout.RelayText
 local function object_item(ctx, sel)
-  local field = SIDE_FIELD[ctx.kind][sel.side]
-  local sha = field and ctx[field]
-  if sha == nil then
+  -- a branch's head is the working tree and a root commit has no base: neither side is a commit
+  local missing = ctx.kind == "branch" and "head" or ctx.kind == "commit" and ctx.parent == nil and "base"
+  if sel.side == missing then
     refuse(ctx, sel.side .. " side")
   end
-  local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, range_text(sel.range), sel.side, sha)
-    or ("%s:%s:%s"):format(short(sha), ctx.path, range_text(sel.range))
-  local diff = table.concat(vim.tbl_map(text.sanitize, sel.diff.lines), "\n")
-  return { kind = "text", origin = origin, lang = "diff", text = diff }
+  local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, range_text(sel.range), sel.side, sel.commit)
+    or ("%s:%s:%s"):format(short(sel.commit), ctx.path, range_text(sel.range))
+  return { kind = "text", origin = origin, lang = "diff", text = clean_lines(sel.diff.lines) }
 end
 
 ---@type table<string, fun(n: integer, path: lookout.RepoPath, anchor: lookout.ThreadAnchor): string>
@@ -336,24 +344,31 @@ end
 
 ---@param ctx lookout.RelayContext
 ---@param sel lookout.RelayFileSelection
----@return lookout.RelayRef
-local function file_item(ctx, sel)
+---@return lookout.RelayText
+local function file_text(ctx, sel)
   if ctx.kind == "commit" then
     refuse(ctx, "real file")
   end
-  return { kind = "ref", path = ctx.path, range = { first = sel.range.first, last = sel.range.last } }
+  local origin = ("%s:%s%s"):format(one_line(sel.path), range_text(sel.range), sel.saved and "" or " (unsaved)")
+  return { kind = "text", origin = origin, lang = sel.filetype, text = clean_lines(sel.lines) }
 end
 
-local SELECTION_ITEM = { file = file_item, object = object_item, thread = thread_item }
+local TEXT_ITEM = { file = file_text, object = object_item, thread = thread_item }
+
+---@param send lookout.RelaySend
+---@return lookout.RelayText
+function M.text_item(send)
+  return TEXT_ITEM[send.selection.kind](send.context, send.selection)
+end
 
 ---@param send lookout.RelaySend
 ---@return lookout.RelayItems
 function M.items(send)
-  local ctx = send.context
-  return {
-    SELECTION_ITEM[send.selection.kind](ctx, send.selection),
-    { kind = "text", origin = "review context", lang = "", text = M.context_line(ctx) },
-  }
+  local sel, item = send.selection, M.text_item(send)
+  if sel.kind == "file" and sel.saved then
+    item = { kind = "ref", path = sel.path, range = { first = sel.range.first, last = sel.range.last } }
+  end
+  return { item, { kind = "text", origin = "review context", lang = "", text = M.context_line(send.context) } }
 end
 
 return M

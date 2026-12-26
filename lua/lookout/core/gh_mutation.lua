@@ -26,6 +26,11 @@
 --   posted_review   the review GitHub posted, nil when its answer does not show it
 --   posted_comment  the comment a reply posted, nil when its answer is malformed
 --   TRANSIENT       GitHub's error types that are no decision to refuse
+--   THREAD          the thread mutations: a reply, a resolve, an unresolve
+--   thread_outcome  what a thread mutation's run answers: answered, refused, not_done or unknown
+--   unknown         a thread mutation's unknown outcome: a fetch_failed that says GitHub may have done it
+-- `thread_outcome` is the one place that decides whether a reply or resolve may have happened. Every unknown
+-- outcome goes through `unknown`, so none is answered without its warning (a second send could post twice).
 --
 -- Every builder argument is typed at this seam, as gh_query types its own; each check raises at the
 -- caller, whose defect it is, before any gh process exists:
@@ -220,11 +225,26 @@ end
 ---@type table<string, "rate_limited" | "undecided">
 M.TRANSIENT = { RATE_LIMITED = "rate_limited", INTERNAL = "undecided", SERVICE_UNAVAILABLE = "undecided", TIMEOUT = "undecided" }
 
+---How GitHub starts the message of a query it gave up on ("... This may be the result of a timeout, or it
+---could be a GitHub bug"), which can come without a type.
+local GAVE_UP = "Something went wrong"
+
+---What one of GitHub's errors says of the mutation when it is no refusal; nil when it is one. An error
+---without a type is a refusal, but for the one GitHub sends when it gave up: it may have done it.
+---@param e table
+---@return "rate_limited" | "undecided" | nil
+local function transience(e)
+  if e.type == nil and is_name(e.message) and vim.startswith(e.message, GAVE_UP) then
+    return "undecided"
+  end
+  return M.TRANSIENT[e.type]
+end
+
 ---@alias lookout.gh.MutationEnding
 ---| { kind: "answered", decoded: any }                   -- exited 0 without GitHub's errors
 ---| { kind: "refused", errors: table[] }                 -- GitHub's errors, none transient: nothing was done
 ---| { kind: "rate_limited", out: lookout.ProcessOutput } -- GitHub's errors, the transient ones RATE_LIMITED
----| { kind: "undecided", out: lookout.ProcessOutput }    -- GitHub's errors, one INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT
+---| { kind: "undecided", errors: table[] }               -- those of GitHub's errors that are undecided, at least one
 ---| { kind: "timed_out" }
 ---| { kind: "failed", out: lookout.ProcessOutput }       -- a non-zero exit without GitHub's errors
 
@@ -240,14 +260,15 @@ function M.ending(out)
   local errors = vim.tbl_filter(function(e)
     return type(e) == "table"
   end, vim.islist(at(decoded, "errors")) and decoded.errors or {})
-  local function any(transient)
-    return vim.iter(errors):any(function(e)
-      return M.TRANSIENT[e.type] == transient
-    end)
+  local function those(transient)
+    return vim.tbl_filter(function(e)
+      return transience(e) == transient
+    end, errors)
   end
-  if any("undecided") then -- an unknown outcome outranks a rate limit: a retry could post twice
-    return { kind = "undecided", out = out }
-  elseif any("rate_limited") then
+  local undecided = those("undecided")
+  if #undecided > 0 then -- an unknown outcome outranks a rate limit: a retry could post twice
+    return { kind = "undecided", errors = undecided }
+  elseif #those("rate_limited") > 0 then
     return { kind = "rate_limited", out = out }
   elseif #errors > 0 then
     return { kind = "refused", errors = errors }
@@ -310,12 +331,17 @@ function M.refusal(errors, action)
 end
 
 ---The review GitHub created: its id, state and submission time as GitHub answers them, the rest as the
----plan sent it (a review posts all of it or nothing). nil when the answer does not show its id and state.
+---plan sent it (a review posts all of it or nothing). nil when the answer does not show its id and state, or
+---shows a submitted state without a readable submission time: only a PENDING review has none (ReviewSummary).
 ---@param review any  data.addPullRequestReview.pullRequestReview
 ---@param plan lookout.SubmitPlan
 ---@return lookout.ReviewSummary?
 function M.posted_review(review, plan)
   if not (is_name(at(review, "id")) and gh_parse.REVIEW_STATES[at(review, "state")]) then
+    return nil
+  end
+  local submitted_at = time.parse_utc_lenient(review.submittedAt)
+  if review.state ~= "PENDING" and not submitted_at then
     return nil
   end
   return {
@@ -325,24 +351,113 @@ function M.posted_review(review, plan)
     state = review.state,
     body = plan.body_final,
     inline_count = #plan.inline,
-    submitted_at = time.parse_utc_lenient(review.submittedAt),
+    submitted_at = submitted_at,
   }
 end
 
----The comment a reply posted (types/comments.lua's ThreadComment). nil when its id or url is not a
----non-empty string, its databaseId not a positive integer, its body not a string, its createdAt not a
----timestamp time.parse_utc_lenient reads, or its author not a user: the viewer just posted it, so a null
----or absent author (GitHub's unknown Actor) is a malformed answer, as is a login gh_parse.actor rejects
----after sanitizing (FR-152, NFR-012).
----@param c any  data.addPullRequestReviewThreadReply.comment
+---The comment a reply posted, read as gh_parse.thread_comment reads every comment, so the next threads read
+---keeps what this accepts. nil when it is malformed or its author is not a user: the viewer just posted it,
+---so a null or absent author (GitHub's unknown Actor) is a malformed answer (FR-152, NFR-012).
+---@param node any  data.addPullRequestReviewThreadReply.comment
 ---@return lookout.ThreadComment?
-function M.posted_comment(c)
-  local author = gh_parse.actor(at(c, "author"))
-  local database_id, created_at = at(c, "databaseId"), time.parse_utc_lenient(at(c, "createdAt"))
-  if not (is_name(at(c, "id")) and is_integer(database_id) and database_id > 0 and author and author.kind == "user" and type(c.body) == "string" and created_at and is_name(c.url)) then
-    return nil
+function M.posted_comment(node)
+  local comment = gh_parse.thread_comment(node)
+  return comment and comment.author.kind == "user" and comment or nil
+end
+
+-- What a reply or resolve answers ----------------------------------------------------------------------
+
+---A thread mutation: how to read what GitHub did, and what to say when that is not known.
+---@class lookout.gh.ThreadMutation
+---@field op string                                   its GraphQL operationName
+---@field action "reply" | "resolve" | "unresolve"    the action reply_refused names
+---@field may string                                  the warning an unknown outcome carries: GitHub may have done it
+---@field done fun(decoded: any): (lookout.ThreadComment|boolean)?  what GitHub did, nil when its answer does not show it
+---@field lacks string                                what an answer that does not show it is said to lack
+
+---@param action "resolve" | "unresolve"
+---@param op string
+---@param field string  the field of `data` it answers in
+---@return lookout.gh.ThreadMutation
+local function toggle(action, op, field)
+  return {
+    op = op,
+    action = action,
+    may = ("the thread may have been %sd"):format(action),
+    done = function(decoded)
+      local state = at(decoded, "data", field, "thread", "isResolved")
+      if type(state) == "boolean" then
+        return state
+      end
+    end,
+    lacks = ("no data.%s.thread.isResolved"):format(field),
+  }
+end
+
+---@type table<"reply" | "resolve" | "unresolve", lookout.gh.ThreadMutation>
+M.THREAD = {
+  reply = {
+    op = "LookoutAddPullRequestReviewThreadReply",
+    action = "reply",
+    may = "the reply may have been posted: check the thread before sending it again",
+    done = function(decoded)
+      return M.posted_comment(at(decoded, "data", "addPullRequestReviewThreadReply", "comment"))
+    end,
+    lacks = "no well-formed data.addPullRequestReviewThreadReply.comment",
+  },
+  resolve = toggle("resolve", "LookoutResolveReviewThread", "resolveReviewThread"),
+  unresolve = toggle("unresolve", "LookoutUnresolveReviewThread", "unresolveReviewThread"),
+}
+
+---`m`'s unknown outcome, `detail` its cause: a fetch_failed whose detail ends saying GitHub may have done it
+---(the closed set has no unknown-outcome kind for a thread mutation, ADR-0007).
+---@param m lookout.gh.ThreadMutation
+---@param detail string
+---@return lookout.err.FetchFailed
+function M.unknown(m, detail)
+  return { kind = "fetch_failed", from = "github", op = m.op, detail = ("%s; %s"):format(detail, m.may) }
+end
+
+---What a thread mutation's finished run answers.
+---@alias lookout.gh.ThreadOutcome
+---| { kind: "answered", value: lookout.ThreadComment | boolean } -- the posted comment, or the thread's resolved state
+---| { kind: "refused", error: lookout.err.ReplyRefused }         -- GitHub refused it: nothing was done
+---| { kind: "not_done", failure: lookout.GhFailure }             -- GitHub never took it: a rate limit, gh logged out
+---| { kind: "unknown", error: lookout.err.FetchFailed }          -- GitHub may have done it
+
+---Decides what the finished run `out` of `m` answers. A run GitHub neither answered nor refused is not_done
+---only when gh_parse.failure finds a rate limit or a logged-out gh in it; a timeout, an undecided error
+---whatever stands beside it, any other failed run (a lost connection) and an answer that does not show what
+---GitHub did are unknown.
+---@param m lookout.gh.ThreadMutation
+---@param out lookout.ProcessOutput
+---@param ctx { host: string, timeout_ms: integer }  the host gh asked, and the timeout the run was armed with
+---@return lookout.gh.ThreadOutcome
+function M.thread_outcome(m, out, ctx)
+  local function unknown(detail)
+    return { kind = "unknown", error = M.unknown(m, detail) }
   end
-  return { id = c.id, database_id = database_id, author = author, body = c.body, created_at = created_at, url = c.url }
+  local ending = M.ending(out)
+  if ending.kind == "timed_out" then
+    return unknown(("timed out after %d ms"):format(ctx.timeout_ms))
+  elseif ending.kind == "undecided" then
+    return unknown(message_of(ending.errors[1]) or "GitHub did not say whether it was done")
+  elseif ending.kind == "refused" then
+    return { kind = "refused", error = M.refusal(ending.errors, m.action).error }
+  elseif ending.kind == "rate_limited" then
+    return { kind = "not_done", failure = { kind = "rate_limited" } }
+  elseif ending.kind == "failed" then
+    local failure = gh_parse.failure(ending.out, { op = m.op, host = ctx.host })
+    if failure.kind == "error" and failure.error.kind == "fetch_failed" then
+      return unknown(failure.error.detail)
+    end
+    return { kind = "not_done", failure = failure }
+  end
+  local value = m.done(ending.decoded)
+  if value == nil then
+    return unknown("the answer holds " .. m.lacks)
+  end
+  return { kind = "answered", value = value }
 end
 
 return M

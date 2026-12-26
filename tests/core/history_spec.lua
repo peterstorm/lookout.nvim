@@ -135,25 +135,91 @@ describe("parse_blame", function()
 end)
 
 describe("parse_fugitive_blame_line", function()
+  ---What a line naming the commit `rev` answers.
+  local function commit(rev)
+    return { ok = true, value = { kind = "commit", rev = rev } }
+  end
+
   it("answers the abbreviated commit a fugitiveblame line starts with", function()
-    eq("1a2b3c4d", history.parse_fugitive_blame_line("1a2b3c4d (carol 2025-12-11 10:00:00 +0000  3) "))
-    eq("1a2b3c4d", history.parse_fugitive_blame_line("1a2b3c4d src/user.lua (carol 2025-12-11 10:00:00 +0000 3) "))
-    eq("1a2b3c4", history.parse_fugitive_blame_line("1a2b3c4 12 (carol 2025-12-11 10:00:00 +0000 3) "))
+    eq(commit("1a2b3c4d"), history.parse_fugitive_blame_line("1a2b3c4d (carol 2025-12-11 10:00:00 +0000  3) "))
+    eq(commit("1a2b3c4d"), history.parse_fugitive_blame_line("1a2b3c4d src/user.lua (carol 2025-12-11 10:00:00 +0000 3) "))
+    eq(commit("1a2b3c4"), history.parse_fugitive_blame_line("1a2b3c4 12 (carol 2025-12-11 10:00:00 +0000 3) "))
   end)
 
   it("reads past fugitive's boundary and score markers, and answers lowercase", function()
-    eq("1a2b3c4", history.parse_fugitive_blame_line("^1a2b3c4 (carol 2025-12-11 10:00:00 +0000 3) "))
-    eq("1a2b3c4", history.parse_fugitive_blame_line("*?1a2b3c4 (carol 2025-12-11 10:00:00 +0000 3) "))
-    eq("1a2b3c4", history.parse_fugitive_blame_line("1A2B3C4 (carol 2025-12-11 10:00:00 +0000 3) "))
+    eq(commit("1a2b3c4"), history.parse_fugitive_blame_line("^1a2b3c4 (carol 2025-12-11 10:00:00 +0000 3) "))
+    eq(commit("1a2b3c4"), history.parse_fugitive_blame_line("*?1a2b3c4 (carol 2025-12-11 10:00:00 +0000 3) "))
+    eq(commit("1a2b3c4"), history.parse_fugitive_blame_line("1A2B3C4 (carol 2025-12-11 10:00:00 +0000 3) "))
   end)
 
-  it("answers nil for an uncommitted line and for a line that is no blame line", function()
-    eq(nil, history.parse_fugitive_blame_line("00000000 (Not Committed Yet 2025-12-11 10:00:00 +0000 3) "))
-    eq(nil, history.parse_fugitive_blame_line(""))
-    eq(nil, history.parse_fugitive_blame_line("local x = 1"))
-    eq(nil, history.parse_fugitive_blame_line("abc (too short to be a commit)"))
-    eq(nil, history.parse_fugitive_blame_line(" 1a2b3c4 (indented)"))
-    eq(nil, history.parse_fugitive_blame_line("1a2b3c4g (not hex to its end)"))
+  it("answers uncommitted for git's zero id alone", function()
+    local uncommitted = { ok = true, value = { kind = "uncommitted" } }
+    eq(uncommitted, history.parse_fugitive_blame_line("00000000 (Not Committed Yet 2025-12-11 10:00:00 +0000 3) "))
+    eq(uncommitted, history.parse_fugitive_blame_line(ZERO .. " (Not Committed Yet 2025-12-11 10:00:00 +0000 3) "))
+  end)
+
+  it("a boundary commit's blank id (`:Git blame -b`) and any line it cannot read are a failed blame naming the line", function()
+    for _, line in ipairs({
+      "         (carol 2025-12-11 10:00:00 +0000 3) ",
+      "",
+      "local x = 1",
+      "abc (too short to be a commit)",
+      "000 (too short to be the zero id)",
+      " 1a2b3c4 (indented)",
+      "1a2b3c4g (not hex to its end)",
+    }) do
+      eq({
+        ok = false,
+        error = { kind = "local_failed", op = "blame", detail = ('fugitive\'s blame names no commit on the line "%s"'):format(line) },
+      }, history.parse_fugitive_blame_line(line))
+    end
+  end)
+end)
+
+describe("join_prs", function()
+  it("FR-104: joins a commit's stored PRs with a newer answer by number, the newer one's version winning", function()
+    local open = with_state(7, "main", { kind = "open" })
+    local backport = merged(125, "release/1.x", 100)
+    local landed = merged(7, "main", 300)
+    local other = with_state(9, "main", { kind = "open" })
+    eq({ landed, backport, other }, history.join_prs({ open, backport }, { other, landed }))
+  end)
+
+  it("keeps the stored list for an empty answer, and is the answer when nothing is stored", function()
+    local pr = merged(7, "main", 300)
+    eq({ pr }, history.join_prs({ pr }, {}))
+    eq({ pr }, history.join_prs({}, { pr }))
+  end)
+
+  it("property: holds every number once, the newer version of each; joining the same answer again changes nothing; its inputs stay", function()
+    local function gen(rand, state)
+      local prs, seen = {}, {}
+      for _ = 1, rand(0, 5) do
+        local n = rand(1, 6)
+        if not seen[n] then
+          seen[n] = true
+          prs[#prs + 1] = with_state(n, "main", state)
+        end
+      end
+      return prs
+    end
+    local function by_number(prs)
+      local out = {}
+      for _, pr in ipairs(prs) do
+        eq(nil, out[pr.number], "each number once")
+        out[pr.number] = pr
+      end
+      return out
+    end
+    property(function(rand)
+      return { stored = gen(rand, { kind = "open" }), newer = gen(rand, { kind = "merged", at = 5 }) }
+    end, function(c)
+      local before = vim.deepcopy(c)
+      local joined = history.join_prs(c.stored, c.newer)
+      eq(vim.tbl_extend("force", by_number(c.stored), by_number(c.newer)), by_number(joined))
+      eq(joined, history.join_prs(joined, c.newer))
+      eq(before, c)
+    end)
   end)
 end)
 
@@ -337,6 +403,12 @@ describe("foreign_blame", function()
     eq(nil, history.foreign_blame({ raw = linked, real = linked }, COMMON))
   end)
 
+  it("refuses a submodule's blame: its git dir lies inside the common dir, or a linked worktree's, but is another repository", function()
+    for _, sub in ipairs({ COMMON .. "/modules/vendor", COMMON .. "/worktrees/login/modules/vendor", COMMON .. "/worktrees" }) do
+      eq(foreign(sub), history.foreign_blame({ raw = sub, real = sub }, COMMON))
+    end
+  end)
+
   it("refuses a directory that only shares the common dir's name as a prefix", function()
     local sibling = COMMON .. "-backup"
     eq(foreign(sibling), history.foreign_blame({ raw = sibling, real = sibling }, COMMON))
@@ -352,7 +424,7 @@ describe("foreign_blame", function()
     eq(foreign(raw), history.foreign_blame({ raw = raw, real = "/srv/elsewhere/.git" }, COMMON))
   end)
 
-  it("answers nil exactly when the real path is the common dir or inside it, and its refusal names raw, never real", function()
+  it("answers nil exactly when the real path is the common dir or one of its worktrees/, and its refusal names raw, never real", function()
     local parts = { "home", "carol", "lookout", ".git", "worktrees", "x", ".git-x", "link" }
     property(function(rand)
       local function dir()
@@ -363,12 +435,15 @@ describe("foreign_blame", function()
         return "/" .. table.concat(segs, "/")
       end
       -- the common dir, inside it, a sibling sharing its name as a prefix, or elsewhere
-      local real = ({ COMMON, COMMON .. dir(), COMMON .. "-x" .. dir(), "/real" .. dir() })[rand(1, 4)]
+      local linked = COMMON .. "/worktrees/" .. parts[rand(1, #parts)]
+      local real = ({ COMMON, COMMON .. dir(), COMMON .. "-x" .. dir(), "/real" .. dir(), linked, linked .. dir() })[rand(1, 6)]
       return { raw = "/raw" .. dir(), real = real }
     end, function(d)
       local got = history.foreign_blame(d, COMMON)
-      local inside = d.real == COMMON or d.real:sub(1, #COMMON + 1) == COMMON .. "/"
-      eq(inside, got == nil, "nil iff the real path is the common dir or inside it")
+      local segments = vim.split(d.real, "/", { plain = true })
+      local ours = d.real == COMMON
+        or vim.startswith(d.real, COMMON .. "/worktrees/") and #segments == #vim.split(COMMON, "/", { plain = true }) + 2
+      eq(ours, got == nil, "nil iff the real path is the common dir or a linked worktree's")
       if got then
         eq(foreign(d.raw), got)
         if vim.startswith(d.real, "/real/") then -- a path neither raw nor the common dir holds

@@ -1,6 +1,8 @@
 -- core/threads: a GitHub review thread as markdown, the gutter signs of threads and placed drafts, the
 -- line a ]t / [t visit, the threads on a line, and the open and resolved counts (FR-050, FR-051, AS-038
--- to AS-040). Pure: threads and placed drafts arrive as parameters.
+-- to AS-040). For relay (FR-152, AS-072): the threads a float's lines show (shown_threads), the one a
+-- selection starts in (thread_at) and what is sent of it (thread_selection). Pure: threads and placed
+-- drafts arrive as parameters.
 
 local PATH = "src/auth.lua"
 local COMMIT = ("a"):rep(40)
@@ -347,6 +349,14 @@ describe("shown_threads", function()
     eq({ { "two", 1, #lines } }, shown_ids(threads().shown_threads(lines, { two, one })), "two given first")
   end)
 
+  it("a candidate whose lines start another's is taken where it is given first, and the float then shows none", function()
+    local short = thread("short", on_lines(40), { comments = { comment("c1", "alice", "nit") } })
+    local long = thread("long", on_lines(40), { comments = { comment("c1", "alice", "nit\nand more") } })
+    local lines = float_lines({ long })
+    eq({ { "long", 1, #lines } }, shown_ids(threads().shown_threads(lines, { long, short })))
+    eq({}, threads().shown_threads(lines, { short, long }), "no candidate is tried again")
+  end)
+
   it("property: any run of the candidates, as a float shows it, reads back as that run and its lines", function()
     local text = require("lookout.core.text")
     local BODIES = { "ok", "a\r\nb", "x\27[1my", "```js\nz\n```", "\7bell" }
@@ -395,6 +405,10 @@ describe("thread_at", function()
 
   it("a float of one thread has that thread at every line", function()
     eq("a", threads().thread_at({ SHOWN[1] }, 3).id)
+  end)
+
+  it("a float that shows no thread has none at any line", function()
+    eq(nil, threads().thread_at({}, 1))
   end)
 end)
 

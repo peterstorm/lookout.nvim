@@ -2,7 +2,8 @@
 -- ReviewTarget. Driven through Targets.new over the real ObjectStore, which runs over an in-memory fake
 -- GitPort (the same table serves as the LocalGitPort, as shell/ports.lua's local_git(git) is a subset),
 -- a fake gh, a recording catch_up and a session port answering the default branch and the open PRs.
--- Every fake answers synchronously, so each resolve has answered by the time it returns.
+-- Every fake answers synchronously, so each resolve has answered by the time it returns, but in the case
+-- that holds the PR's fetch to look at the resolution while it waits.
 
 local MODULE = "lookout.orchestrator.targets"
 
@@ -845,34 +846,19 @@ describe("a defect", function()
     eq(false, w.objects:pinned(7))
   end)
 
-  it("a resolution that pins twice raises, its first pin released: it holds one pin", function()
+  it("one_pin holds one pin: a second raises and pins nothing, and release drops the first", function()
     local w = world()
-    w.pr(7, OPEN)
     local need = require("lookout.core.object_need")
-    local need_pr = need.pr
-    ---No request pins twice, so the resolution's own `pin`, a local of the function asking for the PR's
-    ---need, is called once more, for PR 8, just before that function pins PR 7.
-    local function pinning_first(n)
-      local i = 1
-      repeat
-        local name, value = debug.getlocal(2, i)
-        if name == "pin" then
-          value(need_pr(8))
-        end
-        i = i + 1
-      until name == nil
-      return need_pr(n)
-    end
-    local got = {}
-    surfaced_once(surfaced_by(function()
-      patch.with_patched(patch.field(need, "pr", pinning_first), function()
-        w.targets:resolve({ kind = "pr", number = 7 }, function(r)
-          got[#got + 1] = r
-        end)
-      end)
-    end), "pinned twice", "a second pin")
-    answered_defect(got, "targets.resolve", "pinned twice", "a second pin")
-    eq({ false, false }, { w.objects:pinned(7), w.objects:pinned(8) }, "nothing stays pinned")
+    local pin, release = require(MODULE).one_pin(w.objects)
+    release()
+    eq(false, w.objects:pinned(7), "nothing is held before a pin")
+    pin(need.pr(7))
+    local good, e = pcall(pin, need.pr(8))
+    eq(false, good)
+    truthy(tostring(e):find("pinned twice", 1, true), tostring(e))
+    eq({ true, false }, { w.objects:pinned(7), w.objects:pinned(8) }, "the first pin alone is held")
+    release()
+    eq(false, w.objects:pinned(7))
   end)
 
   it("raised by the caller on its answer surfaces once and answers nothing more; the PR it was given stays pinned", function()

@@ -26,8 +26,9 @@ local M = {}
 local DETAIL_CHARS = 200
 local LOG_FIELDS = 6 -- sha, parents, commit time, author, subject, body: gitcmd's log format
 
----What a raw diff record's status letter answers as a lookout.FileStatus. A type change (T) and an unmerged path (U,
----a working-tree diff during a conflict) changed content in place, so they answer "M".
+---What a raw diff record's status letter answers as a lookout.FileStatus. A type change (T) changed content in
+---place, so it answers "M". So does an unmerged path (U), which git prints only in a diff against the index:
+---against a commit, as diff_files always asks, a conflicted file is an M already.
 ---@type table<string, lookout.FileStatus>
 local STATUS = { A = "A", M = "M", D = "D", R = "R", C = "C", T = "M", U = "M" }
 
@@ -324,9 +325,9 @@ function M.parse_remote_heads(stdout)
   return result.ok(heads)
 end
 
----`git --version`: the major.minor.patch of "git version X.Y.Z ..." (vendor suffixes after it), parsed. An
----X.Y.Z `parse` reads as no version (a leading zero) is unexpected output; a failing exit is version's
----failure.
+---`git --version`: the major.minor.patch of "git version X.Y.Z ..." (vendor suffixes after it), parsed. A
+---number with a leading zero makes it no version and so unexpected output, refused here because the `parse` of
+---Neovim 0.10 takes one; a failing exit is version's failure.
 ---@param out lookout.ProcessOutput
 ---@param parse fun(version: string, opts: { strict: boolean }): vim.Version?  vim.version.parse: pure, but INV-1 keeps vim.version out of the core
 ---@return lookout.Result<vim.Version>
@@ -335,7 +336,8 @@ function M.version(out, parse)
     return M.local_failed("version", M.exit_detail(out))
   end
   local named = out.stdout:match("^git version (%d+%.%d+%.%d+)%f[^%d]")
-  local version = named and parse(named, { strict = true })
+  local leading_zero = named and ("." .. named):find("%.0%d")
+  local version = named and not leading_zero and parse(named, { strict = true })
   return version and result.ok(version) or M.unexpected("version", "not git's version: " .. vim.inspect(out.stdout))
 end
 
@@ -438,7 +440,8 @@ function M.parse_log(stdout)
 end
 
 ---`worktree list --porcelain -z`: per worktree, "worktree <dir>", then attribute fields ("HEAD <oid>",
----"branch ...", "detached", "bare", ...), then an empty field. An unborn HEAD is all zeros: no head.
+---"branch ...", "detached", "bare", "prunable <reason>", ...), then an empty field. An unborn HEAD is all
+---zeros: no head. git calls a worktree prunable when its directory (or the .git file in it) is gone.
 ---@param stdout string
 ---@return lookout.Result<lookout.WorktreeEntry[]>
 function M.parse_worktrees(stdout)
@@ -447,7 +450,7 @@ function M.parse_worktrees(stdout)
     local dir = field:match("^worktree (.+)$")
     local oid = field:match("^HEAD (%x+)$")
     if dir then
-      current = { dir = dir }
+      current = { dir = dir, prunable = false }
       entries[#entries + 1] = current
     elseif not current then
       return M.unexpected("worktree_list", "a field before the first worktree: " .. field)
@@ -459,6 +462,8 @@ function M.parse_worktrees(stdout)
         return M.unexpected("worktree_list", sha.error.detail)
       end
       current.head = sha.value
+    elseif field == "prunable" or vim.startswith(field, "prunable ") then
+      current.prunable = true
     end
   end
   return result.ok(entries)

@@ -22,8 +22,9 @@
 ---  input  a value lookout parses was refused: setup() options, a `repos` override, a path, an ObjectNeed
 ---  store  the review store's own work: a load, save, claim or settle of a review file
 ---  lock   the review store's lock could not be taken
+---  guess  a fact git could not tell was assumed: the repository's default branch
 ---  other  any other local operation: a local git command, a ref move, a process, a gitcmd refusal
----@alias lookout.NoticeFamily "input" | "store" | "lock" | "other"
+---@alias lookout.NoticeFamily "input" | "store" | "lock" | "guess" | "other"
 
 ---What a background notice is shown once per session for: a lookout.LoudError kind, or
 ---"local_failed:<lookout.NoticeFamily>". Built only by M.key.
@@ -49,6 +50,8 @@ function M.family(op)
     return "lock"
   elseif op == "store" or vim.startswith(op, "store.") then
     return "store"
+  elseif op == "default_branch" then
+    return "guess"
   elseif INPUT_OPS[op] or vim.startswith(op, "path.") then
     return "input"
   end

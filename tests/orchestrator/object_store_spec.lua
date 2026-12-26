@@ -174,6 +174,11 @@ local function describe_error(e)
   return require("lookout.core.result").describe(e)
 end
 
+---A failure answered as already logged and put before the user (lookout.ShownErr).
+local function shown_err(e)
+  return { ok = false, error = e, shown = true }
+end
+
 local function specs_of(fetch)
   return vim.tbl_map(function(s)
     return s.oid .. ":" .. s.ref
@@ -435,7 +440,7 @@ describe("read_objects", function()
     )
   end)
 
-  it("a second miss answers object_missing{sha, pr}, logged and passed to background", function()
+  it("a second miss answers object_missing{sha, pr}, logged and left to its asker to show", function()
     local git = fake_git({ auto = true })
     git.origin[sha(1)] = true
     local objects, backgrounds, logged = store(git)
@@ -446,7 +451,7 @@ describe("read_objects", function()
     eq({ err(missing) }, got)
     eq(2, git.read_count("show"))
     eq(2, #git.fetches) -- fetch_pr's and the one refetch
-    eq({ missing }, backgrounds)
+    eq({}, backgrounds)
     eq({ describe_error(missing) }, logged)
   end)
 
@@ -456,10 +461,9 @@ describe("read_objects", function()
     objects:fetch_pr(7, { head = sha(1), base = sha(2) }, function() end) -- origin serves neither
     local got, cb = answers()
     objects:reads(need().pr(7)).show(sha(1), "a.lua", cb)
-    local missing = { kind = "object_missing", sha = sha(1), pr = 7 }
-    eq({ err(missing) }, got)
+    eq({ err({ kind = "object_missing", sha = sha(1), pr = 7 }) }, got)
     eq(1, git.read_count("show"))
-    eq({ missing }, backgrounds)
+    eq({}, backgrounds)
   end)
 
   it("a failed refetch logs its fetch error, the cause, before the object_missing line", function()
@@ -473,28 +477,35 @@ describe("read_objects", function()
     git.land(err(cause))
     local missing = { kind = "object_missing", sha = sha(1), pr = 7 }
     eq({ err(missing) }, got)
-    eq({ missing }, backgrounds)
+    eq({}, backgrounds)
     eq({ describe_error(cause), describe_error(missing) }, logged)
   end)
 
   it("pr with no recorded OIDs answers object_missing with no fetch", function()
     local git = fake_git({ auto = true })
-    local objects, backgrounds = store(git)
+    local objects, _, logged = store(git)
     local got, cb = answers()
     objects:reads(need().pr(9)).show(sha(1), "a.lua", cb)
     local missing = { kind = "object_missing", sha = sha(1), pr = 9 }
     eq({ err(missing) }, got)
     eq(0, #git.fetches)
-    eq({ missing }, backgrounds)
+    eq({ describe_error(missing) }, logged)
+  end)
+
+  it("pr_oids with no recorded PR still fetches its OIDs and answers", function()
+    local git = fake_git({ auto = true })
+    git.origin[sha(3)] = true
+    local got, cb = answers()
+    store(git):reads(need().pr_oids(9, { sha(3) }).value).show(sha(3), "a.lua", cb)
+    eq({ ok("show answered") }, got)
+    eq({ sha(3) .. ":" .. commit_ref(sha(3)) }, specs_of(git.fetches[1]))
   end)
 
   it("oids: object_missing names no PR", function()
     local git = fake_git({ auto = true })
-    local objects, backgrounds = store(git)
     local got, cb = answers()
-    objects:reads(need().oids({ sha(5) }).value).show(sha(5), "a.lua", cb)
+    store(git):reads(need().oids({ sha(5) }).value).show(sha(5), "a.lua", cb)
     eq({ err({ kind = "object_missing", sha = sha(5) }) }, got)
-    eq({ { kind = "object_missing", sha = sha(5) } }, backgrounds)
   end)
 
   it("a timeout or other failure of the read is answered as is: no refetch, no notice", function()
@@ -539,7 +550,7 @@ describe("read_objects", function()
 
   it("a refetch lost to a ref lock whose re-run still misses answers object_missing", function()
     local git = fake_git()
-    local objects, backgrounds = store(git)
+    local objects = store(git)
     objects:fetch_pr(7, { head = sha(1) }, function() end)
     git.land(ok(nil))
     local got, cb = answers()
@@ -547,7 +558,6 @@ describe("read_objects", function()
     git.land(err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "fatal: Unable to create '/repo/.git/packed-refs.lock': File exists." }))
     eq({ err({ kind = "object_missing", sha = sha(1), pr = 7 }) }, got)
     eq(2, git.read_count("show"))
-    eq(1, #backgrounds)
   end)
 end)
 
@@ -644,7 +654,7 @@ describe("the fetch queue", function()
 
   it("a failed joined refetch answers object_missing to every joiner", function()
     local git = fake_git()
-    local objects, backgrounds = store(git)
+    local objects = store(git)
     objects:fetch_pr(7, { head = sha(1) }, function() end)
     git.land(ok(nil))
     local got, cb = answers()
@@ -655,7 +665,59 @@ describe("the fetch queue", function()
     local missing = { kind = "object_missing", sha = sha(1), pr = 7 }
     eq({ err(missing), err(missing) }, got)
     eq(2, #git.fetches)
-    eq(2, #backgrounds) -- shell/notify.background shows the kind once
+  end)
+
+  ---Two reads of sha(1) started together, held by git: the first misses, `first_fetch` ends its refetch,
+  ---and only then does the second miss. Answers the fake, the store and what the reads answered.
+  ---@param first_fetch lookout.Result?  nil: what origin serves
+  local function late_miss(first_fetch)
+    local git, held = fake_git(), {}
+    git.origin[sha(1)] = true
+    local missed = git.show
+    git.show = function(rev, path, cb) -- git judged the object before the fetch; its answer is held
+      missed(rev, path, function(r)
+        held[#held + 1] = function()
+          cb(r)
+        end
+      end)
+    end
+    local objects = store(git)
+    local reads = objects:reads(need().oids({ sha(1) }).value)
+    local got, cb = answers()
+    reads.show(sha(1), "a.lua", cb)
+    reads.show(sha(1), "b.lua", cb)
+    git.show = missed -- every later read answers at once
+    held[1]()
+    eq(1, #git.fetches, "the first miss refetches")
+    git.land(first_fetch)
+    eq(1, #got, "the first read answered")
+    held[2]()
+    return git, objects, got
+  end
+
+  it("a read that misses after a fetch of its set ended, started before that end, takes its answer", function()
+    local git, _, got = late_miss()
+    eq(1, #git.fetches, "one refetch for both reads")
+    eq({ ok("show answered"), ok("show answered") }, got)
+    eq(4, git.read_count("show"), "each read ran once and once again")
+  end)
+
+  it("such a read takes a failed fetch's answer too", function()
+    local git, _, got = late_miss(err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "timed out" }))
+    eq(1, #git.fetches, "one refetch for both reads")
+    local missing = err({ kind = "object_missing", sha = sha(1) })
+    eq({ missing, missing }, got)
+  end)
+
+  it("a read started after that fetch ended refetches afresh", function()
+    local git, objects, got = late_miss()
+    git.objects = {}
+    objects:reads(need().oids({ sha(1) }).value).show(sha(1), "a.lua", function(r)
+      got[#got + 1] = r
+    end)
+    eq(2, #git.fetches)
+    git.land()
+    eq(ok("show answered"), got[3])
   end)
 
   it("different sets are serialized: one git fetch at a time, in request order", function()
@@ -794,7 +856,7 @@ describe("sync_heads", function()
     objects:sync_heads(changed, cb)
     eq(2, #git.fetches)
     eq(1, #got)
-    eq("fetch_failed", got[1].error.kind)
+    eq({ "fetch_failed", true }, { got[1].error.kind, got[1].shown }, "answered as already shown")
     eq({ got[1].error }, backgrounds)
     eq(sha(60), git.refs[pr_ref(60)])
   end)
@@ -827,7 +889,7 @@ describe("sync_heads", function()
     local objects, backgrounds = store(git)
     local got, cb = answers()
     objects:sync_heads({ { pr = 1, head = sha(1) } }, cb)
-    eq({ err(failure) }, got)
+    eq({ shown_err(failure) }, got)
     eq({ failure }, backgrounds)
     eq(0, #git.fetches)
   end)
@@ -987,7 +1049,7 @@ describe("prune", function()
     local function failed(ref)
       return { kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }
     end
-    eq({ err(failed(pr_ref(2))) }, got)
+    eq({ shown_err(failed(pr_ref(2))) }, got)
     eq({ failed(pr_ref(2)), failed(pr_ref(3)) }, backgrounds)
     eq({ describe_error(failed(pr_ref(2))), describe_error(failed(pr_ref(3))) }, logged)
     eq(nil, git.refs[base_ref(3)])
@@ -1013,6 +1075,22 @@ describe("prune", function()
     end
     eq(8, runs)
     eq({ ok(nil) }, got)
+  end)
+
+  it("a need pinned while the prune runs keeps its refs not deleted yet", function()
+    local git = seeded()
+    local objects = store(git)
+    local working = git.delete_ref
+    git.delete_ref = function(ref, old, cb)
+      git.delete_ref = working
+      objects:pin(need().pr_oids(3, { sha(402) }).value) -- a tab opened during the first delete
+      working(ref, old, cb)
+    end
+    local got, cb = answers()
+    objects:prune(index_of({ 1 }, 5), cb)
+    eq({ ok(nil) }, got)
+    eq({ sha(103), sha(203), sha(402) }, { git.refs[pr_ref(3)], git.refs[base_ref(3)], git.refs[commit_ref(sha(402))] })
+    eq(sorted({ pr_ref(2), base_ref(2), commit_ref(sha(401)) }), deleted(git))
   end)
 end)
 
@@ -1145,7 +1223,7 @@ describe("a defect", function()
     end
   end)
 
-  it("raised by a git fetch is logged with its traceback; in sync_heads it is then noticed as any failed batch", function()
+  it("raised by a git fetch is logged once with its traceback and never passed to background: it already surfaced", function()
     local function exploding()
       local git = world()
       git.fetch = function()
@@ -1155,23 +1233,60 @@ describe("a defect", function()
     end
 
     local objects, backgrounds, logged = exploding()
-    surfaced_by(function()
-      FLOWS.fetch_pr.start(objects, function() end)
-    end)
-    eq(1, #logged, vim.inspect(logged))
-    logged_defect(logged[1], "fetch exploded")
-    eq({}, backgrounds, "fetch_pr's failure is its caller's to show")
-
-    objects, backgrounds, logged = exploding()
     local got, cb = answers()
     surfaced_by(function()
+      FLOWS.fetch_pr.start(objects, cb)
+    end)
+    answered_defect(got, "objects.fetch", "fetch exploded")
+    eq(nil, got[1].shown, "fetch_pr's failure is its caller's to show")
+    eq(1, #logged, vim.inspect(logged))
+    logged_defect(logged[1], "fetch exploded")
+    eq({}, backgrounds)
+
+    objects, backgrounds, logged = exploding()
+    got, cb = answers()
+    local surfaced = surfaced_by(function()
       FLOWS.sync_heads.start(objects, cb)
     end)
     answered_defect(got, "objects.fetch", "fetch exploded")
-    eq({ got[1].error }, backgrounds)
+    eq(true, got[1].shown, "the caller shows it no more")
+    surfaced_once(surfaced, "fetch exploded")
+    eq({}, backgrounds)
+    eq(1, #logged, vim.inspect(logged))
+    logged_defect(logged[1], "fetch exploded")
+  end)
+
+  it("raised by the git fetch of a read's refetch answers object_missing, the defect logged and surfaced once", function()
+    local git = world()
+    git.fetch = function()
+      error("fetch exploded")
+    end
+    local objects, backgrounds, logged = store(git)
+    local got, cb = answers()
+    local surfaced = surfaced_by(function()
+      FLOWS.read.start(objects, cb)
+    end)
+    local missing = { kind = "object_missing", sha = sha(1) }
+    eq({ err(missing) }, got)
+    eq(1, git.read_count("show"), "a refetch that failed runs the read no more")
+    surfaced_once(surfaced, "fetch exploded")
     eq(2, #logged, vim.inspect(logged))
     logged_defect(logged[1], "fetch exploded")
-    eq(describe_error(got[1].error), logged[2])
+    eq(describe_error(missing), logged[2])
+    eq({}, backgrounds)
+  end)
+
+  it("raised in the sync itself is answered as not shown, for the caller to show", function()
+    local git = world()
+    git.list_refs = function()
+      error("list_refs exploded")
+    end
+    local got, cb = answers()
+    surfaced_by(function()
+      FLOWS.sync_heads.start(store(git), cb)
+    end)
+    answered_defect(got, "objects.sync_heads", "list_refs exploded")
+    eq(nil, got[1].shown)
   end)
 
   it("raised by the caller on its answer surfaces once and answers nothing more", function()

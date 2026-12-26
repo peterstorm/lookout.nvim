@@ -6,9 +6,9 @@
 --     file (head or base side) or a float showing the tab's GitHub threads (the peek and the thread view),
 --     and only then: a real file that leaves its review is relay's own again;
 --   * the selection's item and the context line are what core/relay_item builds from the tab's target
---     and the pane's path and side: a ref for a real file, the origin and the overlapping hunks of the
---     target's diff for a read-only file (each side its own origin), the attributed comments of the
---     thread a float shows;
+--     and the pane's path and side: a ref for a saved real file (its lines as text once edited), the origin
+--     and the overlapping hunks of the target's diff for a read-only file (each side its own origin, a
+--     PR's base side its merge base), the attributed comments of the thread a float shows;
 --   * nothing reaches GitHub and nothing is written for an agent; without relay nothing changes.
 --
 --   * a read-only selection's diff is the target's one -U0 read, kept for the next presses on the same
@@ -350,6 +350,43 @@ describe("wiring/integrations: real files", function()
     eq("draft", d.delivery, "relay's draft key drafts")
   end)
 
+  it("AS-070: from a directory below the checkout's root a file is named by its absolute path, as relay names it", function()
+    local w = rw.new()
+    w:checkout()
+    w:serve()
+    w:enter()
+    local deliveries = use_relay()
+    require("lookout").setup(w:setup_opts())
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    vim.api.nvim_set_current_win(win)
+    vim.api.nvim_cmd({ cmd = "lcd", args = { w:path("src") } }, {})
+    press("zR40GV42G<leader>as")
+    eq({ kind = "ref", path = "auth.lua", range = { first = 40, last = 42 } }, take(deliveries).items[1], "relative to the window's own directory")
+
+    vim.fn.mkdir(w:path("docs"), "p")
+    vim.api.nvim_cmd({ cmd = "lcd", args = { w:path("docs") } }, {})
+    press("zR40GV42G<leader>as")
+    eq({ kind = "ref", path = w:path(FILE), range = { first = 40, last = 42 } }, take(deliveries).items[1], "outside it")
+  end)
+
+  it("AS-070: a real file deleted on disk under its unmodified buffer goes as text: no file holds the lines", function()
+    local w = rw.new()
+    w:checkout()
+    w:serve()
+    w:enter()
+    local deliveries = use_relay()
+    require("lookout").setup(w:setup_opts())
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    local aside = w:path(FILE) .. ".aside"
+    assert(vim.uv.fs_rename(w:path(FILE), aside))
+    send_lines(win, 40, 41)
+    local sent = delivered(deliveries).items[1]
+    assert(vim.uv.fs_rename(aside, w:path(FILE))) -- the user's delete undone: SC-002 checks what lookout changed
+    eq({ kind = "text", origin = FILE .. ":40-41 (unsaved)", lang = "lua", text = HEAD[40] .. "\n" .. HEAD[41] }, sent)
+  end)
+
   it("AS-070: a real file that leaves its review is relay's own again: no shadow, relay's plain ref", function()
     local w = rw.new()
     w:checkout()
@@ -509,6 +546,31 @@ describe("wiring/integrations: read-only files", function()
     eq("diff", block.info, "fenced as a diff")
     eq({ "@@ -30,2 +32 @@", "-local secure = false", "-local legacy = 1", "+local secure = true" }, block.lines, "the hunk on base lines 30-31")
     expect_line(d, pr_line(pr, FILE), "the PR's context line")
+  end)
+
+  it("AS-071: once the base branch has moved past the merge base, base lines name the merge base they come from, not the base branch's tip", function()
+    local w = rw.new()
+    local merge_base = w:pr().base
+    local moved = vim.list_extend({ "-- moved" }, rw.lines("base", FILE))
+    w:pr().base = w.repo:commit({ [FILE] = rw.text(moved) }, "Move the base")
+    w.repo:push("main")
+    w:serve()
+    w:enter()
+    local deliveries = use_relay()
+    require("lookout").setup(w:setup_opts())
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    vim.api.nvim_set_current_win(win)
+    press("t")
+    local pair = wait_for("the split layout", function()
+      return rw.split()
+    end)
+    eq(rw.lines("base", FILE), rw.buf_lines(vim.api.nvim_win_get_buf(pair.base)), "precondition: the pane shows the merge base's lines")
+
+    send_lines(pair.base, 29, 31)
+    local d = delivered(deliveries)
+    expect_line(d, ("#142:%s:29-31 (base %s)"):format(FILE, merge_base), "the origin names the commit whose lines these are")
+    expect_line(d, pr_line(w:pr(), FILE), "the context line keeps the PR's own base")
   end)
 end)
 
@@ -1005,6 +1067,15 @@ describe("wiring/integrations: a diff read", function()
     eq({ { "diff", PARENT, HEAD_OID } }, calls, "a commit's own parent..sha, no merge base")
   end)
 
+  it("AS-071: a failed diff is done with that failure, naming no base", function()
+    local integrations = require("lookout.wiring.integrations")
+    local objects, answers = fake_objects()
+    local read = integrations.diff_read(objects, PR_TARGET)
+    local failure = { ok = false, error = { kind = "local_failed", op = "diff", detail = "no" } }
+    answers[1](failure)
+    eq({ kind = "done", answer = failure }, read.state())
+  end)
+
   it("FR-152: is pending until its answer comes, then done with that answer, which nothing outside it can set", function()
     local integrations = require("lookout.wiring.integrations")
     local objects, answers = fake_objects()
@@ -1017,7 +1088,7 @@ describe("wiring/integrations: a diff read", function()
 
     local diffs = { { path = FILE, hunks = {} } }
     answers[1]({ ok = true, value = diffs })
-    eq({ kind = "done", answer = { ok = true, value = diffs } }, read.state(), "done with git's answer")
+    eq({ kind = "done", answer = { ok = true, value = { base = BASE_OID, files = diffs } } }, read.state(), "done with git's answer and the merge base it runs from")
   end)
 
   it("FR-152: a read whose objects cannot be named is done at once with that failure", function()

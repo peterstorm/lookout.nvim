@@ -508,7 +508,7 @@ describe("git_parse.raw_changes", function()
       HEADER .. " R100\0../up.txt\0new.txt\0", -- a rename from a path escaping the repository
       HEADER .. " C100\0/abs.txt\0new.txt\0", -- a copy from an absolute path
       HEADER .. " C100\0../up.txt\0new.txt\0", -- a copy from a path escaping the repository
-      "M\0a.txt\0", -- the format before the blob: a name-status record names no object id
+      "M\0a.txt\0", -- a --name-status record, which names no object id
       ":100644 100644 " .. SHA .. " not-an-id M\0a.txt\0",
       ":100644 100644 " .. SHA .. " abc M\0a.txt\0", -- hex, but not a full id
     }) do
@@ -554,7 +554,7 @@ describe("git_parse.parse_log", function()
       z({ SHA, "", "-1", "Lookout Test", "subject", "" }),
       z({ SHA, "not-a-parent", "1", "Lookout Test", "subject", "" }),
       z({ "not-a-sha", "", "1", "Lookout Test", "subject", "" }),
-      z({ SHA, "", "1", "Lookout Test", "subject" }), -- five fields, the format before the body
+      z({ SHA, "", "1", "Lookout Test", "subject" }), -- five fields: the body's is missing
     }) do
       unexpected_detail(gp().parse_log(stdout), "log", vim.inspect(stdout))
     end
@@ -571,15 +571,26 @@ describe("git_parse.parse_worktrees", function()
       "worktree /srv/bare.git", "bare", "",
     })
     eq({
-      { dir = "/work/repo", head = SHA },
-      { dir = "/work/repo/.git/lookout/worktrees/x-1", head = NOTES },
-      { dir = "/srv/bare.git" },
+      { dir = "/work/repo", head = SHA, prunable = false },
+      { dir = "/work/repo/.git/lookout/worktrees/x-1", head = NOTES, prunable = false },
+      { dir = "/srv/bare.git", prunable = false },
     }, value_of(gp().parse_worktrees(stdout)))
+  end)
+
+  it("answers prunable for a worktree git calls so, with or without a reason, and for no other", function()
+    local stdout = z({
+      "worktree /work/gone", "HEAD " .. SHA, "detached", "prunable gitdir file points to non-existent location", "",
+      "worktree /work/bare-word", "HEAD " .. SHA, "detached", "prunable", "",
+      "worktree /work/locked", "HEAD " .. SHA, "detached", "locked prunable one day", "",
+    })
+    eq({ true, true, false }, vim.tbl_map(function(e)
+      return e.prunable
+    end, value_of(gp().parse_worktrees(stdout))))
   end)
 
   it("answers an unborn worktree, whose HEAD git prints as all zeros, with no head", function()
     -- real git's `worktree list --porcelain -z` in a repository with no commit
-    eq({ { dir = "/tmp/unborn" } }, value_of(gp().parse_worktrees("worktree /tmp/unborn\0HEAD " .. ZERO .. "\0branch refs/heads/main\0\0")))
+    eq({ { dir = "/tmp/unborn", prunable = false } }, value_of(gp().parse_worktrees("worktree /tmp/unborn\0HEAD " .. ZERO .. "\0branch refs/heads/main\0\0")))
     eq({}, value_of(gp().parse_worktrees("")))
   end)
 

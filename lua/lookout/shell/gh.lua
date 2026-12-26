@@ -3,32 +3,37 @@
 -- core/gh_query builds (core/gh_mutation for the mutations, loaded on first use): `gh api graphql
 -- --hostname <host> --input -` with the body on stdin, never a value in argv. Reads are parsed by
 -- core/gh_parse, which also classifies a failed run and reads gh auth status; core/gh_mutation
--- classifies how a mutation's run ended and what GitHub refused or posted. This file runs gh, arms each
--- run's timeout and answers what those pure rules decide. `new({ cwd, repo, on_dropped }, timeouts)`
--- binds a port to one GitHub repository; every method answers its callback exactly once with a
--- lookout.Result, after it has returned (NFR-001); only a defect raised before gh runs is answered at once.
+-- classifies how a mutation's run ended, what GitHub refused or posted and what a reply or resolve answers.
+-- This file runs gh, arms each run's timeout and answers what those pure rules decide.
+-- `new({ cwd, repo, on_dropped }, timeouts)` binds a port to one GitHub repository; every method answers its
+-- callback exactly once with a lookout.Result, after it has returned (NFR-001); only a defect raised before
+-- gh runs is answered at once.
 --
 -- What a call answers:
---   * the process could not run → process's error as it answered it (gh_missing when gh is not on PATH);
+--   * process answers an error → that error as it is (gh_missing when gh is not on PATH), but for a reply or
+--     resolve whose gh ran (below);
 --   * a read, a reply or a resolve past timeouts.gh_ms → fetch_failed{from = "github", op}, its detail
 --     naming the timeout;
 --   * a failed run is classified by gh_parse.failure: gh_unauthenticated{host}, pr_not_found{number} on a
 --     PR read, fetch_failed{from = "github"}; a rate limit is rate_limited{reset_at}, its reset read next
 --     with `gh api rate_limit` under gh_ms (fetch_failed{op = "rate_limit"} when that read fails). A failed
---     run is a read that exits non-zero, a reply or resolve that exits non-zero without GitHub's `errors`
---     or whose `errors` hold a transient type (RATE_LIMITED, INTERNAL, SERVICE_UNAVAILABLE, TIMEOUT), and
---     a review whose `errors` hold RATE_LIMITED alone among them: GitHub did not refuse it;
+--     run is a read that exits non-zero, a mutation that exits non-zero without GitHub's `errors`, and one
+--     whose `errors` hold RATE_LIMITED and nothing undecided (below): GitHub did not refuse it;
 --   * a mutation GitHub refuses (a non-empty `errors` list, none of them transient) → reply_refused{action,
 --     reason} for reply and resolve (types/comments.lua), submit_rejected{per_thread, reason?} for a review
 --     (types/submit.lua);
---   * a review whose outcome is not known — past timeouts.submit_ms, a non-zero exit without GitHub's
---     `errors` (a lost connection), `errors` holding INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT (GitHub may
---     have posted it), an answer that does not show the posted review — is submit_unknown{pr} (LC-1's
---     lose: the record is kept and the next submit reconciles first);
---   * a reply or resolve whose outcome is not known — the same endings, when they answer fetch_failed, and a
---     defect once gh ran it, which is then surfaced — is fetch_failed whose detail ends saying GitHub may
---     have done it ("the reply may have been posted: check the thread before sending it again"), as the
---     closed set has no unknown-outcome kind for them;
+--   * an undecided error (INTERNAL, SERVICE_UNAVAILABLE, TIMEOUT, or GitHub's untyped "Something went
+--     wrong") leaves a mutation's outcome unknown, whatever else `errors` holds: GitHub may have done it;
+--   * a review's outcome is known only from the posted review or submit_rejected; after any other answer the
+--     caller keeps the record and the next submit reconciles first (LC-1's lose). submit_unknown{pr} is
+--     that answer when nothing more is known (past timeouts.submit_ms, an undecided error, an answer that
+--     does not show the posted review); a failed run answers its classified error, which names the cause;
+--   * a reply or resolve whose outcome is unknown — past timeouts.gh_ms, an undecided error, a failed run that
+--     is neither a rate limit nor a logged-out gh (a lost connection), an answer that does not show what was
+--     done, output process could not keep or read, and a defect while the answer is read, which is then
+--     surfaced — is fetch_failed whose detail ends saying GitHub may have done it ("the reply may have been
+--     posted: check the thread before sending it again"), as the closed set has no unknown-outcome kind for
+--     them. core/gh_mutation.thread_outcome decides it;
 --   * any other defect in the call itself → local_failed{op}, then surfaced on the next tick (FR-032).
 -- auth_status answers fetch_failed{op = "auth_status"} when gh's report names no account it can read.
 -- open_prs takes the viewer's login (for review_requested) from that same `gh auth status` read, run
@@ -59,7 +64,8 @@ local M = {}
 ---@field gh_ms integer      a read, a reply, a resolve
 ---@field submit_ms integer  a review submission (FR-057)
 
----The op of each call: its GraphQL operationName, else the name its error and log entry carry.
+---The op of each call but the thread mutations' (gh_mutation.THREAD): its GraphQL operationName, else the
+---name its error and log entry carry.
 local OP = {
   viewer = "LookoutViewer",
   open_prs = "LookoutOpenPrs",
@@ -67,36 +73,11 @@ local OP = {
   threads = "LookoutReviewThreads",
   my_reviews = "LookoutMyReviews",
   commit_prs = "LookoutCommitPrs",
-  reply = "LookoutAddPullRequestReviewThreadReply",
-  resolve = "LookoutResolveReviewThread",
-  unresolve = "LookoutUnresolveReviewThread",
   submit = "LookoutAddPullRequestReview",
   auth_status = "auth_status",
   fork_parent = "fork_parent",
   rate_limit = "rate_limit",
   version = "version",
-}
-
----A thread mutation: its op, the action reply_refused names, and the field of `data` it answers in.
----@class lookout.gh.ThreadMutation
----@field op string
----@field action "reply" | "resolve" | "unresolve"
----@field field string
----@field unknown string  what a fetch_failed whose outcome is unknown adds to its detail: GitHub may have done it
-
----@type lookout.gh.ThreadMutation
-local REPLY = {
-  op = OP.reply,
-  action = "reply",
-  field = "addPullRequestReviewThreadReply",
-  unknown = "the reply may have been posted: check the thread before sending it again",
-}
-
----set_resolved's mutation, by the state asked for.
----@type table<boolean, lookout.gh.ThreadMutation>
-local TOGGLE = {
-  [true] = { op = OP.resolve, action = "resolve", field = "resolveReviewThread", unknown = "the thread may have been resolved" },
-  [false] = { op = OP.unresolve, action = "unresolve", field = "unresolveReviewThread", unknown = "the thread may have been unresolved" },
 }
 
 local at, is_name, is_integer, clean = gh_parse.at, gh_parse.is_name, gh_parse.is_integer, gh_parse.clean
@@ -179,33 +160,39 @@ local function check(binding, timeouts)
   check_run("gh.new", binding.cwd, timeouts, { "gh_ms", "submit_ms" })
 end
 
----Inside a flow: one gh run in `cwd`.
+---Inside a flow: one gh run in `cwd`, and whether gh ran at all: then it may have acted, even when the
+---answer is an err.
 ---@param cwd string
 ---@param op string
 ---@param argv string[]
 ---@param stdin string?
 ---@param ms integer
----@return lookout.Result  Result<ProcessOutput>
+---@return lookout.Result r  Result<ProcessOutput>
+---@return boolean ran
 local function run(cwd, op, argv, stdin, ms)
-  return async.await(function(cb)
-    process.run({ exe = "gh", argv = argv, cwd = cwd, stdin = stdin, timeout_ms = ms, op = op }, cb)
+  local gh_ran
+  local r = async.await(function(cb)
+    process.run({ exe = "gh", argv = argv, cwd = cwd, stdin = stdin, timeout_ms = ms, op = op }, function(answer, ran)
+      gh_ran = ran
+      cb(answer)
+    end)
   end)
+  return r, gh_ran
 end
 
 ---The reads every gh call about `host` shares, run in `cwd` under `gh_ms`: classifying a failed run
----(`failed`), a read armed with gh_ms (`read`), and the account gh is logged in to (`auth_status`). A
----GhPort's binding and the health check's auth_status_for, which needs no repository, both build on it.
+---(`failed`, or `completed` for one already classified), a read armed with gh_ms (`read`), and the account
+---gh is logged in to (`auth_status`). A GhPort's binding and the health check's auth_status_for, which
+---needs no repository, both build on it.
 ---@param cwd string
 ---@param host string
 ---@param gh_ms integer
 local function reader(cwd, host, gh_ms)
-  ---Inside a flow: the error a run that exited non-zero ended with; a rate limit with its reset time,
-  ---read from `gh api rate_limit`.
-  ---@param out lookout.ProcessOutput
-  ---@param ctx lookout.GhReadContext
+  ---Inside a flow: the error a classified failure is; a rate limit with its reset time, read from
+  ---`gh api rate_limit`.
+  ---@param f lookout.GhFailure
   ---@return lookout.Err
-  local function failed(out, ctx)
-    local f = gh_parse.failure(out, ctx)
+  local function completed(f)
     if f.kind == "error" then
       return result.err(f.error)
     end
@@ -220,6 +207,14 @@ local function reader(cwd, host, gh_ms)
     end
     local limit = gh_parse.rate_limit(r.value.stdout) -- ok(the rate_limited error it completes)
     return limit.ok and result.err(limit.value) or limit
+  end
+
+  ---Inside a flow: the error a run that exited non-zero ended with.
+  ---@param out lookout.ProcessOutput
+  ---@param ctx lookout.GhReadContext
+  ---@return lookout.Err
+  local function failed(out, ctx)
+    return completed(gh_parse.failure(out, ctx))
   end
 
   ---Inside a flow: the output of a read that exited 0, armed with gh_ms; else the error it ended with.
@@ -251,7 +246,7 @@ local function reader(cwd, host, gh_ms)
     return login and result.ok({ host = host, login = login }) or fetch_failed(OP.auth_status, "gh auth status names no account it can read for " .. host)
   end
 
-  return { failed = failed, read = read, auth_status = auth_status }
+  return { completed = completed, failed = failed, read = read, auth_status = auth_status }
 end
 
 ---The version gh reports (`gh version X.Y.Z (date)`), its X.Y.Z parsed into a vim.Version. Run in `cwd`,
@@ -306,7 +301,7 @@ function M.new(binding, timeouts)
   check(binding, timeouts)
   local repo, host = binding.repo, binding.repo.host
   local reads = reader(binding.cwd, host, timeouts.gh_ms)
-  local failed, read, auth_status = reads.failed, reads.read, reads.auth_status
+  local completed, failed, read, auth_status = reads.completed, reads.failed, reads.read, reads.auth_status
 
   ---A gh_parse answer without its dropped records, which go to on_dropped under `op`.
   ---@param op string
@@ -355,71 +350,34 @@ function M.new(binding, timeouts)
     return r
   end
 
-  ---`m`'s outcome is unknown: a fetch_failed whose detail says GitHub may have done it (the closed set has no
-  ---unknown-outcome kind for a thread mutation, ADR-0007).
-  ---@param m lookout.gh.ThreadMutation
-  ---@param detail string
-  ---@return lookout.Err
-  local function outcome_unknown(m, detail)
-    return fetch_failed(m.op, ("%s; %s"):format(detail, m.unknown))
-  end
-
-  ---A failure of `m` that may leave its outcome unknown: a fetch_failed does; any other error (logged out,
-  ---rate limited) says GitHub did not do it, and is answered as it is.
-  ---@param m lookout.gh.ThreadMutation
-  ---@param r lookout.Err
-  ---@return lookout.Err
-  local function maybe_done(m, r)
-    return r.error.kind == "fetch_failed" and outcome_unknown(m, r.error.detail) or r
-  end
-
-  ---Inside a flow: what the finished run `out` of `m` answers: `answer(payload)` of what GitHub answered
-  ---in data.<m.field>, reply_refused{m.action} when GitHub refuses it. A rate limit GitHub did not take is
-  ---answered as it is; a timeout, a non-zero exit without GitHub's errors (a lost connection), a transient
-  ---GitHub error and an answer `answer` cannot read leave the outcome unknown (maybe_done).
-  ---@param m lookout.gh.ThreadMutation
-  ---@param out lookout.ProcessOutput
-  ---@param answer fun(payload: any): lookout.Result
-  ---@return lookout.Result
-  local function read_mutation(m, out, answer)
-    local ending = mutations().ending(out)
-    if ending.kind == "timed_out" then
-      return maybe_done(m, timed_out(m.op, timeouts.gh_ms))
-    elseif ending.kind == "rate_limited" then
-      return failed(ending.out, { op = m.op, host = host })
-    elseif ending.kind == "failed" or ending.kind == "undecided" then
-      return maybe_done(m, failed(ending.out, { op = m.op, host = host }))
-    elseif ending.kind == "refused" then
-      return mutations().refusal(ending.errors, m.action)
-    end
-    local answered = answer(at(ending.decoded, "data", m.field))
-    return answered.ok and answered or maybe_done(m, answered)
-  end
-
-  ---Inside a flow: a reply or resolve mutation, armed with gh_ms. A run process answers with an error is
-  ---answered as it is; a finished one is read by read_mutation, in a flow of its own: a defect there comes
-  ---when GitHub may have done it, so it surfaces and leaves the outcome unknown.
+  ---Inside a flow: a reply or resolve mutation, armed with gh_ms, answered as gh_mutation.thread_outcome
+  ---decides. Once gh ran GitHub may have done it, so output process could not keep and a defect while the
+  ---answer is read (surfaced) are unknown outcomes too. Reading a rate limit's reset time is outside that
+  ---guard: GitHub is then known not to have done it.
   ---@param m lookout.gh.ThreadMutation
   ---@param req lookout.GhRequest
-  ---@param answer fun(payload: any): lookout.Result
   ---@return lookout.Result
-  local function thread_mutation(m, req, answer)
-    local r = run(binding.cwd, m.op, req.argv, req.stdin, timeouts.gh_ms)
+  local function thread_mutation(m, req)
+    local gm = mutations()
+    local r, ran = run(binding.cwd, m.op, req.argv, req.stdin, timeouts.gh_ms)
     if not r.ok then
-      return r
+      return ran and result.err(gm.unknown(m, r.error.detail)) or r
     end
-    local read_out = async.await(started(m.op, function()
-      return read_mutation(m, r.value, answer)
-    end))
-    if read_out.ok then
-      return read_out
+    local good, outcome = xpcall(function()
+      return gm.thread_outcome(m, r.value, { host = host, timeout_ms = timeouts.gh_ms })
+    end, function(raised)
+      local defect = tostring(raised)
+      async.surface(debug.traceback(defect, 2))
+      return vim.split(defect, "\n", { plain = true })[1]
+    end)
+    if not good then
+      return result.err(gm.unknown(m, outcome))
+    elseif outcome.kind == "answered" then
+      return result.ok(outcome.value)
+    elseif outcome.kind == "not_done" then
+      return completed(outcome.failure)
     end
-    local e = read_out.error
-    -- Only the flow's handler answers local_failed under m.op; a rate_limit read's carries its own op.
-    if e.kind == "local_failed" and e.op == m.op then
-      return outcome_unknown(m, e.detail)
-    end
-    return read_out
+    return result.err(outcome.error)
   end
 
   ---@type lookout.GhPort
@@ -514,23 +472,18 @@ function M.new(binding, timeouts)
 
   function port.reply(thread_id, body, cb)
     local gm = mutations()
-    local req = gm.reply(host, thread_id, body)
-    flow(cb, REPLY.op, function()
-      return thread_mutation(REPLY, req, function(payload)
-        local comment = gm.posted_comment(at(payload, "comment"))
-        return comment and result.ok(comment) or fetch_failed(REPLY.op, ("the answer holds no well-formed data.%s.comment"):format(REPLY.field))
-      end)
+    local m, req = gm.THREAD.reply, gm.reply(host, thread_id, body)
+    flow(cb, m.op, function()
+      return thread_mutation(m, req)
     end)
   end
 
   function port.set_resolved(thread_id, resolved, cb)
-    local req = mutations().set_resolved(host, thread_id, resolved)
-    local m = TOGGLE[resolved] -- gh_mutation raised above unless `resolved` is a boolean
+    local gm = mutations()
+    local req = gm.set_resolved(host, thread_id, resolved) -- raises unless `resolved` is a boolean
+    local m = resolved and gm.THREAD.resolve or gm.THREAD.unresolve
     flow(cb, m.op, function()
-      return thread_mutation(m, req, function(payload)
-        local state = at(payload, "thread", "isResolved")
-        return type(state) == "boolean" and result.ok(state) or fetch_failed(m.op, ("the answer holds no data.%s.thread.isResolved"):format(m.field))
-      end)
+      return thread_mutation(m, req)
     end)
   end
 
@@ -545,7 +498,7 @@ function M.new(binding, timeouts)
       local ending = gm.ending(r.value)
       if ending.kind == "refused" then
         return gm.rejection(ending.errors, plan)
-      elseif ending.kind == "rate_limited" then
+      elseif ending.kind == "rate_limited" or ending.kind == "failed" then
         return failed(ending.out, { op = OP.submit, host = host })
       elseif ending.kind == "answered" then
         local review = gm.posted_review(at(ending.decoded, "data", "addPullRequestReview", "pullRequestReview"), plan)

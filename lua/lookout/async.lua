@@ -4,8 +4,12 @@
 -- `await` suspends it until the port answers, or returns at once when the port answered synchronously;
 -- `all` starts several ports together. A second answer is a bug in that port: it raises in the port and
 -- never resumes the flow. A port must be a function: `await` and `all` raise at the call for anything else,
--- a callable table included. `answering` holds its log to the same rule, so a LogPort, which is a callable
--- table, goes in wrapped in a function.
+-- a callable table included. So must a `dispose`. `answering` holds its log to the same rule, so a LogPort,
+-- which is a callable table, goes in wrapped in a function.
+--
+-- What `all` cannot see is a nil at the end of its list: to Lua `{ port, nil }` is `{ port }`, so the flow
+-- would go on with an answer too few. A list is therefore built from functions written in it, or from a port
+-- checked where it is taken (orchestrator/session's facts reader).
 --
 -- A flow starts as one of two kinds, each with the handler that is given its defects:
 --   view    work for a tab or buffer, bound to its lookout.Token. The runtime calls the token as each
@@ -44,6 +48,16 @@ local ENDED_STALE = {} -- it ended at a synchronous answer; its cleanup follows
 local function expect(name, value, expected, role)
   if type(value) ~= expected then
     error(("async.%s expects a %s as its %s, got %s"):format(name, expected, role, type(value)), 3)
+  end
+end
+
+---expect, for an argument that may be left out.
+---@param name string
+---@param value unknown
+---@param role string
+local function expect_optional(name, value, role)
+  if value ~= nil and type(value) ~= "function" then
+    error(("async.%s expects a function as its %s, got %s"):format(name, role, type(value)), 3)
   end
 end
 
@@ -215,12 +229,14 @@ end
 function M.await(start, dispose)
   local flow = awaiting_flow()
   expect("await", start, "function", "port")
+  expect_optional("await", dispose, "dispose")
   return gather(flow, { start }, dispose and function(answers)
     dispose(answers[1])
   end)[1]
 end
 
----Starts every port at once and waits for all their answers. Every port is checked before the first starts.
+---Starts every port at once and waits for all their answers. Every port is checked before the first starts,
+---but for a nil at the end of the list, which Lua drops (see the header).
 ---@generic T
 ---@param starts (fun(cb: fun(r: lookout.Result<T>)))[]
 ---@param dispose fun(answers: lookout.Result<T>[])?    given every answer when the flow ends stale at this await
@@ -231,6 +247,7 @@ function M.all(starts, dispose)
   for i = 1, vim.tbl_count(starts) do -- counts every entry, so a nil hole, where `#` may stop, is reached
     expect("all", starts[i], "function", "port " .. i)
   end
+  expect_optional("all", dispose, "dispose")
   return gather(flow, starts, dispose)
 end
 
@@ -279,9 +296,7 @@ end
 function M.answering(cb, op, log)
   expect("answering", cb, "function", "callback")
   expect("answering", op, "string", "op")
-  if log ~= nil then
-    expect("answering", log, "function", "log")
-  end
+  expect_optional("answering", log, "log")
   local answer, answered = once(cb)
   return answer, function(msg)
     -- Guarded: neither a log nor a caller that raises may hide `msg`, nor a log leave the caller unanswered.

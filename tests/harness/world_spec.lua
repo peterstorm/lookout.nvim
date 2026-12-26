@@ -275,6 +275,26 @@ describe("world.restart ends lookout's in-flight work", function()
     world.settle_processes(50, 3000)
   end)
 
+  it("settle waits for lookout's armed timeout and its git call to end, and raises for a timer that outlasts it", function()
+    world.git_log()
+    run_slow_git({}, 5000, 300)
+    world.settle(nil, 50)
+    eq(1, #world.git_calls("version"), "the call ran to its end, its timeout disarmed with it")
+
+    run_slow_git({}, 5000)
+    local ok, err = pcall(world.settle, 100, 50)
+    eq(false, ok)
+    truthy(tostring(err):find("one is still armed", 1, true), tostring(err))
+    world.settle(3000, 50)
+  end)
+
+  it("settle does not wait for a spec's own timer", function()
+    local mine = assert(vim.uv.new_timer())
+    mine:start(60000, 0, function() end)
+    world.settle(200, 10)
+    mine:close()
+  end)
+
   it("restart drops the callbacks lookout scheduled and stops its timers; a spec's own still run", function()
     local ran = {}
     local function note(what)

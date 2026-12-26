@@ -5,7 +5,9 @@
 -- Session.for_dir(cwd, ports, cb) returns the Session at once and answers it once the repository is
 -- chosen: ports.bind_dir(cwd); git facts; core/repo's choice (the `repos` override, else the local remote
 -- of origin's fork parent, read with ports.gh_for(origin), else origin); ports.bind_repo(choice); the
--- ObjectStore built over ports.git. Of ports.git the Session itself keeps only the `facts` reader: no
+-- ObjectStore built over ports.git. The default branch is what the fetch remote's HEAD names, else origin's;
+-- when neither names one it is guessed, and said to be, in the log and through `background`, once per
+-- Session. Of ports.git the Session itself keeps only the `facts` reader: no
 -- object read and no fetch (AD-22), and no shell module (an exempt orchestrator draws nothing). A choice
 -- that fails is answered and drives LC-2 (a quiet error switches it off, a loud one fails it, shown
 -- through `background`); the next refresh that goes chooses again, so origin is never assumed in the
@@ -27,9 +29,9 @@
 -- Who shows a failure (AD-13), so callers never show a refresh's answer again: a quiet error nothing
 -- (FR-073); a loud one of a manual refresh (or one a manual trigger joined) `notify` at ERROR, every
 -- time; of an automatic one `background`, once per kind. The failures sync_heads and prune meet are the
--- ObjectStore's to log and pass to `background`; a defect in the sync_heads flow itself, which it only logs,
--- is shown here like any other failure (object_store.sync_shown). A failed prune leaves the index fresh, and
--- a defect in it is only logged and surfaced.
+-- ObjectStore's to log and pass to `background`, answered as a lookout.ShownErr; a defect in the sync_heads
+-- flow itself, which it only logs, comes as a plain Err and is shown here like any other failure. A failed
+-- prune leaves the index fresh, and a defect in it is only logged and surfaced.
 --
 -- The choice and a refresh are effect flows: no tab starts them, and they run to their end. A defect in one
 -- is logged with its traceback, answered as local_failed{op} and surfaced (async.answering), so no waiter is
@@ -44,26 +46,26 @@ local result = require("lookout.core.result")
 
 local M = {}
 
----The default branch when no remote-tracking HEAD names one (a repository cloned without it).
+---The guess when no remote-tracking HEAD names the default branch (a remote added with `git remote add`).
 local FALLBACK_BRANCH = "main"
+
+---What is said of that guess.
+local GUESSED = {
+  kind = "local_failed",
+  op = "default_branch",
+  detail = ("no remote HEAD names it, so lookout takes %s; git remote set-head origin --auto records the real one"):format(FALLBACK_BRANCH),
+} ---@type lookout.err.LocalFailed
 
 -- Pure ----------------------------------------------------------------------------------------------
 
----The chosen repository's default branch: what the fetch remote's tracking HEAD names, else origin's,
----else FALLBACK_BRANCH.
+---The chosen repository's default branch: what the fetch remote's tracking HEAD names, else origin's; nil
+---when neither names one.
 ---@param facts lookout.GitFacts
 ---@param choice lookout.RepoChoice
----@return string
-local function default_branch(facts, choice)
+---@return string?
+local function named_default(facts, choice)
   local remote = choice.fetch.kind == "remote" and choice.fetch.remote or nil
-  return remote and facts.remote_heads[remote] or facts.remote_heads.origin or FALLBACK_BRANCH
-end
-
----@param facts lookout.GitFacts
----@param choice lookout.RepoChoice
----@return lookout.RepoFacts
-local function repo_facts(facts, choice)
-  return vim.tbl_extend("force", facts, { github = choice, default_branch = default_branch(facts, choice) })
+  return remote and facts.remote_heads[remote] or facts.remote_heads.origin
 end
 
 ---The PRs of `index` whose head is new or moved since `before` (FR-103).
@@ -131,15 +133,19 @@ end
 ---The repository a Session talks to and the ObjectStore built over it. A refresh replaces the facts (HEAD
 ---moves); the ObjectStore stays.
 ---@class lookout.session.Chosen
+---@field kind "chosen"
 ---@field facts lookout.RepoFacts
 ---@field objects lookout.ObjectStore
 
----A flow's failure the ObjectStore already showed; a plain lookout.Err is still to be shown.
----@class lookout.session.ShownErr : lookout.Err
----@field shown true
+---Where the repository choice stands. Once chosen it stays chosen; a failed one is chosen again by the next
+---refresh that goes.
+---@alias lookout.session.Choice
+---| { kind: "pending" }
+---| lookout.session.Chosen
+---| { kind: "failed", error: lookout.Error }
 
----What a flow ends with.
----@alias lookout.session.Ended<T> lookout.Result<T> | lookout.session.ShownErr
+---What a flow ends with: a plain lookout.Err is still to be shown, a ShownErr is not.
+---@alias lookout.session.Ended<T> lookout.Result<T> | lookout.ShownErr
 
 ---@param cwd string
 ---@param ports lookout.LateSessionPorts
@@ -147,11 +153,11 @@ end
 ---@return lookout.Session
 function M.for_dir(cwd, ports, cb)
   ports.bind_dir(cwd)
-  local read_facts = ports.git.facts
+  local read_facts = assert(ports.git.facts, "session: ports.git has no facts reader") -- async.all sees no nil at its list's end
   local config = ports.config
   local state = { kind = "empty" } ---@type lookout.IndexState
-  local chosen ---@type lookout.session.Chosen?
-  local choice_failure ---@type lookout.Error?  why the last choice failed, while none is chosen
+  local choice = { kind = "pending" } ---@type lookout.session.Choice
+  local guess_said = false
   local flight ---@type lookout.session.Flight?
   local listeners = {} ---@type { fn: fun(state: lookout.IndexState) }[]  one entry per subscription
   local session = {} ---@type lookout.Session
@@ -192,6 +198,26 @@ function M.for_dir(cwd, ports, cb)
     return result.err(e)
   end
 
+  ---@return lookout.session.Chosen?
+  local function chosen()
+    return choice.kind == "chosen" and choice or nil
+  end
+
+  ---The facts of the repository `github` in the checkout git reports `facts` of, a guessed default branch
+  ---said once.
+  ---@param facts lookout.GitFacts
+  ---@param github lookout.RepoChoice
+  ---@return lookout.RepoFacts
+  local function repo_facts(facts, github)
+    local named = named_default(facts, github)
+    if not named and not guess_said then
+      guess_said = true
+      ports.log(result.describe(GUESSED))
+      show(GUESSED, false)
+    end
+    return vim.tbl_extend("force", facts, { github = github, default_branch = named or FALLBACK_BRANCH })
+  end
+
   ---Inside a flow: the git facts, the repository choice and the ObjectStore over it.
   ---@return lookout.Result<nil>
   local function choose()
@@ -199,17 +225,17 @@ function M.for_dir(cwd, ports, cb)
     if not got.ok then
       return got
     end
-    local choice = choose_repo(ports, got.value)
-    if not choice.ok then
-      return choice
+    local github = choose_repo(ports, got.value)
+    if not github.ok then
+      return github
     end
-    ports.bind_repo(choice.value.repo)
-    local facts = repo_facts(got.value, choice.value)
-    chosen = {
+    ports.bind_repo(github.value.repo)
+    local facts = repo_facts(got.value, github.value)
+    choice = {
+      kind = "chosen",
       facts = facts,
       objects = object_store.new(facts, { git = ports.git, background = ports.background, log = ports.log }),
     }
-    choice_failure = nil
     return result.ok(nil)
   end
 
@@ -220,9 +246,10 @@ function M.for_dir(cwd, ports, cb)
     local function open_prs(answer)
       ports.gh.open_prs(config.max_prs, answer)
     end
-    if not chosen then
-      local choice = choose()
-      return choice.ok and async.await(open_prs) or choice
+    local at = chosen()
+    if not at then
+      local made = choose()
+      return made.ok and async.await(open_prs) or made
     end
     local index, now = unpack(async.all({ open_prs, read_facts }))
     if not index.ok then
@@ -230,7 +257,7 @@ function M.for_dir(cwd, ports, cb)
     elseif not now.ok then
       return now
     end
-    chosen.facts = repo_facts(now.value, chosen.facts.github)
+    choice = { kind = "chosen", facts = repo_facts(now.value, at.facts.github), objects = at.objects }
     return index
   end
 
@@ -246,16 +273,13 @@ function M.for_dir(cwd, ports, cb)
       return failed(read.error)
     end
     local index = read.value
-    local store = assert(chosen).objects
+    local store = assert(chosen()).objects
     local synced = async.await(function(answer)
       store:sync_heads(changed_heads(index_machine.good_index(state), index), answer)
     end)
     if not synced.ok then
-      local failure = failed(synced.error)
-      if object_store.sync_shown(synced.error) then
-        return { ok = false, error = synced.error, shown = true } ---@type lookout.session.ShownErr
-      end
-      return failure
+      failed(synced.error)
+      return synced -- a ShownErr as it is
     end
     step({ kind = "succeed", index = index, at = ports.now() })
     async.await(function(answer)
@@ -295,8 +319,8 @@ function M.for_dir(cwd, ports, cb)
   ---After a flow that may have chosen: an answer that failed while none is chosen is the choice's.
   ---@param answer lookout.Result
   local function note_choice(answer)
-    if not answer.ok and not chosen then
-      choice_failure = answer.error
+    if not answer.ok and not chosen() then
+      choice = { kind = "failed", error = answer.error }
     end
   end
 
@@ -365,23 +389,23 @@ function M.for_dir(cwd, ports, cb)
   end
 
   function session:choice()
-    if chosen then
-      return { kind = "chosen", facts = chosen.facts }
-    end
-    return choice_failure and { kind = "failed", error = choice_failure } or { kind = "pending" }
+    local at = chosen()
+    return at and { kind = "chosen", facts = at.facts } or choice
   end
 
   function session:facts()
-    return chosen and chosen.facts or error("session: facts() before for_dir chose the repository", 2)
+    local at = chosen()
+    return at and at.facts or error("session: facts() before for_dir chose the repository", 2)
   end
 
   function session:objects()
-    return chosen and chosen.objects or error("session: objects() before for_dir chose the repository", 2)
+    local at = chosen()
+    return at and at.objects or error("session: objects() before for_dir chose the repository", 2)
   end
 
   run("for_dir", function()
-    local choice = choose()
-    return choice.ok and result.ok(session) or failed(choice.error)
+    local made = choose()
+    return made.ok and result.ok(session) or failed(made.error)
   end, function(answer)
     choosing = false
     note_choice(answer)

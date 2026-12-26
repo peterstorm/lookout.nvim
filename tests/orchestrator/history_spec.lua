@@ -8,6 +8,7 @@
 
 local MODULE = "lookout.orchestrator.history"
 
+local history_core = require("lookout.core.history")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -180,7 +181,7 @@ local function world()
     end,
     commit_prs_put = function(commit, prs, cb)
       if not w.fail.commit_prs_put then
-        w.cache[commit] = w.cache[commit] or prs
+        w.cache[commit] = history_core.join_prs(w.cache[commit] or {}, prs)
       end
       answer("commit_prs_put", { commit, prs }, cb, ok(nil))
     end,
@@ -610,6 +611,25 @@ describe("blame_commit", function()
   end)
 end)
 
+-- The cached list of a commit asked about for two branches (FR-104) ----------------------------------------
+
+describe("a commit cached for another branch", function()
+  it("FR-104: gains the PR merged into the branch asked about now, which then answers without GitHub", function()
+    local w = world()
+    local commit = sha(7)
+    local backport, landed = merged_pr(125, "release/1.x", 900), merged_pr(120, "main", 500)
+    w.blame["src/user.lua:3"] = ok(porcelain(commit, "Add login form"))
+    w.cache[commit] = { backport }
+    w.prs[commit] = ok({ landed })
+    local h = new_history(w)
+    eq(120, blame(h, snapshot(), 3)[1].value.pr.number)
+    eq({ backport, landed }, w.cache[commit])
+    w.fail.commit_prs = err(GITHUB_DOWN)
+    eq(120, blame(h, snapshot(), 3)[1].value.pr.number, "answered from the cache while GitHub fails")
+    eq(1, count(w, "commit_prs"))
+  end)
+end)
+
 -- Catch-up since the last look (US11, FR-061, FR-062) -----------------------------------------------------
 
 local FROM, MERGE, DIRECT = sha(10), sha(11), sha(12)
@@ -812,6 +832,53 @@ describe("catch_up", function()
     w.logs[DIRECT .. ".." .. DIRECT] = ok({})
     local got = catch_up(new_history(w), { branch = "main" })
     eq({ ok({ kind = "since_last_look", branch = "main", from = DIRECT, to = DIRECT, groups = {} }) }, got)
+  end)
+
+  ---A world whose main has `n` direct pushes after its last-look point, each changing one file.
+  local function long_world(n)
+    local w = world()
+    w.refs["refs/lookout/last-look/main"] = FROM
+    local log, parent = {}, FROM
+    for i = 1, n do
+      local commit = sha(300 + i)
+      table.insert(log, 1, { sha = commit, parents = { parent }, subject = "push " .. i, author = "Erin", at = 300 + i })
+      w.diffs[parent .. ".." .. commit] = ok({ file_diff("src/user.lua", "M", { hunk(1, 1) }) })
+      w.changes[parent .. ".." .. commit] = ok({ change("src/user.lua", "M", USER_BLOB) })
+      parent = commit
+    end
+    w.revs["refs/heads/main"] = ok(parent)
+    w.logs[FROM .. ".." .. parent] = ok(log)
+    return w
+  end
+
+  it("reads at most 8 commits at a time, however long the range, and answers them all in order", function()
+    local w = long_world(20)
+    w.hold.commit_prs, w.hold.diff = true, true
+    local got = catch_up(new_history(w), { branch = "main" })
+    local most, rounds = 0, 0
+    while #w.held > 0 do
+      most, rounds = math.max(most, #w.held), rounds + 1
+      truthy(rounds < 100, "the catch-up ends")
+      w.release()
+    end
+    eq(8, most, "reads in flight at once")
+    eq(1, #got)
+    local subjects = vim.tbl_map(function(g)
+      return g.subject
+    end, got[1].value.groups)
+    eq(20, #subjects)
+    eq({ "push 1", "push 20" }, { subjects[1], subjects[20] })
+  end)
+
+  it("a commit that cannot be read ends the catch-up with its failure, and no further commit is started", function()
+    local w = long_world(20)
+    w.hold.commit_prs = true
+    w.fail.commit_prs = err(GITHUB_DOWN)
+    local got = catch_up(new_history(w), { branch = "main" })
+    w.release()
+    eq({ err(GITHUB_DOWN) }, got)
+    eq({}, w.held)
+    eq(8, count(w, "commit_prs"))
   end)
 
   it("FR-104: caches a merged PR GitHub names for a commit, and the next catch-up reads it from the cache", function()

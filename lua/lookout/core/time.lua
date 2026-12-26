@@ -4,8 +4,8 @@
 --   parse_utc          GitHub's DateTime (`YYYY-MM-DDTHH:MM:SSZ`, fractional seconds dropped) → epoch
 --                      seconds, nil for anything else (gh_parse's timestamps)
 --   parse_utc_lenient  parse_utc, also reading a fraction with no digits (`:00.Z`) or no point (`:00123Z`),
---                      two spellings parse_utc refuses; gh_mutation reads submittedAt and createdAt with
---                      it. It drops the fraction and delegates, so parse_utc alone holds the date rule
+--                      two spellings parse_utc refuses; gh_mutation reads a posted review's submittedAt
+--                      with it. It drops the fraction and delegates, so parse_utc alone holds the date rule
 --   format_utc         epoch seconds → `YYYY-MM-DD HH:MM:SS UTC` (result.describe's reset and retry times)
 --
 -- parse_utc and format_utc are inverse over years 0000-9999: parse_utc reads back the instant

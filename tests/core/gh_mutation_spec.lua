@@ -16,7 +16,8 @@
 -- rest of the plan too, and raises unless the commit is a full object id, the final body a string and each
 -- inline thread's kind, path, body, side and line range well formed (the module's header lists each rule).
 -- The module also classifies what a mutation's gh run answered (FR-005): how it ended, GitHub's refusal,
--- and the review or comment it posted.
+-- the review or comment it posted, and what a reply or resolve answers its caller (thread_outcome), where
+-- an unknown outcome always says GitHub may have done it.
 -- INV-2: the module requires only gh_query, submit, path, gh_parse, result and time, all pure core, so no
 -- relay or agent input can reach it.
 
@@ -569,11 +570,28 @@ describe("gh_mutation.ending", function()
   it("INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT is undecided at any exit, and outranks RATE_LIMITED: a retry could post twice", function()
     for _, error_type in ipairs({ "INTERNAL", "SERVICE_UNAVAILABLE", "TIMEOUT" }) do
       for _, code in ipairs({ 1, 0 }) do
-        local out = errors_run({ { type = error_type, message = SOMETHING_WRONG } }, code)
-        eq({ kind = "undecided", out = out }, m().ending(out), error_type .. " exit " .. code)
+        local undecided = { type = error_type, message = SOMETHING_WRONG }
+        eq({ kind = "undecided", errors = { undecided } }, m().ending(errors_run({ undecided }, code)), error_type .. " exit " .. code)
       end
       local both = errors_run({ { type = "RATE_LIMITED" }, { type = error_type } })
-      eq({ kind = "undecided", out = both }, m().ending(both), error_type .. " beside RATE_LIMITED")
+      eq({ kind = "undecided", errors = { { type = error_type } } }, m().ending(both), error_type .. " beside RATE_LIMITED")
+    end
+  end)
+
+  it("GitHub's untyped \"Something went wrong\" is undecided at any exit and outranks RATE_LIMITED; any other untyped error is a refusal", function()
+    local timeout = { message = SOMETHING_WRONG .. " This may be the result of a timeout, or it could be a GitHub bug." }
+    for _, code in ipairs({ 1, 0 }) do
+      eq({ kind = "undecided", errors = { timeout } }, m().ending(errors_run({ timeout }, code)), code)
+    end
+    eq({ kind = "undecided", errors = { timeout } }, m().ending(errors_run({ { type = "RATE_LIMITED" }, timeout })))
+    for _, refusal in ipairs({
+      { message = "Body can't be blank. Something went wrong" },
+      { message = "" },
+      { message = 7 },
+      { path = { "addPullRequestReview" } },
+      { type = "UNPROCESSABLE", message = SOMETHING_WRONG },
+    }) do
+      eq("refused", m().ending(errors_run({ refusal })).kind, vim.inspect(refusal))
     end
   end)
 
@@ -664,23 +682,25 @@ describe("gh_mutation.posted_review", function()
     }, m().posted_review({ id = "PRR_ct_1", state = "COMMENTED", submittedAt = "2025-12-11T01:00:00Z" }, plan))
   end)
 
-  it("a posted review with its id and state alone is the review sent, submitted_at unknown", function()
-    local review = m().posted_review({ id = "PRR_1", state = "APPROVED", url = "https://x/1" }, two_thread_plan())
-    eq({ "PRR_1", "APPROVED" }, { review.id, review.state })
-    eq(nil, review.submitted_at)
+  it("only a PENDING review may lack its submission time: any other state without a readable one is nil", function()
+    local pending = m().posted_review({ id = "PRR_1", state = "PENDING" }, two_thread_plan())
+    eq({ "PRR_1", "PENDING" }, { pending.id, pending.state })
+    eq(nil, pending.submitted_at)
+    for _, state in ipairs({ "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED" }) do
+      for _, at in ipairs({ "absent", "yesterday", "2025-02-29T01:00:00Z", 0, vim.NIL }) do
+        local review = { id = "PRR_1", state = state, submittedAt = at ~= "absent" and at or nil }
+        eq(nil, m().posted_review(review, two_thread_plan()), state .. " " .. vim.inspect(at))
+      end
+    end
   end)
 
-  it("reads GitHub's every PullRequestReviewState, and the submission time as the former shell read it", function()
-    for _, state in ipairs({ "PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED" }) do
-      eq(state, m().posted_review({ id = "PRR_1", state = state }, two_thread_plan()).state)
-    end
+  it("reads the submission time as the former shell read it, a fraction with no digits included", function()
     eq(1765414800, m().posted_review({ id = "PRR_1", state = "COMMENTED", submittedAt = "2025-12-11T01:00:00.Z" }, two_thread_plan()).submitted_at)
-    eq(nil, m().posted_review({ id = "PRR_1", state = "COMMENTED", submittedAt = "yesterday" }, two_thread_plan()).submitted_at)
   end)
 
   it("accepts exactly the review states gh_parse reads", function()
     for _, state in ipairs({ "PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED", "SUBMITTED", "approved", "" }) do
-      local review = m().posted_review({ id = "PRR_1", state = state }, two_thread_plan())
+      local review = m().posted_review({ id = "PRR_1", state = state, submittedAt = "2025-12-11T01:00:00Z" }, two_thread_plan())
       eq(require("lookout.core.gh_parse").REVIEW_STATES[state] == true, review ~= nil, state)
     end
   end)
@@ -760,20 +780,117 @@ describe("gh_mutation.posted_comment", function()
     eq(nil, m().posted_comment(nil))
   end)
 
-  it("reads the creation time as the former shell read it, a fraction with no digits included", function()
-    eq(1765414800, m().posted_comment(comment(function(c)
+  it("reads a comment exactly as gh_parse.thread_comment does, so a posted reply is one the next threads read keeps", function()
+    local gh_parse = require("lookout.core.gh_parse")
+    for _, at in ipairs({ "2025-12-11T01:00:00Z", "2025-12-11T01:00:00.5Z", "2025-12-11T01:00:00.Z", "2025-12-11T01:00:00123Z" }) do
+      local c = comment(function(c)
+        c.createdAt = at
+      end)
+      eq((gh_parse.thread_comment(c)), m().posted_comment(c), at)
+    end
+    eq(nil, m().posted_comment(comment(function(c)
       c.createdAt = "2025-12-11T01:00:00.Z"
-    end)).created_at)
+    end)))
+  end)
+end)
+
+-- What a reply or resolve answers ----------------------------------------------------------------------------------
+
+describe("gh_mutation.thread_outcome", function()
+  local CTX = { host = HOST, timeout_ms = 4321 }
+  local MAY = {
+    reply = "the reply may have been posted: check the thread before sending it again",
+    resolve = "the thread may have been resolved",
+    unresolve = "the thread may have been unresolved",
+  }
+  local OPS = { reply = "LookoutAddPullRequestReviewThreadReply", resolve = "LookoutResolveReviewThread", unresolve = "LookoutUnresolveReviewThread" }
+
+  local function outcome(action, out)
+    return m().thread_outcome(m().THREAD[action], out, CTX)
+  end
+
+  ---The unknown outcome of `action`, its cause being `detail`.
+  local function unknown(action, detail)
+    return { kind = "unknown", error = { kind = "fetch_failed", from = "github", op = OPS[action], detail = detail .. "; " .. MAY[action] } }
+  end
+
+  local function recorded(response)
+    local out = run(response.stdout, response.exit)
+    out.stderr = response.stderr or ""
+    return out
+  end
+
+  it("THREAD names each mutation as its document and its refusal do", function()
+    local actions = {}
+    for action, mutation in pairs(m().THREAD) do
+      actions[#actions + 1] = action
+      eq({ action, OPS[action] }, { mutation.action, mutation.op })
+    end
+    table.sort(actions)
+    eq({ "reply", "resolve", "unresolve" }, actions)
+  end)
+
+  it("an answer holding what GitHub did is answered with it: the comment, or the thread's state", function()
+    local f = fixture("graphql/comments/threads.json")
+    local replied = outcome("reply", run(f[OPS.reply]))
+    eq({ "answered", "PRRC_1100" }, { replied.kind, replied.value.id })
+    eq({ kind = "answered", value = true }, outcome("resolve", run(f[OPS.resolve])))
+    eq({ kind = "answered", value = false }, outcome("unresolve", run(f[OPS.unresolve])))
+  end)
+
+  it("an exit 0 that does not show what GitHub did is unknown, naming what the answer lacks", function()
+    eq(unknown("reply", "the answer holds no well-formed data.addPullRequestReviewThreadReply.comment"), outcome("reply", run({ data = { addPullRequestReviewThreadReply = { comment = { id = "PRRC_1" } } } })))
+    eq(unknown("resolve", "the answer holds no data.resolveReviewThread.thread.isResolved"), outcome("resolve", run("not json")))
+    eq(unknown("unresolve", "the answer holds no data.unresolveReviewThread.thread.isResolved"), outcome("unresolve", run({ data = { unresolveReviewThread = { thread = { isResolved = "no" } } } })))
+  end)
+
+  it("GitHub's refusal is refused with its reply_refused", function()
+    local locked = fixture("graphql/comments/threads.json").refusals.locked
+    eq({ kind = "refused", error = { kind = "reply_refused", action = "reply", reason = "Unable to create comment because issue is locked." } }, outcome("reply", recorded(locked)))
+  end)
+
+  it("a rate limit or a logged-out gh is not done, as gh_parse.failure classifies it", function()
+    local errors = fixture("gh/errors.json")
+    for _, name in ipairs({ "rate_limited_graphql", "rate_limited_rest" }) do
+      eq({ kind = "not_done", failure = { kind = "rate_limited" } }, outcome("reply", recorded(errors[name])), name)
+    end
+    for _, name in ipairs({ "unauthenticated_no_token", "unauthenticated_bad_credentials" }) do
+      eq({ kind = "not_done", failure = { kind = "error", error = { kind = "gh_unauthenticated", host = HOST } } }, outcome("resolve", recorded(errors[name])), name)
+    end
+  end)
+
+  it("a timeout and a run that failed without GitHub's errors are unknown", function()
+    local errors = fixture("gh/errors.json")
+    for action in pairs(MAY) do
+      eq(unknown(action, "timed out after 4321 ms"), outcome(action, run("", 143, true)))
+      eq(unknown(action, "error connecting to api.github.com"), outcome(action, recorded(errors.network)))
+    end
+    eq("unknown", outcome("reply", recorded(errors.secondary_rate_limited)).kind)
+    eq("unknown", outcome("reply", recorded(errors.server_error)).kind)
+  end)
+
+  it("an undecided error is unknown with its own message, whatever else the errors hold: a rate limit, a refusal, a login", function()
+    local undecided = { { type = "INTERNAL", message = SOMETHING_WRONG }, { type = "SERVICE_UNAVAILABLE", message = SOMETHING_WRONG }, { type = "TIMEOUT", message = SOMETHING_WRONG }, { message = SOMETHING_WRONG } }
+    local beside = { { type = "RATE_LIMITED", message = "API rate limit exceeded" }, { type = "FORBIDDEN", message = "Bad credentials (HTTP 401)" }, { type = "UNPROCESSABLE", message = "locked" } }
+    for _, e in ipairs(undecided) do
+      eq(unknown("reply", SOMETHING_WRONG), outcome("reply", errors_run({ e })))
+      for _, other in ipairs(beside) do
+        eq(unknown("reply", SOMETHING_WRONG), outcome("reply", errors_run({ other, e })), vim.inspect({ other, e }))
+        eq(unknown("resolve", SOMETHING_WRONG), outcome("resolve", errors_run({ e, other })), vim.inspect({ e, other }))
+      end
+    end
+    eq(unknown("reply", "GitHub did not say whether it was done"), outcome("reply", errors_run({ { type = "INTERNAL" } })))
   end)
 end)
 
 -- AS-002: the classification equals the former shell/gh classifiers ------------------------------------------------
 
 -- shell/gh.lua's classifiers as they stood before the move (add7b10), kept ONLY here as the oracle (AD-2:
--- production has one copy). Verbatim but for the `former` table and the reply/resolve refusal, which the
--- shell built inline in thread_mutation.
+-- production has one copy). Verbatim but for the `former` table, the reply/resolve refusal, which the
+-- shell built inline in thread_mutation, and the two rules changed on purpose since: an untyped "Something
+-- went wrong" is undecided (an undecided ending carries those errors), and a review that is not PENDING
+-- needs its submission time. posted_comment is no longer here: gh_parse.thread_comment reads it.
 local former = (function()
-  local gh_parse = require("lookout.core.gh_parse")
   local result = require("lookout.core.result")
   local text = require("lookout.core.text")
 
@@ -840,8 +957,15 @@ local former = (function()
         return TRANSIENT[e.type] == transient
       end)
     end
-    if any("undecided") then
-      return { kind = "undecided", out = out }
+    local undecided = {}
+    for _, e in ipairs(errors) do
+      local untyped = e.type == nil and type(e.message) == "string" and e.message:match("^Something went wrong") ~= nil
+      if untyped or TRANSIENT[e.type] == "undecided" then
+        undecided[#undecided + 1] = e
+      end
+    end
+    if #undecided > 0 then
+      return { kind = "undecided", errors = undecided }
     elseif any("rate_limited") then
       return { kind = "rate_limited", out = out }
     elseif #errors > 0 then
@@ -887,6 +1011,9 @@ local former = (function()
     if not (is_name(at(review, "id")) and REVIEW_STATES[at(review, "state")]) then
       return nil
     end
+    if review.state ~= "PENDING" and not epoch(review.submittedAt) then
+      return nil
+    end
     return {
       id = review.id,
       author = { kind = "user", login = plan.login },
@@ -896,15 +1023,6 @@ local former = (function()
       inline_count = #plan.inline,
       submitted_at = epoch(review.submittedAt),
     }
-  end
-
-  local function posted_comment(c)
-    local author = gh_parse.actor(at(c, "author"))
-    local database_id, created_at = at(c, "databaseId"), epoch(at(c, "createdAt"))
-    if not (is_name(at(c, "id")) and is_integer(database_id) and database_id > 0 and author and author.kind == "user" and type(c.body) == "string" and created_at and is_name(c.url)) then
-      return nil
-    end
-    return { id = c.id, database_id = database_id, author = author, body = c.body, created_at = created_at, url = c.url }
   end
 
   -- shell/gh.lua's thread_mutation, its refused branch.
@@ -920,7 +1038,6 @@ local former = (function()
     rejection = rejection,
     refusal = refusal,
     posted_review = posted_review,
-    posted_comment = posted_comment,
   }
 end)()
 
@@ -939,16 +1056,14 @@ end
 
 local REFUSALS = { "UNPROCESSABLE", "FORBIDDEN", "NOT_FOUND", 42 }
 local TRANSIENTS = { "RATE_LIMITED", "INTERNAL", "SERVICE_UNAVAILABLE", "TIMEOUT" }
-local MESSAGES = { "Line is outside the diff", "Review body is too long", "two\nlines\27[2J" }
+local MESSAGES = { "Line is outside the diff", "Review body is too long", "two\nlines\27[2J", SOMETHING_WRONG }
 local NO_MESSAGES = { "", 7 }
 local THREAD_STEPS = { 0, 0, 1, 1, 2, -1, 0.5, "0" }
--- time.parse_utc_lenient, which gh_mutation reads both timestamps with, reads all four; time.parse_utc
+-- time.parse_utc_lenient, which gh_mutation reads submittedAt with, reads all four; time.parse_utc
 -- refuses the last two (a fraction with no digits, and one with no point)
 local GOOD_STAMPS = { "2025-12-11T01:00:00Z", "2025-12-11T01:00:00.5Z", "2025-12-11T01:00:00.Z", "2025-12-11T01:00:00123Z" }
 local BAD_STAMPS = { "2025-02-29T01:00:00Z", "yesterday", 0 }
 local STATES = { "PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED" }
-local GOOD_AUTHORS = { { login = "octocat" }, { login = "mallory\27[2J" } }
-local BAD_AUTHORS = { { login = "" }, { login = 42 }, {}, vim.NIL }
 
 ---One of GitHub's errors: a record of a type (transient one time in six), a message and a path, each
 ---sometimes missing or malformed; sometimes noise.
@@ -974,18 +1089,6 @@ local function any_review(rand)
   }
 end
 
----A posted comment GitHub may answer: each field valid, malformed or missing.
-local function any_comment(rand)
-  return {
-    id = field(rand, { "PRRC_1" }, { "", 5 }),
-    databaseId = field(rand, { 1100 }, { 0, -1, 1.5, "1100" }),
-    author = field(rand, GOOD_AUTHORS, BAD_AUTHORS),
-    body = field(rand, { "thanks", "" }, { 3 }),
-    createdAt = field(rand, GOOD_STAMPS, BAD_STAMPS),
-    url = field(rand, { "https://github.com/x" }, { "" }),
-  }
-end
-
 describe("gh_mutation: the classification moved from shell/gh", function()
   it("AS-002: property: every classification of a generated answer equals the former shell/gh classifier's", function()
     -- Built once: a plan of 0 to 3 inline threads (d1..d3) on PR 142.
@@ -1007,7 +1110,6 @@ describe("gh_mutation: the classification moved from shell/gh", function()
         if rand(1, 3) > 1 then
           answer.data = {
             addPullRequestReview = { pullRequestReview = rand(1, 5) > 1 and any_review(rand) or vim.NIL },
-            addPullRequestReviewThreadReply = { comment = rand(1, 5) > 1 and any_comment(rand) or vim.NIL },
           }
         end
         if shape <= 8 then
@@ -1035,8 +1137,6 @@ describe("gh_mutation: the classification moved from shell/gh", function()
       local decoded = former.decode(case.out.stdout)
       local review = former.at(decoded, "data", "addPullRequestReview", "pullRequestReview")
       eq(former.posted_review(review, plan), gm.posted_review(review, plan), "posted_review")
-      local comment = former.at(decoded, "data", "addPullRequestReviewThreadReply", "comment")
-      eq(former.posted_comment(comment), gm.posted_comment(comment), "posted_comment")
     end)
   end)
 end)

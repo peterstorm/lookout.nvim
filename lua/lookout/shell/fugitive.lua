@@ -8,10 +8,11 @@
 --     the object with the user's modelines. Callers open one only after Review's own read of the blob
 --     through `objects:reads` answered (FR-074's one refetch ran first), so fugitive finds the object
 --     locally.
---   * Blame: lookout's blame key in fugitive's `fugitiveblame` buffers hands the caller the commit the
---     cursor line names, read by core/history's pure parser (`parse_fugitive_blame_line`), with the git
---     directory fugitive blamed in (lookout.BlameDir: as fugitive names it, and its real path, resolved
---     here so core/history.foreign_blame compares plain strings).
+--   * Blame: lookout's blame key in fugitive's `fugitiveblame` buffers hands the caller what the cursor
+--     line names, read by core/history's pure parser (`parse_fugitive_blame_line`): its commit, with the
+--     git directory fugitive blamed in (lookout.BlameDir: as fugitive names it, and its real path,
+--     resolved here so core/history.foreign_blame compares plain strings), no commit yet, or the error of
+--     a line the parser cannot read.
 --
 -- This module runs no git and starts no process: fugitive reads the object, Review read it first.
 
@@ -30,7 +31,7 @@ local M = {}
 
 ---@class lookout.FugitiveBlameHook
 ---@field lhs string|false                        config keys.blame_pr; false maps nothing
----@field parse fun(line: string): string?        core/history.parse_fugitive_blame_line
+---@field parse fun(line: string): lookout.Result<lookout.FugitiveBlameLine>   core/history.parse_fugitive_blame_line
 ---@field on_pick fun(pick: lookout.FugitiveBlamePick)   called on the key press, before any work it starts
 
 local GROUP = "lookout.fugitive_blame"
@@ -114,11 +115,13 @@ local function map_blame(hook, bufnr)
   vim.keymap.set("n", hook.lhs, function()
     local row = vim.api.nvim_win_get_cursor(0)[1]
     local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, true)[1]
-    local rev = hook.parse(line)
-    if rev then
-      hook.on_pick({ kind = "commit", rev = rev, dir = blame_dir(bufnr) })
+    local parsed = hook.parse(line)
+    if not parsed.ok then
+      hook.on_pick({ kind = "unreadable", error = parsed.error })
+    elseif parsed.value.kind == "commit" then
+      hook.on_pick({ kind = "commit", rev = parsed.value.rev, dir = blame_dir(bufnr) })
     else
-      hook.on_pick({ kind = "no_commit", line = line })
+      hook.on_pick(parsed.value)
     end
   end, { buffer = bufnr, nowait = true, silent = true, desc = DESC })
 end

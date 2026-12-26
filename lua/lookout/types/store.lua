@@ -219,11 +219,15 @@
 -- detail = "<path> is not a lookout review file"}; one with a newer schema loads
 -- readonly{reason = "newer_schema"}. Either way every write to it answers local_failed naming the file and
 -- leaves it byte for byte as it was. Items the parser dropped are listed by `:Lookout log`, one line each
--- naming the section, the item id and the reason.
+-- naming the section, the item id and the reason. When a draft or note is among them and the file may be
+-- written, one notification names the file (store_parse.describe_unread), said again only after a read found
+-- every draft and note readable: the next write leaves the dropped ones out, so the user can copy the file
+-- first.
 --
 --   <git common dir>/lookout/commit-prs/<repo key>.json
 -- The commit-to-PR cache (FR-104): { schema: 1, entries: table<Sha, PrRef[]> }, under the same lock and
--- tmp+rename primitives, merged as a union (a commit's PRs never change).
+-- tmp+rename primitives, merged as a union, a commit's stored list and a newer one joined by PR number
+-- (core/history.join_prs).
 
 -- Pure module signatures ------------------------------------------------------------------------------------------
 
@@ -237,6 +241,7 @@
 ---@field parse_commit_prs fun(decoded: any): lookout.Result<{ entries: table<lookout.Sha, lookout.PrRef[]>, dropped: lookout.Dropped[] }>
 ---@field parse_saved fun(ok: boolean, decoded: any): lookout.SavedRevs, lookout.Dropped[]
 ---@field describe_dropped fun(path: string, d: lookout.Dropped): string   the one log line for a drop
+---@field describe_unread fun(path: string, dropped: lookout.Dropped[], erased: boolean): string?   the one notification for the drafts and notes a write leaves out (`erased`: has left out); nil for none
 
 ---require("lookout.core.review_doc"): the document's edits. Every function returns a new document and
 ---leaves its input as it was; an edit that changes nothing (the same value again, deleting what is gone)
@@ -283,7 +288,7 @@
 ---@field writer string               who this session is across restarts: setup passes the checkout's toplevel (GitFacts.toplevel)
 ---@field rev_id fun(): string        a fresh random revision id
 ---@field now fun(): integer          epoch seconds, looked up at call time
----@field on_lost fun(lines: string[])                               the store's notification lines (setup: notify.line each): one describe_lost line per newly lost item, and the once-only local_failed line for a review file that is not this review's document (store.load) or a saved-revs file read only in part (store.saved_revs)
+---@field on_lost fun(lines: string[])                               the store's notification lines (setup: notify.line each): one describe_lost line per newly lost item, the once-only local_failed line for a review file that is not this review's document (store.load) or a saved-revs file read only in part (store.saved_revs), and the once-only describe_unread line for a review file with drafts or notes the parser dropped
 ---@field on_dropped fun(path: string, dropped: lookout.Dropped[])  items the parser left out of a file (setup: the log ring)
 
 ---Durable review state and the commit-prs cache (AD-4). Every function returns at once and answers its

@@ -10,14 +10,18 @@
 --   catch_up   published (setup injects it as TargetsPorts.catch_up; called without `:`): from the
 --              request's `from`, else refs/lookout/last-look/<branch>, else the user's pick among recent
 --              merges; the first-parent log from..to (`to`: the branch's head) through
---              objects:reads(need.oids({ from })), each commit's PRs and files, grouped by history_core.group.
+--              objects:reads(need.oids({ from })), each commit's PRs and files, at most READ_AT_ONCE commits at
+--              a time (each asks GitHub, then runs several git processes), grouped by history_core.group. A
+--              commit that cannot be read ends it: no further one is started, and its failure is answered.
 --   done       a CAS update-ref of refs/lookout/last-look/<branch> from the value it read (AD-14).
 --
--- The commit-prs cache (FR-104) keeps a commit's PRs forever, so it stores only an answer that cannot
--- change: one naming a PR merged into the branch asked about. GitHub answers `{}` for a commit it does
--- not know yet (not pushed) and an open PR may merge later; those are asked again next time. A cache that
--- cannot be read or written is warned about at most once per blame or per catch-up (however many commits
--- it covers) and GitHub answers; GitHub's own failure is answered. blame and blame_commit share it.
+-- The commit-prs cache (FR-104) keeps a commit's PRs forever, so it is given only an answer that settles
+-- the branch asked about: one naming a PR merged into it. The store joins it with the list it holds
+-- (history_core.join_prs), so a commit first cached for another branch is a hit from then on. GitHub
+-- answers `{}` for a commit it does not know yet (not pushed) and an open PR may merge later; those are
+-- asked again next time. A cache that cannot be read or written is warned about at most once per blame or
+-- per catch-up (however many commits it covers) and GitHub answers; GitHub's own failure is answered.
+-- blame and blame_commit share it.
 --
 -- Stale work (NFR-006, tests/matrix/stale_work_spec.lua): a blame (or blame_commit) is a view flow of its
 -- buffer (async.view): it ends, never answered, when that buffer is left (`buf_leave`) or blamed again before
@@ -48,6 +52,8 @@ local M = {}
 local START_CHOICES = 20
 ---How many first-parent commits of the branch are scanned for them.
 local START_SCAN = 500
+---How many commits a catch-up reads at a time.
+local READ_AT_ONCE = 8
 
 ---@param op string
 ---@param detail string
@@ -313,6 +319,48 @@ function M.new(objects, ports)
     return result.ok({ prs = prs.value, files = files.value })
   end
 
+  ---Every commit's PRs and files, in the order of `commits`, READ_AT_ONCE at a time; the first commit's
+  ---failure, in that order, when one cannot be read, no further commit started.
+  ---@param reads lookout.ObjectReads
+  ---@param commits lookout.LogCommit[]
+  ---@param branch string
+  ---@return lookout.Result<{ prs: lookout.PrRef[], files: lookout.FileEntry[] }[]>
+  local function parts_of(reads, commits, branch)
+    local warn = warner()
+    local answers, started, stopped = {}, 0, false
+
+    ---Reads the next commit not started yet until none is left or one could not be read.
+    local function reader(cb)
+      run_catch_up(function()
+        while started < #commits and not stopped do
+          started = started + 1
+          local i = started
+          answers[i] = async.await(function(answer)
+            run_catch_up(function()
+              return commit_parts(reads, commits[i], branch, warn)
+            end, answer)
+          end)
+          stopped = stopped or not answers[i].ok
+        end
+        return result.ok(nil)
+      end, cb)
+    end
+
+    local readers = {}
+    for i = 1, READ_AT_ONCE do
+      readers[i] = reader
+    end
+    async.all(readers)
+    local parts = {}
+    for i, answer in ipairs(answers) do -- in order: every commit before a failed one was started
+      if not answer.ok then
+        return answer
+      end
+      parts[i] = answer.value
+    end
+    return result.ok(parts)
+  end
+
   ---Where a catch-up of `request` up to `to` starts.
   ---@param request lookout.CatchUpRequest
   ---@param to lookout.Sha
@@ -371,20 +419,13 @@ function M.new(objects, ports)
     if not log.ok then
       return log
     end
-    local warn = warner()
-    local parts = async.all(vim.tbl_map(function(commit)
-      return function(cb)
-        run_catch_up(function()
-          return commit_parts(reads.value, commit, request.branch, warn)
-        end, cb)
-      end
-    end, log.value))
+    local parts = parts_of(reads.value, log.value, request.branch)
+    if not parts.ok then
+      return parts
+    end
     local prs_by_commit, files_by_commit = {}, {}
     for i, commit in ipairs(log.value) do
-      if not parts[i].ok then
-        return parts[i]
-      end
-      prs_by_commit[commit.sha], files_by_commit[commit.sha] = parts[i].value.prs, parts[i].value.files
+      prs_by_commit[commit.sha], files_by_commit[commit.sha] = parts.value[i].prs, parts.value[i].files
     end
     return result.ok({
       kind = "since_last_look",

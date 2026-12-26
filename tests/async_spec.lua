@@ -186,6 +186,28 @@ for kind, start in vim.spairs(KINDS) do
       end
     end)
 
+    it("await and all raise at the call for a dispose that is not a function, and start no port", function()
+      local async = require("lookout.async")
+      local here = debug.getinfo(1, "S").short_src .. ":"
+      local port = deferred()
+      for _, case in ipairs({ { "string", "dispose" }, { "table", CALLABLE } }) do
+        for name, wait in pairs({
+          await = function()
+            async.await(port.start, case[2])
+          end,
+          all = function()
+            async.all({ port.start }, case[2])
+          end,
+        }) do
+          local msgs, on_error = recorder()
+          start(wait, on_error)
+          eq({ 1, false }, { #msgs, port.cb ~= nil }, name .. " " .. case[1])
+          truthy(msgs[1]:find(("async.%s expects a function as its dispose, got %s"):format(name, case[1]), 1, true), msgs[1])
+          eq(1, msgs[1]:find(here, 1, true), "raised at the call site, got " .. msgs[1])
+        end
+      end
+    end)
+
     it("all raises at the call for a port that is not a function, and starts none", function()
       local async = require("lookout.async")
       local here = debug.getinfo(1, "S").short_src .. ":"

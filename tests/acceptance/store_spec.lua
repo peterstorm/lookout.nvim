@@ -610,7 +610,7 @@ end)
 -- Corrupt items and newer files (FR-100, AD-26) ------------------------------------------------------------------------
 
 describe("state another writer left", function()
-  it("FR-100: a stored draft with a non-hex commit is dropped and logged while the well-formed draft opens", function()
+  it("FR-100: a stored draft with a non-hex commit is dropped, logged and said once with the file's path while the well-formed draft opens", function()
     local w = start()
     open_review("142")
     open_file(AUTH, HEAD)
@@ -641,6 +641,18 @@ describe("state another writer left", function()
     wait_eq("only the well-formed draft", { "Pending  1 draft", "  src/auth.lua:40  well formed" }, function()
       return pending_block(tab)
     end)
+    local function said()
+      return messages_matching(function(m)
+        return m:find("cannot read 1 draft in " .. file, 1, true) ~= nil and m:find("copy the file first", 1, true) ~= nil
+      end)
+    end
+    wait_for("the line naming the file to copy", function()
+      return #said() > 0
+    end)
+    focus_gained() -- reads the file again
+    settle(200)
+    eq(1, #said(), "said once")
+    truthy(read_doc(file).drafts["lookout-bad-draft"], "the draft is still in the file to copy")
 
     vim.api.nvim_cmd({ cmd = "Lookout", args = { "log" } }, {})
     wait_for("the log listing the dropped draft", function()

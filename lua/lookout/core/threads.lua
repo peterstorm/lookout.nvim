@@ -172,9 +172,12 @@ end
 ---@field first integer
 ---@field last integer
 
----The threads a float shows, in order, when its lines are exactly their markdown as it is put on screen
----(each line sanitized) joined by THREAD_SEPARATOR: the peek's several threads, the thread view's one.
----Empty when any line is no thread's. Of two candidates holding the same lines, the first given.
+---The threads a float shows, in order, read off its lines: their markdown as it is put on screen (each
+---line sanitized) joined by THREAD_SEPARATOR (the peek's several threads, the thread view's one). At each
+---step the first candidate given whose lines match is taken, and no other is tried later: so of two
+---holding the same lines it is the first given, and a candidate whose markdown starts another's, given
+---before it, leaves the longer one's other lines unread. Empty when any line is left that no thread, taken
+---so, accounts for.
 ---@param lines string[]
 ---@param candidates lookout.Thread[]
 ---@return lookout.core.threads.ShownThread[]
@@ -205,10 +208,10 @@ function M.shown_threads(lines, candidates)
 end
 
 ---The thread a selection starting at `line` is in: the last one starting at or above it (a selection
----starting on a separator is in the thread above it).
----@param shown lookout.core.threads.ShownThread[]   non-empty: shown_threads found the float's threads
+---starting on a separator is in the thread above it). Nil when the float shows none.
+---@param shown lookout.core.threads.ShownThread[]   shown_threads' answer
 ---@param line integer
----@return lookout.Thread
+---@return lookout.Thread?
 function M.thread_at(shown, line)
   local pick = shown[1]
   for _, s in ipairs(shown) do
@@ -216,7 +219,7 @@ function M.thread_at(shown, line)
       pick = s
     end
   end
-  return pick.thread
+  return pick and pick.thread
 end
 
 ---The RelayThreadSelection of a thread: its opener and every reply, as GitHub returned them.

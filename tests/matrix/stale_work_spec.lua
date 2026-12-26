@@ -373,32 +373,11 @@ local function hold_gh(op)
   end
 end
 
--- The quiet window that ends settled(). What takes time, on a loaded host more of it, is a process or an
--- armed timer (the 150 ms debounce, the store's lock retry), and settled() waits for each until it ended. All
--- the window has to outlast is the work the event loop already holds, a few turns of it. Each control gets
--- the same window, so it shows that what its step draws lands within it.
-local QUIET_MS = 100
-
----Whether a one-shot timer is armed: a debounce, a retry, a deferred call, a run's timeout. Every timer of
----lookout's is one; a repeating one is the poll of the vim.wait this is asked in.
----@return boolean
-local function timer_armed()
-  local armed = false
-  vim.uv.walk(function(handle)
-    armed = armed or (handle:get_type() == "timer" and handle:is_active() and handle:get_repeat() == 0)
-  end)
-  return armed
-end
-
----Waits until lookout has nothing left to do: no process of it runs, no timer is armed, and QUIET_MS of the
----event loop brought neither. A late draw, even a deferred one, has then landed.
+---Waits until lookout has nothing left to do: a late draw, even one held by the 150 ms debounce or the store's
+---lock retry, has then landed. Each control waits the same way, so it shows that what its step draws lands
+---within it.
 local function settled()
-  repeat
-    await(function()
-      return not timer_armed()
-    end, 4 * world.WAIT_MS, "the armed timers to end")
-    world.settle_processes(QUIET_MS, 4 * world.WAIT_MS)
-  until not timer_armed()
+  world.settle(4 * world.WAIT_MS)
 end
 
 -- The overlay row: Overlay over a Session built as setup builds it ----------------------------------
@@ -548,7 +527,7 @@ end
 ---Waits until a save is waiting for the held lock: no process of lookout's runs, and its retry is armed.
 local function save_waits()
   await(function()
-    return timer_armed() and vim.iter(world.spawned()):all(function(s)
+    return world.timer_armed() and vim.iter(world.spawned()):all(function(s)
       return s.exited
     end)
   end, 4 * world.WAIT_MS, "the save to wait for the lock")

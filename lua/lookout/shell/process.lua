@@ -13,6 +13,8 @@
 --     (fetch_failed, local_failed, submit_unknown) is the adapter's to name;
 --   * it could not run or its output cannot be trusted → err: gh_missing (gh not on PATH), else
 --     local_failed{op} (git not on PATH, a failed start, output past the cap, an unreadable pipe).
+-- Beside the result, the callback is told whether the process ran: an err whose process ran (its output
+-- past the cap, or unreadable) may still have done what it was asked, which matters to a mutation.
 -- A log entry carries `error_kind` exactly when the run answered err: that is when process, not the
 -- adapter above it, knows the run's kind.
 
@@ -220,6 +222,13 @@ local function answer(spec, ending, stdout, stderr)
   return result.ok({ stdout = stdout, stderr = stderr, code = ending.code, timed_out = ending.kind == "timed_out" })
 end
 
+---Whether the process of a run with this ending ran, so it may have acted whatever its output says.
+---@param ending lookout.process.Ending
+---@return boolean
+local function ran(ending)
+  return ending.kind ~= "unresolved" and ending.kind ~= "unstarted"
+end
+
 ---@param r lookout.Result<lookout.ProcessOutput>
 ---@return lookout.process.Conclusion
 local function conclude(r)
@@ -319,7 +328,7 @@ end
 ---loop (it resolves the executable through `vim.fn`). A spec outside the contract is the caller's
 ---bug, never a run: it raises, blaming the caller.
 ---@param spec lookout.ProcessSpec
----@param cb lookout.Callback<lookout.ProcessOutput>
+---@param cb fun(r: lookout.Result<lookout.ProcessOutput>, ran: boolean)  ran: the process started, so it may have acted even when `r` is an err
 function M.run(spec, cb)
   local bad = malformed(spec)
   if bad then
@@ -359,7 +368,7 @@ function M.run(spec, cb)
       if logged then
         current = appended
       end
-      cb(c.result)
+      cb(c.result, ran(ending))
       if not logged then
         error(appended, 0)
       end

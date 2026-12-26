@@ -537,26 +537,43 @@ describe("Review:dispatch", function()
     eq({}, w.notes)
   end)
 
-  it("i whose Interdiff fails says why once at ERROR (an object_missing the ObjectStore already said: not again), and the tab stays", function()
-    for _, case in ipairs({
-      { failure = { kind = "local_failed", op = "diff", detail = "bad object" }, notes = 1 },
-      { failure = { kind = "object_missing", sha = C1, pr = 142 }, notes = 0 },
+  it("i whose Interdiff fails says why once at ERROR, an object_missing too, and the tab stays", function()
+    for _, failure in ipairs({
+      { kind = "local_failed", op = "diff", detail = "bad object" },
+      { kind = "object_missing", sha = C1, pr = 142 },
     }) do
       local w = world()
       w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-      w.interdiff_answer = err(case.failure)
+      w.interdiff_answer = err(failure)
       local tab = open_pr(w)
       w.review:dispatch(tab, "interdiff", panel_ctx(tab))
-      eq(1, #w.interdiff_calls, case.failure.kind)
-      eq(case.notes, #w.notes, case.failure.kind .. ": " .. vim.inspect(w.notes))
-      if case.notes == 1 then
-        eq({ msg = result.describe(case.failure), level = vim.log.levels.ERROR }, w.notes[1])
-      end
-      eq({}, w.view.closed, case.failure.kind)
-      truthy(w.review:handle(tab) ~= nil, case.failure.kind .. ": the review is still open")
+      eq(1, #w.interdiff_calls, failure.kind)
+      eq({ { msg = result.describe(failure), level = vim.log.levels.ERROR } }, w.notes)
+      eq({}, w.view.closed, failure.kind)
+      truthy(w.review:handle(tab) ~= nil, failure.kind .. ": the review is still open")
       w.review:dispatch(tab, "open", file_ctx(tab, "src/b.lua"))
-      eq("src/b.lua", last_shown(w).file.path, case.failure.kind .. ": the files stay readable")
+      eq("src/b.lua", last_shown(w).file.path, failure.kind .. ": the files stay readable")
     end
+  end)
+
+  it("FR-074: a commit two reads of one open miss is said once, and two commits are each said", function()
+    local function missing(sha)
+      return { kind = "object_missing", sha = sha, pr = 142 }
+    end
+    local function line(sha)
+      return { msg = result.describe(missing(sha)), level = vim.log.levels.ERROR }
+    end
+    local w = world()
+    w.reviewed.read_answer = err(missing(HEAD)) -- the reviewed head's read, then the files'
+    w.objects.diff_files_error = missing(HEAD)
+    open_pr(w)
+    eq({ line(HEAD) }, w.notes)
+
+    w = world()
+    w.reviewed.read_answer = err(missing(HEAD))
+    w.objects.diff_files_error = missing(MB)
+    open_pr(w)
+    eq({ line(HEAD), line(MB) }, w.notes)
   end)
 
   it("i over a baseline that names no object id says so once, asks Interdiff nothing and keeps the files readable", function()

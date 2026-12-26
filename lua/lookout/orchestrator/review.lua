@@ -61,8 +61,8 @@
 -- Spans: every object read runs through objects:reads(span.need): need.pr(n) for a PR (from the merge
 -- base of its base and head), need.oids for a commit (from its parent), a catch-up (from `from`) and a
 -- branch (from its merge base, to the working tree); a narrowed view reads its commit's own diff, the
--- interdiff the reviewed head's. Failures are shown once: an object_missing was already shown by the
--- ObjectStore (FR-074), any other through `notify` at ERROR.
+-- interdiff the reviewed head's. A failure is one line through `notify` at ERROR, at every key or command it
+-- ends; an object_missing too, which the ObjectStore only logs (FR-074).
 --
 -- Placements: the stored drafts and notes stand on the whole target's span, whatever view is current.
 -- Review tells the tab's Placements that span each time it loads the target, before it reads the span's
@@ -471,12 +471,21 @@ function M.new(deps, ports)
   ---@type lookout.ReviewOrchestrator
   local self = {} ---@diagnostic disable-line: missing-fields
 
-  ---Shows a failure once: the ObjectStore already showed an object_missing (FR-074).
+  ---The missing objects each flow has shown. A flow is one user action, and two of its reads may miss one object.
+  local missed = setmetatable({}, { __mode = "k" }) ---@type table<thread, table<string, true>>
+
+  ---Shows the failure of a user action, every time; an object several reads of one action miss, once in it.
   ---@param e lookout.Error
   local function report(e)
-    if e.kind ~= "object_missing" then
-      notify(result.describe(e), ERROR)
+    local flow = coroutine.running()
+    if e.kind == "object_missing" and flow then
+      local shown = missed[flow] or {}
+      if shown[e.sha] then
+        return
+      end
+      shown[e.sha], missed[flow] = true, shown
     end
+    notify(result.describe(e), ERROR)
   end
 
   ---Awaits `start` and shows its failure once.

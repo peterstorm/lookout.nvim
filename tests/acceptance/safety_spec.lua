@@ -339,7 +339,7 @@ local function responses(w, overrides)
     [OPS.my_reviews] = answer({ data = { repository = { pullRequest = { reviews = { nodes = {} } } } } }),
     [OPS.commit_prs] = answer({ data = { repository = { object = { associatedPullRequests = { nodes = {} } } } } }),
     [OPS.submit] = answer({
-      data = { addPullRequestReview = { pullRequestReview = { id = "PRR_ct10_1", state = "COMMENTED", url = PR_URL .. "#pullrequestreview-1" } } },
+      data = { addPullRequestReview = { pullRequestReview = { id = "PRR_ct10_1", state = "COMMENTED", submittedAt = "2026-12-10T15:20:00Z", url = PR_URL .. "#pullrequestreview-1" } } },
     }),
     [OPS.reply] = answer({
       data = {

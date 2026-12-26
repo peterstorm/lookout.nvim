@@ -116,7 +116,7 @@ query LookoutOpenPrs($owner: String!, $name: String!, $after: String) {
       totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
-        id number title url isDraft
+        id number title url isDraft isCrossRepository
         author { login }
         headRefName headRefOid baseRefName baseRefOid
         updatedAt viewerDidAuthor
@@ -135,7 +135,7 @@ local PR_DETAIL = [[
 query LookoutPrDetail($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      id number title body url isDraft
+      id number title body url isDraft isCrossRepository
       author { login }
       viewerDidAuthor
       baseRefName baseRefOid headRefName headRefOid

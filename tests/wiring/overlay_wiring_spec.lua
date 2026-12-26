@@ -346,34 +346,45 @@ describe("overlay wiring: commands", function()
     end), "the runs are listed too")
   end)
 
-  it("a PR whose hunks cannot be read (not object_missing) is left out and the Session's log says which and why", function()
+  it("a PR whose hunks cannot be read is left out: the Session's log says which and why at every load, and one line shows in all", function()
     -- The HunkCache stood in, answering every PR's hunks with a local failure, so the real wiring and
     -- the real Overlay meet a failure no repository state gives reliably.
     package.loaded[HUNK_CACHE], package.loaded[OVERLAY_WIRING] = nil, nil
+    local failure = { kind = "local_failed", op = "diff", detail = "git exited 128" }
     package.preload[HUNK_CACHE] = function()
       return {
         new = function()
           return {
             hunks = function(_, _, _, cb)
-              cb({ ok = false, error = { kind = "local_failed", op = "diff", detail = "git exited 128" } })
+              cb({ ok = false, error = failure })
             end,
           }
         end,
       }
     end
-    local t = start({ { prs = { 142 } } })
-    autocmd("BufEnter", t.buf)
+    local t = start({ { prs = { 142 } }, { prs = { 142 } } })
     local _, ports = t.lookout.health_deps().session_for(t.repo.dir)
-    local note = wait_for("the failure's log note", function()
-      return vim.iter(assert(ports).log.notes()):find(function(n)
-        return n.line:find("PR #142's hunks in " .. AUTH, 1, true) ~= nil
+    ---Waits for the `n`th log note of #142's hunks and answers it.
+    local function note(n)
+      local notes
+      wait_for("log note " .. n .. " of the failure", function()
+        notes = vim.tbl_filter(function(l)
+          return l.line:find("PR #142's hunks in " .. AUTH, 1, true) ~= nil
+        end, assert(ports).log.notes())
+        return #notes >= n
+      end, nil, function()
+        return ports.log.notes()
       end)
-    end, nil, function()
-      return ports.log.notes()
-    end)
-    truthy(note.line:find("left out of the overlay", 1, true) and note.line:find("git exited 128", 1, true), note.line)
+      return notes[n].line
+    end
+    autocmd("BufEnter", t.buf)
+    local first = note(1)
+    truthy(first:find("left out of the overlay", 1, true) and first:find("git exited 128", 1, true), first)
     eq({}, ow.marks(t.buf))
-    eq({}, messages(), "logged, not notified")
+    review("refresh")
+    eq(first, note(2))
+    settle(100)
+    eq({ require("lookout.core.result").describe(failure) }, messages())
   end)
 
   it("FR-100: :Lookout log from a directory that is gone (no Session) lists the runs and no notes", function()

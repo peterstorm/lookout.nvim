@@ -19,8 +19,9 @@
 --
 -- The surface this contract freezes, beyond lua/lookout/types/relay.lua (whose line and origin formats
 -- the expectations below spell out, compared exactly):
---   * the agent receives the selection of a real file as relay's ref item, and the context line as a
---     line of the message; read-only content as a message line holding the origin, the fenced `diff`
+--   * the agent receives the selection of a saved real file as relay's ref item, naming the file under
+--     review as relay names files (relative under Neovim's cwd, absolute elsewhere), an unsaved one's lines
+--     as text (`<path>:<range> (unsaved)`), and the context line as a line of the message; read-only content as a message line holding the origin, the fenced `diff`
 --     hunk on the lines after it, and the context line; a thread as a message line holding its origin,
 --     each comment's attribution line followed by the comment fenced, and the context line;
 --   * text from GitHub or git (titles, subjects, author names, logins, comment bodies) reaches the agent
@@ -459,6 +460,40 @@ describe("relay: real files send a ref and the target's context line", function(
     expect_line(d, pr_line(w:pr(), FILE), "the PR's context line")
   end)
 
+  it("group.relay-real-path AS-070: a private checkout's file reaches the agent by its own path, relative under Neovim's cwd and absolute outside it, never as the main checkout's file of that name", function()
+    local w = rw.new()
+    w:serve()
+    w:enter()
+    local deliveries = use_relay()
+    setup(w)
+    open_review(FILE, "142")
+    review("worktree")
+    wait_for("the private checkout's file in the pane", function()
+      local _, shown = rw.pane()
+      return shown and panel_row(FILE) and vim.startswith(rw.buf_path(shown), w.git_dir .. "/lookout/worktrees/")
+    end, world.WAIT_MS * 2)
+    local win, buf = open_file(FILE, HEAD)
+    local reviewed = rw.buf_path(buf)
+    truthy(vim.startswith(reviewed, w.git_dir .. "/lookout/worktrees/"), "precondition: the private checkout's file: " .. reviewed)
+    eq(w.root, vim.uv.fs_realpath(vim.fn.getcwd()), "precondition: Neovim is in the main checkout, which holds the private one under .git")
+    truthy(vim.uv.fs_stat(w:path(FILE)), "precondition: the main checkout holds a file of the same name")
+
+    send_lines(win, 40, 62)
+    local d = delivered(deliveries)
+    local under_cwd = reviewed:sub(#w.root + 2)
+    expect_ref(d, under_cwd, 40, 62)
+    expect_line(d, under_cwd .. ":40-62", "the reference as relay rendered it")
+    expect_line(d, pr_line(w:pr(), FILE), "the PR's context line, by the repository path")
+    deliveries[1] = nil
+
+    vim.api.nvim_set_current_win(win)
+    vim.api.nvim_cmd({ cmd = "lcd", args = { w:path("src") } }, {})
+    send_lines(win, 40, 62)
+    d = delivered(deliveries)
+    expect_ref(d, reviewed, 40, 62)
+    expect_line(d, reviewed .. ":40-62", "the absolute reference as relay rendered it")
+  end)
+
   it("FR-152: a PR title holding a newline and an escape sequence reaches the agent single-lined and sanitized", function()
     local w = rw.new()
     w:pr().title = "Refactor\nauth \27[31mnow\27[0m"
@@ -525,7 +560,7 @@ describe("relay: real files send a ref and the target's context line", function(
     )
   end)
 
-  it("AS-070: a branch review with an unsaved edit reaches the agent as a ref and the branch's context line", function()
+  it("AS-070: a branch review's saved file reaches the agent as a ref; once edited, its lines go as text, marked unsaved", function()
     local w = rw.new()
     local r = w.repo
     local merge_base = r:rev("main")
@@ -540,15 +575,22 @@ describe("relay: real files send a ref and the target's context line", function(
     local win, buf = open_file(FILE, topic)
     eq(w:path(FILE), rw.buf_path(buf), "precondition: a branch review shows the real file")
 
-    -- The unsaved edit, as AD-15 makes every edit: below the selection, so the ref stays true on disk.
-    vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "-- unsaved" })
+    send_lines(win, 40, 62)
+    expect_ref(delivered(deliveries), FILE, 40, 62)
+    deliveries[1] = nil
+
+    -- The unsaved edit, as AD-15 makes every edit: above the selection, so the lines on disk are others.
+    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "-- unsaved" })
     vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf })
     settle(400)
     truthy(vim.bo[buf].modified, "precondition: the buffer holds an unsaved edit")
 
     send_lines(win, 40, 62)
     local d = delivered(deliveries)
-    expect_ref(d, FILE, 40, 62)
+    local at = expect_line(d, FILE .. ":40-62 (unsaved)", "the origin")
+    local block = assert(block_after(lines_of(d.text), at), "a fenced block after the origin:\n" .. d.text)
+    eq("lua", block.info, "fenced in the file's language")
+    eq(vim.list_slice(topic, 39, 61), block.lines, "the lines as the buffer holds them")
     expect_line(
       d,
       ("Branch topic, no PR · base %s (merge base with main) · head: working tree, unsaved edits included · see: git diff %s -- %s"):format(

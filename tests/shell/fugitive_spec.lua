@@ -17,11 +17,17 @@ local function fugitive()
   return require("lookout.shell.fugitive")
 end
 
+local UNREADABLE = { kind = "local_failed", op = "blame", detail = "no commit here" }
+
 ---The parser core/history provides, as far as these tests need one: the commit a blame line starts with.
 ---@param line string
----@return string?
+---@return lookout.Result
 local function parse(line)
-  return line:match("^%^?(%x+)%s")
+  local rev = line:match("^%^?(%x+)%s")
+  if rev then
+    return { ok = true, value = rev:find("^0+$") and { kind = "uncommitted" } or { kind = "commit", rev = rev } }
+  end
+  return { ok = false, error = UNREADABLE }
 end
 
 local press = require("support.driver").press
@@ -271,12 +277,14 @@ describe("fugitive.attach_blame", function()
     eq("edab417f", picks[1].rev)
   end)
 
-  it("a line the parser reads no commit from is a no_commit pick carrying the line", function()
+  it("the zero id is an uncommitted pick, and a line the parser cannot read an unreadable one carrying its error", function()
     local hook, picks = capturing()
     fugitive().attach_blame(hook)
-    blame_buffer({ "not a blame line" })
+    blame_buffer({ "00000000 (Not Committed Yet 2026-12-13 11:16:18 +0100 1) a", "not a blame line" })
     press("<leader>rb")
-    eq({ { kind = "no_commit", line = "not a blame line" } }, picks)
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    press("<leader>rb")
+    eq({ { kind = "uncommitted" }, { kind = "unreadable", error = UNREADABLE } }, picks)
   end)
 
   it("a commit pick carries no dir when FugitiveGitDir is not defined", function()

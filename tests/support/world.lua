@@ -396,6 +396,34 @@ function M.settle_processes(quiet_ms, ms)
   end
 end
 
+---Whether a one-shot timer of lookout's is armed: a debounce, a retry, a deferred call, a run's timeout. Read
+---from the timers its lifetime registered: vim.uv.walk reaches Neovim's own handles too, and crashes on them
+---in Neovim 0.10.
+---@return boolean
+function M.timer_armed()
+  return vim.iter(lifetime.timers):any(function(timer)
+    return not timer:is_closing() and timer:is_active() and timer:get_repeat() == 0
+  end)
+end
+
+---Waits until lookout has nothing left to do: no one-shot timer is armed, no process of it runs, and
+---`quiet_ms` of the event loop brought neither. What takes time, on a loaded host more of it, is a process or
+---a timer, and each is waited for until it ended; the quiet window has to outlast only the work the event loop
+---already holds, a few turns of it, so it does not grow with the wait budget. Raises when either outlasts `ms`.
+---@param ms integer?         default WAIT_MS
+---@param quiet_ms integer?   default 100
+function M.settle(ms, quiet_ms)
+  repeat
+    local quiet = vim.wait(ms or M.WAIT_MS, function()
+      return not M.timer_armed()
+    end, 10)
+    if not quiet then
+      error("lookout's timers did not settle: one is still armed", 2)
+    end
+    M.settle_processes(quiet_ms, ms)
+  until not M.timer_armed()
+end
+
 ---os.time() answers `t` from now on (os.time(table) stays real).
 ---@param t integer
 function M.set_time(t)

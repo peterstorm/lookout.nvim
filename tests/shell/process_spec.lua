@@ -90,8 +90,8 @@ end
 local function start(process, s)
   local o = { answers = {} }
   local t0 = vim.uv.hrtime()
-  process.run(s, function(r)
-    o.answers[#o.answers + 1] = { result = r, fast = vim.in_fast_event(), ms = (vim.uv.hrtime() - t0) / 1e6 }
+  process.run(s, function(r, ran)
+    o.answers[#o.answers + 1] = { result = r, ran = ran, fast = vim.in_fast_event(), ms = (vim.uv.hrtime() - t0) / 1e6 }
   end)
   o.returned_ms = (vim.uv.hrtime() - t0) / 1e6
   o.answered_on_return = #o.answers
@@ -220,6 +220,31 @@ describe("process.run", function()
       eq({ kind = "local_failed", op = "show" }, { kind = e.kind, op = e.op })
       truthy(e.detail ~= "", "the detail says why")
       eq({ "failed", "local_failed" }, { last_entry(process).outcome, last_entry(process).error_kind })
+    end)
+  end)
+
+  it("tells an err whose process ran, and may have acted, from one whose process never started", function()
+    with_process(function(process)
+      local function ran(s, ms)
+        return only_answer(start(process, s), ms).ran
+      end
+      eq(true, ran(spec("git", { "exit", "3" })), "an exit")
+      eq(true, ran(spec("git", { "flood" }, { timeout_ms = 20000 }), 20000), "output past the cap")
+      eq(false, ran(spec("git", { "self" }, { cwd = CWD .. "/no/such/dir" })), "a failed start")
+      with_system(process, function(system)
+        return function(cmd, opts, on_exit)
+          local obj = system(cmd, opts, on_exit)
+          vim.schedule(function()
+            opts.stdout("EIO: i/o error", nil)
+          end)
+          return obj
+        end
+      end)
+      eq(true, ran(spec("gh", { "sleep", "5" }), 2000), "an unreadable pipe")
+    end)
+    with_process(function(process)
+      vim.env.PATH = EMPTY
+      eq(false, only_answer(start(process, spec("gh", { "self" }))).ran, "gh not on PATH")
     end)
   end)
 

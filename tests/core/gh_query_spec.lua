@@ -129,6 +129,7 @@ describe("gh_query reads", function()
     truthy(query:find("reviewRequests%(first:%s*100%)"), "review requests: " .. query)
     assert_fields(query, {
       "totalCount", "pageInfo", "hasNextPage", "endCursor", "nodes", "number", "title", "url", "isDraft",
+      "isCrossRepository",
       "author", "login", "headRefName", "headRefOid", "baseRefName", "baseRefOid", "updatedAt",
       "viewerDidAuthor", "path", "additions", "deletions", "changeType", "requestedReviewer", "__typename",
       "User",
@@ -143,7 +144,7 @@ describe("gh_query reads", function()
     eq({ owner = "acme", name = "widgets", number = 142 }, body.variables)
     assert_fields(body.query, {
       -- PrCore
-      "number", "title", "body", "author", "login", "url", "isDraft", "baseRefName", "baseRefOid",
+      "number", "title", "body", "author", "login", "url", "isDraft", "isCrossRepository", "baseRefName", "baseRefOid",
       "headRefName", "headRefOid", "viewerDidAuthor", "updatedAt",
       -- checks (AD-19): the rollup with the commit it belongs to
       "statusCheckRollup", "state", "oid",

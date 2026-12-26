@@ -288,7 +288,7 @@ end
 ---@field register boolean?   false: not snapshotted for SC-002 (templates)
 
 ---A working repository (`<root>/work`, branch main) with a bare origin (`<root>/origin.git`,
----uploadpack.allowAnySHA1InWant) as remote `origin`.
+---uploadpack.allowAnySHA1InWant) as remote `origin`, its HEAD naming main as a clone's does.
 ---@param opts lookout.test.RepoOpts?
 ---@return lookout.test.Repo
 function M.new(opts)
@@ -302,6 +302,7 @@ function M.new(opts)
   if opts.initial ~= false then
     r:_commit_here({ ["README.md"] = "# lookout test repository\n" }, "initial", {})
     git({ "push", "-q", "-u", "origin", "main" }, { cwd = r.dir })
+    git({ "remote", "set-head", "origin", "main" }, { cwd = r.dir }) -- as a clone has it: the default branch is no guess
   end
   if opts.register ~= false then
     M.register(r)

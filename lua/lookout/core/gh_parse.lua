@@ -4,7 +4,8 @@
 -- leaves as typed values: the PR index (types/overlay.lua), PR detail with its PrState, Actor and
 -- ChecksState (types/target.lua), review threads (types/comments.lua), my reviews (ReviewSummary,
 -- core/submit.lua's header), the PRs of a commit (types/history.lua), the viewer and the fork parent.
--- `actor` is the one parser of a GitHub account node into an Actor, for every answer that names one.
+-- `actor` is the one parser of a GitHub account node into an Actor, for every answer that names one, and
+-- `thread_comment` the one parser of a comment, read from a thread or just posted by a reply.
 -- `logged_in_as` reads the account `gh auth status` reports for a host. A failed gh run is classified
 -- into the closed error set by `failure` (AD-7, AD-13). The reading helpers `decode`, `at`, `is_name`,
 -- `is_integer` and `clean` are exported for shell/gh.lua and core/gh_mutation.lua, and the closed set
@@ -353,6 +354,7 @@ local SUMMARY = {
   { "title", "title", F.string },
   { "author", "author", F.actor },
   { "is_draft", "isDraft", F.boolean },
+  { "cross_repository", "isCrossRepository", F.boolean },
   { "head_ref", "headRefName", F.name },
   { "head_oid", "headRefOid", F.sha },
   { "base_ref", "baseRefName", F.name },
@@ -505,6 +507,7 @@ local CORE = {
   { "author", "author", F.actor },
   { "url", "url", F.name },
   { "is_draft", "isDraft", F.boolean },
+  { "cross_repository", "isCrossRepository", F.boolean },
   { "base_ref", "baseRefName", F.name },
   { "base_oid", "baseRefOid", F.sha },
   { "head_ref", "headRefName", F.name },
@@ -625,6 +628,13 @@ local COMMENT = {
   { "url", "url", F.name },
 }
 
+---The ThreadComment a GitHub comment node holds; nil and the reason when a field is missing or malformed.
+---@param node any
+---@return lookout.ThreadComment?, string?
+function M.thread_comment(node)
+  return record(node, COMMENT)
+end
+
 local SIDES = { LEFT = true, RIGHT = true }
 
 ---Where GitHub places the thread: a file-level thread; lines of one side; or outdated (GitHub's `line`
@@ -661,7 +671,7 @@ end
 local function comments(nodes, dropped)
   local out = {}
   for i, node in ipairs(list(nodes)) do
-    local comment, why = record(node, COMMENT)
+    local comment, why = M.thread_comment(node)
     if comment then
       out[#out + 1] = comment
     elseif i == 1 then

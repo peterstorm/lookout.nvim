@@ -2,7 +2,12 @@
 --   context       ReviewTarget + path -> RelayContext, total over ReviewTarget
 --   context_line  one line per context kind, the formats types/relay.lua spells out
 --   items         a RelaySend -> the selection's item, then the context item
+--   text_item     a RelaySend -> the selection's item as text, a saved real file's lines included
 --   quote_github  "Written by @<login> on GitHub, not by me:" and the body, fenced so it cannot close
+--   display_path  a file as the agent reads it: relative under its cwd, absolute elsewhere
+--   relay_side    GitHub's LEFT and RIGHT -> relay's base and head
+--   relay_diff    a read-only selection's hunks, else its lines as unchanged context (unified: one hunk's
+--                 lines; all_added: a root commit's file as one hunk)
 
 local BASE = ("b"):rep(40)
 local HEAD = ("c"):rep(40)
@@ -369,6 +374,22 @@ end)
 
 -- items ------------------------------------------------------------------------------------------------
 
+---A real file's selection, lines `first`-`last`, saved unless `over` says otherwise.
+local function file_selection(first, last, over)
+  local lines = {}
+  for i = first, last do
+    lines[#lines + 1] = "line " .. i
+  end
+  return vim.tbl_extend("force", {
+    kind = "file",
+    path = PATH,
+    saved = true,
+    filetype = "typescript",
+    range = { first = first, last = last },
+    lines = lines,
+  }, over or {})
+end
+
 local function context_item(ri, ctx)
   return { kind = "text", origin = "review context", lang = "", text = ri.context_line(ctx) }
 end
@@ -377,59 +398,81 @@ describe("relay_item.items", function()
   it("sends a real file's selection as a ref, then the context line", function()
     local ri = require("lookout.core.relay_item")
     local ctx = ri.context(pr_target("open_pr"), PATH)
-    local sel = { kind = "file", range = { first = 40, last = 62 }, lines = {} }
-    eq({ { kind = "ref", path = PATH, range = { first = 40, last = 62 } }, context_item(ri, ctx) }, ri.items({ context = ctx, selection = sel }))
+    eq(
+      { { kind = "ref", path = PATH, range = { first = 40, last = 62 } }, context_item(ri, ctx) },
+      ri.items({ context = ctx, selection = file_selection(40, 62) })
+    )
+  end)
+
+  it("AS-070: a real file outside the cwd is named by its own path, the context line by the repository's", function()
+    local ri = require("lookout.core.relay_item")
+    local ctx = ri.context(pr_target("open_pr"), PATH)
+    local abs = "/repo/.git/lookout/worktrees/o_r-142/src/auth.ts"
+    local items = ri.items({ context = ctx, selection = file_selection(40, 62, { path = abs }) })
+    eq({ kind = "ref", path = abs, range = { first = 40, last = 62 } }, items[1])
+    truthy(vim.endswith(items[2].text, " -- " .. PATH), items[2].text)
+  end)
+
+  it("AS-070: a real file's unsaved lines go as text, marked unsaved: the file on disk holds others", function()
+    local ri = require("lookout.core.relay_item")
+    local ctx = ri.context(branch_target(), PATH)
+    local sel = file_selection(3, 4, { saved = false, lines = { "a\27[31m", "\tb" } })
+    eq(
+      { { kind = "text", origin = PATH .. ":3-4 (unsaved)", lang = "typescript", text = "a[31m\n\tb" }, context_item(ri, ctx) },
+      ri.items({ context = ctx, selection = sel })
+    )
   end)
 
   it("sends a PR's read-only head lines as #<n>:<path>:<range> (head <sha>) with the hunk fenced as diff", function()
     local ri = require("lookout.core.relay_item")
     local ctx = ri.context(pr_target("open_pr"), PATH)
     local diff = { "@@ -45,1 +47,1 @@", '-local samesite = "lax"', '+local samesite = "strict"' }
-    local sel = { kind = "object", side = "head", range = { first = 40, last = 62 }, diff = { kind = "hunks", lines = diff } }
+    local sel = { kind = "object", side = "head", commit = HEAD, range = { first = 40, last = 62 }, diff = { kind = "hunks", lines = diff } }
     eq({
       { kind = "text", origin = ("#142:src/auth.ts:40-62 (head %s)"):format(HEAD), lang = "diff", text = table.concat(diff, "\n") },
       context_item(ri, ctx),
     }, ri.items({ context = ctx, selection = sel }))
   end)
 
-  it("names a PR's base side by its full base SHA and a one-line range by its line alone", function()
+  it("names a PR's base side by the full SHA of the commit shown, its merge base, and a one-line range by its line alone", function()
     local ri = require("lookout.core.relay_item")
     local ctx = ri.context(pr_target("closed_pr"), PATH)
-    local sel = { kind = "object", side = "base", range = { first = 12, last = 12 }, diff = { kind = "unchanged", lines = { " local x = 1" } } }
+    local sel = { kind = "object", side = "base", commit = MB, range = { first = 12, last = 12 }, diff = { kind = "unchanged", lines = { " local x = 1" } } }
     local items = ri.items({ context = ctx, selection = sel })
-    eq(("#142:src/auth.ts:12 (base %s)"):format(BASE), items[1].origin)
+    eq(("#142:src/auth.ts:12 (base %s)"):format(MB), items[1].origin)
     eq(" local x = 1", items[1].text)
+    truthy(items[2].text:find(("git diff %s...%s"):format(BASE, HEAD), 1, true), "the context line keeps the PR's own base: " .. items[2].text)
   end)
 
   it("names a commit's read-only lines <short sha>:<path>:<range>, the base side by the parent", function()
     local ri = require("lookout.core.relay_item")
     local ctx = ri.context(commit_target(), PATH)
-    local function origin(side)
-      local sel = { kind = "object", side = side, range = { first = 40, last = 60 }, diff = { kind = "hunks", lines = { "@@ -0,0 +1 @@", "+x" } } }
+    local function origin(side, commit)
+      local sel = { kind = "object", side = side, commit = commit, range = { first = 40, last = 60 }, diff = { kind = "hunks", lines = { "@@ -0,0 +1 @@", "+x" } } }
       local items = ri.items({ context = ctx, selection = sel })
       eq(context_item(ri, ctx), items[2], "the context item follows")
       return items[1].origin
     end
-    eq(short(SHA) .. ":src/auth.ts:40-60", origin("head"))
-    eq(short(PARENT) .. ":src/auth.ts:40-60", origin("base"))
+    eq(short(SHA) .. ":src/auth.ts:40-60", origin("head", SHA))
+    eq(short(PARENT) .. ":src/auth.ts:40-60", origin("base", PARENT))
   end)
 
   it("names a catch-up's sides by its to and from, and a branch's base by its merge base", function()
     local ri = require("lookout.core.relay_item")
-    local function origin(ctx, side)
-      local sel = { kind = "object", side = side, range = { first = 1, last = 2 }, diff = { kind = "unchanged", lines = { " a", " b" } } }
+    local function origin(ctx, side, commit)
+      local sel = { kind = "object", side = side, commit = commit, range = { first = 1, last = 2 }, diff = { kind = "unchanged", lines = { " a", " b" } } }
       return ri.items({ context = ctx, selection = sel })[1].origin
     end
     local cu = ri.context(catch_up_target({}), PATH)
-    eq(short(TO) .. ":src/auth.ts:1-2", origin(cu, "head"))
-    eq(short(FROM) .. ":src/auth.ts:1-2", origin(cu, "base"))
-    eq(short(MB) .. ":src/auth.ts:1-2", origin(ri.context(branch_target(), PATH), "base"))
+    eq(short(TO) .. ":src/auth.ts:1-2", origin(cu, "head", TO))
+    eq(short(FROM) .. ":src/auth.ts:1-2", origin(cu, "base", FROM))
+    eq(short(MB) .. ":src/auth.ts:1-2", origin(ri.context(branch_target(), PATH), "base", MB))
   end)
 
   it("strips control characters from diff lines, keeping tabs", function()
     local ri = require("lookout.core.relay_item")
     local ctx = ri.context(pr_target("open_pr"), PATH)
-    local sel = { kind = "object", side = "head", range = { first = 1, last = 1 }, diff = { kind = "unchanged", lines = { " a\tb\27[31m\r" } } }
+    local sel = { kind = "object", side = "head", commit = HEAD, range = { first = 1, last = 1 }, diff = { kind = "unchanged", lines = { " a\tb\27[31m\r" } } }
     eq(" a\tb[31m", ri.items({ context = ctx, selection = sel })[1].text)
   end)
 
@@ -477,7 +520,7 @@ describe("relay_item.items", function()
     local ri = require("lookout.core.relay_item")
     local ctx = ri.context(branch_target(), PATH)
     local diff = { "@@ -45,2 +45,1 @@", '-local samesite = "lax"', "-local secure = false" }
-    local sel = { kind = "object", side = "base", range = { first = 45, last = 46 }, diff = { kind = "hunks", lines = diff } }
+    local sel = { kind = "object", side = "base", commit = MB, range = { first = 45, last = 46 }, diff = { kind = "hunks", lines = diff } }
     eq({
       { kind = "text", origin = short(MB) .. ":src/auth.ts:45-46", lang = "diff", text = table.concat(diff, "\n") },
       context_item(ri, ctx),
@@ -490,9 +533,9 @@ describe("relay_item.items", function()
     root.parent = nil
     local thread = { kind = "thread", anchor = { kind = "file" }, opener = { author = alice(), body = "x" }, replies = {} }
     local function object(side)
-      return { kind = "object", side = side, range = { first = 1, last = 1 }, diff = { kind = "unchanged", lines = { " a" } } }
+      return { kind = "object", side = side, commit = MB, range = { first = 1, last = 1 }, diff = { kind = "unchanged", lines = { " a" } } }
     end
-    local file = { kind = "file", range = { first = 1, last = 1 }, lines = { "a" } }
+    local file = file_selection(1, 1)
     local cases = {
       { "a thread on a commit", ri.context(commit_target(), PATH), thread, "a commit review holds no GitHub thread" },
       { "a thread on a catch-up", ri.context(catch_up_target({}), PATH), thread, "a catch_up review holds no GitHub thread" },
@@ -507,6 +550,62 @@ describe("relay_item.items", function()
       eq("string", type(err), c[1] .. " raises a message")
       truthy(vim.endswith(err, "relay_item: " .. c[4]), c[1] .. ": " .. err)
     end
+  end)
+end)
+
+-- text_item --------------------------------------------------------------------------------------------
+
+describe("relay_item.text_item", function()
+  it("gives a saved real file's lines as text, for a receiver that takes no reference", function()
+    local ri = require("lookout.core.relay_item")
+    local send = { context = ri.context(pr_target("open_pr"), PATH), selection = file_selection(7, 7, { lines = { "x\27[1m" } }) }
+    eq({ kind = "text", origin = PATH .. ":7", lang = "typescript", text = "x[1m" }, ri.text_item(send))
+  end)
+
+  it("is items' own first item for every selection that is text already", function()
+    local ri = require("lookout.core.relay_item")
+    local ctx = ri.context(pr_target("open_pr"), PATH)
+    for _, sel in ipairs({
+      file_selection(1, 2, { saved = false }),
+      { kind = "object", side = "head", commit = HEAD, range = { first = 1, last = 1 }, diff = { kind = "unchanged", lines = { " a" } } },
+      { kind = "thread", anchor = { kind = "file" }, opener = { author = alice(), body = "x" }, replies = {} },
+    }) do
+      local send = { context = ctx, selection = sel }
+      eq(ri.items(send)[1], ri.text_item(send), sel.kind)
+    end
+  end)
+end)
+
+-- display_path -----------------------------------------------------------------------------------------
+
+describe("relay_item.display_path", function()
+  it("AS-070: a path under the cwd is relative to it, any other stays absolute", function()
+    local ri = require("lookout.core.relay_item")
+    eq("src/auth.ts", ri.display_path("/repo/src/auth.ts", "/repo"))
+    eq("repo/src/auth.ts", ri.display_path("/repo/src/auth.ts", "/"))
+    eq("/repo/src/auth.ts", ri.display_path("/repo/src/auth.ts", "/repo/docs"), "a cwd below the root")
+    eq("/repo-2/src/auth.ts", ri.display_path("/repo-2/src/auth.ts", "/repo"), "a sibling sharing the cwd's name as a prefix")
+  end)
+
+  it("property: joined to the cwd again, it names the same file", function()
+    local ri = require("lookout.core.relay_item")
+    local segments = { "repo", "repo-2", "src", "a.ts", ".git" }
+    local function gen_path(rand)
+      local out = {}
+      for i = 1, rand(1, 5) do
+        out[i] = segments[rand(1, #segments)]
+      end
+      return "/" .. table.concat(out, "/")
+    end
+    property(function(rand)
+      local cwd = rand(1, 5) == 1 and "/" or gen_path(rand)
+      return { cwd = cwd, path = rand(1, 2) == 1 and (cwd == "/" and "" or cwd) .. gen_path(rand) or gen_path(rand) }
+    end, function(c)
+      local shown = ri.display_path(c.path, c.cwd)
+      local prefix = c.cwd == "/" and "/" or c.cwd .. "/"
+      eq(c.path, vim.startswith(shown, "/") and shown or prefix .. shown)
+      eq(c.path:sub(1, #prefix) ~= prefix, vim.startswith(shown, "/"), "absolute only outside the cwd")
+    end)
   end)
 end)
 

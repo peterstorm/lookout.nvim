@@ -356,10 +356,37 @@ describe("Session.for_dir", function()
     eq({ ORIGIN_REPO }, w.bound.repo)
   end)
 
-  it("names main as the default branch when no remote-tracking HEAD names one", function()
+  it("guesses main as the default branch when no remote-tracking HEAD names one, and says so once, in the log and to background", function()
     local w = fake_world()
     w.remote_heads = {}
-    eq("main", open(w):facts().default_branch)
+    local session = open(w)
+    eq("main", session:facts().default_branch)
+    eq({ "local_failed", "default_branch" }, { w.backgrounds[1].kind, w.backgrounds[1].op })
+    truthy(w.backgrounds[1].detail:find("lookout takes main", 1, true), w.backgrounds[1].detail)
+    refresh(session, "manual")
+    refresh(session, "focus")
+    eq(1, #w.backgrounds, "a refresh reads the facts again and guesses again, unsaid")
+    eq({ require("lookout.core.result").describe(w.backgrounds[1]) }, w.logged)
+    eq({}, w.notified)
+  end)
+
+  it("says nothing of a default branch a remote-tracking HEAD names: the fetch remote's, or else origin's", function()
+    for _, heads in ipairs({ { origin = "trunk", upstream = "develop" }, { origin = "trunk" } }) do
+      local w = fake_world()
+      w.remotes = { ORIGIN, { name = "upstream", url = "git@github.com:up/r.git" } }
+      w.parent = ok({ owner = "up", name = "r" })
+      w.remote_heads = heads
+      eq(heads.upstream or heads.origin, open(w):facts().default_branch)
+      eq({ {}, {} }, { w.backgrounds, w.logged })
+    end
+  end)
+
+  it("raises on ports whose git has no facts reader, at the call: async.all would not see it missing", function()
+    local w = fake_world()
+    w.ports.git.facts = nil
+    local good, e = pcall(require(MODULE).for_dir, "/repo", w.ports, function() end)
+    eq(false, good)
+    truthy(tostring(e):find("no facts reader", 1, true), tostring(e))
   end)
 
   it("outside a repository answers not_git_repo, switches LC-2 off and shows nothing; a manual refresh turns it back on", function()
@@ -790,7 +817,7 @@ describe("session:refresh", function()
     end)
   end
 
-  it("whose changed-head fetch raises shows nothing itself: the ObjectStore passed it to background once", function()
+  it("whose changed-head fetch raises tells it once in all: it surfaces, and neither the ObjectStore nor the Session shows it again", function()
     local w, session = moved_head()
     w.ports.git.fetch = function()
       error("fetch exploded")
@@ -799,8 +826,9 @@ describe("session:refresh", function()
     eq(false, r.ok)
     eq(err(r.error), r, "a waiter gets a plain Result")
     eq("objects.fetch", r.error.op)
-    eq({ r.error }, w.backgrounds)
+    eq({}, w.backgrounds)
     eq({}, w.notified)
+    eq(1, #w.logged, vim.inspect(w.logged))
   end)
 
   it("whose prune raises answers the fresh index; the defect is logged once and surfaced", function()

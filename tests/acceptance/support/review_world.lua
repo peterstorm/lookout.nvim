@@ -550,6 +550,7 @@ function M.index_node(pr, overrides)
     title = pr.title,
     url = ("%s/pull/%d"):format(M.URL, pr.number),
     isDraft = pr.is_draft,
+    isCrossRepository = false,
     state = pr.state,
     author = actor(pr.author),
     viewerDidAuthor = pr.viewer_did_author,

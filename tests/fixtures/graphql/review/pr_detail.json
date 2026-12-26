@@ -8,6 +8,7 @@
         "body": "Moves session handling into auth.\nAdds a token module.",
         "url": "https://github.com/lookout/demo/pull/142",
         "isDraft": false,
+        "isCrossRepository": false,
         "state": "OPEN",
         "merged": false,
         "mergedAt": null,

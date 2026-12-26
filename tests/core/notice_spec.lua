@@ -96,6 +96,7 @@ describe("notice.key", function()
       ["store.save"] = "store",
       ["store.load"] = "store",
       ["lock"] = "lock",
+      ["default_branch"] = "guess",
       ["update_ref"] = "other",
       ["gitcmd.show"] = "other",
       ["check_attr"] = "other",

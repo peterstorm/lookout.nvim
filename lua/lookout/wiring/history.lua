@@ -10,16 +10,18 @@
 --                 mapped, and another setup unmaps this one's. The buffer and line are taken at the
 --                 press; once the current directory's repository is chosen (deps.chosen, which shows a
 --                 failed choice), History blames them and the peek float shows the answer (shell/peek
---                 blame: `o` opens the review of the PR or commit). A failure is one line at ERROR, an
---                 object_missing none (the ObjectStore showed it); a buffer shell/buffers cannot
---                 snapshot (wiped or unloaded) is such a failure, naming the buffer.
+--                 blame: `o` opens the review of the PR or commit). A failure is one line at ERROR at
+--                 every press, an object_missing included (the ObjectStore only logs it); a buffer
+--                 shell/buffers cannot snapshot (wiped or unloaded) is such a failure, naming the buffer.
 --                 In vim-fugitive's blame buffers (filetype fugitiveblame) the same key is mapped
 --                 buffer-locally by shell/fugitive.attach_blame (desc "lookout: ..."; false maps none,
 --                 another setup replaces it): History.blame_commit answers the PR of the commit the
---                 cursor line names, shown the same way (AS-075). A line naming no commit shows the
---                 uncommitted answer; a blame fugitive made in another repository than the current
---                 directory's is refused at ERROR, naming both, and so is one whose repository fugitive
---                 cannot name (the abbreviated commit is never resolved in a guessed repository). A
+--                 cursor line names, shown the same way (AS-075). git's zero id shows the uncommitted
+--                 answer; a line naming no commit (`:Git blame -b` blanks a boundary commit's) is a failed
+--                 blame naming the line; a blame fugitive made in another repository than the current
+--                 directory's (a submodule's included) is refused at ERROR, naming both, and so is one
+--                 whose repository fugitive cannot name (the abbreviated commit is never resolved in a
+--                 guessed repository). A
 --                 blame buffer left before the repository is chosen asks nothing.
 --   BufLeave      every History drops the buffer's running blame (NFR-006): it never shows.
 --   :Review since [<rev>]   reaches History through Targets (deps.reviews.catch_up); the first catch-up's
@@ -58,11 +60,10 @@ function M.attach(deps)
   local built = {} ---@type table<lookout.Session, lookout.wiring.HistoryOf>
   local peek_view = peek.new({ config = cfg, open_review = deps.open_review })
 
+  ---Shows the failure of a user action, every time.
   ---@param e lookout.Error
   local function report(e)
-    if e.kind ~= "object_missing" then
-      deps.notify(result.describe(e), vim.log.levels.ERROR)
-    end
+    deps.notify(result.describe(e), vim.log.levels.ERROR)
   end
 
   ---The History of the Session whose Review holds tab `tab`, with the tab's handle; nil when none does.
@@ -174,8 +175,10 @@ function M.attach(deps)
     on_pick = function(pick)
       local bufnr = vim.api.nvim_get_current_buf()
       show_blame(bufnr, function(history, facts, cb)
-        if pick.kind == "no_commit" then
-          return cb(result.ok({ kind = "uncommitted" }))
+        if pick.kind == "unreadable" then
+          return cb(result.err(pick.error))
+        elseif pick.kind == "uncommitted" then
+          return cb(result.ok(pick))
         end
         local refused = history_core.foreign_blame(pick.dir, facts.common_dir)
         if refused then

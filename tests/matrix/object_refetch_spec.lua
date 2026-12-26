@@ -1,37 +1,40 @@
 -- Owned rule (FR-074, AS-019, AD-22): on a missing git object, refetch once, then report object_missing.
 -- Owner: lua/lookout/orchestrator/object_store.lua (read_objects via objects:reads; it alone holds the
--- recorded OIDs and the fetch queue, AD-23).
+-- recorded OIDs and the fetch queue, AD-23). It answers the miss and logs it; whoever asked for the read
+-- shows it, so the rows that read an orchestrator without its user show nothing, and the rows that press a
+-- key or run a command show one line each time.
 --
 -- Rows:
 --   owner          one row per ObjectNeed kind (pr, oids, pr_oids), read through objects:reads over a
 --                  repository whose object is gone locally (its ref deleted, pruned): origin serves it
 --                  -> one git fetch, the read answers; origin lacks it -> one refetch, then
---                  object_missing{sha, pr?}, one notice the first time and none for the next miss.
+--                  object_missing{sha, pr?}, and nothing shown.
 --                  The repository is an in-memory GitPort answering on the event loop: the real adapter
 --                  (shell/git.lua) is not the owner's.
---   parallel-miss  three reads of the same missing head via async.all -> one git fetch, all three answer.
+--   parallel-miss  three reads of the same missing head via async.all -> one git fetch, all three answer;
+--                  and when one of them hears of its miss only after that fetch ended, still one.
 --   hunks          orchestrator/hunk_cache.lua over a Session built as setup builds it
 --                  (Session.for_dir over session_ports(config)), real git behind the logging shim, in a
---                  temp repository whose PR heads were synced and then lost locally: origin serves the
+--                  temp repository whose PR head was synced and then lost locally: origin serves the
 --                  head -> one git fetch in the shim log, hunks answers; origin lacks it -> one
---                  refetch, then object_missing{sha, pr}, one notice the first time and none for the
---                  next PR's miss.
+--                  refetch, then object_missing{sha, pr}, and nothing shown: the Overlay passes it to
+--                  background (tests/matrix/background_notice_spec.lua).
 --   reviewed       orchestrator/reviewed.lua's read over the same Session, built as wiring/review builds
 --                  it, the reviewed ref behind the PR's loaded head, that head lost locally: origin
 --                  serves it -> rev_list_count and is_ancestor share one git fetch, the baseline answers;
---                  origin lacks it -> one refetch, then object_missing{sha, pr}, one notice the first
---                  time and none for the next PR's miss.
+--                  origin lacks it -> one refetch, then object_missing{sha, pr}, and nothing shown: Review
+--                  shows it (tests/orchestrator/review_dispatch_spec.lua).
 --   review         orchestrator/review.lua through the real setup in CT-5's review world (the stand-in
 --                  gh serving #142, keys through nvim_feedkeys, :Review through nvim_cmd), #142's head
 --                  lost locally once its review tab showed its first file:
 --                  file reads, for #142 open, merged and closed: <CR> on another file -> origin serves
 --                  the head: one git fetch, the pane shows the file's head lines; origin lacks it: one
---                  refetch, object_missing{sha, pr}, one notice, the pane keeps its file, and the next
---                  file's miss one refetch and no notice;
+--                  refetch, object_missing{sha, pr}, one line, the pane keeps its file, and the next
+--                  file's miss one refetch and its line again;
 --                  :Review worktree (Checkouts:create, the read inside objects:read_objects): origin
 --                  serves the head -> one git fetch, the checkout added detached at it and the tab reopened
---                  `checked out · private`; origin lacks it -> one refetch, one notice, the snapshot
---                  review stays and no checkout is added; the next :Review worktree one refetch, no notice.
+--                  `checked out · private`; origin lacks it -> one refetch, one line, the snapshot
+--                  review stays and no checkout is added; the next :Review worktree the same again.
 --   object_buf     shell/object_buf.lua in the same review tab: the object buffer of a file whose head
 --                  read refetched is lookout's own lookout://<repo-key>/<sha>/<path>, read-only and
 --                  b:lookout_safe, holding the lines the read answered; a file whose read ended in
@@ -41,38 +44,38 @@
 --                  nothing), the pane's buffer is fugitive's fugitive://<common dir>//<head>/<path>,
 --                  b:lookout_safe and read-only, holding the head's lines, and fugitive reads that blob
 --                  only after the refetch completed; origin lacks it -> one refetch, object_missing{sha,
---                  pr}, one notice, no fugitive buffer of the file and no fugitive read of its blob, the
---                  pane keeps its file, and the next file's miss one refetch and no notice.
+--                  pr}, one line, no fugitive buffer of the file and no fugitive read of its blob, the
+--                  pane keeps its file, and the next file's miss one refetch and its line again.
 --   comments      orchestrator/comments.lua through the same setup, #142's head lost locally once its
 --                  tab showed its first file: c on the pane's line reads the lines it anchors to at the
 --                  pushed head, and s reads the PR's -U3 diff from its merge base (the lines GitHub can
 --                  place a comment on): origin serves the head -> one git fetch, the composer or the submit
---                  view opens; origin lacks it -> one refetch, object_missing{sha, pr}, one notice, nothing
---                  opens, and the next key's miss one refetch and no notice.
+--                  view opens; origin lacks it -> one refetch, object_missing{sha, pr}, one line, nothing
+--                  opens, and the next key's miss one refetch and its line again.
 --   placements     orchestrator/placements.lua through the same setup: a draft written at #142's head, #142
 --                  then force-pushed to one commit on its base and the old head lost locally; R places the
 --                  draft through its item drift from the old head, read once for the panel and the signs:
 --                  origin still holds it (refs/keep/old) -> one git fetch of it, the draft follows its code
 --                  (↷), the review file unchanged (FR-041); origin pruned it -> one read and one refetch,
---                  object_missing{sha, pr} noticed once, the draft outdated and said so; the next R one read,
---                  one refetch and that line again, and no second notice.
+--                  the draft outdated and one line saying so and why (object_missing{sha, pr}), with no line
+--                  of the object_missing alone; the next R one read, one refetch and that line again.
 --   targets        orchestrator/targets.lua's commit read through the same setup: `:Review <sha>` of
 --                  #142's head, lost locally -> one git fetch and the commit review opens; origin lacking
---                  it -> one refetch, object_missing{sha}, one notice, no tab; the next sha one refetch, no
---                  notice.
+--                  it -> one refetch, object_missing{sha}, one line, no tab; the next sha one refetch and
+--                  its own line.
 --   history        orchestrator/history.lua's catch-up range log through the same setup: `:Review since
 --                  <sha>` from a start lost locally (#142's head) -> one git fetch and the catch-up opens
---                  over <sha>..main; origin lacking it -> one refetch, object_missing{sha}, one notice, no
---                  tab; the next start one refetch, no notice.
+--                  over <sha>..main; origin lacking it -> one refetch, object_missing{sha}, one line, no
+--                  tab; the next start one refetch and its own line.
 --   direct         the readers whose object no real repository loses before the read: History's blame
 --                  of HEAD and Targets' branch read of the default branch's tip (local refs no prune
 --                  removes), Interdiff's reviewed head and BranchReview's merge base (lost only between
 --                  the read that brought them and this one). Each is built over the hunks row's Session
---                  as its wiring builds it, reading PR n's head lost locally (History's and Targets' git
+--                  as its wiring builds it, reading PR #1's head lost locally (History's and Targets' git
 --                  port the Session's, ports.local_git, its ref read naming that head): origin serves it
 --                  -> one git fetch, the read answers; origin lacks it -> one refetch, object_missing{sha,
---                  pr?}, one notice the first time and none for the next PR's miss.
---   blame          blame-to-PR through setup, `<leader>rb` on a line whose commit the repository holds: in
+--                  pr?}, and nothing shown: their callers show it.
+--   blame         blame-to-PR through setup, `<leader>rb` on a line whose commit the repository holds: in
 --                  fugitive's `:Git blame` buffer (fugitive just read that commit) and, without fugitive,
 --                  on the file itself (History's blame of HEAD, a local ref): no git fetch, the line's PR
 --                  shows in the peek float. A missing commit's blame is the direct rows' History row.
@@ -265,7 +268,7 @@ for _, k in ipairs(KINDS) do
       eq({}, shown)
     end)
 
-    it("origin lacks the object: one refetch, then object_missing, one notice the first time and none for the next", function()
+    it("origin lacks the object: one refetch, then object_missing, which only its asker shows", function()
       local notify, shown = fresh_notices()
       local repo = repository()
       local objects = owner(repo, notify)
@@ -276,15 +279,7 @@ for _, k in ipairs(KINDS) do
       end, "the read")
       eq(err(k.missing), got)
       eq(1, #repo.fetch_log)
-      eq({ require("lookout.core.result").describe(k.missing) }, shown)
-
-      repo.fetch_log = {}
-      local next_miss = fixtures.answer_of(function(cb)
-        objects:reads(need().oids({ sha(9) }).value).show(sha(9), "b.lua", cb)
-      end, "the next read")
-      eq(err({ kind = "object_missing", sha = sha(9) }), next_miss)
-      eq(1, #repo.fetch_log)
-      eq(1, #shown)
+      eq({}, shown)
     end)
   end)
 end
@@ -315,6 +310,37 @@ describe("parallel-miss", function()
     eq(1, #repo.fetch_log)
     eq({}, shown)
   end)
+
+  it("a read whose miss arrives only after the other's refetch ended takes that fetch's answer: one git fetch", function()
+    local repo = repository()
+    local objects = owner(repo, (fresh_notices()))
+    local reads = objects:reads(KINDS[1].setup(repo, objects, true))
+    repo.fetch_log = {}
+    local show, deliver = repo.show, nil
+    repo.show = function(rev, path, cb) -- judged by git before the fetch, heard of after it
+      repo.show = show
+      show(rev, path, function(r)
+        deliver = function()
+          cb(r)
+        end
+      end)
+    end
+    local late
+    reads.show(sha(1), "late.lua", function(r)
+      late = r
+    end)
+    local first = fixtures.answer_of(function(cb)
+      reads.show(sha(1), "a.lua", cb)
+    end, "the read that refetches")
+    eq({ ok({ "a.lua at " .. sha(1) }), nil }, { first, late })
+    eq(1, #repo.fetch_log)
+    deliver()
+    await(function()
+      return late
+    end, nil, "the late read")
+    eq(ok({ "late.lua at " .. sha(1) }), late)
+    eq(1, #repo.fetch_log, "no fetch of its own")
+  end)
 end)
 
 -- The hunks row: HunkCache over a Session built as setup builds it ---------------------------------------------
@@ -332,35 +358,29 @@ local function fresh_lookout()
   end
 end
 
----Removes PR n's head from the origin, as a force push that dropped it would: no fetch can restore it.
----@param r lookout.test.Repo
----@param n integer
-local function lose_in_origin(r, n)
-  r:origin_git({ "update-ref", "-d", ("refs/pull/%d/head"):format(n) })
-  r:origin_git({ "gc", "--prune=now", "--quiet" })
+---PR #1's head gone from the working repository, and with `origin_too` from the origin as well, as a force
+---push that dropped it would: no fetch can restore it.
+---@param w table  a hunks_world
+---@param origin_too boolean
+local function lose_head(w, origin_too)
+  fixtures.lose_locally(w.r, { "refs/lookout/pr/1" }, w.head)
+  if origin_too then
+    w.r:origin_git({ "update-ref", "-d", "refs/pull/1/head" })
+    w.r:origin_git({ "gc", "--prune=now", "--quiet" })
+  end
 end
 
----The PrSummary Overlay hands hunks: PR n at `head`, touching FILE.
----@return lookout.PrSummary
-local function summary(n, head)
-  return { number = n, head_oid = head, files = { { path = FILE } } }
-end
-
----A temp repository (main adds FILE, pushed; PR #1 and #2 change one line each, in the origin only)
----whose origin reads as github.com/<SLUG> while fetches reach its bare origin; the Session built as
----setup builds it over `ports`, both PR heads synced to refs/lookout/pr/<n>; and a HunkCache over the
----Session.
----@return { r: lookout.test.Repo, base: string, heads: string[], session: lookout.Session, ports: lookout.LateSessionPorts, cache: lookout.HunkCache }
+---A temp repository (main adds FILE, pushed; PR #1 changes one line, in the origin only) whose origin
+---reads as github.com/<SLUG> while fetches reach its bare origin; the Session built as setup builds it
+---over `ports`, PR #1's head synced to refs/lookout/pr/1; and a HunkCache over the Session.
+---@return { r: lookout.test.Repo, base: string, head: string, session: lookout.Session, ports: lookout.LateSessionPorts, cache: lookout.HunkCache }
 local function hunks_world()
   fresh_lookout()
   local r = repo.new()
   r:commit({ [FILE] = "one\ntwo\nthree\n" }, "add " .. FILE)
   r:push("main")
   local w = { r = r, base = r:rev("HEAD") }
-  w.heads = {
-    r:pr_head(1, { files = { [FILE] = "one\nTWO\nthree\n" } }),
-    r:pr_head(2, { files = { [FILE] = "one\ntwo\nTHREE\n" } }),
-  }
+  w.head = r:pr_head(1, { files = { [FILE] = "one\nTWO\nthree\n" } })
   local url = ("https://github.com/%s.git"):format(SLUG)
   r:query({ "config", "remote.origin.url", url })
   r:query({ "config", ("url.%s.insteadOf"):format(r.origin), url })
@@ -372,28 +392,34 @@ local function hunks_world()
   end, "Session.for_dir")
   truthy(built.ok, "Session.for_dir: " .. vim.inspect(built.error))
   local synced = fixtures.answer_of(function(cb)
-    w.session:objects():sync_heads({ { pr = 1, head = w.heads[1] }, { pr = 2, head = w.heads[2] } }, cb)
+    w.session:objects():sync_heads({ { pr = 1, head = w.head } }, cb)
   end, "sync_heads")
   truthy(synced.ok, "sync_heads: " .. vim.inspect(synced.error))
   w.cache = require("lookout.orchestrator.hunk_cache").new(w.session)
   return w
 end
 
----hunks of PR n in FILE, answered, with the git fetches the shim logged while it ran.
+---What `read` answers, with the git fetches the shim logged while it ran.
+---@param read fun(cb: lookout.Callback<any>)
+---@param what string
 ---@return lookout.Result answer, table[] fetches
-local function hunks_of(w, n)
+local function fetching(read, what)
   world.git_log()
-  local got = fixtures.answer_of(function(cb)
-    w.cache:hunks(summary(n, w.heads[n]), FILE, cb)
-  end, ("hunks of PR #%d"):format(n))
-  return got, world.git_calls("fetch")
+  return fixtures.answer_of(read, what), world.git_calls("fetch")
+end
+
+---hunks of PR #1 in FILE, answered, with its git fetches.
+local function hunks_of(w)
+  return fetching(function(cb)
+    w.cache:hunks({ number = 1, head_oid = w.head, files = { { path = FILE } } }, FILE, cb)
+  end, "hunks of PR #1")
 end
 
 describe("row: orchestrator/hunk_cache.lua hunks", function()
   it("origin serves the lost head: one git fetch, hunks answers", function()
     local w = hunks_world()
-    fixtures.lose_locally(w.r, { "refs/lookout/pr/1" }, w.heads[1])
-    local got, fetches = hunks_of(w, 1)
+    lose_head(w, false)
+    local got, fetches = hunks_of(w)
     truthy(got.ok, "hunks: " .. vim.inspect(got.error))
     eq(w.base, got.value.merge_base)
     eq(FILE, got.value.diff.path)
@@ -403,113 +429,66 @@ describe("row: orchestrator/hunk_cache.lua hunks", function()
     eq({}, world.notifications())
   end)
 
-  it("origin lacks the lost head: one refetch, then object_missing, one notice the first time and none for the next", function()
+  it("origin lacks the lost head: one refetch, then object_missing, which only its asker shows", function()
     local w = hunks_world()
-    for n = 1, 2 do
-      fixtures.lose_locally(w.r, { "refs/lookout/pr/" .. n }, w.heads[n])
-      lose_in_origin(w.r, n)
-    end
-    local describe_error = require("lookout.core.result").describe
-
-    local got, fetches = hunks_of(w, 1)
-    local missing = { kind = "object_missing", sha = w.heads[1], pr = 1 }
-    eq(err(missing), got)
+    lose_head(w, true)
+    local got, fetches = hunks_of(w)
+    eq(err({ kind = "object_missing", sha = w.head, pr = 1 }), got)
     eq(1, #fetches, "one refetch")
-    eq({ describe_error(missing) }, driver.messages())
-
-    got, fetches = hunks_of(w, 2)
-    eq(err({ kind = "object_missing", sha = w.heads[2], pr = 2 }), got)
-    eq(1, #fetches, "one refetch")
-    eq(1, #world.notifications(), "no second notice of object_missing")
+    eq({}, world.notifications())
   end)
 end)
 
 -- The reviewed row: Reviewed over the same Session -------------------------------------------------------------
 
 ---Reviewed over the hunks world's Session, built as wiring/review builds it (its ObjectStore, the Session
----ports' git narrowed by ports.local_git, their background), with refs/lookout/reviewed/<n> of both PRs
----at main's commit: a reviewed head behind each PR's loaded head.
+---ports' git narrowed by ports.local_git, their background), with refs/lookout/reviewed/1 at main's
+---commit: a reviewed head behind PR #1's loaded head.
 ---@param w table  a hunks_world
 ---@return lookout.Reviewed
 local function reviewed_over(w)
-  for n = 1, 2 do
-    w.r:query({ "update-ref", "refs/lookout/reviewed/" .. n, w.base })
-  end
+  w.r:query({ "update-ref", "refs/lookout/reviewed/1", w.base })
   local ports = require("lookout.shell.ports")
   return require("lookout.orchestrator.reviewed").new(w.session:objects(), { git = ports.local_git(w.ports.git), background = w.ports.background })
 end
 
----reviewed:read of PR n at its loaded head, answered, with the git fetches the shim logged while it ran.
----@return lookout.Result answer, table[] fetches
-local function reviewed_read(w, reviewed, n)
-  world.git_log()
-  local got = fixtures.answer_of(function(cb)
-    reviewed:read(n, w.heads[n], cb)
-  end, ("reviewed:read of PR #%d"):format(n))
-  return got, world.git_calls("fetch")
+---reviewed:read of PR #1 at its loaded head, answered, with its git fetches.
+local function reviewed_read(w, reviewed)
+  return fetching(function(cb)
+    reviewed:read(1, w.head, cb)
+  end, "reviewed:read of PR #1")
 end
 
 describe("row: orchestrator/reviewed.lua read", function()
   it("origin serves the lost head: one git fetch, the baseline's commit count and rebase flag answer", function()
     local w = hunks_world()
     local reviewed = reviewed_over(w)
-    fixtures.lose_locally(w.r, { "refs/lookout/pr/1" }, w.heads[1])
-    local got, fetches = reviewed_read(w, reviewed, 1)
+    lose_head(w, false)
+    local got, fetches = reviewed_read(w, reviewed)
     eq(ok({ kind = "behind", baseline = { reviewed = w.base, commits = 1, rebased = false } }), got)
     eq(1, #fetches, "git fetches: rev_list_count and is_ancestor share one refetch")
     eq({}, world.notifications())
   end)
 
-  it("origin lacks the lost head: one refetch, then object_missing, one notice the first time and none for the next", function()
+  it("origin lacks the lost head: one refetch, then object_missing, which only its asker shows", function()
     local w = hunks_world()
     local reviewed = reviewed_over(w)
-    for n = 1, 2 do
-      fixtures.lose_locally(w.r, { "refs/lookout/pr/" .. n }, w.heads[n])
-      lose_in_origin(w.r, n)
-    end
-    local missing = { kind = "object_missing", sha = w.heads[1], pr = 1 }
-
-    local got, fetches = reviewed_read(w, reviewed, 1)
-    eq(err(missing), got)
-    eq(1, #fetches, "one refetch")
-    eq({ require("lookout.core.result").describe(missing) }, driver.messages())
-
-    got, fetches = reviewed_read(w, reviewed, 2)
-    eq(err({ kind = "object_missing", sha = w.heads[2], pr = 2 }), got)
-    eq(1, #fetches, "one refetch")
-    eq(1, #world.notifications(), "no second notice of object_missing")
+    lose_head(w, true)
+    local got, fetches = reviewed_read(w, reviewed)
+    eq(err({ kind = "object_missing", sha = w.head, pr = 1 }), got)
+    eq(1, #fetches, "one refetch: rev_list_count and is_ancestor share it")
+    eq({}, world.notifications())
   end)
 end)
 
 -- The review rows: a review tab through setup (CT-5's review world) -----------------------------------------------
 
 local REVIEW_WAIT_MS = 4 * world.WAIT_MS
--- The quiet window that ends settled(). It does not grow with the wait budget: what a loaded runner slows
--- down (a git or gh process, a timer lookout armed) is waited for until it ended, however long that takes.
--- All the window has to outlast is the work the event loop already holds, a few turns of it.
-local QUIET_MS = 100
 
----Whether a one-shot timer is armed: a debounce, a retry, a deferred call, a run's timeout. Every timer of
----lookout's is one; a repeating one is the poll of the vim.wait this is asked in.
----@return boolean
-local function timer_armed()
-  local armed = false
-  vim.uv.walk(function(handle)
-    armed = armed or (handle:get_type() == "timer" and handle:is_active() and handle:get_repeat() == 0)
-  end)
-  return armed
-end
-
----Waits until lookout has nothing left to do: no process of it runs, no timer is armed, and QUIET_MS of the
----event loop brought neither. A duplicate refetch, even one started after a delay, and the notice its answer
----raises have then landed, before a row checks that they did not happen.
+---Waits until lookout has nothing left to do. A duplicate refetch, even one started after a delay, and the
+---notice its answer raises have then landed, before a row checks that they did not happen.
 local function settled()
-  repeat
-    await(function()
-      return not timer_armed()
-    end, REVIEW_WAIT_MS, "the armed timers to end")
-    world.settle_processes(QUIET_MS, REVIEW_WAIT_MS)
-  until not timer_armed()
+  world.settle(REVIEW_WAIT_MS)
 end
 
 ---The pane's buffer when it shows `path`, else nil.
@@ -598,8 +577,7 @@ local function open_file(path)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
 end
 
----How many reads the Session's log says ended in object_missing: the ObjectStore logs each one, those it
----shows no notice of included.
+---How many reads the Session's log says ended in object_missing: the ObjectStore logs each one.
 ---@return integer
 local function misses_logged()
   local _, ports = require("lookout").health_deps().session_for(vim.uv.cwd())
@@ -631,6 +609,12 @@ local function head_missing(w)
   return { kind = "object_missing", sha = w:pr().head, pr = rw.PR }
 end
 
+---The messages shown so far are one line per given error, in order.
+---@param ... lookout.Error
+local function said(...)
+  eq(vim.tbl_map(require("lookout.core.result").describe, { ... }), driver.messages())
+end
+
 for _, s in ipairs({ { state = "OPEN", what = "an open PR" }, { state = "MERGED", what = "a merged PR" }, { state = "CLOSED", what = "a closed PR" } }) do
   describe("row: orchestrator/review.lua file reads of " .. s.what, function()
     case("origin serves the lost head: one git fetch, the file's head read answers and the pane shows it", function()
@@ -645,17 +629,17 @@ for _, s in ipairs({ { state = "OPEN", what = "an open PR" }, { state = "MERGED"
       eq({}, driver.messages())
     end)
 
-    case("origin lacks the lost head: one refetch, then object_missing, one notice the first time and none for the next", function()
+    case("origin lacks the lost head: one refetch, then object_missing, its line shown each time", function()
       local w = open_review(s.state)
       lose_review_head(w, true)
       open_file("src/user.lua")
       eq(1, #refetched("the read of src/user.lua"), "one refetch")
-      eq({ require("lookout.core.result").describe(head_missing(w)) }, driver.messages())
+      said(head_missing(w))
       truthy(pane_showing("src/auth.lua"), "the pane keeps the file it showed")
 
       open_file("src/util.lua")
       eq(1, #refetched("the read of src/util.lua"), "one refetch")
-      eq(1, #driver.messages(), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+      said(head_missing(w), head_missing(w))
     end)
   end)
 end
@@ -686,20 +670,20 @@ describe("row: orchestrator/review.lua :Review worktree (Checkouts:create as the
     eq({}, driver.messages())
   end)
 
-  case("origin lacks the lost head: one refetch, then object_missing, one notice the first time and none for the next", function()
+  case("origin lacks the lost head: one refetch, then object_missing, its line shown each time", function()
     local w = open_review("OPEN")
     lose_review_head(w, true)
     world.git_log()
     driver.review("worktree")
     eq(1, #refetched(":Review worktree"), "one refetch")
-    eq({ require("lookout.core.result").describe(head_missing(w)) }, driver.messages())
+    said(head_missing(w))
     truthy(vim.endswith(mode_line(), "snapshot"), "the snapshot review stays: " .. mode_line())
     eq(nil, private_checkout(w), "no private checkout")
 
     world.git_log()
     driver.review("worktree")
     eq(1, #refetched("the second :Review worktree"), "one refetch")
-    eq(1, #driver.messages(), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+    said(head_missing(w), head_missing(w))
   end)
 end)
 
@@ -782,20 +766,20 @@ describe("row: shell/fugitive.lua (with fugitive loaded, its object buffer shows
     eq({}, driver.messages())
   end)
 
-  case("FR-154: origin lacks the lost head: one refetch, then object_missing, one notice, no fugitive buffer opens; the next file one refetch, no notice", function()
+  case("FR-154: origin lacks the lost head: one refetch, then object_missing, its line, no fugitive buffer opens; the next file the same again", function()
     local w = open_review("OPEN", FUGITIVE)
     local head = w:pr().head
     lose_review_head(w, true)
     open_file("src/user.lua")
     eq(1, #refetched("the read of src/user.lua"), "one refetch")
-    eq({ require("lookout.core.result").describe(head_missing(w)) }, driver.messages())
+    said(head_missing(w))
     eq({}, fugitive_buffers(head, "src/user.lua"), "no fugitive buffer of src/user.lua at the head")
     eq({}, blob_reads(head, "src/user.lua", "cat-file"), "fugitive never read an object Review could not")
     truthy(pane_showing("src/auth.lua"), "the pane keeps the file it showed")
 
     open_file("src/util.lua")
     eq(1, #refetched("the read of src/util.lua"), "one refetch")
-    eq(1, #driver.messages(), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+    said(head_missing(w), head_missing(w))
     eq({}, fugitive_buffers(head, "src/util.lua"), "no fugitive buffer of src/util.lua at the head")
     truthy(pane_showing("src/auth.lua"), "the pane keeps the file it showed")
   end)
@@ -857,17 +841,17 @@ describe("row: orchestrator/comments.lua draft code (c reads the lines it anchor
     eq({}, driver.messages())
   end)
 
-  case("origin lacks the lost head: one refetch, then object_missing, one notice the first time and none for the next", function()
+  case("origin lacks the lost head: one refetch, then object_missing, its line shown each time", function()
     local w = open_review("OPEN")
     lose_review_head(w, true)
     comment_at(40)
     eq(1, #refetched("c on src/auth.lua:40"), "one refetch")
-    eq({ require("lookout.core.result").describe(head_missing(w)) }, driver.messages())
+    said(head_missing(w))
     eq(false, composer_open(), "no composer")
 
     comment_at(45)
     eq(1, #refetched("c on src/auth.lua:45"), "one refetch")
-    eq(1, #driver.messages(), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+    said(head_missing(w), head_missing(w))
     eq(false, composer_open(), "no composer")
   end)
 end)
@@ -882,17 +866,17 @@ describe("row: orchestrator/comments.lua placeable diff (s reads #142's -U3 diff
     eq({}, driver.messages())
   end)
 
-  case("origin lacks the lost head: one refetch, then object_missing, one notice the first time and none for the next", function()
+  case("origin lacks the lost head: one refetch, then object_missing, its line shown each time", function()
     local w = open_review("OPEN")
     lose_review_head(w, true)
     submit_key()
     eq(1, #refetched("s"), "one refetch")
-    eq({ require("lookout.core.result").describe(head_missing(w)) }, driver.messages())
+    said(head_missing(w))
     eq(false, submit_view_open(), "no submit view")
 
     submit_key()
     eq(1, #refetched("s again"), "one refetch")
-    eq(1, #driver.messages(), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+    said(head_missing(w), head_missing(w))
     eq(false, submit_view_open(), "no submit view")
   end)
 end)
@@ -915,14 +899,6 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
       block[#block + 1] = lines[i]
     end
     return block
-  end
-
-  ---The notices of object_missing for `sha` shown so far.
-  local function missing_notices(sha)
-    local line = require("lookout.core.result").describe({ kind = "object_missing", sha = sha, pr = rw.PR })
-    return vim.tbl_filter(function(m)
-      return m == line
-    end, driver.messages())
   end
 
   ---The fetches the shim logged naming `sha`.
@@ -974,15 +950,12 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     end, world.git_calls("show"))
   end
 
-  ---The lines shown so far saying the draft is outdated because its item drift from `sha` could not be read.
+  ---The line saying the draft is outdated because its item drift from `sha` could not be read.
   ---@param sha string
-  ---@return string[]
-  local function outdated_lines(sha)
+  ---@return string
+  local function outdated_line(sha)
     local missing = require("lookout.core.result").reason({ kind = "object_missing", sha = sha, pr = rw.PR })
-    local line = ("lookout: 1 draft on src/auth.lua written at %s is outdated, as how that file changed since could not be read (%s); R reads it again"):format(rw.short(sha), missing)
-    return vim.tbl_filter(function(m)
-      return m == line
-    end, driver.messages())
+    return ("lookout: 1 draft on src/auth.lua written at %s is outdated, as how that file changed since could not be read (%s); R reads it again"):format(rw.short(sha), missing)
   end
 
   ---The panel and the signs place the draft from the tab's one Placements: one R reads the old head once,
@@ -1013,16 +986,15 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     eq(stored, scan.read(cw.review_file(w)), "FR-041: the placement is not stored")
   end)
 
-  case("origin lacks the old head: one read and one refetch, then object_missing, one notice the first time and none for the next, the draft's outdated line each time", function()
+  case("origin lacks the old head: one read and one refetch, then object_missing, told by the draft's outdated line alone, each time", function()
     local _, old = rewritten(false)
     reload()
     await(function()
-      return #missing_notices(old) > 0
-    end, REVIEW_WAIT_MS, "the notice of object_missing")
+      return #driver.messages() > 0
+    end, REVIEW_WAIT_MS, "the outdated line")
     settled()
     read_once(old)
-    eq(1, #missing_notices(old), "one notice: " .. vim.inspect(driver.messages()))
-    eq(1, #outdated_lines(old), "the outdated line: " .. vim.inspect(driver.messages()))
+    eq({ outdated_line(old) }, driver.messages())
     eq("  src/auth.lua:40  follow me", section("Outdated")[2], "the draft is outdated: " .. vim.inspect(section("Outdated")))
 
     -- R on the same head forgets the unreadable item drift, so it is read again.
@@ -1032,8 +1004,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     end, REVIEW_WAIT_MS, "the refetch of the old head")
     settled()
     read_once(old)
-    eq(1, #missing_notices(old), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
-    eq(2, #outdated_lines(old), "the outdated line again: " .. vim.inspect(driver.messages()))
+    eq({ outdated_line(old), outdated_line(old) }, driver.messages(), "the outdated line again")
   end)
 end)
 
@@ -1050,18 +1021,18 @@ describe("row: orchestrator/targets.lua commit read (:Review <sha> of a commit t
     eq({}, driver.messages())
   end)
 
-  case("origin lacks it: one refetch, then object_missing, one notice the first time and none for the next", function()
+  case("origin lacks it: one refetch, then object_missing, its line shown each time", function()
     local w = open_review("OPEN")
     lose_review_head(w, true)
     local tabs = #vim.api.nvim_list_tabpages()
     review_logged(w:pr().head)
     eq(1, #refetched(":Review <head>"), "one refetch")
-    eq({ require("lookout.core.result").describe({ kind = "object_missing", sha = w:pr().head }) }, driver.messages())
+    said({ kind = "object_missing", sha = w:pr().head })
     eq(tabs, #vim.api.nvim_list_tabpages(), "no review opened")
 
     review_logged(w:pr().commits[1]) -- the PR's first commit, gone with its head
     eq(1, #refetched(":Review <first commit>"), "one refetch")
-    eq(1, #driver.messages(), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+    said({ kind = "object_missing", sha = w:pr().head }, { kind = "object_missing", sha = w:pr().commits[1] })
     eq(tabs, #vim.api.nvim_list_tabpages(), "no review opened")
   end)
 end)
@@ -1083,18 +1054,18 @@ describe("row: orchestrator/history.lua catch-up range log (:Review since <sha> 
     eq({}, driver.messages())
   end)
 
-  case("origin lacks it: one refetch, then object_missing, one notice the first time and none for the next", function()
+  case("origin lacks it: one refetch, then object_missing, its line shown each time", function()
     local w = open_review("OPEN")
     lose_review_head(w, true)
     local tabs = #vim.api.nvim_list_tabpages()
     review_logged("since", w:pr().head)
     eq(1, #refetched(":Review since <head>"), "one refetch")
-    eq({ require("lookout.core.result").describe({ kind = "object_missing", sha = w:pr().head }) }, driver.messages())
+    said({ kind = "object_missing", sha = w:pr().head })
     eq(tabs, #vim.api.nvim_list_tabpages(), "no catch-up opened")
 
     review_logged("since", w:pr().commits[1])
     eq(1, #refetched(":Review since <first commit>"), "one refetch")
-    eq(1, #driver.messages(), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+    said({ kind = "object_missing", sha = w:pr().head }, { kind = "object_missing", sha = w:pr().commits[1] })
     eq(tabs, #vim.api.nvim_list_tabpages(), "no catch-up opened")
   end)
 end)
@@ -1117,6 +1088,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
                     merged = true,
                     mergedAt = "2025-12-11T23:00:00Z",
                     isDraft = false,
+                    isCrossRepository = false,
                     author = { login = "carol" },
                     baseRefName = "main",
                     headRefName = "pr-120",
@@ -1188,7 +1160,7 @@ end)
 -- History's blame reads HEAD and Targets' branch read the local default branch's tip: local refs, which
 -- no prune removes. Interdiff's reviewed head and BranchReview's merge base are lost only between the
 -- read that brought them and this one. Each row builds its orchestrator over the hunks world's Session as
--- its wiring builds it, the object it reads being PR n's head, lost locally; History's and Targets' git
+-- its wiring builds it, the object it reads being PR #1's head, lost locally; History's and Targets' git
 -- port is the Session's (ports.local_git) with the ref read answering that head.
 
 ---The parsed config of the hunks world's repository, as setup parses it.
@@ -1220,22 +1192,19 @@ local function later(v)
   end
 end
 
----FILE's lines at PR n's head.
-local PR_LINES = { { "one", "TWO", "three" }, { "one", "two", "THREE" } }
-
 ---@class object_refetch.DirectRow
 ---@field row string
----@field read fun(w: table, n: integer, cb: lookout.Callback<any>)   reads PR n's head, lost locally
----@field missing fun(w: table, n: integer): lookout.err.ObjectMissing
----@field answers fun(w: table, n: integer, value: any)                asserts the read's answer
+---@field read fun(w: table, cb: lookout.Callback<any>)   reads PR #1's head, lost locally
+---@field pr integer?                                     the PR its object_missing names
+---@field answers fun(w: table, value: any)               asserts the read's answer
 
 ---@type object_refetch.DirectRow[]
 local DIRECT = {
   {
-    row = "orchestrator/history.lua blame at HEAD (HEAD names PR n's head)",
-    read = function(w, n, cb)
+    row = "orchestrator/history.lua blame at HEAD (HEAD names PR #1's head)",
+    read = function(w, cb)
       local history = require("lookout.orchestrator.history").new(w.session:objects(), {
-        git = git_over(w, { resolve_rev = names(w.heads[n]) }),
+        git = git_over(w, { resolve_rev = names(w.head) }),
         gh = { commit_prs = later({}) },
         store = { commit_prs_get = later(nil), commit_prs_put = later(nil) },
         start_picker = { choose = function() end },
@@ -1246,18 +1215,15 @@ local DIRECT = {
         end,
         config = config_of(w),
       })
-      history:blame({ bufnr = 1000 + n, path = FILE, lines = PR_LINES[n] }, n + 1, cb)
+      history:blame({ bufnr = 1001, path = FILE, lines = { "one", "TWO", "three" } }, 2, cb)
     end,
-    missing = function(w, n)
-      return { kind = "object_missing", sha = w.heads[n] }
-    end,
-    answers = function(w, n, v)
-      eq({ "commit", w.heads[n] }, { v.kind, v.commit }, "the line's last commit")
+    answers = function(w, v)
+      eq({ "commit", w.head }, { v.kind, v.commit }, "the line's last commit")
     end,
   },
   {
-    row = "orchestrator/targets.lua branch read (the default branch's tip names PR n's head)",
-    read = function(w, n, cb)
+    row = "orchestrator/targets.lua branch read (the default branch's tip names PR #1's head)",
+    read = function(w, cb)
       local git = git_over(w, {
         facts = function(answer)
           w.ports.git.facts(function(r)
@@ -1267,7 +1233,7 @@ local DIRECT = {
             answer(r)
           end)
         end,
-        resolve_rev = names(w.heads[n]),
+        resolve_rev = names(w.head),
       })
       require("lookout.orchestrator.targets").new(w.session:objects(), {
         gh = {},
@@ -1286,22 +1252,17 @@ local DIRECT = {
         config = config_of(w),
       }):resolve({ kind = "default" }, cb)
     end,
-    missing = function(w, n)
-      return { kind = "object_missing", sha = w.heads[n] }
-    end,
-    answers = function(w, _, v)
+    answers = function(w, v)
       eq({ "branch", w.base }, { v.kind, v.merge_base }, "a branch review from the merge base")
     end,
   },
   {
-    row = "orchestrator/interdiff.lua compute (the reviewed head PR n's head)",
-    read = function(w, n, cb)
-      require("lookout.orchestrator.interdiff").new(w.session:objects()):compute(n, { reviewed = w.heads[n], commits = 1, rebased = true }, w.base, { FILE }, cb)
+    row = "orchestrator/interdiff.lua compute (the reviewed head PR #1's head)",
+    read = function(w, cb)
+      require("lookout.orchestrator.interdiff").new(w.session:objects()):compute(1, { reviewed = w.head, commits = 1, rebased = true }, w.base, { FILE }, cb)
     end,
-    missing = function(w, n)
-      return { kind = "object_missing", sha = w.heads[n], pr = n }
-    end,
-    answers = function(_, _, v)
+    pr = 1,
+    answers = function(_, v)
       eq({ true, { FILE } }, {
         v.rebased,
         vim.tbl_map(function(d)
@@ -1311,59 +1272,44 @@ local DIRECT = {
     end,
   },
   {
-    row = "orchestrator/branch_review.lua on_change (the merge base PR n's head)",
-    read = function(w, n, cb)
-      local target = { kind = "branch", head = { kind = "branch", name = "topic", oid = w.base }, base_branch = "main", merge_base = w.heads[n], root = w.r.dir }
+    row = "orchestrator/branch_review.lua on_change (the merge base PR #1's head)",
+    read = function(w, cb)
+      local target = { kind = "branch", head = { kind = "branch", name = "topic", oid = w.base }, base_branch = "main", merge_base = w.head, root = w.r.dir }
       local doc = require("lookout.core.review_doc").empty({ kind = "branch", branch = "topic" })
-      require("lookout.orchestrator.branch_review").new(w.session:objects()):on_change(target, { bufnr = 2000 + n, path = FILE, lines = { "one", "two", "three" } }, doc, cb)
+      require("lookout.orchestrator.branch_review").new(w.session:objects()):on_change(target, { bufnr = 2001, path = FILE, lines = { "one", "two", "three" } }, doc, cb)
     end,
-    missing = function(w, n)
-      return { kind = "object_missing", sha = w.heads[n] }
-    end,
-    answers = function(_, _, v)
+    answers = function(_, v)
       eq({ FILE, "M", 1 }, { v.diff.path, v.diff.status, #v.diff.hunks }, "the buffer's diff from the merge base")
     end,
   },
 }
 
----PR n's read by `row`, answered, with the git fetches the shim logged while it ran.
-local function direct_read(row, w, n)
-  world.git_log()
-  local got = fixtures.answer_of(function(cb)
-    row.read(w, n, cb)
+---The read of `row`, answered, with its git fetches.
+local function direct_read(row, w)
+  return fetching(function(cb)
+    row.read(w, cb)
   end, row.row)
-  return got, world.git_calls("fetch")
 end
 
 for _, row in ipairs(DIRECT) do
   describe("row: " .. row.row, function()
     it("origin serves the lost commit: one git fetch, the read answers", function()
       local w = hunks_world()
-      fixtures.lose_locally(w.r, { "refs/lookout/pr/1" }, w.heads[1])
-      local got, fetches = direct_read(row, w, 1)
+      lose_head(w, false)
+      local got, fetches = direct_read(row, w)
       truthy(got.ok, row.row .. ": " .. vim.inspect(got.error))
-      row.answers(w, 1, got.value)
+      row.answers(w, got.value)
       eq(1, #fetches, "git fetches")
       eq({}, world.notifications())
     end)
 
-    it("origin lacks the lost commit: one refetch, then object_missing, one notice the first time and none for the next", function()
+    it("origin lacks the lost commit: one refetch, then object_missing, which only its asker shows", function()
       local w = hunks_world()
-      for n = 1, 2 do
-        fixtures.lose_locally(w.r, { "refs/lookout/pr/" .. n }, w.heads[n])
-        lose_in_origin(w.r, n)
-      end
-      local got, fetches = direct_read(row, w, 1)
-      eq(err(row.missing(w, 1)), got)
+      lose_head(w, true)
+      local got, fetches = direct_read(row, w)
+      eq(err({ kind = "object_missing", sha = w.head, pr = row.pr }), got)
       eq(1, #fetches, "one refetch")
-      eq({ require("lookout.core.result").describe(row.missing(w, 1)) }, vim.tbl_map(function(m)
-        return m.msg
-      end, world.notifications()))
-
-      got, fetches = direct_read(row, w, 2)
-      eq(err(row.missing(w, 2)), got)
-      eq(1, #fetches, "one refetch")
-      eq(1, #world.notifications(), "no second notice of object_missing")
+      eq({}, world.notifications())
     end)
   end)
 end

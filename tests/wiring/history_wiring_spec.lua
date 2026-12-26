@@ -3,9 +3,10 @@
 -- its stand-in answers every commit with no PR). CT-9 decides blame, catch-up and done themselves; these
 -- cases decide the wiring's own choices: the blame key as a global map (config.keys.blame_pr, remapped,
 -- disabled, unmapped by a second setup), the blame answer in the peek float and its `o` opening the
--- PR's review, a failed blame said at ERROR, a blame dropped when its buffer is left before it answers,
+-- PR's review, a failed blame said at ERROR (a missing commit at every press), a blame dropped when its
+-- buffer is left before it answers,
 -- the same key in vim-fugitive's blame buffers (a stand-in buffer of filetype fugitiveblame: the line's
--- commit or PR, an uncommitted line, a commit the repository lacks, a blame of another repository refused
+-- commit or PR, an uncommitted line, a line naming no commit, a commit the repository lacks, a blame of another repository refused
 -- through the glue, a blame buffer left before the repository is chosen, the key remapped and disabled;
 -- which blames are foreign is core/history.foreign_blame's, decided in tests/core/history_spec.lua),
 -- `:Review done` and `D` acting on the current tab's catch-up and saying what they did in one line
@@ -191,6 +192,34 @@ describe("history wiring: the blame key", function()
     end, rw.floats()), "no lookout float")
   end)
 
+  case("FR-074: <leader>rb whose blame misses a commit no repository holds says so in one line at every press", function()
+    -- HEAD's commit is never lost while a ref holds it, so History's blame is stood in, answering the miss.
+    local missing = { kind = "object_missing", sha = ("ab"):rep(20) }
+    local History = require("lookout.orchestrator.history")
+    local new = History.new
+    patch.with_patched(patch.field(History, "new", function(...)
+      local history = new(...)
+      function history:blame(_, _, cb)
+        cb({ ok = false, error = missing })
+      end
+      return history
+    end), function()
+      local w = start()
+      vim.cmd.edit(vim.fn.fnameescape(w:path("src/user.lua")))
+      for n = 1, 2 do
+        press("<leader>rb")
+        wait_for("press " .. n .. "'s message", function()
+          return #messages() >= n
+        end, WAIT * 2)
+      end
+      settle(200)
+      local line = { msg = require("lookout.core.result").describe(missing), level = vim.log.levels.ERROR }
+      eq({ line, line }, vim.tbl_map(function(m)
+        return { msg = m.msg, level = m.level }
+      end, world.notifications()))
+    end)
+  end)
+
   case("AS-053: <leader>rb outside any repository says why in one line and opens nothing", function()
     vim.fn.chdir(world.tmpdir("history-wiring-plain"))
     require("lookout").setup({})
@@ -310,6 +339,23 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
       return rw.float_with("No commit holds this line yet")
     end, WAIT * 2, rw.floats)
     eq({}, messages())
+  end)
+
+  case("AS-075: <leader>rb on a boundary line whose commit `:Git blame -b` leaves blank is a failed blame naming the line, never 'not committed yet'", function()
+    start()
+    local blank = blame_line((" "):rep(8))
+    blame_buffer({ blank })
+    press("<leader>rb")
+    wait_for("a message or a float", function()
+      return #messages() > 0 or rw.float_with("No commit holds this line yet") ~= nil
+    end, WAIT * 2)
+    settle(200)
+    eq({}, vim.tbl_filter(function(f)
+      return f.safe
+    end, rw.floats()), "no lookout float")
+    eq(1, #messages(), vim.inspect(messages()))
+    eq(vim.log.levels.ERROR, world.notifications()[1].level)
+    truthy(has(messages()[1], vim.trim(blank)), "the message names the line: " .. messages()[1])
   end)
 
   case("AS-075: <leader>rb on a fugitive blame line naming a commit the repository lacks says why in one line at ERROR", function()

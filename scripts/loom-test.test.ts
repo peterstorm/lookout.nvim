@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { classifySpec, describeDrop, EMPTY_REPORT, parseArgs, planRun, selectSpecs, type SpecPath } from "./loom-test";
@@ -149,8 +149,8 @@ describe("main against a stub nvim", () => {
   });
 
   /** Starts the runner from the temp directory (so a relative --junit resolves there). */
-  const start = (argv: readonly string[], stub: StubMode) => {
-    const child = Bun.spawn([process.execPath, SCRIPT, ...argv], {
+  const start = (argv: readonly string[], stub: StubMode, script: string = SCRIPT) => {
+    const child = Bun.spawn([process.execPath, script, ...argv], {
       cwd: dir,
       env: {
         ...process.env,
@@ -227,6 +227,30 @@ describe("main against a stub nvim", () => {
     expect(stderr).toContain("loom-test: not running lua/lookout/core/result.lua (outside tests/)");
     expect(stderr).toContain("loom-test: not running tests/gone_spec.lua (no such file)");
     expect(stderr).toContain("wrote an empty report");
+  });
+
+  it("fetches the pinned plugins before a run in a checkout without tests/deps, once, and runs on when that fails", async () => {
+    const checkout = join(dir, "checkout");
+    mkdirSync(join(checkout, "scripts"), { recursive: true });
+    mkdirSync(join(checkout, "tests"));
+    copyFileSync(SCRIPT, join(checkout, "scripts/loom-test.ts"));
+    writeFileSync(join(checkout, "tests/a_spec.lua"), "");
+    const fetcher = join(checkout, "scripts/fetch-test-deps.sh");
+    const run = async (body: string) => {
+      writeFileSync(fetcher, `#!/usr/bin/env bash\necho fetch >> "$STUB_NVIM_LOG.fetches"\n${body}\n`);
+      chmodSync(fetcher, 0o755);
+      rmSync(logPath(), { force: true });
+      const child = start(["--junit", "r.xml", "tests/a_spec.lua"], { mode: "exit", code: 0 }, join(checkout, "scripts/loom-test.ts"));
+      expect(await child.exited).toBe(0);
+      expect(stubLog()[0]).toBe(checkout);
+      return { stderr: await new Response(child.stderr).text(), fetches: readFileSync(`${logPath()}.fetches`, "utf8").trim().split("\n").length };
+    };
+
+    const failed = await run("exit 1");
+    expect(failed.fetches).toBe(1);
+    expect(failed.stderr).toContain("could not fetch tests/deps");
+    expect((await run("mkdir -p tests/deps")).fetches).toBe(2);
+    expect((await run("exit 1")).fetches).toBe(2);
   });
 
   it("exits 2 on a usage error, writing no report and running no nvim", async () => {

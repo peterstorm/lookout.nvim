@@ -1610,9 +1610,9 @@ describe("submission", function()
   it("AS-032: a replace whose diff cannot be read reports that error once and keeps the record and the drafts; the next s replaces", function()
     local FAILED = { kind = "local_failed", op = "diff", detail = "bad object" }
     for _, case in ipairs({
-      { read = "merge_base", error = FAILED, said = { result.describe(FAILED) } },
-      { read = "diff", error = FAILED, said = { result.describe(FAILED) } },
-      { read = "diff", error = { kind = "object_missing", oid = HEAD }, said = {} }, -- the ObjectStore has said it
+      { read = "merge_base", error = FAILED },
+      { read = "diff", error = FAILED },
+      { read = "diff", error = { kind = "object_missing", sha = HEAD } },
     }) do
       local w = past_window(1, pr_target())
       local answer = w.s.objects.answers[case.read]
@@ -1622,7 +1622,7 @@ describe("submission", function()
       end)
       eq({ { read = false, kind = "needs_placeable" }, { read = true, kind = "unplaceable" } }, asks)
       eq({ "my_reviews" }, w.s.gh.ops(w.from))
-      eq(case.said, w.n.notified)
+      eq({ result.describe(case.error) }, w.n.notified)
       eq({ w.old }, w.s.store.live(PR_KEY, "submissions"), "the record stays live")
       eq(3, #w.s.store.live(PR_KEY, "drafts"))
 

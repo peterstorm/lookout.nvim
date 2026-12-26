@@ -276,9 +276,15 @@ local function unknown_line(retry_after)
   return require("lookout.core.result").describe({ kind = "submit_unknown", pr = PR, retry_after = retry_after })
 end
 
----Waits for the submit_unknown line an unknown outcome shows (naming the window or not).
+---The line of a submission whose connection was lost: submit_unknown's, then the cause gh reported.
+local function lost_line()
+  local cause = { kind = "fetch_failed", from = "github", op = OPS.submit, detail = "error connecting to api.github.com" }
+  return ("%s; the cause: %s"):format(unknown_line(nil), require("lookout.core.result").reason(cause))
+end
+
+---Waits for the submit_unknown line an unknown outcome shows (naming the window, the cause, or neither).
 local function wait_unknown(at, ms)
-  local accepted = { unknown_line(at + WINDOW), unknown_line(nil) }
+  local accepted = { unknown_line(at + WINDOW), unknown_line(nil), lost_line() }
   return wait_for("a submit_unknown line for #142", function()
     return vim.iter(messages()):find(function(m)
       return vim.tbl_contains(accepted, m)
@@ -709,7 +715,7 @@ describe("an unknown outcome", function()
     local w = start({ at = T, submits = { { kind = "lost" }, { kind = "posted", repeats = true } } })
     local tab = seed_drafts(w)
     submit()
-    wait_unknown(T)
+    eq(lost_line(), wait_unknown(T), "the line names the lost connection")
     local stored = records(w)
     eq(1, #stored, "the record stays live")
     eq({ started_at = T, settle_until = T + WINDOW }, { started_at = stored[1].started_at, settle_until = stored[1].settle_until })

@@ -5,15 +5,21 @@
 -- Owner of the object-refetch rule (FR-074, tests/matrix/object_refetch_spec.lua): a read through
 -- `read_objects` (every method of `reads(need)`) that answers object_missing refetches once, in one
 -- git fetch of the need's set (the PR's recorded head and base to refs/lookout/pr|base/<n>, each OID to
--- refs/lookout/commit/<oid>), then re-runs the read once. A second miss, a failed refetch, or a PR with
--- nothing recorded answers object_missing{sha, pr?}, logged and passed to `background`. A timeout or
--- any other read failure is answered as is and starts no refetch. A refetch that failed only because
--- another process (another Neovim) held one of its ref locks still re-runs the read once: that process
--- was fetching the same refs, so the object may have landed all the same.
+-- refs/lookout/commit/<oid>), then re-runs the read once. A second miss, a failed refetch, or a need with
+-- nothing to fetch (it names a PR with nothing recorded and no OID) answers object_missing{sha, pr?}. A
+-- timeout or any other read failure is answered as is and starts no refetch. A refetch that failed only
+-- because another process (another Neovim) held one of its ref locks still re-runs the read once: that
+-- process was fetching the same refs, so the object may have landed all the same.
+--
+-- A read's failure, object_missing included, is its asker's to show: it is only logged here. A user action
+-- shows it at ERROR every time (`report` in orchestrator/review, orchestrator/comments and wiring/history),
+-- background work passes it to `background` (orchestrator/overlay), and Placements words its own warning.
 --
 -- One fetch queue per repository: every git fetch goes through the private `fetch(specs, priority,
 -- cb)`. A request whose canonical set (refspecs deduped and sorted by "<oid>:<ref>") equals one in
--- flight or queued joins it, and a user request promotes the set it joins; one git fetch runs at a time;
+-- flight or queued joins it, and a user request promotes the set it joins. A read that misses only after a
+-- fetch of its set ended, though it started before that end, takes that fetch's answer: reads of one lost
+-- object started together cost one refetch, whichever misses first. One git fetch runs at a time;
 -- queued user fetches (fetch_pr, the refetch) run before queued background ones (sync_heads, in batches
 -- of at most 50 refspecs), so a user fetch waits for at most the one batch in flight. Concurrent
 -- fetches from one Neovim therefore never contend for a ref lock; another Neovim's still can, which is
@@ -23,18 +29,21 @@
 -- sync_heads), so a head-only record leaves no base of an older head behind.
 --
 -- Retention: `pin(need)` and `unpin(need)` count holds on a need's PR and on each of its distinct OIDs
--- (two tabs of one PR hold it twice; a need naming an OID twice holds it once); `prune(index)` CAS-deletes the pr and base refs of PRs neither in the index nor held, the
--- commit refs of OIDs not held, and the reviewed refs of PRs a complete index proves closed, and forgets
--- the recorded OIDs of PRs neither in the index nor held.
+-- (two tabs of one PR hold it twice; a need naming an OID twice holds it once); `prune(index)` CAS-deletes
+-- the pr and base refs of PRs neither in the index nor held, the commit refs of OIDs not held, and the
+-- reviewed refs of PRs a complete index proves closed, and forgets the recorded OIDs of PRs neither in the
+-- index nor held. Each ref is judged just before its delete, so a pin taken while a prune runs counts.
 --
 -- Every failure that the work no user action waits on (sync_heads, prune, drop_reviewed) gets back from git
--- or the fetch queue is logged and passed to `background` here, and the first is answered, so callers can
--- sequence on it; callers never notify it again. A defect raised in one of those flows itself is not passed
--- to `background`: `sync_shown` tells sync_heads' caller which of the two it was answered. fetch_pr's
--- failures are a user action's: answered, never passed to `background`.
+-- or the fetch queue is logged and passed to `background` here, and the first is answered as a
+-- lookout.ShownErr, so callers can sequence on it and never notify it again. A git fetch that raised is
+-- answered them as one too, already logged and surfaced, so it is not passed to `background`. A defect
+-- raised in one of those flows itself is answered as a plain lookout.Err: only logged and surfaced, it is
+-- its caller's to show. fetch_pr's failures are a user action's: answered, never passed to `background`.
 --
--- `ports.log` gets one line per failure passed to `background` (object_missing included), one per failed
--- refetch, its cause, ahead of the object_missing it ends in, and each defect once, with its traceback.
+-- `ports.log` gets one line per failure passed to `background`, one per object_missing answered, one per
+-- failed refetch, its cause, ahead of the object_missing it ends in, and each defect once, with its
+-- traceback.
 --
 -- Every operation that answers a caller, and each git fetch of the queue, is an effect flow: no tab starts it,
 -- it draws nothing, and staleness is the awaiting view flow's (tests/matrix/stale_work_spec.lua). A defect in
@@ -49,9 +58,6 @@ local M = {}
 
 ---At most this many refspecs per background fetch (FR-103, AD-23).
 local BATCH = 50
-
----The op of the local_failed that a defect in the sync_heads flow itself answers.
-local SYNC_HEADS = "objects.sync_heads"
 
 ---Each object read of lookout.ObjectReads and how many arguments it takes before its callback.
 local OBJECT_READS = {
@@ -227,28 +233,24 @@ local function open_prs(index)
   return open
 end
 
----The refs prune deletes, each with the value it must still hold (AD-14): pr and base refs of PRs not
----kept, commit refs of OIDs not held, reviewed refs of PRs a complete index proves closed. Every other
----ref under refs/lookout/ stays.
----@param entries lookout.RefEntry[]
----@param index lookout.PrIndex
+---Whether prune deletes `ref` (AD-14): a pr or base ref of a PR not kept, a commit ref of an OID not held,
+---a reviewed ref of a PR a complete index proves closed. Every other ref under refs/lookout/ stays.
+---@param ref string
+---@param open table<integer, true>  the index's PRs
+---@param complete boolean           the index lists every open PR
 ---@param retained lookout.Retained
----@return lookout.RefEntry[]
-local function prunable(entries, index, retained)
-  local open = open_prs(index)
-  local complete = index.total_open == index.shown
-  return vim.tbl_filter(function(e)
-    local family, id = e.ref:match("^refs/lookout/([%a]+)/([^/]+)$")
-    local n = tonumber(id)
-    if family == "pr" or family == "base" then
-      return n ~= nil and not kept(open, retained, n)
-    elseif family == "commit" then
-      return retained.oids[id] == nil
-    elseif family == "reviewed" then
-      return n ~= nil and complete and not open[n]
-    end
-    return false
-  end, entries)
+---@return boolean
+local function prunable(ref, open, complete, retained)
+  local family, id = ref:match("^refs/lookout/([%a]+)/([^/]+)$")
+  local n = tonumber(id)
+  if family == "pr" or family == "base" then
+    return n ~= nil and not kept(open, retained, n)
+  elseif family == "commit" then
+    return retained.oids[id] == nil
+  elseif family == "reviewed" then
+    return n ~= nil and complete and not open[n]
+  end
+  return false
 end
 
 ---@param r lookout.Result
@@ -257,17 +259,16 @@ local function is_miss(r)
   return not r.ok and r.error.kind == "object_missing"
 end
 
----Whether the failure sync_heads answered was already passed to `background`: every one was, but a defect
----raised in its own flow, which is its caller's to show.
+---`e` as a failure already logged and put before the user.
 ---@param e lookout.Error
----@return boolean
-function M.sync_shown(e)
-  return not (e.kind == "local_failed" and e.op == SYNC_HEADS)
+---@return lookout.ShownErr
+local function shown(e)
+  return { ok = false, error = e, shown = true }
 end
 
 ---The failed results of `results`, in order.
----@param results lookout.Result[]
----@return lookout.Err[]
+---@param results (lookout.Result | lookout.ShownErr)[]
+---@return (lookout.Err | lookout.ShownErr)[]
 local function failures(results)
   return vim.tbl_filter(function(r)
     return not r.ok
@@ -282,7 +283,19 @@ end
 ---@field key string
 ---@field specs lookout.FetchSpec[]
 ---@field priority lookout.FetchPriority
----@field cbs lookout.Callback<nil>[]
+---@field cbs lookout.object_store.OnFetched[]
+
+---What a git fetch answers: ShownErr when it raised, a defect already logged and surfaced.
+---@alias lookout.object_store.Fetched lookout.Result<nil> | lookout.ShownErr
+---@alias lookout.object_store.OnFetched fun(r: lookout.object_store.Fetched)
+
+---The answers of the fetches that ended since a read started, by their set's key.
+---@alias lookout.object_store.Ended table<string, lookout.object_store.Fetched>
+
+---The repository's one fetch queue.
+---@class lookout.object_store.Queue
+---@field fetch fun(specs: lookout.FetchSpec[], priority: lookout.FetchPriority, cb: lookout.object_store.OnFetched, since: lookout.object_store.Ended?)  with `since`, the answer it holds for the same set is taken when no such fetch is in flight or queued
+---@field watch fun(): lookout.object_store.Ended   told every fetch that ends from now on, for as long as its holder keeps it
 
 ---The waiting job that runs next: the first user job, else the first.
 ---@param waiting lookout.FetchJob[]
@@ -297,8 +310,8 @@ local function next_job(waiting)
 end
 
 ---Calls every callback with `r`; a raise in one surfaces and the others are still answered.
----@param cbs lookout.Callback<nil>[]
----@param r lookout.Result<nil>
+---@param cbs lookout.object_store.OnFetched[]
+---@param r lookout.object_store.Fetched
 local function answer_each(cbs, r)
   for _, cb in ipairs(cbs) do
     local good, raised = xpcall(cb, debug.traceback, r)
@@ -308,14 +321,16 @@ local function answer_each(cbs, r)
   end
 end
 
----The repository's one fetch queue over `git`, fetching from `source`.
+---The queue over `git`, fetching from `source`.
 ---@param git lookout.GitPort
 ---@param source string  a remote name or URL
 ---@param log fun(line: string)
----@return fun(specs: lookout.FetchSpec[], priority: lookout.FetchPriority, cb: lookout.Callback<nil>)
+---@return lookout.object_store.Queue
 local function fetch_queue(git, source, log)
   local running ---@type lookout.FetchJob?
   local waiting = {} ---@type lookout.FetchJob[]
+  ---What each read still running watches. Weak keys: an entry goes with the flow that holds it.
+  local watched = setmetatable({}, { __mode = "k" }) ---@type table<lookout.object_store.Ended, true>
 
   local function launch()
     if running or #waiting == 0 then
@@ -323,19 +338,26 @@ local function fetch_queue(git, source, log)
     end
     local job = table.remove(waiting, next_job(waiting))
     running = job
+    local returned = false -- whether git answered; if not, the fetch raised and `r` is that defect
     local answer, on_error = async.answering(function(r)
+      local fetched = returned and r or shown(r.error)
       running = nil
+      for ended in pairs(watched) do
+        ended[job.key] = fetched
+      end
       launch() -- before the answers, so a request an answer makes waits its turn behind queued ones
-      answer_each(job.cbs, r)
+      answer_each(job.cbs, fetched)
     end, "objects.fetch", log)
     async.effect(function()
-      answer(async.await(function(done)
+      local r = async.await(function(done)
         git.fetch(source, job.specs, done)
-      end))
+      end)
+      returned = true
+      answer(r)
     end, on_error)
   end
 
-  return function(specs, priority, cb)
+  local function fetch(specs, priority, cb, since)
     local set, key = canonical(specs)
     local function same_set(job)
       return job.key == key
@@ -345,10 +367,20 @@ local function fetch_queue(git, source, log)
       joined.cbs[#joined.cbs + 1] = cb
       joined.priority = priority == "user" and "user" or joined.priority
       return
+    elseif since and since[key] then
+      return cb(since[key])
     end
     waiting[#waiting + 1] = { key = key, specs = set, priority = priority, cbs = { cb } }
     launch()
   end
+
+  local function watch()
+    local ended = {} ---@type lookout.object_store.Ended
+    watched[ended] = true
+    return ended
+  end
+
+  return { fetch = fetch, watch = watch }
 end
 
 ---Where the chosen repository's objects are fetched from (AD-14).
@@ -376,24 +408,24 @@ function M.new(facts, ports)
   local function log(line)
     ports.log(line)
   end
-  local fetch = fetch_queue(git, fetch_source(facts), log)
+  local queue = fetch_queue(git, fetch_source(facts), log)
   local recorded = {} ---@type lookout.RecordedOids
   local retained = { prs = {}, oids = {} } ---@type lookout.Retained
   local objects = {}
 
-  ---Logs `e` and passes it to background (a failure of work no user action waits on).
-  local function notice(e)
-    log(result.describe(e))
-    background(e)
-  end
-
-  ---Notices every failure of `results` and answers the first, or ok when none failed.
+  ---For work no user action waits on: logs every failure of `results` not shown yet and passes it to
+  ---background, then answers the first as shown, or ok when none failed.
+  ---@param cb fun(r: lookout.Result<nil> | lookout.ShownErr)
+  ---@param results (lookout.Result | lookout.ShownErr)[]
   local function answer_noticed(cb, results)
     local failed = failures(results)
     for _, r in ipairs(failed) do
-      notice(r.error)
+      if not r.shown then
+        log(result.describe(r.error))
+        background(r.error)
+      end
     end
-    cb(failed[1] or result.ok(nil))
+    cb(failed[1] and shown(failed[1].error) or result.ok(nil))
   end
 
   function objects:fetch_pr(pr, oids, cb)
@@ -421,9 +453,10 @@ function M.new(facts, ports)
       if #specs == 0 then
         return answer(result.ok(nil))
       end
-      answer(async.await(function(done)
-        fetch(specs, "user", done)
-      end))
+      local fetched = async.await(function(done)
+        queue.fetch(specs, "user", done)
+      end)
+      answer(fetched.ok and fetched or result.err(fetched.error)) -- a user action's: never marked shown
     end, on_error)
   end
 
@@ -434,7 +467,7 @@ function M.new(facts, ports)
     for _, c in ipairs(changed) do
       recorded[c.pr] = { head = c.head }
     end
-    local answer, on_error = async.answering(cb, SYNC_HEADS, log)
+    local answer, on_error = async.answering(cb, "objects.sync_heads", log)
     async.effect(function()
       local listed = async.await(function(done)
         git.list_refs("refs/lookout/pr/", done)
@@ -452,7 +485,7 @@ function M.new(facts, ports)
       local batches = slices(not_at_oid(heads, current), BATCH)
       answer_noticed(answer, async.all(vim.tbl_map(function(batch)
         return function(done)
-          fetch(batch, "background", done)
+          queue.fetch(batch, "background", done)
         end
       end, batches)))
     end, on_error)
@@ -461,12 +494,14 @@ function M.new(facts, ports)
   function objects:read_objects(need, read, cb)
     local pr = need_parts(need)
     local answer, on_error = async.answering(cb, "objects.read", log)
+    ---Logged and answered: whoever asked shows it.
     local function missing(e)
       local failure = { kind = "object_missing", sha = e.sha, pr = pr or e.pr }
-      notice(failure)
+      log(result.describe(failure))
       answer(result.err(failure))
     end
     async.effect(function()
+      local ended = queue.watch() -- before the read starts
       local first = async.await(read)
       if not is_miss(first) then
         return answer(first)
@@ -476,10 +511,12 @@ function M.new(facts, ports)
         return missing(first.error)
       end
       local fetched = async.await(function(done)
-        fetch(specs, "user", done)
+        queue.fetch(specs, "user", done, ended)
       end)
       if not fetched.ok then
-        log(result.describe(fetched.error)) -- the cause; background gets the object_missing
+        if not fetched.shown then
+          log(result.describe(fetched.error)) -- the cause; the asker gets the object_missing
+        end
         if not lost_ref_lock(fetched.error) then
           return missing(first.error)
         end
@@ -521,7 +558,8 @@ function M.new(facts, ports)
     end
   end
 
-  ---Raises when the need holds nothing to release: an unpin without its pin is the caller's defect.
+  ---Raises, releasing nothing, when any part of the need (its PR or one of its OIDs) is not held: an unpin
+  ---without its pin is the caller's defect.
   function objects:unpin(need)
     local pr, oids = need_parts(need)
     if pr and not retained.prs[pr] then
@@ -548,7 +586,7 @@ function M.new(facts, ports)
   end
 
   function objects:prune(index, cb)
-    local open = open_prs(index)
+    local open, complete = open_prs(index), index.total_open == index.shown
     for n in pairs(recorded) do
       if not kept(open, retained, n) then
         recorded[n] = nil
@@ -563,10 +601,12 @@ function M.new(facts, ports)
         return answer_noticed(answer, { listed })
       end
       local deleted = {}
-      for i, e in ipairs(prunable(listed.value, index, retained)) do
-        deleted[i] = async.await(function(done) -- one at a time: parallel deletes contend for packed-refs.lock
-          git.delete_ref(e.ref, e.oid, done)
-        end)
+      for _, e in ipairs(listed.value) do
+        if prunable(e.ref, open, complete, retained) then -- asked here: a need may be pinned during the deletes before
+          deleted[#deleted + 1] = async.await(function(done) -- one at a time: parallel deletes contend for packed-refs.lock
+            git.delete_ref(e.ref, e.oid, done)
+          end)
+        end
       end
       answer_noticed(answer, deleted)
     end, on_error)

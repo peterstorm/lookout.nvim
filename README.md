@@ -254,13 +254,16 @@ vim.api.nvim_create_autocmd("User", {
   loaded Telescope is picked up); otherwise `vim.ui.select` with a preview float.
 - **vim-fugitive**: read-only files are fugitive's own `fugitive://` buffers, so `:Gdiffsplit`
   and `:GBrowse` work in them. In `:Git blame` buffers the blame key (`keys.blame_pr`) shows
-  the PR that brought the line's commit, else the commit; a blame of another repository than
-  the current directory's is refused with one error line.
+  the PR that brought the line's commit, else the commit; a line naming no commit and a blame
+  of another repository than the current directory's (a submodule's included) are each refused
+  with one error line.
 - **relay.nvim**: relay's own keys, in a review tab's files and thread floats, send PR-aware
   items, each followed by a line naming the PR (or commit, branch, catch-up), its base, its
   head and the `git diff` (a commit's `git show`) that shows the change. A real file sends a
-  reference. A read-only file sends its lines' origin and a fenced diff: the hunks of the
-  review's diff that overlap the selection, else the selected lines as unchanged context, and
+  reference to the file under review (relative to Neovim's directory, absolute outside it, as
+  relay names files), or its lines as text while it has unsaved changes. A read-only file sends
+  its lines' origin, naming the commit you see (a PR's base side: the merge base), and a fenced
+  diff: the hunks of the review's diff that overlap the selection, else the selected lines as unchanged context, and
   for a root commit the whole file as one added hunk. GitHub comments are quoted with their author. lookout adds no
   key of its own. Two accepted limits: the ask list is relay's default questions, not your
   own (relay exposes no live configuration), and a basket item from a real file goes as
@@ -278,10 +281,10 @@ lookout is announced once and the review is read-only.
 
 **A stored item that fails parsing is lost.** Every read parses each draft, viewed mark, note
 and refused reply on its own. One that fails (a hand edit, or a field another lookout build
-writes and this one rejects) is dropped at load: the rest of the file is used, the drop is one
-line in `:Lookout log`, and no message is shown. The next write by any session that dropped it
-rebuilds the file from what parsed, so the item is erased from disk for good, and the session
-that wrote it is not told. Whether lookout should keep dropped items is an open decision
+writes and this one rejects) is dropped at load: the rest of the file is used and the drop is one
+line in `:Lookout log`. The next write by any session that dropped it rebuilds the file from what
+parsed, so the item is erased from disk for good, and the session that wrote it is not told. For a
+draft or a note lookout says so once per file, naming the file, so you can copy it before that write
 ([ADR-0026](docs/adr/0026-stored-files-parsed-at-boundary.md)).
 
 Refs: `refs/lookout/pr/<n>`, `base/<n>`, `commit/<oid>`, `reviewed/<n>` (your last reviewed head,

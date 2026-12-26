@@ -154,12 +154,33 @@ local function object_source()
       selection = {
         kind = "object",
         side = "head",
+        commit = SHA_HEAD,
         range = range,
         diff = { kind = "hunks", lines = { "@@ -3,1 +3,2 @@", "-local secure = true", "+local secure = false", "+local samesite = 'lax'" } },
       },
     }
   end,
     ranges
+end
+
+---A source answering buffer `b`'s lines as a real file's of PR #142, saved or not.
+---@param b integer
+---@param saved boolean
+---@return lookout.RelaySource
+local function file_source(b, saved)
+  return function(range)
+    return {
+      context = pr_context(),
+      selection = {
+        kind = "file",
+        path = PATH,
+        saved = saved,
+        filetype = "lua",
+        range = range,
+        lines = vim.api.nvim_buf_get_lines(b, range.first - 1, range.last, true),
+      },
+    }
+  end
 end
 
 ---A shown buffer holding LINES, the cursor on line 1.
@@ -398,17 +419,25 @@ describe("relay's draft key in an attached buffer", function()
   it("a real file's lines go as relay's ref and the context line, rendered by relay for the agent", function()
     local deliveries = use_relay()
     local b = review_buffer()
-    shell_relay().attach(b, function(range)
-      return {
-        context = pr_context(),
-        selection = { kind = "file", range = range, lines = vim.api.nvim_buf_get_lines(b, range.first - 1, range.last, true) },
-      }
-    end)
+    shell_relay().attach(b, file_source(b, true))
     press("3GV4G<leader>as")
     local d = delivered(deliveries)
     eq({ kind = "ref", path = PATH, range = { first = 3, last = 4 } }, d.items[1])
     local line = ('PR #142 "Refactor auth" by alice · base bbbbbbb · head aaaaaaa · see: git diff %s...%s -- %s'):format(SHA_BASE, SHA_HEAD, PATH)
     truthy(d.text:find(line, 1, true), "the context line reaches the agent:\n" .. d.text)
+  end)
+
+  it("AS-070: display_path names a file as relay itself names it, under the cwd and outside it", function()
+    use_relay()
+    local relay_core = require("relay.core.item")
+    for _, c in ipairs({
+      { "/repo/src/auth.lua", "/repo" },
+      { "/repo/.git/lookout/worktrees/o_r-142/src/auth.lua", "/repo/docs" },
+      { "/repo-2/src/auth.lua", "/repo" },
+      { "/repo/src/auth.lua", "/" },
+    }) do
+      eq(relay_core.display_path(c[1], c[2]), relay_item().display_path(c[1], c[2]), vim.inspect(c))
+    end
   end)
 end)
 
@@ -503,13 +532,7 @@ describe("relay's add-to-basket key in an attached buffer", function()
     use_relay()
     local b = review_buffer()
     vim.api.nvim_buf_set_lines(b, 2, 3, true, { "local secure = '\27[31mred'" })
-    vim.bo[b].filetype = "lua"
-    shell_relay().attach(b, function(range)
-      return {
-        context = pr_context(),
-        selection = { kind = "file", range = range, lines = vim.api.nvim_buf_get_lines(b, range.first - 1, range.last, true) },
-      }
-    end)
+    shell_relay().attach(b, file_source(b, true))
     press("3GV4G<leader>ab")
     local basket = basket_items("the basket to hold the selection")
     eq({
@@ -527,6 +550,16 @@ describe("relay's add-to-basket key in an attached buffer", function()
         }, "\n"),
       },
     }, basket)
+  end)
+
+  it("a real file's unsaved lines go into the basket marked unsaved", function()
+    use_relay()
+    local b = review_buffer()
+    shell_relay().attach(b, file_source(b, false))
+    press("3GV3G<leader>ab")
+    local basket = basket_items("the basket to hold the selection")
+    eq(PATH .. ":3 (unsaved)", basket[1].origin)
+    truthy(vim.endswith(basket[1].text, "```lua\n" .. LINES[3] .. "\n```"), basket[1].text)
   end)
 
   it("a thread's quotes go into the basket under a fence longer than any inside them", function()

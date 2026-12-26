@@ -297,12 +297,10 @@ function M.new(objects, ports)
   ---@type lookout.CommentsOrchestrator
   local self = {}
 
-  ---A failure shown once; an object_missing the ObjectStore has already shown (FR-074).
+  ---Shows the failure of a user action, every time; an object_missing too, which the ObjectStore only logs.
   ---@param e lookout.Error
   local function report(e)
-    if e.kind ~= "object_missing" then
-      notify(result.describe(e), ERROR)
-    end
+    notify(result.describe(e), ERROR)
   end
 
   ---Names the PR of a live record whose outcome is still unknown, and when s may retry it.

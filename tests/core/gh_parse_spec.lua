@@ -94,6 +94,7 @@ describe("gh_parse.index_page", function()
       title = "Parse nested tables in config loader",
       author = { kind = "user", login = "alice" },
       is_draft = false,
+      cross_repository = false,
       head_ref = "feat/nested-tables",
       head_oid = HEAD_142,
       base_ref = "main",
@@ -127,6 +128,18 @@ describe("gh_parse.index_page", function()
     eq(nil, v.next_cursor)
     eq({ 127, 119 }, ids(v.prs))
     eq({ kind = "unknown" }, v.prs[1].author)
+  end)
+
+  it("reads whether a PR comes from another repository, and drops a PR that does not say", function()
+    local prs = value_of(gh().index_page(stdout_of("gh/index_page_2.json"), VIEWER)).value.prs
+    eq({ true, false }, { prs[1].cross_repository, prs[2].cross_repository })
+    for _, bad in ipairs({ vim.NIL, "true", 1 }) do
+      local d = fixture("gh/index_page_2.json")
+      d.data.repository.pullRequests.nodes[1].isCrossRepository = bad
+      local page = value_of(gh().index_page(vim.json.encode(d), VIEWER))
+      eq({ 119 }, ids(page.value.prs), vim.inspect(bad))
+      eq({ { record = "pr", id = "#127", reason = "isCrossRepository is missing or malformed" } }, page.dropped)
+    end
   end)
 
   it("FR-024: a review is requested only of the viewer, by reviewRequests or viewerLatestReviewRequest, login case ignored", function()
@@ -355,6 +368,7 @@ describe("gh_parse.pr_detail", function()
         author = { kind = "user", login = "alice" },
         url = "https://github.com/acme/widgets/pull/142",
         is_draft = false,
+        cross_repository = false,
         base_ref = "main",
         base_oid = BASE_142,
         head_ref = "feat/nested-tables",
@@ -378,6 +392,17 @@ describe("gh_parse.pr_detail", function()
     eq({ kind = "closed", closed_by = { kind = "user", login = "bob" }, closed_at = 1796983351 }, d.state)
     eq("failing", d.core.checks)
     eq(137, d.core.number)
+  end)
+
+  it("reads whether the PR comes from another repository; an answer that does not say is fetch_failed", function()
+    eq(true, value_of(gh().pr_detail(stdout_of("gh/pr_detail_closed.json"), 137)).value.core.cross_repository)
+    for _, bad in ipairs({ vim.NIL, "true", 1 }) do
+      local e = error_of(gh().pr_detail(detail_with(function(pr)
+        pr.isCrossRepository = bad
+      end), 142))
+      eq("fetch_failed", e.kind, vim.inspect(bad))
+      truthy(e.detail:find("isCrossRepository", 1, true), e.detail)
+    end
   end)
 
   it("reads a closed PR without a ClosedEvent as closed by unknown at closedAt", function()

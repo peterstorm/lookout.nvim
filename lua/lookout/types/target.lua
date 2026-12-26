@@ -25,8 +25,8 @@
 -- LookoutPrDetail below) carries the chosen repository (lookout.RepoChoice's repo) as the variables
 -- `owner` and `name`; FR-076's choice is observable in those variables alone.
 --   * LookoutPrDetail: one PR, variables { owner, name, number }. The answer is GitHub's
---     data.repository.pullRequest { number, title, body, url, isDraft, state ("OPEN" | "MERGED" |
---     "CLOSED"), merged, mergedAt, mergedBy { login }, closed, closedAt, author { login },
+--     data.repository.pullRequest { number, title, body, url, isDraft, isCrossRepository, state ("OPEN" |
+--     "MERGED" | "CLOSED"), merged, mergedAt, mergedBy { login }, closed, closedAt, author { login },
 --     viewerDidAuthor, baseRefName, baseRefOid, headRefName, headRefOid, updatedAt,
 --     commits(last: 1) { nodes { commit { oid, statusCheckRollup { state } } } },
 --     timelineItems(last: 1, itemTypes: CLOSED_EVENT) { nodes { actor { login }, createdAt } } }
@@ -180,6 +180,8 @@
 ---@field author lookout.Actor
 ---@field url string               the PR's GitHub URL (core/urls.lua builds links; this one is display only)
 ---@field is_draft boolean
+---@field cross_repository boolean GitHub's isCrossRepository: the head branch is in another repository (a fork), so
+---                                a local branch of the same name need not be it
 ---@field base_ref string          the base branch name (display only; never argv)
 ---@field base_oid lookout.Sha
 ---@field head_ref string          the head branch name (display and the current-branch match only; never argv)

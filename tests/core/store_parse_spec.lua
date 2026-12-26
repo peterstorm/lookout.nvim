@@ -339,6 +339,27 @@ describe("parse_review_doc drops a bad item and keeps the rest", function()
     eq("store /r.json dropped the whole notes section: is not an object", store_parse.describe_dropped("/r.json", section))
   end)
 
+  it("FR-100: warns of the drafts and notes a write erases, counted, naming the file; before and after the write", function()
+    local function item(section, id)
+      return { kind = "item", section = section, id = id, reason = "commit is not a SHA" }
+    end
+    local whole = { kind = "section", section = "notes", reason = "is not an object" }
+    eq(
+      "lookout: cannot read 1 draft and 2 notes in /r.json; the next write to that file erases what it cannot read, so copy the file first (:Lookout log says why)",
+      store_parse.describe_unread("/r.json", { item("drafts", "a"), item("viewed", "x"), item("notes", "b"), item("notes", "c") }, false)
+    )
+    eq(
+      "lookout: could not read 2 drafts and its whole notes section in /r.json; a write to that file just erased what it could not read (:Lookout log says why)",
+      store_parse.describe_unread("/r.json", { item("drafts", "a"), item("drafts", "b"), whole }, true)
+    )
+    truthy(not store_parse.describe_unread("/a\27[31m\nb.json", { whole }, false):find("[%c]"), "one clean line")
+  end)
+
+  it("warns of nothing when no draft or note was dropped", function()
+    eq(nil, store_parse.describe_unread("/r.json", {}, false))
+    eq(nil, store_parse.describe_unread("/r.json", { { kind = "item", section = "viewed", id = "x", reason = "no" } }, true))
+  end)
+
   it("drops the items of a list-shaped section, naming each index", function()
     local parsed = parse_ok(with(full_file(), { "refused" }, { live(refused("PRRT_1")) }))
     eq(1, #parsed.dropped)

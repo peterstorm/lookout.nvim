@@ -1,8 +1,10 @@
 -- Checkouts (AD-14, FR-106): private detached worktrees at <common>/lookout/worktrees/<repo-key>-<n>.
 --   create(pr, head)      answers { root }: the PR's checkout, added detached at `head` when it has none;
---                         an existing one is answered as it stands (its edits and commits kept)
+--                         an existing one is answered as it stands (its edits and commits kept), and one
+--                         whose directory is gone is removed and added again
 --   cleanup_closed(open)  on refreshed: clean checkouts of PRs not in `open` are removed, dirty ones kept
---                         (kept_dirty lists them), those of pinned PRs (an open review tab) skipped
+--                         (kept_dirty lists them), those of pinned PRs (an open review tab) skipped, those
+--                         whose directory is gone removed unasked
 --   release(n)            Review:close: removed if the last index shows n closed, it is clean and no tab
 --                         pins it
 -- First over in-memory ports, then over the real adapter in a temp repository (git's own worktrees, and
@@ -43,9 +45,11 @@ local function dir_of(n)
   return ("%s%s-%d"):format(ROOT, KEY, n)
 end
 
----A LocalGitPort over a table of worktrees (dir -> { head, clean }), answering on the next loop turn
----and recording every call; `fail[op]` makes that op answer an error (a table without `kind`: per
----directory). With `held` a list, answers wait there instead, in order, for the test to give them.
+---A LocalGitPort over a table of worktrees (dir -> { head, clean, gone }), answering on the next loop turn
+---and recording every call. As git does, it lists a `gone` one (its directory deleted) prunable, cannot tell
+---whether it is clean, removes it all the same and adds none where one is listed. `fail[op]` makes that op
+---answer an error (a table without `kind`: per directory). With `held` a list, answers wait there instead,
+---in order, for the test to give them.
 local function fake_git()
   local g = { trees = {}, calls = {}, fail = {} }
 
@@ -74,9 +78,9 @@ local function fake_git()
     if g.fail.worktree_list then
       return later(cb, err(g.fail.worktree_list))
     end
-    local entries = { { dir = "/home/u/demo", head = OLDER } } -- the user's own checkout
+    local entries = { { dir = "/home/u/demo", head = OLDER, prunable = false } } -- the user's own checkout
     for dir, t in pairs(g.trees) do
-      entries[#entries + 1] = { dir = dir, head = t.head }
+      entries[#entries + 1] = { dir = dir, head = t.head, prunable = t.gone == true }
     end
     table.sort(entries, function(a, b)
       return a.dir < b.dir
@@ -89,6 +93,8 @@ local function fake_git()
     local f = failure("worktree_add", dir)
     if f then
       return later(cb, err(f))
+    elseif g.trees[dir] then
+      return later(cb, err({ kind = "worktree_failed", detail = dir .. " is already registered" }))
     end
     g.trees[dir] = { head = oid, clean = true }
     later(cb, ok(nil))
@@ -99,8 +105,8 @@ local function fake_git()
     local f = failure("worktree_remove", dir)
     if f then
       return later(cb, err(f))
-    elseif not (g.trees[dir] and g.trees[dir].clean) then
-      return later(cb, err({ kind = "worktree_failed", detail = dir .. " is dirty or gone" }))
+    elseif not (g.trees[dir] and (g.trees[dir].clean or g.trees[dir].gone)) then
+      return later(cb, err({ kind = "worktree_failed", detail = dir .. " is dirty or not listed" }))
     end
     g.trees[dir] = nil
     later(cb, ok(nil))
@@ -111,6 +117,8 @@ local function fake_git()
     local f = failure("is_clean", dir)
     if f then
       return later(cb, err(f))
+    elseif g.trees[dir].gone then
+      return later(cb, err({ kind = "local_failed", op = "is_clean", detail = "cannot change to " .. dir }))
     end
     later(cb, ok(g.trees[dir].clean))
   end
@@ -183,6 +191,23 @@ describe("checkouts:create", function()
       eq({}, calls_of(git, "worktree_remove"), "worktree_remove")
       eq({ head = at, clean = false }, git.trees[dir_of(142)], "the checkout, untouched")
     end
+  end)
+
+  it("removes the entry of a checkout whose directory is gone and adds it again at the head; a removal that fails is answered, nothing added", function()
+    local git = fake_git()
+    git.trees[dir_of(142)] = { head = OLDER, gone = true }
+    local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
+    local failure = { kind = "worktree_failed", detail = "fatal: cannot remove" }
+    git.fail.worktree_remove = failure
+    eq(err(failure), call(checkouts, "create", 142, HEAD))
+    eq({}, calls_of(git, "worktree_add"), "worktree_add")
+
+    git.fail.worktree_remove = nil
+    eq(ok({ root = dir_of(142) }), answer(function(cb)
+      checkouts:create(142, HEAD, cb)
+    end, "create once it can be removed"))
+    eq({ head = HEAD, clean = true }, git.trees[dir_of(142)], "a new checkout at the head")
+    eq({}, notices, "background notices")
   end)
 
   it("keeps PRs and repositories apart: another PR's checkout and a foreign one are not this PR's", function()
@@ -284,6 +309,26 @@ describe("checkouts:cleanup_closed", function()
       eq(removals, #calls_of(git, "worktree_remove"), "removals")
       eq({}, notices, "background notices")
     end)
+  end)
+
+  it("removes a closed PR's checkout whose directory is gone without asking whether it is clean, as release does", function()
+    for _, run in ipairs({
+      function(checkouts)
+        return call(checkouts, "cleanup_closed", {})
+      end,
+      function(checkouts)
+        return call(checkouts, "release", 1)
+      end,
+    }) do
+      local git = fake_git()
+      git.trees[dir_of(1)] = { head = OLDER, gone = true }
+      local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
+      eq(ok(nil), run(checkouts))
+      eq({}, calls_of(git, "is_clean"), "is_clean")
+      eq(nil, git.trees[dir_of(1)], "the entry is removed")
+      eq({}, checkouts:kept_dirty(), "kept dirty")
+      eq({}, notices, "background notices")
+    end
   end)
 
   it("lists a dirty checkout only until a later cleanup finds it clean (then removes it) or its PR open again", function()
@@ -687,6 +732,21 @@ describe("Checkouts over a temp repository", function()
     eq({}, private_trees(w), "removed once clean")
     eq(nil, vim.uv.fs_stat(w.root), "its directory is gone")
     eq({}, w.checkouts:kept_dirty(), "nothing kept dirty")
+    eq({}, w.notices, "background notices")
+  end)
+
+  it("a checkout whose directory the user deleted is made again by create, and cleaned up with no notice", function()
+    local w = temp_world()
+    eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
+    vim.fn.delete(w.root, "rf")
+    eq(ok({ root = w.root }), answer(function(cb)
+      w.checkouts:create(142, w.head, cb)
+    end, "create again"))
+    eq(w.head, vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" }))), "at the head")
+
+    vim.fn.delete(w.root, "rf")
+    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq({}, private_trees(w), "git lists it no more")
     eq({}, w.notices, "background notices")
   end)
 

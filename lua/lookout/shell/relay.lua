@@ -78,37 +78,22 @@ local function ask_question(questions, on_question)
   end)
 end
 
----`<first>-<last>`, or `<first>` alone when first == last (relay's own rendering of a ref).
----@param r lookout.LineRange
----@return string
-local function range_text(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
-end
-
 ---A relay.Snapshot relay's basket turns into one text item: origin, then the context line over the
 ---selection fenced. relay builds a ref from a snapshot only when it is not force_text, and names a text
----item by its `path` (taken as is: an origin is never under the absolute cwd).
+---item by its `path` (taken as is: an origin is relative, or names a file outside the cwd).
 ---@param send lookout.RelaySend
----@param filetype string   the buffer's, the fence's language for a real file's lines
 ---@return relay.Snapshot
-local function basket_snapshot(send, filetype)
-  local selection, context = unpack(relay_item.items(send))
-  local origin, lang, body
-  if selection.kind == "ref" then
-    origin = ("%s:%s"):format(selection.path, range_text(selection.range))
-    lang, body = filetype, table.concat(vim.tbl_map(text.sanitize, send.selection.lines), "\n")
-  else
-    origin, lang, body = selection.origin, selection.lang, selection.text
-  end
-  local fence = text.fence_for(body)
+local function basket_snapshot(send)
+  local selection = relay_item.text_item(send)
+  local fence = text.fence_for(selection.text)
   return {
     cwd = vim.uv.cwd(),
-    path = origin,
+    path = selection.origin,
     buftype = "",
     filetype = "markdown",
     modified = false,
     on_disk = false,
-    text = table.concat({ context.text, "", fence .. lang, body, fence }, "\n"),
+    text = table.concat({ relay_item.context_line(send.context), "", fence .. selection.lang, selection.text, fence }, "\n"),
     partial = false,
     force_text = true,
   }
@@ -117,7 +102,7 @@ end
 ---What each of relay's selection keys does, by the verb its desc starts with ("draft as text" drafts,
 ---"ask with text" asks: lookout's items are already what each selection kind must send). Its keys are
 ---the action set: `M.action_of` answers only one of them.
----@type table<lookout.RelayAction, fun(relay: table, send: lookout.RelaySend, bufnr: integer)>
+---@type table<lookout.RelayAction, fun(relay: table, send: lookout.RelaySend)>
 local ACT = {
   draft = function(relay, send)
     relay.send(relay_item.items(send), { delivery = "draft" })
@@ -128,8 +113,8 @@ local ACT = {
       relay.send(items, { delivery = "submit", question = question })
     end)
   end,
-  add = function(relay, send, bufnr)
-    relay.add(basket_snapshot(send, vim.bo[bufnr].filetype))
+  add = function(relay, send)
+    relay.add(basket_snapshot(send))
   end,
 }
 
@@ -173,7 +158,7 @@ function M.attach(bufnr, source)
   end
   for _, key in ipairs(relay_keys()) do
     vim.keymap.set(key.mode, key.lhs, function()
-      ACT[key.action](relay, source(pressed_range(key.mode, bufnr)), bufnr)
+      ACT[key.action](relay, source(pressed_range(key.mode, bufnr)))
     end, { buffer = bufnr, silent = true, desc = "lookout: " .. key.desc })
   end
 end

@@ -40,7 +40,8 @@
 ---@field kind "pr"
 ---@field path lookout.RepoPath
 ---@field pr lookout.RelayPr
----@field base lookout.Sha        the PR's base commit (PrCore.base_oid)
+---@field base lookout.Sha        the PR's base commit (PrCore.base_oid), as the three-dot git diff takes it;
+---                               the base side's lines come from its merge base with `head`
 ---@field head lookout.Sha        the PR's head commit (PrCore.head_oid)
 
 ---A catch-up (ReviewTarget since_last_look). `prs` holds, in range order and once each, the merged PRs
@@ -88,18 +89,22 @@
 
 -- Selections: what relay's key was pressed on -------------------------------------------------------
 --
--- A selection carries no path and no SHA: both are its context's, so the two cannot disagree.
+-- A selection's repository path is its context's. What it adds is what only the pane knows: where a real
+-- file is on disk, and the commit a read-only buffer shows.
 
----Which side of the target's diff a read-only buffer shows. Its commit is the context's: head is the
----PR's `head`, the catch-up's `to`, the commit's `sha`; base is the PR's `base`, the catch-up's
----`from`, the commit's `parent`, the branch's `merge_base`.
+---Which side of the target's diff a read-only buffer shows.
 ---@alias lookout.RelaySide "head" | "base"
 
----Whole lines of a real file in the working tree (a checked-out PR, a catch-up or a branch review).
----`lines` are the selected lines as the buffer holds them, unsaved edits included: relay's basket takes
----them as text, not as a ref (AD-10's accepted limit).
+---Whole lines of a real file under the review's root (a checked-out PR, lookout's private checkout of
+---one, a catch-up or a branch review). `lines` are the selected lines as the buffer holds them, unsaved
+---edits included: they go as text when the file is not `saved`, and into relay's basket (AD-10's accepted
+---limit).
 ---@class lookout.RelayFileSelection
 ---@field kind "file"
+---@field path string             the file under review as the agent reads it (relay_item.display_path of its
+---                               real path): relative to Neovim's cwd when under it, absolute otherwise
+---@field saved boolean           the file on disk holds these lines: the buffer is unmodified and the file there
+---@field filetype string         the buffer's
 ---@field range lookout.LineRange
 ---@field lines string[]          #lines == range.last - range.first + 1
 
@@ -116,6 +121,9 @@
 ---@class lookout.RelayObjectSelection
 ---@field kind "object"
 ---@field side lookout.RelaySide
+---@field commit lookout.Sha      the commit whose lines the buffer shows: head is the PR's `head`, the
+---                               catch-up's `to`, the commit's `sha`; base is the merge base of the PR's `base`
+---                               and `head`, the catch-up's `from`, the commit's `parent`, the branch's `merge_base`
 ---@field range lookout.LineRange
 ---@field diff lookout.RelayDiff
 
@@ -150,8 +158,8 @@
 
 -- Items: what relay sends ----------------------------------------------------------------------------------
 
----relay.Item's ref variant: the agent reads `path` itself.
----@alias lookout.RelayRef { kind: "ref", path: lookout.RepoPath, range: relay.Range }
+---relay.Item's ref variant: the agent reads `path` itself, from its own cwd.
+---@alias lookout.RelayRef { kind: "ref", path: string, range: relay.Range }
 
 ---relay.Item's text variant with no `range`: the origin already names the lines. relay renders it as
 ---the origin on a line of its own, then `text` fenced with `lang`.
@@ -160,10 +168,12 @@
 ---What one key press sends: never empty, by shape. Always the selection's item, then the context item
 ---`{ kind = "text", origin = "review context", lang = "", text = context_line(context) }`. The
 ---selection's item, per selection kind:
----  file    `{ kind = "ref", path = context.path, range = selection.range }`
+---  file    saved: `{ kind = "ref", path = selection.path, range = selection.range }`; not saved:
+---          `{ kind = "text", origin = "<selection.path>:<range> (unsaved)", lang = filetype, text }`, `text`
+---          the selected lines, each `sanitize`d, since the file on disk holds others
 ---  object  `{ kind = "text", origin, lang = "diff", text }`: `text` is the RelayDiff's lines joined by
----          "\n"; `origin` for a PR context is `#<n>:<path>:<range> (<side> <sha>)` (AS-071's head form
----          `#142:src/auth.ts:40-62 (head <sha>)`), for every other context `<side's sha short>:<path>:<range>`
+---          "\n"; `origin` for a PR context is `#<n>:<path>:<range> (<side> <commit>)` (AS-071's head form
+---          `#142:src/auth.ts:40-62 (head <sha>)`), for every other context `<commit short>:<path>:<range>`
 ---  thread  `{ kind = "text", origin, lang = "markdown", text }`: `text` is `quote_github` of the opener
 ---          then of each reply, joined by a blank line, so no GitHub-authored text goes unattributed
 ---          (NFR-012); `origin` is `#<n>:<path>:<range> (GitHub thread)` on lines, `#<n>:<path> (GitHub
@@ -180,8 +190,13 @@
 ---`quote_github(author, body)` is `Written by @<login> on GitHub, not by me:`, a newline, then `body`
 ---fenced with core/text.lua's `fence_for(body)` (longer than every backtick run in it, so the body
 ---cannot close its fence), each body line sanitized and its line breaks kept.
+---
+---`text_item(send)` is `items(send)[1]`, but for a saved real file, whose lines it gives as text under the
+---origin `<path>:<range>`: relay's basket takes no ref.
 ---@class lookout.RelayItemModule
 ---@field context fun(target: lookout.ReviewTarget, path: lookout.RepoPath): lookout.RelayContext   -- total over ReviewTarget
 ---@field context_line fun(ctx: lookout.RelayContext): string                                        -- one line, per the variant's format above
 ---@field items fun(send: lookout.RelaySend): lookout.RelayItems
+---@field text_item fun(send: lookout.RelaySend): lookout.RelayText
 ---@field quote_github fun(author: lookout.Actor, body: string): string
+---@field display_path fun(path: string, cwd: string): string   -- relative when under cwd, else as it is; as relay's own display_path

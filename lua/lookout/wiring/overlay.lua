@@ -6,6 +6,7 @@
 -- buffer that is no file of it is cleared and drawn nothing (shell/buffers.snapshot gives it no path).
 -- Each Session's Overlay is built the first time a trigger reaches it; from then on its Session fires
 -- LookoutRefreshed after every refresh that ran (Session's `refreshed`), once the Overlay started redrawing.
+-- A PR whose hunks cannot be read is told once per kind per session (deps.background) and in the log.
 --
 --   BufEnter     the Overlay loads the buffer, then the Session refreshes ("enter": past the TTL only). A
 --                buffer entered again without leaving is not loaded again: its edits reach it through
@@ -161,6 +162,7 @@ function M.attach(deps)
             return virt_text
           end,
           log = assert(logs[session], "wiring/overlay: every Session reached on_session first"),
+          background = deps.background,
         }),
         snapshot = snapshot,
       }

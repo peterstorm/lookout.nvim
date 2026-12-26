@@ -57,6 +57,28 @@
         "kind": "required-file",
         "path": ".loom/completion-reports/latency.junit.xml"
       }
+    },
+    {
+      "id": "project:repair-regression",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "scripts/loom-gate.ts",
+        "suite",
+        "--junit",
+        ".loom/completion-reports/repair-regression.junit.xml",
+        "tests/orchestrator/comments_spec.lua",
+        "tests/orchestrator/review_dispatch_spec.lua",
+        "tests/orchestrator/review_pick_spec.lua",
+        "tests/wiring/review_wiring_spec.lua",
+        "tests/acceptance/integrations_spec.lua"
+      ],
+      "cwd": ".",
+      "timeoutMs": 400000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/repair-regression.junit.xml"
+      }
     }
   ],
   "acceptanceRunner": {

@@ -445,6 +445,38 @@ function M.describe_dropped(path, d)
   return ("store %s dropped %s %s: %s"):format(path, d.section, d.id, d.reason)
 end
 
+---The sections a warning names, with what it calls one item: they hold text the user wrote for a review.
+---@type { section: lookout.StoreSection, one: string }[]
+local WRITTEN = { { section = "drafts", one = "draft" }, { section = "notes", one = "note" } }
+
+---The one line telling the user that drafts or notes in the review file at `path` could not be read, so
+---that they can copy the file before the next write leaves them out, or (`erased`) that a write just did.
+---Nil when `dropped` names none.
+---@param path string
+---@param dropped lookout.Dropped[]
+---@param erased boolean
+---@return string?
+function M.describe_unread(path, dropped, erased)
+  local what = {}
+  for _, w in ipairs(WRITTEN) do
+    local count, whole = 0, false
+    for _, d in ipairs(dropped) do
+      if d.section == w.section then
+        count, whole = count + 1, whole or d.kind == "section"
+      end
+    end
+    if count > 0 then
+      what[#what + 1] = whole and ("its whole %s section"):format(w.section) or ("%d %s"):format(count, count == 1 and w.one or w.section)
+    end
+  end
+  if #what == 0 then
+    return nil
+  end
+  local line = erased and "lookout: could not read %s in %s; a write to that file just erased what it could not read (:Lookout log says why)"
+    or "lookout: cannot read %s in %s; the next write to that file erases what it cannot read, so copy the file first (:Lookout log says why)"
+  return line:format(table.concat(what, " and "), text.single_line(text.sanitize(path)))
+end
+
 ---The parsed items of a review document's section, each bad one reported in `dropped`.
 ---@param section lookout.StoreSection
 ---@param node any

@@ -9,7 +9,8 @@
 -- the old path at the merge base is diffed against the new one at the head. A file the PR adds, or a
 -- binary one, has no base lines; a path the diff does not name answers a FileDiff without hunks. Every
 -- read goes through session:objects():reads(need.pr(n)), so a missing commit is refetched once (FR-074);
--- a failure is answered as the read answered it, and nothing failed is kept.
+-- a failure, object_missing included, is answered as the read answered it, for the caller to show (the
+-- Overlay), and nothing failed is kept.
 --
 -- HEAD is the one session:facts() names, which each refresh reads again. Answers are kept by (HEAD, PR
 -- head, path), the rename detection by (HEAD, PR head), base lines by (merge base, path), so PRs sharing

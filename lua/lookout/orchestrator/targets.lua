@@ -69,6 +69,25 @@ local function message_of(c)
   return body == "" and c.subject or c.subject .. "\n\n" .. body
 end
 
+---The one pin a resolution may hold: `pin`, and `release`, which drops what it pinned, if anything.
+---@param objects lookout.ObjectStore
+---@return lookout.targets.Pin pin
+---@return fun() release
+function M.one_pin(objects)
+  local held ---@type lookout.ObjectNeed?
+  return function(wanted)
+    if held then
+      error("targets: a resolution pinned twice")
+    end
+    objects:pin(wanted)
+    held = wanted
+  end, function()
+    if held then
+      objects:unpin(held)
+    end
+  end
+end
+
 ---@param objects lookout.ObjectStore
 ---@param ports lookout.TargetsPorts
 ---@return lookout.Targets
@@ -235,21 +254,15 @@ function M.new(objects, ports)
     if not resolve then
       error("targets: no resolution for request " .. vim.inspect(request), 2)
     end
-    local held ---@type lookout.ObjectNeed?  what this resolution pinned: its target's while it answers ok
+    local pin, release = M.one_pin(objects)
     local answer, on_error = async.answering(function(r)
-      if held and not r.ok then
-        objects:unpin(held)
+      if not r.ok then
+        release() -- what is pinned is an answered target's
       end
       cb(r)
     end, "targets.resolve")
     async.effect(function()
-      answer(resolve(request, function(wanted)
-        if held then
-          error("targets: a resolution pinned twice")
-        end
-        objects:pin(wanted)
-        held = wanted
-      end))
+      answer(resolve(request, pin))
     end, on_error)
   end
 

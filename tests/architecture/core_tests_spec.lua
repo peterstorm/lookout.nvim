@@ -44,6 +44,7 @@ local HELPER_READS = { ["tests/support/display.lua"] = { ["vim.api.nvim_win_get_
 ---The core modules an edge spec requires to build its inputs, never to decide a moved rule.
 local EDGE_INPUTS = {
   ["tests/orchestrator/comments_spec.lua"] = { "store_merge", "submit", "target" },
+  ["tests/orchestrator/history_spec.lua"] = { "history" }, -- its fake cache joins lists by the adapter's own rule
   ["tests/orchestrator/review_state_spec.lua"] = { "store_merge" },
   ["tests/orchestrator/targets_spec.lua"] = { "target" },
   ["tests/shell/gh_spec.lua"] = { "submit" },
