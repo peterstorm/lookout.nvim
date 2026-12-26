@@ -158,7 +158,7 @@ query LookoutReviewThreads($owner: String!, $name: String!, $number: Int!, $afte
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated subjectType
-          path diffSide line startLine originalLine originalStartLine
+          path diffSide startDiffSide line startLine originalLine originalStartLine
           comments(first: 100) {
             totalCount
             nodes { id databaseId author { login } body createdAt url }

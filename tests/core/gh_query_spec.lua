@@ -180,7 +180,7 @@ describe("gh_query reads", function()
     truthy(body.query:find("reviewThreads%(first:%s*100,%s*after:%s*%$after%)"), "paged threads: " .. body.query)
     assert_fields(body.query, {
       "totalCount", "pageInfo", "hasNextPage", "endCursor", "id", "isResolved", "isOutdated", "subjectType",
-      "path", "diffSide", "line", "startLine", "originalLine", "originalStartLine", "comments", "databaseId",
+      "path", "diffSide", "startDiffSide", "line", "startLine", "originalLine", "originalStartLine", "comments", "databaseId",
       "author", "login", "body", "createdAt", "url",
     }, "LookoutReviewThreads")
   end)

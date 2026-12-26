@@ -71,7 +71,9 @@
         "tests/orchestrator/review_dispatch_spec.lua",
         "tests/orchestrator/review_pick_spec.lua",
         "tests/wiring/review_wiring_spec.lua",
-        "tests/acceptance/integrations_spec.lua"
+        "tests/acceptance/integrations_spec.lua",
+        "tests/core/gh_parse_spec.lua",
+        "tests/core/gh_query_spec.lua"
       ],
       "cwd": ".",
       "timeoutMs": 400000,

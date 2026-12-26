@@ -159,7 +159,8 @@
 ---@field url string             https://<host>/<owner>/<name>/pull/<n>#discussion_r<database_id>
 
 ---Where GitHub places a thread on the PR's current diff.
----  lines:    on lines of the `side` file at the PR head (RIGHT) or base (LEFT)
+---  lines:    on lines of the `side` file at the PR head (RIGHT) or base (LEFT); the end line alone when it
+---            started on the other side
 ---  file:     a file-level thread (GitHub's subjectType FILE)
 ---  outdated: GitHub no longer places it (its `line` is null); `original` is where it was written
 ---@alias lookout.ThreadAnchor
@@ -330,13 +331,13 @@
 -- stand-in gh answers by operationName, so these names and variables are part of the contract. The
 -- answer fields listed are the ones lookout reads, and so the ones an answer must carry; an answer may
 -- carry more (GitHub's, and the fixture's: isCollapsed, resolvedBy, viewerCanReply, viewerCanResolve,
--- viewerCanUnresolve, startDiffSide, and on each comment outdated, replyTo, commit.oid and
--- originalCommit.oid), which lookout ignores.
+-- viewerCanUnresolve, and on each comment outdated, replyTo, commit.oid and originalCommit.oid), which
+-- lookout ignores.
 --   LookoutReviewThreads    read; variables { owner, name, number, after? } (CT-5's review world answers
 --                           it). data.repository.pullRequest.reviewThreads { totalCount, pageInfo, nodes },
---                           each node { id, isResolved, isOutdated, subjectType, path, diffSide, line,
---                           startLine, originalLine, originalStartLine, comments { nodes { id, databaseId,
---                           author { login }, body, createdAt, url } } }.
+--                           each node { id, isResolved, isOutdated, subjectType, path, diffSide,
+--                           startDiffSide, line, startLine, originalLine, originalStartLine, comments {
+--                           nodes { id, databaseId, author { login }, body, createdAt, url } } }.
 --   LookoutAddPullRequestReviewThreadReply (each name is GitHub's mutation, as CT-9, CT-10 and CT-12 serve it)
 --                           addPullRequestReviewThreadReply; variables { threadId, body } (body as typed,
 --                           byte-equal). data.addPullRequestReviewThreadReply.comment is the posted comment.

@@ -584,6 +584,32 @@ describe("gh_parse.threads_page", function()
     eq({ "thread", "thread" }, dropped_records(parsed.dropped))
   end)
 
+  it("keeps a thread started on the other diff side on its end line alone, whichever start line is the greater", function()
+    -- its start is a line of the other side's file, so it counts nothing on this one
+    for _, start in ipairs({ 20, 3 }) do
+      local stdout = threads_with(function(nodes)
+        nodes[2].startLine, nodes[2].startDiffSide = start, "LEFT"
+        nodes[3].originalStartLine, nodes[3].startDiffSide = start + 80, "LEFT"
+        nodes[4].startLine, nodes[4].startDiffSide = start, "RIGHT"
+      end)
+      local parsed = value_of(gh().threads_page(stdout))
+      eq({}, parsed.dropped, "start " .. start)
+      local threads = parsed.value.threads
+      eq({ kind = "lines", side = "RIGHT", range = { first = 14, last = 14 } }, threads[2].anchor)
+      eq({ kind = "outdated", original = { first = 88, last = 88 } }, threads[3].anchor)
+      eq({ kind = "lines", side = "LEFT", range = { first = 7, last = 7 } }, threads[4].anchor)
+    end
+  end)
+
+  it("drops a thread whose startDiffSide is no diff side", function()
+    for _, bad in ipairs({ "MIDDLE", 1, true }) do
+      local parsed = value_of(gh().threads_page(threads_with(function(nodes)
+        nodes[2].startDiffSide = bad
+      end)))
+      eq({ { record = "thread", id = "PRRT_kwDOHx7Yk85a000002", reason = "startDiffSide is malformed" } }, parsed.dropped, vim.inspect(bad))
+    end
+  end)
+
   it("reports a thread GitHub cut at its first comments as dropped comments, never as whole", function()
     local stdout = threads_with(function(nodes)
       nodes[1].comments.totalCount = 140

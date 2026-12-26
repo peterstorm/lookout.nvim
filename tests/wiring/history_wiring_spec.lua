@@ -175,7 +175,7 @@ describe("history wiring: the blame key", function()
       return rw.float_with(rw.short(w.repo:rev("main")))
     end, WAIT * 2, rw.floats)
     press("q")
-    settle(100)
+    world.settle_processes() -- the background's reads (the overlay's), which would fail and say so too
     -- every git call from here exits 1, printing nothing
     fake_git.with_env({ LOOKOUT_REAL_GIT = vim.fn.exepath("false") }, function()
       press("<leader>rb")

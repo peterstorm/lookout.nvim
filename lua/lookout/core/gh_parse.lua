@@ -638,7 +638,8 @@ end
 local SIDES = { LEFT = true, RIGHT = true }
 
 ---Where GitHub places the thread: a file-level thread; lines of one side; or outdated (GitHub's `line`
----is null), where it was written.
+---is null), where it was written. A thread can start on the other diff side than it ends on (startDiffSide):
+---its start then counts lines of the other file, so it stands on its end line alone.
 ---@param node table
 ---@return lookout.ThreadAnchor?, string?
 local function anchor(node)
@@ -648,15 +649,24 @@ local function anchor(node)
   elseif subject ~= "LINE" then
     return nil, "subjectType is missing or malformed"
   end
+  local start_side = node.startDiffSide
+  if start_side ~= nil and not SIDES[start_side] then
+    return nil, "startDiffSide is malformed"
+  end
+  local crosses = start_side ~= nil and start_side ~= node.diffSide
+  ---@return lookout.Result<lookout.LineRange>
+  local function lines(first, last)
+    return path.line_range({ first = not crosses and first or last, last = last })
+  end
   local line = node.line
   if line == nil then
-    local original = path.line_range({ first = node.originalStartLine or node.originalLine, last = node.originalLine })
+    local original = lines(node.originalStartLine, node.originalLine)
     if original.ok then
       return { kind = "outdated", original = original.value }
     end
     return nil, "originalLine or originalStartLine is missing or malformed"
   end
-  local range = path.line_range({ first = node.startLine or line, last = line })
+  local range = lines(node.startLine, line)
   if range.ok and SIDES[node.diffSide] then
     return { kind = "lines", side = node.diffSide, range = range.value }
   end
