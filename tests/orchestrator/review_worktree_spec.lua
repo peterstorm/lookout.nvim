@@ -232,39 +232,64 @@ describe("Review:open of a branch review over the working tree as it is now", fu
     eq(vim.fn.sha256("c1\nC2\nc3\n"), w.store.saves[1].viewed["src/c.lua"].value.blob, "viewed at the content I have now")
   end)
 
-  it("AS-069: a loaded buffer whose lines are the merge base's, or of a file git does not track, lists nothing more", function()
+  it("AS-069: a loaded buffer of a file git does not track (its merge-base read fails) lists nothing more", function()
     local w = branch_world()
-    w.objects.files[MB]["src/c.lua"] = { "c1", "c2" }
-    w.objects.files[MB]["src/empty.lua"] = {}
-    local bufs = {}
-    for path, lines in pairs({ ["src/c.lua"] = { "c1", "c2" }, ["src/empty.lua"] = { "" }, ["src/untracked.lua"] = { "u" } }) do
-      local bufnr = vim.api.nvim_create_buf(false, true)
-      bufs[#bufs + 1] = bufnr
-      w.view.snapshots[bufnr] = { bufnr = bufnr, path = path, lines = lines, changedtick = 3 }
-    end
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/untracked.lua", lines = { "u" }, changedtick = 3 }
     w.new():open({ kind = "default" })
-    for _, bufnr in ipairs(bufs) do
-      vim.api.nvim_buf_delete(bufnr, { force = true })
-    end
-    local lines = w.view.panels[w.view.tabs[1]]
-    for _, path in ipairs({ "src/c.lua", "src/empty.lua", "src/untracked.lua" }) do
-      truthy(not has_line(lines, path), path .. " is not listed: " .. vim.inspect(texts(lines)))
-    end
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    truthy(not has_line(w.view.panels[w.view.tabs[1]], "src/untracked.lua"), "src/untracked.lua is not listed: " .. vim.inspect(texts(w.view.panels[w.view.tabs[1]])))
     eq({}, w.notes)
   end)
 
-  it("AS-069: a loaded buffer of a file the merge base lacks and git does not report, or with the file's own lines, changes nothing", function()
+  it("AS-069: a loaded buffer git does not report whose merge-base read fails otherwise fails the files with that error: it is not skipped", function()
     local w = branch_world()
-    local same, other = vim.api.nvim_create_buf(false, true), vim.api.nvim_create_buf(false, true)
-    w.view.snapshots[same] = { bufnr = same, path = "src/a.lua", lines = { "one", "TWO", "three" }, changedtick = 3 }
-    w.view.snapshots[other] = { bufnr = other, path = "src/z.lua", lines = { "zzz" }, changedtick = 3 }
+    local e = { kind = "worktree_failed", detail = "cannot read the merge base" }
+    local show = w.objects.answers.show
+    w.objects.answers.show = function(rev, path)
+      if path == "src/untracked.lua" then
+        return err(e)
+      end
+      return show(rev, path)
+    end
+    local bufnr = vim.api.nvim_create_buf(false, true)
+    w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/untracked.lua", lines = { "u" }, changedtick = 3 }
     w.new():open({ kind = "default" })
-    vim.api.nvim_buf_delete(same, { force = true })
-    vim.api.nvim_buf_delete(other, { force = true })
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    eq({ { msg = result.describe(e), level = vim.log.levels.ERROR } }, w.notes)
     local lines = w.view.panels[w.view.tabs[1]]
-    truthy(has_line(lines, "M src/a.lua  +1 −1"), vim.inspect(texts(lines)))
-    truthy(not has_line(lines, "src/z.lua"), "only the branch's files are listed: " .. vim.inspect(texts(lines)))
-    eq(inline.render({ "one", "two", "three" }, { "one", "TWO", "three" }), last_shown(w).file.render)
+    truthy(not has_line(lines, "src/a.lua") and not has_line(lines, "src/untracked.lua"), "no file is listed: " .. vim.inspect(texts(lines)))
+    eq(0, #w.view.shown)
+  end)
+
+  it("AS-069: a file git reports whose merge-base read fails local_failed fails the files with that error: it is not taken for a new file", function()
+    local w = branch_world()
+    local e = { kind = "local_failed", op = "git show", detail = "cannot read the merge base" }
+    w.objects.answers.show = function()
+      return err(e)
+    end
+    w.new():open({ kind = "default" })
+    eq({ { msg = result.describe(e), level = vim.log.levels.ERROR } }, w.notes)
+    local lines = w.view.panels[w.view.tabs[1]]
+    truthy(not has_line(lines, "src/a.lua"), "no file is listed: " .. vim.inspect(texts(lines)))
+    eq(0, #w.view.shown)
+  end)
+
+  it("AS-069: a renamed file is read at its old path in the merge base, and its content is git's diff laid over those lines", function()
+    local w = branch_world()
+    local span = W.key(MB, nil)
+    w.objects.files[MB]["src/old.lua"] = { "o1", "o2", "o3" }
+    w.objects.changes[span] = { { path = "src/new.lua", previous_path = "src/old.lua", status = "R" } }
+    w.objects.diffs[span] = {
+      { path = "src/new.lua", old_path = "src/old.lua", status = "R", binary = false, hunks = { { old_start = 2, old_count = 1, new_start = 2, new_count = 1, old_lines = { "o2" }, new_lines = { "O2" } } } },
+    }
+    w.new():open({ kind = "default" })
+    eq({}, w.notes)
+    local tab = w.view.tabs[1]
+    truthy(has_line(w.view.panels[tab], "R src/new.lua ← src/old.lua  +1 −1"), "listed as the rename git reports: " .. vim.inspect(texts(w.view.panels[tab])))
+    eq(inline.render({ "o1", "o2", "o3" }, { "o1", "O2", "o3" }), last_shown(w).file.render)
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/new.lua"))
+    eq(vim.fn.sha256("o1\nO2\no3\n"), w.store.saves[1].viewed["src/new.lua"].value.blob, "viewed at the content I have now")
   end)
 
   it("FR-107: a note whose code the branch moved since it was written is stored at its new line when the review opens, and listed moved (↷)", function()

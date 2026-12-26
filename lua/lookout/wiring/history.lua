@@ -47,34 +47,6 @@ local KEYS = shared.global_keys("lookout: history ")
 
 local SHORT = 7
 
----Whether fugitive's `git_dir` is a git directory of the repository whose common directory is
----`common_dir` (a real path): that directory itself, or a linked worktree's directory inside it.
----@param git_dir string
----@param common_dir string
----@return boolean
-local function of_repository(git_dir, common_dir)
-  local real = vim.uv.fs_realpath(git_dir) or git_dir
-  return real == common_dir or vim.startswith(real, common_dir .. "/")
-end
-
----Why a commit fugitive's blame names cannot be answered from the repository whose common directory is
----`common_dir`: fugitive cannot name the repository it blamed in, or names another. Nil: it is that one.
----The abbreviated rev means nothing outside the repository fugitive blamed in, so neither is guessed.
----@param git_dir string?
----@param common_dir string
----@return lookout.Error?
-local function foreign_blame(git_dir, common_dir)
-  local detail
-  if not git_dir then
-    detail = ("fugitive cannot say which repository this blame is of; it is not answered from the current directory's repository %s"):format(common_dir)
-  elseif not of_repository(git_dir, common_dir) then
-    detail = ("this blame is of %s, not of the current directory's repository %s"):format(git_dir, common_dir)
-  else
-    return nil
-  end
-  return { kind = "local_failed", op = "blame", detail = detail }
-end
-
 ---A Session whose review parts were built: those parts and the History over them.
 ---@class lookout.wiring.HistoryOf
 ---@field parts lookout.ReviewParts
@@ -205,7 +177,7 @@ function M.attach(deps)
         if pick.kind == "no_commit" then
           return cb(result.ok({ kind = "uncommitted" }))
         end
-        local refused = foreign_blame(pick.git_dir, facts.common_dir)
+        local refused = history_core.foreign_blame(pick.dir, facts.common_dir)
         if refused then
           return cb(result.err(refused))
         end

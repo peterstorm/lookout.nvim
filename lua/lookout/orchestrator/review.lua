@@ -1,15 +1,17 @@
 -- orchestrator/review: the review tab (AD-1, AD-20, AD-24, AD-25; FR-030 to FR-040, FR-063, FR-064).
 -- Types: lookout.ReviewOrchestrator, lookout.ReviewDeps, lookout.ReviewPorts, lookout.ReviewHandle
--- (types/review.lua, CT-5). One per Session. Every public method returns at once; the work runs in a
--- coroutine (async.run) and calls the tab's lookout.Token after every await, so work for a closed tab
--- is dropped before it draws (NFR-006, tests/matrix/stale_work_spec.lua).
+-- (types/review.lua, CT-5). One per Session. Every public method returns at once; the work runs in view
+-- flows (async.view) on the tab's lookout.Token, so work for a closed tab ends at the await it is at, before
+-- it draws or says anything (NFR-006, FR-031, tests/matrix/stale_work_spec.lua). No code here checks it.
 --
 --   open(request, at?)   targets:resolve; for an open PR, whether the user's checkout holds its branch
 --                        (checked out, with the divergence) or not (snapshot); the tab's ReviewState
 --                        (deps.states) loaded; only then a new tab (an unresolvable request or an
---                        unloadable state opens none and says why once); on_open subscribers get the
---                        ReviewHandle; the reviewed head (open PRs, AD-20); the span the files run
---                        between and the files, with generated flags; then the first file (or `at`),
+--                        unloadable state opens none and says why once), with the tab's one Placements
+--                        (deps.placements, FR-020); on_open subscribers get the ReviewHandle, whose
+--                        `placements` offers that one's `placed` alone; the reviewed head (open PRs,
+--                        AD-20); the span the files run between and the files, with generated flags;
+--                        then the first file (or `at`),
 --                        its base and head read in parallel; only then the panel (it never claims a
 --                        count it has not read: files that cannot be read leave its header alone), so
 --                        it appears beside the file, never beside an empty pane (a review R rebuilds
@@ -20,8 +22,7 @@
 --                        moved since they were stored are put at their new lines before the panel
 --                        draws (FR-107). The loaded buffers are listed here (nvim_list_bufs): the view
 --                        port snapshots one buffer and lists none.
---   dispatch(tab, ...)   review_core.decide, then its effects in order, the tab's token called after
---                        each await. A key whose effects open a file claims the pane when it is pressed,
+--   dispatch(tab, ...)   review_core.decide, then its effects in order, in one view flow. A key whose effects open a file claims the pane when it is pressed,
 --                        so a later key's file wins over one still on its way; when they also redraw
 --                        the panel (<Space>), the panel cursor is on that file at the first redraw. gx
 --                        (browse) builds its URL here: DecideCtx has no repository; <CR> on the
@@ -46,30 +47,40 @@
 --                        redrawn (FR-064): a note BranchReview moved is listed moved (↷), one whose code
 --                        the edit rewrote outdated.
 --   reload_state(tab)    state:reload (FocusGained, AD-4); the state's subscriber redraws. It and R
---                        forget the unreadable drifts first, so each is read again once.
+--                        have the Placements forget the unreadable item drifts once, as they start, so the
+--                        next placement reads each again: in an R that finds another head or state, the
+--                        one on the span it loads; in any other R, and here, the one the state's
+--                        "reloaded" draws. R does not forget them again at its "reloaded": the span it
+--                        loaded may just have read them, and each would be read a second time.
 --
 -- The lease (AD-22): Targets pins a PR it resolves; the tab holds that one pin until close, and every
--- open that ends before its tab exists releases it. `R` resolves the PR again (one more pin) and
--- releases one, so the tab keeps one. Only PR targets are pinned.
+-- open that ends before its tab exists releases it: where it fails, or by the await's dispose and
+-- async.on_stale when it goes stale. `R` resolves the PR again (one more pin) and releases one, by dispose
+-- when the tab closed meanwhile, so the tab keeps one. Only PR targets are pinned.
 --
 -- Spans: every object read runs through objects:reads(span.need): need.pr(n) for a PR (from the merge
 -- base of its base and head), need.oids for a commit (from its parent), a catch-up (from `from`) and a
 -- branch (from its merge base, to the working tree); a narrowed view reads its commit's own diff, the
 -- interdiff the reviewed head's. Failures are shown once: an object_missing was already shown by the
--- ObjectStore (FR-074), any other through `notify` at ERROR. A note written at another commit whose drift
--- cannot be read is placed outdated and said once per drift key at WARN, naming its path, commit and why;
--- the next reload (R, FocusGained) reads it again. A draft's is Comments' to say.
+-- ObjectStore (FR-074), any other through `notify` at ERROR.
+--
+-- Placements: the stored drafts and notes stand on the whole target's span, whatever view is current.
+-- Review tells the tab's Placements that span each time it loads the target, before it reads the span's
+-- files, and draws the panel from what it answers. So when those files cannot be read, Placements is on the
+-- new span while t.full is still the one before it (nil on a first open). A span that cannot itself be read
+-- is not told: placements stay on the one before it. The ReviewHandle offers `placed` alone, so nothing else
+-- sets the span; item drifts, their reads and their one warning are Placements' (orchestrator/placements).
 
 local async = require("lookout.async")
 local branch_review = require("lookout.orchestrator.branch_review")
-local drafts = require("lookout.core.drafts")
 local drift = require("lookout.core.drift")
 local generated = require("lookout.core.generated")
 local index_machine = require("lookout.core.index_machine")
 local inline = require("lookout.core.inline")
 local need = require("lookout.core.object_need")
-local notes = require("lookout.core.notes")
 local panel = require("lookout.core.panel")
+local placement = require("lookout.core.placement")
+local placement_span = require("lookout.core.placement_span")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 local review_core = require("lookout.core.review")
@@ -93,12 +104,6 @@ local ACTIONS = {
   "toggle_viewed", "open", "widen", "toggle_layout", "expand_diff", "next_file", "prev_file",
   "next_unviewed", "goto_worktree", "browse", "refresh", "close",
 }
-
----Where the drafts and notes stand against the loaded content (lookout.DraftDrift, CT-6): written on it
----(head), or the drift read for one written at another commit, or that drift could not be read
----(unreadable: drafts.place and notes.place put the item outdated).
----@type lookout.DraftDrift, lookout.DraftDrift
-local AT_HEAD, UNREADABLE = { kind = "head" }, { kind = "unreadable" }
 
 ---A buffer the tab attached to its keys: the kind it is shown as and the target kind it was attached
 ---under (a rebuilt review of another kind attaches it again, so the keys follow the target).
@@ -142,6 +147,7 @@ local AT_HEAD, UNREADABLE = { kind = "head" }, { kind = "unreadable" }
 ---@field live lookout.Token
 ---@field state lookout.ReviewState
 ---@field handle lookout.ReviewHandle
+---@field placements lookout.Placements                     the whole of it; the handle offers `placed` alone
 ---@field review lookout.Review
 ---@field full lookout.review.Span?                       the whole target's span, once read
 ---@field full_files lookout.review.Files?
@@ -155,13 +161,7 @@ local AT_HEAD, UNREADABLE = { kind = "head" }, { kind = "unreadable" }
 ---@field lines lookout.PanelLine[]
 ---@field attached table<integer, lookout.review.Attached>
 ---@field shown lookout.review.Shown?
----@field first_ranges table<string, lookout.LineRange>  by note id: the range each working-tree lines note
----                                                       had when the tab first saw it (FR-064's ↷)
----@field drifts table<string, lookout.DraftDrift>          by drift_key: a read drift for the span's life; an
----                                                       unreadable one until the next reload reads it again
----@field reading table<string, lookout.review.Reading>    by drift_key: the reads out for the span, each
----                                                       joined by every placement that needs it meanwhile
----@field placed { drafts: lookout.PlacedDraft[], notes: lookout.PlacedNote[] }
+---@field placed lookout.PlacedItems                      as the Placements last answered: what the panel lists
 ---@field items { fn: fun(action: lookout.PanelAction) }[]
 ---@field seq { view: integer, show: integer }
 ---@field unsubscribe fun()
@@ -206,21 +206,6 @@ local function description_of(target)
     return lines_of(target.message)
   end
   return {}
-end
-
----The new side of a zero-context diff laid over its old side (no diff: `base` unchanged).
----@param base string[]
----@param diff lookout.FileDiff?
----@return string[]
-local function apply_diff(base, diff)
-  local out, at = {}, 1
-  for _, h in ipairs(diff and diff.hunks or {}) do
-    local before = h.old_count == 0 and h.old_start or h.old_start - 1
-    vim.list_extend(out, base, at, before)
-    vim.list_extend(out, h.new_lines)
-    at = before + h.old_count + 1
-  end
-  return vim.list_extend(out, base, at, #base)
 end
 
 ---Lines as file content, the way git hashes a blob.
@@ -360,49 +345,12 @@ local function file_row(lines, path)
   return nil
 end
 
----A section's live items' values, by id.
----@param section table<string, { deleted: boolean, value: any }>
----@return any[]
-local function live_values(section)
-  local ids = vim.tbl_keys(section)
-  table.sort(ids)
-  local out = {}
-  for _, id in ipairs(ids) do
-    if not section[id].deleted then
-      out[#out + 1] = section[id].value
-    end
-  end
-  return out
-end
-
----@param side lookout.Side
----@param commit lookout.Sha
----@param path lookout.RepoPath
----@return string
-local function drift_key(side, commit, path)
-  return ("%s|%s|%s"):format(side, commit, path)
-end
-
 ---The open PR's private checkout root, when the target is reviewed there.
 ---@param target lookout.ReviewTarget
 ---@return string?
 local function private_root(target)
   local mode = target.kind == "open_pr" and target.mode
   return mode and mode.kind == "checked_out" and mode.owner == "private" and mode.root or nil
-end
-
----The review's commit `sha` names the head of.
----@param target lookout.ReviewTarget
----@return lookout.Sha?   nil: the working tree
-local function head_of(target)
-  if target.pr then
-    return target.pr.head_oid
-  elseif target.kind == "commit" then
-    return target.sha
-  elseif target.kind == "since_last_look" then
-    return target.to
-  end
-  return nil
 end
 
 ---@param actor lookout.Actor
@@ -452,6 +400,13 @@ local function pick_entry(p, now)
   }
 end
 
+---The commit a target ends at; a branch review's, whose head side is the working tree, is its HEAD.
+---@param target lookout.ReviewTarget
+---@return lookout.Sha
+local function tip_of(target)
+  return target_core.side_commits(target).head or target.head.oid
+end
+
 ---The URL of the review's target itself.
 ---@param r lookout.GitHubRepo
 ---@param target lookout.ReviewTarget
@@ -495,20 +450,6 @@ end
 
 -- Shell ---------------------------------------------------------------------------------------------------
 
----A raise in a flow is a defect: re-raised on the main loop, so it surfaces without unwinding through the
----port callback that resumed the flow.
----@param msg string
-local function surface(msg)
-  vim.schedule(function()
-    error(msg, 0)
-  end)
-end
-
----@param fn fun()
-local function run(fn)
-  async.run(fn, surface)
-end
-
 ---Gives the tab's review `files`, each with its GitHub thread count from the tab's state.
 ---@param t lookout.review.Tab
 ---@param files lookout.FileEntry[]
@@ -538,26 +479,19 @@ function M.new(deps, ports)
     end
   end
 
-  ---Awaits `start` for the tab and shows its failure once. False when the tab went stale.
-  ---@param t lookout.review.Tab
+  ---Awaits `start` and shows its failure once.
   ---@param start fun(cb: lookout.Callback<any>)
-  ---@return boolean
-  local function settle(t, start)
+  local function settle(start)
     local got = async.await(start)
-    if not t.live() then
-      return false
-    end
     if not got.ok then
       report(got.error)
     end
-    return true
   end
 
-  ---Reloads the tab's state (AD-4); the state's subscriber redraws. False when the tab went stale.
+  ---Reloads the tab's state (AD-4); the state's subscriber redraws.
   ---@param t lookout.review.Tab
-  ---@return boolean
   local function reload(t)
-    return settle(t, function(cb)
+    settle(function(cb)
       t.state:reload(cb)
     end)
   end
@@ -568,6 +502,19 @@ function M.new(deps, ports)
     if target.pr then
       objects:unpin(need.pr(target.pr.number))
     end
+  end
+
+  ---Awaits the target `request` names; the pin it took is released when the flow ends stale here.
+  ---@param request lookout.TargetRequest
+  ---@return lookout.Result<lookout.ReviewTarget>
+  local function resolve(request)
+    return async.await(function(cb)
+      targets:resolve(request, cb)
+    end, function(answer)
+      if answer.ok then
+        release(answer.value)
+      end
+    end)
   end
 
   ---@param t lookout.review.Tab
@@ -596,21 +543,17 @@ function M.new(deps, ports)
   -- Checkout mode (FR-039, FR-040) ----------------------------------------------------------------------
 
   ---An open PR's target in the checkout that holds its head: lookout's private one at `private_root`,
-  ---else the user's when HEAD is on the PR's branch, else the snapshot `target` is. Nil when stale.
+  ---else the user's when HEAD is on the PR's branch, else the snapshot `target` is.
   ---@param target lookout.ReviewTarget
   ---@param private_root string?
-  ---@param live lookout.Token
-  ---@return lookout.Result?  Result<lookout.ReviewTarget>
-  local function with_checkout(target, private_root, live)
+  ---@return lookout.Result  Result<lookout.ReviewTarget>
+  local function with_checkout(target, private_root)
     if target.kind ~= "open_pr" then
       return result.ok(target)
     end
     local root, owner, at
     if private_root then
       local list = async.await(ports.git.worktree_list)
-      if not live() then
-        return nil
-      end
       if not list.ok then
         return list
       end
@@ -622,9 +565,6 @@ function M.new(deps, ports)
       root, owner, at = private_root, "private", at or target.pr.head_oid
     else
       local facts = async.await(ports.git.facts)
-      if not live() then
-        return nil
-      end
       if not facts.ok then
         return facts
       end
@@ -649,9 +589,6 @@ function M.new(deps, ports)
           reads.rev_list_count(at, pr_head, cb)
         end,
       })
-      if not live() then
-        return nil
-      end
       local failed = first_failure(counts)
       if failed then
         return failed
@@ -664,29 +601,21 @@ function M.new(deps, ports)
 
   -- Spans and files -----------------------------------------------------------------------------------------
 
-  ---The whole target's span; a PR's base is the merge base of its base and head. Nil when stale.
+  ---The whole target's span; a PR's base is the merge base of its base and head.
   ---@param target lookout.ReviewTarget
-  ---@param live lookout.Token
-  ---@return lookout.Result?  Result<lookout.review.Span>
-  local function full_span(target, live)
+  ---@return lookout.Result  Result<lookout.review.Span>
+  local function full_span(target)
     if target.pr then
       local wanted = need.pr(target.pr.number)
       local base = async.await(function(cb)
         objects:reads(wanted).merge_base(target.pr.base_oid, target.pr.head_oid, cb)
       end)
-      if not live() then
-        return nil
-      end
       return base.ok and result.ok({ need = wanted, base = base.value, head = target.pr.head_oid }) or base
     end
-    local base, head, root
-    if target.kind == "commit" then
-      base, head = target.parent or EMPTY_TREE[#target.sha], target.sha
-    elseif target.kind == "since_last_look" then
-      base, head = target.from, target.to
-    else
-      base, root = target.merge_base, target.root
-    end
+    local sides = target_core.side_commits(target)
+    local head = sides.head
+    local base = sides.base or EMPTY_TREE[#head] -- only a root commit has no base
+    local root = not head and target.root or nil
     local wanted = need.oids(vim.tbl_filter(function(s)
       return s ~= EMPTY_TREE[#s]
     end, { head or base, base }))
@@ -725,47 +654,40 @@ function M.new(deps, ports)
   end
 
   ---Each present working-tree file as I have it now (AS-069), with its blob (that content hashed) and its
-  ---diff: a file loaded in a buffer is the buffer's lines, diffed again from the merge base when they are
-  ---not the file on disk; any other is the file on disk, the base with git's diff laid over it. A loaded
-  ---file git reports no change for is added to the changes ("M") when its buffer differs from the merge
-  ---base: a tracked file changed only in unsaved edits. One the merge base lacks (its `show` fails
-  ---local_failed) is no file git tracks, or git would have reported it, and is left out.
+  ---diff. The rule is core/review's (worktree_candidates, worktree_file, worktree_merge); here are only
+  ---its reads: the loaded buffers, each candidate's merge-base lines (a read of an unreported path that
+  ---fails local_failed means the merge base lacks it), a loaded buffer's diff from them
+  ---(branch_review.diff, computed only when the rule asks for it), and each kept content's blob.
   ---@param span lookout.review.Span   a working tree's
   ---@param changes lookout.FileChange[]   git's, from the files on disk
   ---@param diffs table<lookout.RepoPath, lookout.FileDiff>   git's, from the files on disk
-  ---@param live lookout.Token
-  ---@return lookout.Result?  Result<{ changes: lookout.FileChange[], blobs: table<lookout.RepoPath, lookout.Sha>, contents: table<lookout.RepoPath, string[]>, diffs: table<lookout.RepoPath, lookout.FileDiff> }>
-  local function worktree_files(span, changes, diffs, live)
+  ---@return lookout.Result  Result<{ changes: lookout.FileChange[], blobs: table<lookout.RepoPath, lookout.Sha>, contents: table<lookout.RepoPath, string[]>, diffs: table<lookout.RepoPath, lookout.FileDiff> }>
+  local function worktree_files(span, changes, diffs)
     local reads, loaded = objects:reads(span.need), loaded_lines(assert(span.root, "a working tree's span has a root"))
-    local reported, unreported = {}, {}
-    for _, c in ipairs(changes) do
-      reported[c.path], reported[c.previous_path or c.path] = true, true
-    end
-    local candidates = vim.tbl_filter(function(c)
-      return c.status ~= "D"
-    end, changes)
-    local paths = vim.tbl_keys(loaded)
-    table.sort(paths)
-    for _, p in ipairs(paths) do
-      if not reported[p] then
-        unreported[p] = true
-        candidates[#candidates + 1] = { path = p, status = "M" }
-      end
-    end
-    local got = async.all(vim.tbl_map(function(c)
+    local got = async.all(vim.tbl_map(function(candidate)
+      local c = candidate.change
       return function(cb)
         local function take(base) -- nil: the merge base lacks the file
-          local disk, lines = apply_diff(base or {}, diffs[c.path]), loaded[c.path]
-          local edited = lines ~= nil and not vim.deep_equal(lines, disk)
-          local now, diff = edited and lines or disk, edited and branch_review.diff(c.path, base, lines) or diffs[c.path]
-          if unreported[c.path] and #(diff and diff.hunks or {}) == 0 then
-            return cb(result.ok(nil)) -- the buffer holds the merge base's lines: nothing changed
+          local lines = loaded[c.path]
+          local file = review_core.worktree_file({
+            candidate = candidate,
+            base = base,
+            disk_diff = diffs[c.path],
+            buffer = lines and {
+              lines = lines,
+              diff = function()
+                return branch_review.diff(c.path, base, lines)
+              end,
+            },
+          })
+          if file.kind == "skip" then
+            return cb(result.ok(file))
           end
-          ports.git.hash_object(content(now), function(blob)
+          ports.git.hash_object(content(file.content), function(blob)
             if not blob.ok then
               return cb(blob)
             end
-            cb(result.ok({ blob = blob.value, content = now, diff = diff }))
+            cb(result.ok(vim.tbl_extend("force", file, { blob = blob.value })))
           end)
         end
         if c.status == "A" then
@@ -774,37 +696,29 @@ function M.new(deps, ports)
         reads.show(span.base, c.previous_path or c.path, function(base)
           if base.ok then
             return take(base.value)
+          elseif candidate.kind == "unreported" and base.error.kind == "local_failed" then
+            return take(nil)
           end
-          cb(unreported[c.path] and base.error.kind == "local_failed" and result.ok(nil) or base)
+          cb(base)
         end)
       end
-    end, candidates))
-    if not live() then
-      return nil
+    end, review_core.worktree_candidates(changes, vim.tbl_keys(loaded))))
+    local failed = first_failure(got)
+    if failed then
+      return failed
     end
-    local out = { changes = vim.list_slice(changes), blobs = {}, contents = {}, diffs = vim.tbl_extend("force", {}, diffs) }
-    for i, c in ipairs(candidates) do
-      local file = got[i]
-      if not file.ok then
-        return file
-      elseif file.value then
-        if unreported[c.path] then
-          out.changes[#out.changes + 1] = c
-        end
-        out.blobs[c.path], out.contents[c.path], out.diffs[c.path] = file.value.blob, file.value.content, file.value.diff
-      end
-    end
-    return result.ok(out)
+    local files = vim.tbl_map(function(file)
+      return file.value
+    end, got)
+    return result.ok(review_core.worktree_merge(changes, diffs, files))
   end
 
   ---The span's files, their diffs and generated flags, and (with `log_head`) the commits up to it. A
   ---working tree's files are read as I have them now before check-attr, which marks every one listed.
-  ---Nil when stale.
   ---@param span lookout.review.Span
   ---@param log_head lookout.Sha?
-  ---@param live lookout.Token
-  ---@return lookout.Result?  Result<lookout.review.Files>
-  local function read_files(span, log_head, live)
+  ---@return lookout.Result  Result<lookout.review.Files>
+  local function read_files(span, log_head)
     local reads = objects:reads(span.need)
     local got = async.all({
       function(cb)
@@ -820,9 +734,6 @@ function M.new(deps, ports)
         reads.log(span.base .. ".." .. log_head, {}, cb)
       end,
     })
-    if not live() then
-      return nil
-    end
     local failed = first_failure(got)
     if failed then
       return failed
@@ -830,8 +741,8 @@ function M.new(deps, ports)
     local changes, diffs = got[1].value, by_path(got[2].value)
     local blobs, contents = {}, {}
     if span.head == nil then
-      local now = worktree_files(span, changes, diffs, live)
-      if now == nil or not now.ok then
+      local now = worktree_files(span, changes, diffs)
+      if not now.ok then
         return now
       end
       changes, blobs, contents, diffs = now.value.changes, now.value.blobs, now.value.contents, now.value.diffs
@@ -844,9 +755,6 @@ function M.new(deps, ports)
       local marked = async.await(function(cb)
         reads.check_attr(span.head or span.base, paths, cb)
       end)
-      if not live() then
-        return nil
-      end
       if not marked.ok then
         return marked
       end
@@ -881,239 +789,44 @@ function M.new(deps, ports)
 
   -- Placement (AD-6) ------------------------------------------------------------------------------------------
 
-  ---A drift read the tab still needs: the item's side, commit and path, whether a note wants it, and the
-  ---start answering the Drift from the content the items were written on to the loaded one.
-  ---@class lookout.review.DriftRead
-  ---@field key string
-  ---@field commit lookout.Sha
-  ---@field path lookout.RepoPath
-  ---@field of_note boolean
-  ---@field start fun(cb: lookout.Callback<lookout.Drift>)
-
-  ---A drift read out: whether a note waits on it (its failure is said then), and the placements waiting.
-  ---@class lookout.review.Reading
-  ---@field of_note boolean
-  ---@field waiting fun()[]
-
-  ---The drift reads the document's drafts and notes written at another commit still need, one per key.
-  ---A need that cannot be built is a read that fails at once, so it is said like any other failure.
-  ---@param t lookout.review.Tab
-  ---@return lookout.review.DriftRead[]
-  local function missing_drifts(t)
-    local span, doc, pr = t.full, doc_of(t), t.review.target.pr
-    if not (span and span.head) then
-      return {}
-    end
-    local out, by_key = {}, {} ---@type lookout.review.DriftRead[], table<string, lookout.review.DriftRead>
-    local function want(side, commit, path, of_note)
-      local k = drift_key(side, commit, path)
-      if commit == span.head or t.drifts[k] then
-        return
-      elseif by_key[k] then
-        by_key[k].of_note = by_key[k].of_note or of_note
-        return
-      end
-      local read = { key = k, commit = commit, path = path, of_note = of_note } ---@type lookout.review.DriftRead
-      by_key[k], out[#out + 1] = read, read
-      local wanted = pr and need.pr_oids(pr.number, { commit }) or need.oids({ commit, span.head })
-      if not wanted.ok then
-        read.start = function(cb)
-          cb(wanted)
-        end
-        return
-      end
-      local reads = objects:reads(wanted.value)
-      local function between(from, to, cb)
-        reads.show(from, path, function(a)
-          if not a.ok then
-            return cb(a)
-          end
-          reads.show(to, path, function(b)
-            if not b.ok then
-              return cb(b)
-            end
-            cb(result.ok(drift.compute(a.value, b.value)))
-          end)
-        end)
-      end
-      read.start = function(cb)
-        if side == "RIGHT" then
-          return between(commit, span.head, cb)
-        end
-        -- LEFT: the base GitHub diffed `commit` against, to the base the tab loaded; only a PR has one
-        if not pr then
-          return cb(result.err(local_failed("review.drift", ("a LEFT-side line at %s has no PR base"):format(commit))))
-        end
-        reads.merge_base(pr.base_oid, commit, function(base)
-          if not base.ok then
-            return cb(base)
-          end
-          between(base.value, span.base, cb)
-        end)
-      end
-    end
-    for _, d in ipairs(live_values(doc.drafts)) do
-      if d.kind ~= "file" then
-        want(d.side, d.commit, d.path, false)
-      end
-    end
-    for _, n in ipairs(live_values(doc.notes)) do
-      if n.kind ~= "file" and n.rev.kind == "commit" then
-        want("RIGHT", n.rev.sha, n.path, true)
-      end
-    end
-    return out
-  end
-
-  ---Forgets the tab's unreadable drifts, so the next placement reads them again: at the start of an R or
-  ---a FocusGained reload, never at the state's "reloaded" that ends one, as R's own reload of the PR
-  ---(a new span) has read them afresh by then, and forgetting there would read each a second time.
-  ---@param t lookout.review.Tab
-  local function forget_unreadable(t)
-    for k, at in pairs(t.drifts) do
-      if at.kind == "unreadable" then
-        t.drifts[k] = nil
-      end
-    end
-  end
-
-  ---Says once per drift key that the notes on `read`'s path written at its commit are outdated because
-  ---how that file changed since could not be read, and why, as Comments says it for drafts (Comments
-  ---reads a draft's drift for the file pane's signs and warns there, so a draft's failure is not said
-  ---twice). The key stays unreadable until the next reload (R, FocusGained) forgets it.
-  ---@param read lookout.review.DriftRead
-  ---@param e lookout.Error
-  local function say_unreadable(read, e)
-    local why = result.describe(e):gsub("^lookout: ", "")
-    local where = text.single_line(text.sanitize(read.path))
-    notify(("lookout: notes on %s written at %s are outdated, as how that file changed since could not be read (%s); R reads it again"):format(where, read.commit:sub(1, 7), why), WARN)
-  end
-
-  ---Keeps the range each working-tree lines note has the first time the tab sees it, before any
-  ---relocation of the tab moves it: a note placed elsewhere since is listed moved (↷).
-  ---@param t lookout.review.Tab
-  local function remember_ranges(t)
-    for _, n in ipairs(live_values(doc_of(t).notes)) do
-      if n.kind == "lines" and n.rev.kind == "worktree" and not t.first_ranges[n.id] then
-        t.first_ranges[n.id] = n.range
-      end
-    end
-  end
-
-  ---The document's drafts and notes placed on the loaded files: drafts through drafts.place_all, notes
-  ---written at a commit through notes.place, working-tree notes on the content the tab has for their file
-  ---through branch_review.place. One whose drift is still unread is left out until it is.
-  ---@param t lookout.review.Tab
-  ---@return { drafts: lookout.PlacedDraft[], notes: lookout.PlacedNote[] }
-  local function placements(t)
-    remember_ranges(t)
-    local doc, head = doc_of(t), t.full and t.full.head
-    ---Where a line item on `side` written at `commit` stands: on the loaded head, or as its drift was
-    ---read; nil while that drift is unread.
-    ---@return lookout.DraftDrift?
-    local function at(side, commit, path)
-      return commit == head and AT_HEAD or t.drifts[drift_key(side, commit, path)]
-    end
-    local ready = vim.tbl_filter(function(d)
-      return d.kind == "file" or at(d.side, d.commit, d.path) ~= nil
-    end, live_values(doc.drafts))
-    local out = { drafts = drafts.place_all(ready, at), notes = {} }
-    local contents = t.full_files and t.full_files.contents or {}
-    for _, n in ipairs(live_values(doc.notes)) do
-      if n.rev.kind == "worktree" then
-        out.notes[#out.notes + 1] = branch_review.place(n, contents[n.path], t.first_ranges[n.id])
-      else
-        -- A file note stands on its file.
-        local placed = n.kind == "file" and AT_HEAD or at("RIGHT", n.rev.sha, n.path)
-        if placed then
-          out.notes[#out.notes + 1] = notes.place(n, placed)
-        end
-      end
-    end
-    return out
-  end
-
-  ---Applies BranchReview's relocations, the ranges they move from remembered first. False when stale.
+  ---Applies working-tree notes' relocations, the ranges they move from remembered first.
   ---@param t lookout.review.Tab
   ---@param changes lookout.DocChange[]
-  ---@return boolean
-  local function relocate(t, changes)
+  local function apply_relocations(t, changes)
     if #changes == 0 then
-      return true
+      return
     end
-    remember_ranges(t)
-    return settle(t, function(cb)
+    t.placements:remember()
+    settle(function(cb)
       t.state:apply(changes, cb)
     end)
   end
 
   ---A branch review's notes whose code moved in the working tree since they were stored (a commit, an
   ---edit while no review was open) put at their new lines, so `y` copies them there (FR-107). A review
-  ---with no working tree has no content to follow. False when stale.
+  ---with no working tree has no content to follow.
   ---@param t lookout.review.Tab
-  ---@return boolean
   local function follow_notes(t)
     local contents, doc, changes = t.full_files.contents, doc_of(t), {}
     local paths = vim.tbl_keys(contents)
     table.sort(paths)
     for _, path in ipairs(paths) do
-      vim.list_extend(changes, branch_review.relocations(doc, path, contents[path]))
+      vim.list_extend(changes, placement.worktree_relocations(doc, path, nil, contents[path]))
     end
-    return relocate(t, changes)
+    apply_relocations(t, changes)
   end
 
-  ---Reads `read`'s drift into the tab's drifts, then calls `done`; while that key's read is out, a later
-  ---placement needing it joins it instead of reading again, so one R (or a document change during it)
-  ---reads each drift once. The read answers into the drifts and reads of the span it started in (a new
-  ---span starts both afresh), and its failure is said once, when a note waits on it and the tab is live.
+  ---Takes the document's drafts and notes as the tab's Placements places them, once it has read the item
+  ---drifts they need (and, before the first span is loaded, once one is). A tab that closes first is never
+  ---answered: its flow stays at this await and nothing after it runs, no cleanup either.
   ---@param t lookout.review.Tab
-  ---@param read lookout.review.DriftRead
-  ---@param done fun()
-  local function read_drift(t, read, done)
-    local drifts, reading = t.drifts, t.reading
-    local out = reading[read.key]
-    if out then
-      out.of_note = out.of_note or read.of_note
-      out.waiting[#out.waiting + 1] = done
-      return
-    end
-    out = { of_note = read.of_note, waiting = { done } }
-    reading[read.key] = out
-    read.start(function(r)
-      reading[read.key] = nil
-      if r.ok then
-        drifts[read.key] = { kind = "drift", drift = r.value }
-      else
-        drifts[read.key] = UNREADABLE
-        if out.of_note and t.live() then
-          say_unreadable(read, r.error)
-        end
-      end
-      for _, waiter in ipairs(out.waiting) do
-        waiter()
-      end
-    end)
-  end
-
-  ---Places the document's drafts and notes, reading first the drifts still missing. False when stale.
-  ---@param t lookout.review.Tab
-  ---@return boolean
   local function place(t)
-    local pending = missing_drifts(t)
-    if #pending > 0 then
-      async.all(vim.tbl_map(function(p)
-        return function(cb)
-          read_drift(t, p, function()
-            cb(true)
-          end)
-        end
-      end, pending))
-      if not t.live() then
-        return false
-      end
-    end
-    t.placed = placements(t)
-    return true
+    async.await(function(cb)
+      t.placements:placed(function(p)
+        t.placed = p
+        cb(result.ok(nil))
+      end)
+    end)
   end
 
   -- Drawing ---------------------------------------------------------------------------------------------------
@@ -1173,12 +886,11 @@ function M.new(deps, ports)
   end
 
   ---The file's base and head lines in the current view, read in parallel, with the span they were read
-  ---over. Nil when stale.
+  ---over.
   ---@param t lookout.review.Tab
   ---@param entry lookout.FileEntry
-  ---@param live lookout.Token
-  ---@return lookout.Result?  Result<{ base: string[], head: string[], span: lookout.review.Span }>
-  local function read_lines(t, entry, live)
+  ---@return lookout.Result  Result<{ base: string[], head: string[], span: lookout.review.Span }>
+  local function read_lines(t, entry)
     local span = t.span
     local reads = objects:reads(span.need)
     local function none(cb)
@@ -1192,9 +904,6 @@ function M.new(deps, ports)
     local base = entry.status == "A" and none or show(span.base, entry.old_path or entry.path)
     local head = (entry.status == "D" or not span.head) and none or show(span.head, entry.path)
     local got = async.all({ base, head })
-    if not live() then
-      return nil
-    end
     local failed = first_failure(got)
     if failed then
       return failed
@@ -1206,90 +915,79 @@ function M.new(deps, ports)
     return result.ok({ base = got[1].value, head = head_lines, span = span })
   end
 
+  ---Claims the pane for the next file shown: every earlier claim stands down.
+  ---@param t lookout.review.Tab
+  ---@return integer claim
+  local function claim_pane(t)
+    t.seq.show = t.seq.show + 1
+    return t.seq.show
+  end
+
   ---Shows `path` of the current view in the pane, at `line`. `claim` is the show a dispatch claimed when
   ---its key was pressed; without one the pane is claimed now. A later claim wins: an earlier one stands
-  ---down. False when stale.
+  ---down.
   ---@param t lookout.review.Tab
   ---@param path lookout.RepoPath
   ---@param line integer?
   ---@param claim integer?
-  ---@return boolean
   local function show_path(t, path, line, claim)
     local entry = find(t.review.files, path)
     if not entry then
-      return true
+      return
     end
-    if not claim then
-      t.seq.show = t.seq.show + 1
-      claim = t.seq.show
-    end
+    claim = claim or claim_pane(t)
     if claim ~= t.seq.show then
-      return true -- a later file was asked for
+      return -- a later file was asked for
     end
-    local got = read_lines(t, entry, t.live)
-    if got == nil then
-      return false
-    elseif claim ~= t.seq.show then
-      return true -- a later file was asked for
+    local got = read_lines(t, entry)
+    if claim ~= t.seq.show then
+      return -- a later file was asked for
     elseif not got.ok then
-      report(got.error)
-      return true
+      return report(got.error)
     end
     local root, read = entry.status ~= "D" and worktree_root(t) or nil, got.value
     local file = pane_file(path, root, read.span.head or read.span.base, read.base, read.head)
     present(t, { file = file, head_lines = read.head, span = read.span }, line)
-    return true
   end
 
   ---The current view's files, re-read when narrowed (the whole target's are kept).
   ---@param t lookout.review.Tab
-  ---@return boolean   false when stale
   local function load_view(t)
     t.seq.view = t.seq.view + 1
     local v = t.review.view
     if not t.full_files then
-      return true -- the target's files never loaded: nothing to narrow or widen
+      return -- the target's files never loaded: nothing to narrow or widen
     elseif v.kind ~= "narrowed" then
       t.span, t.diffs = t.full, t.full_files.diffs
-      take_files(t, t.full_files.files)
-      return true
+      return take_files(t, t.full_files.files)
     end
     local span = narrowed_span(t, v.sha)
     if not span.ok then
-      report(span.error)
-      return true
+      return report(span.error)
     end
     local seq = t.seq.view
-    local got = read_files(span.value, nil, t.live)
-    if got == nil then
-      return false
-    elseif seq ~= t.seq.view then
-      return true
+    local got = read_files(span.value, nil)
+    if seq ~= t.seq.view then
+      return -- a later view was asked for
     elseif not got.ok then
-      report(got.error)
-      return true
+      return report(got.error)
     end
     t.span, t.diffs = span.value, got.value.diffs
     take_files(t, got.value.files)
-    return true
   end
 
   ---Reads what the tab's target shows and draws it: the reviewed head (open PRs), the span, the files and
   ---commits, the placements, the first file in panel order (or `at`), then the panel: an empty pane gets
   ---its file before the panel appears, so the panel never shows beside an empty pane. A pane already
-  ---showing a file (a rebuilt review) keeps it while the panel draws, then gets the file. False when stale.
+  ---showing a file (a rebuilt review) keeps it while the panel draws, then gets the file.
   ---@param t lookout.review.Tab
   ---@param at { path: lookout.RepoPath, line: integer }?
-  ---@return boolean
   local function load_target(t, at)
     local target = t.review.target
     if target.kind == "open_pr" then
       local ref = async.await(function(cb)
         reviewed:read(target.pr.number, target.pr.head_oid, cb)
       end)
-      if not t.live() then
-        return false
-      end
       if ref.ok then
         t.review = review_core.with_ref(t.review, ref.value)
       else
@@ -1301,64 +999,58 @@ function M.new(deps, ports)
       report(e)
       t.listing = "unreadable"
       render_panel(t)
-      return true
     end
-    local span = full_span(target, t.live)
-    if span == nil then
-      return false
-    elseif not span.ok then
+    local span = full_span(target)
+    if not span.ok then
       return unreadable(span.error)
     end
-    local got = read_files(span.value, target.kind ~= "commit" and (head_of(target) or target.head.oid) or nil, t.live)
-    if got == nil then
-      return false
-    elseif not got.ok then
+    local placed_on = placement_span.of(span.value, target.pr)
+    if not placed_on.ok then
+      return unreadable(placed_on.error)
+    end
+    t.placements:loaded(placed_on.value)
+    local got = read_files(span.value, target.kind ~= "commit" and tip_of(target) or nil)
+    if not got.ok then
       return unreadable(got.error)
     end
     t.seq.view = t.seq.view + 1
     t.full, t.span, t.full_files, t.diffs, t.commits = span.value, span.value, got.value, got.value.diffs, got.value.commits
     take_files(t, got.value.files)
-    t.drifts, t.reading = {}, {} -- a read still out for the earlier span answers into its own tables
-    if not (follow_notes(t) and place(t)) then
-      return false
-    end
+    follow_notes(t)
+    place(t)
     t.listing = "read"
     local first, line = review_core.adjacent_file(t.review, nil, 1), nil
     if at and find(t.review.files, at.path) then
       first, line = at.path, at.line
     end
-    local function show_first()
-      return first == nil or show_path(t, first, line)
-    end
-    if t.shown then -- a rebuilt review (R on a pushed head): the pane holds a file, the panel waits for none
+    local rebuilt = t.shown ~= nil -- R on a pushed head: the pane holds a file, the panel waits for none
+    if rebuilt then
       render_panel(t)
-      return show_first()
     end
-    if not show_first() then
-      return false
+    if first then
+      show_path(t, first, line)
     end
-    render_panel(t)
-    return true
+    if not rebuilt then
+      render_panel(t)
+    end
   end
 
   ---Takes a freshly resolved target (R, :Review worktree): the same PR at the same head and state keeps
   ---the review and redraws it, the shown file first (it is then read from the checkout the panel is about
   ---to name); a new head or a new state (open to merged or closed, or back) is a new Review (its reviewed
   ---head read again, AD-20; the panel it had stays until the new one's files are read), the user's layout
-  ---and folds kept. False when stale.
+  ---and folds kept.
   ---@param t lookout.review.Tab
   ---@param fresh lookout.ReviewTarget
-  ---@return boolean
   local function adopt(t, fresh)
     local old = t.review
     t.handle.target = fresh
-    if fresh.kind == old.target.kind and head_of(fresh) == head_of(old.target) then
+    if fresh.kind == old.target.kind and target_core.side_commits(fresh).head == target_core.side_commits(old.target).head then
       t.review = vim.tbl_extend("force", old, { target = fresh })
-      if t.shown and not show_path(t, t.shown.file.path) then
-        return false
+      if t.shown then
+        show_path(t, t.shown.file.path)
       end
-      render_panel(t)
-      return true
+      return render_panel(t)
     end
     t.listing = "reading"
     t.review = vim.tbl_extend("force", review_core.new(fresh, {}), {
@@ -1367,7 +1059,7 @@ function M.new(deps, ports)
       expanded = old.expanded,
       generated_expanded = old.generated_expanded,
     })
-    return load_target(t, t.shown and { path = t.shown.file.path } or nil)
+    load_target(t, t.shown and { path = t.shown.file.path } or nil)
   end
 
   -- Effects (AD-25) -------------------------------------------------------------------------------------------
@@ -1375,13 +1067,11 @@ function M.new(deps, ports)
   ---Writes the reviewed ref at the loaded head (AD-20). reviewed:record passes its failures to
   ---`background` itself.
   ---@param t lookout.review.Tab
-  ---@return boolean
   local function record(t)
     local pr, old = t.review.target.pr, review_core.cas_old(t.review)
     async.await(function(cb)
       reviewed:record(pr.number, pr.head_oid, old, cb)
     end)
-    return t.live()
   end
 
   ---gF: the cursor's line in the user's working tree, translated through drift from the head the file's
@@ -1389,7 +1079,6 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@param path lookout.RepoPath
   ---@param line integer
-  ---@return boolean
   local function goto_worktree(t, path, line)
     local target = t.review.target
     local root = target.kind == "branch" and target.root or session:facts().toplevel
@@ -1397,66 +1086,52 @@ function M.new(deps, ports)
     local shown = t.shown and t.shown.file.path == path and t.shown or nil
     local span = shown and shown.span or t.span
     if not span.head then
-      view.goto_worktree(abs, line)
-      return true
+      return view.goto_worktree(abs, line)
     end
     local lines = shown and shown.head_lines
     if not lines then
-      local read = read_lines(t, find(t.review.files, path), t.live)
-      if read == nil then
-        return false
-      elseif not read.ok then
-        report(read.error)
-        return true
+      local read = read_lines(t, find(t.review.files, path))
+      if not read.ok then
+        return report(read.error)
       end
       lines = read.value.head
     end
     local diff = async.await(function(cb)
       objects:reads(span.need).diff(span.head, nil, { path }, 0, cb)
     end)
-    if not t.live() then
-      return false
-    elseif not diff.ok then
-      report(diff.error)
-      return true
+    if not diff.ok then
+      return report(diff.error)
     end
     local changed = diff.value[1]
     if changed and changed.status == "D" then
-      notify(("lookout: %s is not in the working tree"):format(text.single_line(text.sanitize(path))), WARN)
-      return true
+      return notify(("lookout: %s is not in the working tree"):format(text.single_line(text.sanitize(path))), WARN)
     end
-    local now = changed and apply_diff(lines, changed) or lines
+    local now = review_core.apply_diff(lines, changed)
     local to = #lines == 0 and 1 or drift.translate_line(drift.compute(lines, now), math.min(math.max(line, 1), #lines)).line
     view.goto_worktree(abs, math.max(1, to))
-    return true
   end
 
   ---i: the interdiff's files and diffs from Interdiff, over the whole target's entries.
   ---@param t lookout.review.Tab
   ---@param paths lookout.RepoPath[]
-  ---@return boolean
   local function interdiff(t, paths)
     local v, pr = t.review.view, t.review.target.pr
     if v.kind ~= "interdiff" or not deps.interdiff then
-      return true
+      return
     end
     local wanted = need.pr_oids(pr.number, { v.baseline.reviewed })
     if not wanted.ok then
-      report(wanted.error)
-      return true
+      return report(wanted.error)
     end
     t.seq.view = t.seq.view + 1
     local seq = t.seq.view
     local got = async.await(function(cb)
       deps.interdiff:compute(pr.number, v.baseline, pr.head_oid, paths, cb)
     end)
-    if not t.live() then
-      return false
-    elseif seq ~= t.seq.view then
-      return true
+    if seq ~= t.seq.view then
+      return -- a later view was asked for
     elseif not got.ok then
-      report(got.error)
-      return true
+      return report(got.error)
     end
     local diffs = by_path(got.value.diffs)
     local files = {}
@@ -1469,54 +1144,37 @@ function M.new(deps, ports)
     t.span = { need = wanted.value, base = v.baseline.reviewed, head = pr.head_oid }
     t.diffs = diffs
     take_files(t, files)
-    return true
   end
 
   ---R: the session refreshed, the PR re-read (unless GitHub is rate limited), the state reloaded.
   ---@param t lookout.review.Tab
-  ---@return boolean
   local function refresh(t)
-    forget_unreadable(t)
+    t.placements:forget_unreadable()
     local refreshed = async.await(function(cb)
       session:refresh("manual", cb)
     end)
-    if not t.live() then
-      return false
-    end
     local pr = t.review.target.pr
     if pr and (refreshed.ok or refreshed.error.kind ~= "rate_limited") then
-      local again = async.await(function(cb)
-        targets:resolve({ kind = "pr", number = pr.number }, cb)
-      end)
-      local current = t.live()
+      local again = resolve({ kind = "pr", number = pr.number })
       if again.ok then
         release(again.value) -- the tab keeps the one pin it holds
+        again = with_checkout(again.value, private_root(t.review.target))
       end
-      if not current then
-        return false
-      end
-      if not again.ok then
-        report(again.error)
+      if again.ok then
+        adopt(t, again.value)
       else
-        local moded = with_checkout(again.value, private_root(t.review.target), t.live)
-        if moded == nil then
-          return false
-        elseif not moded.ok then
-          report(moded.error)
-        elseif not adopt(t, moded.value) then
-          return false
-        end
+        report(again.error)
       end
     end
-    return reload(t)
+    reload(t)
   end
 
-  ---Each ReviewEffect, run in order by dispatch with the pane show its key claimed (if it opens a file);
-  ---false stops the rest (the tab went stale or closed).
-  ---@type table<string, fun(t: lookout.review.Tab, e: lookout.ReviewEffect, claim: integer?): boolean>
+  ---Each ReviewEffect, run in order by dispatch with the pane show its key claimed (if it opens a file).
+  ---`close` is always a decision's only effect (review_core.decide), so none runs on the tab it closed.
+  ---@type table<string, fun(t: lookout.review.Tab, e: lookout.ReviewEffect, claim: integer?)>
   local EFFECTS = {
     apply = function(t, e)
-      return settle(t, function(cb)
+      settle(function(cb)
         t.state:apply(e.changes, cb)
       end)
     end,
@@ -1527,32 +1185,28 @@ function M.new(deps, ports)
       elseif t.shown then
         present(t, t.shown)
       end
-      return true
     end,
     open_file = function(t, e, claim)
-      return show_path(t, e.path, e.line, claim)
+      show_path(t, e.path, e.line, claim)
     end,
     load_files = load_view,
     interdiff = function(t, e)
-      return interdiff(t, e.paths)
+      interdiff(t, e.paths)
     end,
     goto_worktree = function(t, e)
-      return goto_worktree(t, e.path, e.line)
+      goto_worktree(t, e.path, e.line)
     end,
     open_url = function(_, e)
       ports.open_url(e.url)
-      return true
     end,
     panel_item = function(t, e)
       for _, s in ipairs(vim.list_slice(t.items)) do
         s.fn(e.action)
       end
-      return true
     end,
     refresh = refresh,
     close = function(t)
       self:close(t.page)
-      return false
     end,
   }
 
@@ -1561,7 +1215,7 @@ function M.new(deps, ports)
   ---@param ctx lookout.ReviewKeyCtx
   local function browse(t, ctx)
     local r, target = session:facts().github.repo, t.review.target
-    local at = t.span and t.span.head or head_of(target) or target.head.oid
+    local at = t.span and t.span.head or tip_of(target)
     local url
     if ctx.buf_kind ~= "panel" then
       url = t.shown and urls.blob(r, at, t.shown.file.path, ctx.line)
@@ -1611,19 +1265,30 @@ function M.new(deps, ports)
       description = description_of(target),
       lines = {},
       attached = {},
-      first_ranges = {},
-      drifts = {},
-      reading = {},
       placed = { drafts = {}, notes = {} },
       listing = "reading",
       items = {},
       seq = { view = 0, show = 0 },
     }
+    t.placements = deps.placements({
+      objects = objects,
+      state = state,
+      token = live,
+      notify = notify,
+      content_of = function(path)
+        return t.full_files and t.full_files.contents[path]
+      end,
+    })
     t.handle = {
       tab = page,
       target = target,
       state = state,
       current = live,
+      placements = {
+        placed = function(_, cb)
+          t.placements:placed(cb)
+        end,
+      },
       note_review_work = function()
         self:note_review_work(page)
       end,
@@ -1642,63 +1307,65 @@ function M.new(deps, ports)
       if why == "threads" then
         take_files(t, t.review.files)
       end
-      run(function()
-        if place(t) then
-          render_panel(t)
+      async.view(live, function()
+        -- the header alone lists no item, and with no span loaded none would be placed
+        if t.listing ~= "unreadable" then
+          place(t)
         end
-      end)
+        render_panel(t)
+      end, async.surface)
     end)
     return t
   end
 
+  ---Opens `request` in a new tab. Until the tab exists this flow owns the target's pin and its state: a
+  ---failure releases them where it is said, and on_stale when the flow ends at an await.
+  ---@param key table           the tab's Generations key
+  ---@param live lookout.Token  its token, which this flow runs on
   ---@param request lookout.TargetRequest
   ---@param at { path: lookout.RepoPath, line: integer }?
-  local function open(request, at)
-    local key = {}
-    local live = gens:bump(key)
-    local resolved = async.await(function(cb)
-      targets:resolve(request, cb)
-    end)
-    local current = live()
+  local function open(key, live, request, at)
+    local resolved = resolve(request)
     if not resolved.ok then
       return report(resolved.error)
-    elseif not current then
-      return release(resolved.value)
     end
-    local moded = with_checkout(resolved.value, nil, live)
-    if moded == nil or not moded.ok then
+    local pin_owned = async.on_stale(function()
       release(resolved.value)
-      if moded then
-        report(moded.error)
-      end
-      return
+    end)
+    local moded = with_checkout(resolved.value, nil)
+    if not moded.ok then
+      release(resolved.value)
+      return report(moded.error)
     end
     local target = moded.value
     local state = deps.states(repo.review_key(target), live)
+    local state_owned = async.on_stale(function()
+      state:close()
+    end)
+    ---@param e lookout.Error
+    local function abandon(e)
+      state:close()
+      release(target)
+      report(e)
+    end
     local loaded = async.await(function(cb)
       state:load(cb)
     end)
-    current = live()
-    if not (current and loaded.ok) then
-      state:close()
-      release(target)
-      if not loaded.ok then
-        report(loaded.error)
-      end
-      return
+    if not loaded.ok then
+      return abandon(loaded.error)
     end
     local opened, page = pcall(view.open_tab)
     if not opened then
-      state:close()
-      release(target)
-      return report(local_failed("review.open_tab", tostring(page)))
+      return abandon(local_failed("review.open_tab", tostring(page)))
     end
     local t = new_tab(page, key, live, state, target)
     tabs[page] = t
+    pin_owned() -- from here self:close releases both
+    state_owned()
     for _, s in ipairs(vim.list_slice(subscribers)) do
       s.fn(t.handle)
     end
-    if tabs[page] == t then
+    if tabs[page] == t then -- a subscriber may have closed it
       load_target(t, at)
     end
   end
@@ -1706,9 +1373,11 @@ function M.new(deps, ports)
   -- Public ----------------------------------------------------------------------------------------------------
 
   function self:open(request, at)
-    run(function()
-      open(request, at)
-    end)
+    local key = {}
+    local live = gens:bump(key)
+    async.view(live, function()
+      open(key, live, request, at)
+    end, async.surface)
   end
 
   function self:close(tab)
@@ -1775,26 +1444,22 @@ function M.new(deps, ports)
       notify("lookout: :Review worktree reopens an open PR's review in a private checkout", WARN)
       return
     end
-    run(function()
+    async.view(t.live, function()
       local pr = target.pr
       local made = async.await(function(cb)
         objects:read_objects(need.pr(pr.number), function(done)
           checkouts:create(pr.number, pr.head_oid, done)
         end, cb)
       end)
-      if not t.live() then
-        return
-      elseif not made.ok then
+      if not made.ok then
         return report(made.error)
       end
-      local moded = with_checkout(t.review.target, made.value.root, t.live)
-      if moded == nil then
-        return
-      elseif not moded.ok then
+      local moded = with_checkout(t.review.target, made.value.root)
+      if not moded.ok then
         return report(moded.error)
       end
       adopt(t, moded.value)
-    end)
+    end, async.surface)
   end
 
   function self:status(tab)
@@ -1836,17 +1501,14 @@ function M.new(deps, ports)
     local claim ---@type integer?
     if opens then
       -- the pane and the panel cursor go where this key says, over an earlier key's file still on its way
-      t.seq.show = t.seq.show + 1
-      claim = t.seq.show
+      claim = claim_pane(t)
       t.follow = redraws and opens or nil
     end
-    run(function()
+    async.view(t.live, function()
       for _, e in ipairs(effects) do
-        if not EFFECTS[e.kind](t, e, claim) then
-          return
-        end
+        EFFECTS[e.kind](t, e, claim)
       end
-    end)
+    end, async.surface)
   end
 
   function self:note_review_work(tab)
@@ -1855,9 +1517,9 @@ function M.new(deps, ports)
       return
     end
     t.review = review_core.recorded(t.review)
-    run(function()
+    async.view(t.live, function()
       record(t)
-    end)
+    end, async.surface)
   end
 
   function self:on_open(fn)
@@ -1888,9 +1550,6 @@ function M.new(deps, ports)
         ports.git.hash_object(content(snap.lines), cb)
       end,
     })
-    if not t.live() then
-      return
-    end
     local failed = first_failure(got)
     if failed then
       return report(failed.error)
@@ -1915,9 +1574,8 @@ function M.new(deps, ports)
       t.diffs = t.full_files.diffs
       t.review = review_core.with_files(t.review, t.full_files.files)
     end
-    if not (relocate(t, changed.changes) and place(t)) then
-      return
-    end
+    apply_relocations(t, changed.changes)
+    place(t)
     render_panel(t)
     local shown = t.shown
     if shown and shown.file.kind == "worktree" and shown.file.path == snap.path then
@@ -1935,9 +1593,9 @@ function M.new(deps, ports)
       if target.kind == "branch" and a and a.buf_kind == "worktree" then
         local snap = view.snapshot(target.root, bufnr)
         if snap and snap.path then
-          run(function()
+          async.view(t.live, function()
             branch_changed(t, snap)
-          end)
+          end, async.surface)
         end
       end
     end
@@ -1948,10 +1606,10 @@ function M.new(deps, ports)
     if not t then
       return
     end
-    forget_unreadable(t)
-    run(function()
+    t.placements:forget_unreadable()
+    async.view(t.live, function()
       reload(t)
-    end)
+    end, async.surface)
   end
 
   ---The tab's target kind, nil for a tab that reviews nothing (ReviewKeysDeps.target_kind).

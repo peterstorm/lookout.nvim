@@ -1,13 +1,17 @@
 -- core/time: the one home of lookout's calendar arithmetic. Pure: it reads no clock and no time zone
 -- (INV-1); every instant is integer epoch seconds in UTC.
 --
---   parse_utc   GitHub's DateTime (`YYYY-MM-DDTHH:MM:SSZ`, fractional seconds dropped) → epoch seconds,
---               nil for anything else (gh_parse's timestamps)
---   format_utc  epoch seconds → `YYYY-MM-DD HH:MM:SS UTC` (result.describe's reset and retry times)
+--   parse_utc          GitHub's DateTime (`YYYY-MM-DDTHH:MM:SSZ`, fractional seconds dropped) → epoch
+--                      seconds, nil for anything else (gh_parse's timestamps)
+--   parse_utc_lenient  parse_utc, also reading a fraction with no digits (`:00.Z`) or no point (`:00123Z`),
+--                      two spellings parse_utc refuses; gh_mutation reads submittedAt and createdAt with
+--                      it. It drops the fraction and delegates, so parse_utc alone holds the date rule
+--   format_utc         epoch seconds → `YYYY-MM-DD HH:MM:SS UTC` (result.describe's reset and retry times)
 --
--- The two are inverse over years 0000-9999: parse_utc reads back the instant format_utc shows (with
--- its ` ` and ` UTC` written as `T` and `Z`). Both follow Howard Hinnant's `days_from_civil` and
--- `civil_from_days`, over the proleptic Gregorian calendar with years counted from March 1.
+-- parse_utc and format_utc are inverse over years 0000-9999: parse_utc reads back the instant
+-- format_utc shows (with its ` ` and ` UTC` written as `T` and `Z`). They follow Howard Hinnant's
+-- `days_from_civil` and `civil_from_days`, over the proleptic Gregorian calendar with years counted
+-- from March 1.
 
 local M = {}
 
@@ -53,28 +57,51 @@ end
 
 local STAMP = "^(%d%d%d%d)-(%d%d)-(%d%d)T(%d%d):(%d%d):(%d%d)"
 
----GitHub's DateTime as epoch seconds; nil for anything that is not a valid UTC DateTime. A leap second
----(`:60`) reads as the next minute's first second.
+---The instant a stamp's captured fields name, as epoch seconds; nil when they name none (no match, or an
+---impossible date or time). A leap second (`:60`) reads as the next minute's first second.
+---@param y string?  the year; nil when the stamp did not match
+---@param mo string
+---@param d string
+---@param h string
+---@param mi string
+---@param s string
+---@return integer?
+local function instant(y, mo, d, h, mi, s)
+  if not y then
+    return nil
+  end
+  -- STAMP captures digits only, so every field is an integer
+  local year = tonumber(y) --[[@as integer]]
+  local month = tonumber(mo) --[[@as integer]]
+  local day = tonumber(d) --[[@as integer]]
+  local hour = tonumber(h) --[[@as integer]]
+  local minute = tonumber(mi) --[[@as integer]]
+  local second = tonumber(s) --[[@as integer]]
+  if month < 1 or month > 12 or day < 1 or day > DAYS_IN_MONTH[month] + ((month == 2 and is_leap(year)) and 1 or 0) then
+    return nil
+  elseif hour > 23 or minute > 59 or second > 60 then
+    return nil
+  end
+  return days_from_civil(year, month, day) * DAY + hour * 3600 + minute * 60 + second
+end
+
+---GitHub's DateTime as epoch seconds; nil for anything that is not a valid UTC DateTime.
 ---@param v any
 ---@return integer?
 function M.parse_utc(v)
   if type(v) ~= "string" then
     return nil
   end
-  local y, mo, d, h, mi, s = v:match(STAMP .. "Z$")
-  if not y then
-    y, mo, d, h, mi, s = v:match(STAMP .. "%.%d+Z$")
-  end
-  if not y then
-    return nil
-  end
-  y, mo, d, h, mi, s = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s)
-  if mo < 1 or mo > 12 or d < 1 or d > DAYS_IN_MONTH[mo] + ((mo == 2 and is_leap(y)) and 1 or 0) then
-    return nil
-  elseif h > 23 or mi > 59 or s > 60 then
-    return nil
-  end
-  return days_from_civil(y, mo, d) * DAY + h * 3600 + mi * 60 + s
+  return instant(v:match(STAMP .. "Z$")) or instant(v:match(STAMP .. "%.%d+Z$"))
+end
+
+---parse_utc that also reads a fraction spelt with no digits (`:00.Z`) or with no point (`:00123Z`): it
+---drops whatever fraction follows the seconds, as parse_utc does, and hands parse_utc the stamp that is left.
+---@param v any
+---@return integer?
+function M.parse_utc_lenient(v)
+  local stamp = type(v) == "string" and v:match("^(.-:%d%d:%d%d)%.?%d*Z$")
+  return stamp and M.parse_utc(stamp .. "Z") or nil
 end
 
 ---Epoch seconds as `YYYY-MM-DD HH:MM:SS UTC`.

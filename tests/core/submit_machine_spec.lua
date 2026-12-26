@@ -1,11 +1,13 @@
--- core/submit_machine: LC-1, review submission as a typed reducer (AD-5). Pure: states and events are
--- plain tables, time arrives as `queried_at`.
+-- core/submit_machine: LC-1, review submission as a typed reducer (AD-5, AD-6). Pure: states and events
+-- are plain tables, time arrives as `queried_at`.
 --
 -- The table below is the plan's LC-1 transition table, written out independently of the machine, so
--- the properties check the machine against the plan rather than against itself. With the accepted
--- review advisory applied: `claim_lost` is split into `claim_lost_record` (a live record exists, to
--- hydrate(existing) = unknown) and `claim_lost_none` (no record, to hydrate(nil) = idle), so every row
--- has one destination except `unmatched`, whose destination is the reducer's settle-window guard.
+-- the properties check the machine against the plan rather than against itself. `claim_lost` is two
+-- events (a live record exists: hydrate(existing) = unknown; none: hydrate(nil) = idle), so every row
+-- has one destination except `unmatched`, whose destination is the settle-window guard. `unmatched` is
+-- its own step, `sm.unmatched(state, queried_at)`, which names the next action; every other event goes
+-- through `sm.transition`. `take` below feeds each event to the function LC-1 gives it, so one table
+-- judges both.
 
 local sm = require("lookout.core.submit_machine")
 
@@ -32,6 +34,14 @@ local DECLARED = {
 local EVENT_KINDS = vim.tbl_keys(DECLARED)
 table.sort(EVENT_KINDS)
 
+---Every event `transition` takes: all of LC-1's but unmatched.
+local SETTLED_EVENT_KINDS = vim.tbl_filter(function(kind)
+  return kind ~= "unmatched"
+end, EVENT_KINDS)
+
+---The won claims: a `new` claim (record) and a `replace` claim (replaced). Only they enter `recorded`.
+local WON_CLAIM = { record = true, replaced = true }
+
 ---States in which the orchestrator has I/O in flight: a send, a reconciling query, a replace claim.
 local AWAITING_IO = { sent = true, reconciling = true, replacing = true }
 
@@ -41,6 +51,26 @@ local FAILURE_EVENTS = {
   reconciling = { "reconcile_failed" },
   replacing = { "claim_lost_record", "claim_lost_none", "reconcile_failed" },
 }
+
+---The fields each state variant carries besides `kind`, by Lua type.
+local FIELDS = {
+  idle = {},
+  recorded = {},
+  sent = {},
+  posted = {},
+  rejected = {},
+  unknown = { wait_until = "number" },
+  reconciling = { record = "table" },
+  replacing = { record = "table" },
+}
+
+---One LC-1 step, through the function the machine gives the event.
+local function take(s, e)
+  if e.kind == "unmatched" then
+    return sm.unmatched(s, e.queried_at)
+  end
+  return sm.transition(s, e)
+end
 
 -- Generators ---------------------------------------------------------------------------------------
 
@@ -107,16 +137,40 @@ local function fixed_state(kind)
   return { kind = kind }
 end
 
----A fixed well-formed event of the given kind; an unmatched query starts just before FIXED_RECORD's window ends.
-local function fixed_event(kind)
+---A fixed well-formed event of the given kind; `queried_at` defaults to just before FIXED_RECORD's window ends.
+local function fixed_event(kind, queried_at)
   if kind == "retry" then
     return { kind = "retry", record = FIXED_RECORD }
   elseif kind == "unmatched" then
-    return { kind = "unmatched", queried_at = FIXED_RECORD.settle_until - 31 }
+    return { kind = "unmatched", queried_at = queried_at or FIXED_RECORD.settle_until - 31 }
   elseif kind == "claim_lost_record" then
     return { kind = "claim_lost_record", existing = FIXED_RECORD }
   end
   return { kind = kind }
+end
+
+---Fails unless `got` is the step LC-1 declares for (from, event): the illegal step naming both kinds
+---when undeclared, else a legal step to a declared destination, carrying `next` exactly when the event
+---is unmatched, tied to its state (replace: replacing{the record}; wait: unknown{settle_until}).
+local function check_step(from, e, got)
+  local event = e.kind
+  local what = ("%s --%s-->"):format(tostring(from.kind), tostring(event))
+  if not declared(from.kind, event) then
+    eq({ ok = false, illegal = { from = from.kind, event = event } }, got, what)
+    return
+  end
+  truthy(got.ok, what .. " refused")
+  truthy(vim.tbl_contains(DECLARED[event][from.kind], got.state.kind), ("%s %s is undeclared"):format(what, got.state.kind))
+  if event ~= "unmatched" then
+    eq(nil, got.next, what .. " names a next action")
+    return
+  end
+  local settle_until = from.record.settle_until
+  if e.queried_at >= settle_until then
+    eq({ ok = true, next = "replace", state = { kind = "replacing", record = from.record } }, got, what)
+  else
+    eq({ ok = true, next = "wait", state = { kind = "unknown", wait_until = settle_until } }, got, what)
+  end
 end
 
 -- Unit tests ---------------------------------------------------------------------------------------
@@ -169,24 +223,6 @@ describe("submit_machine.transition", function()
     eq({ ok = true, state = { kind = "posted" } }, sm.transition(s, { kind = "match" }))
   end)
 
-  it("unmatched before settle_until waits until settle_until", function()
-    local record = record_at(1800000031)
-    local got = sm.transition({ kind = "reconciling", record = record }, { kind = "unmatched", queried_at = 1800000030 })
-    eq({ ok = true, state = { kind = "unknown", wait_until = 1800000031 } }, got)
-  end)
-
-  it("unmatched at settle_until enters replacing with the record", function()
-    local record = record_at(1800000031)
-    local got = sm.transition({ kind = "reconciling", record = record }, { kind = "unmatched", queried_at = 1800000031 })
-    eq({ ok = true, state = { kind = "replacing", record = record } }, got)
-  end)
-
-  it("unmatched after settle_until enters replacing with the record", function()
-    local record = record_at(1800000031)
-    local got = sm.transition({ kind = "reconciling", record = record }, { kind = "unmatched", queried_at = 1800009999 })
-    eq({ ok = true, state = { kind = "replacing", record = record } }, got)
-  end)
-
   it("a won replace claim returns to recorded, from which send is legal", function()
     local got = sm.transition({ kind = "replacing", record = record_at(1800000031) }, { kind = "replaced" })
     eq({ ok = true, state = { kind = "recorded" } }, got)
@@ -237,88 +273,101 @@ describe("submit_machine.transition", function()
   it("an undeclared event kind or state kind is illegal", function()
     eq({ ok = false, illegal = { from = "idle", event = "claim_lost" } }, sm.transition({ kind = "idle" }, { kind = "claim_lost" }))
     eq({ ok = false, illegal = { from = "settled", event = "clear" } }, sm.transition({ kind = "settled" }, { kind = "clear" }))
+    eq({ ok = false, illegal = { from = "settled", event = "unmatched" } }, sm.unmatched({ kind = "settled" }, 1800000000))
+  end)
+
+  it("an unmatched event is a defect: it raises from every state, legal there or not, and names its own step", function()
+    for _, kind in ipairs(STATES) do
+      local ok, msg = pcall(sm.transition, fixed_state(kind), fixed_event("unmatched"))
+      truthy(not ok, kind .. " --unmatched--> through transition did not raise")
+      truthy(tostring(msg):find("submit_machine.unmatched", 1, true), msg)
+    end
   end)
 
   it("a malformed payload is a programming error, not a step", function()
     truthy(not pcall(sm.transition, { kind = "unknown" }, { kind = "retry" }), "retry without a record")
-    truthy(not pcall(sm.transition, { kind = "reconciling", record = record_at(1) }, { kind = "unmatched" }), "unmatched without queried_at")
+    truthy(not pcall(sm.unmatched, { kind = "reconciling", record = record_at(1) }, nil), "unmatched without queried_at")
     truthy(not pcall(sm.transition, { kind = "idle" }, { kind = "claim_lost_record" }), "claim_lost_record without existing")
   end)
 
-  it("leaves its inputs untouched", function()
+  it("leaves its inputs untouched, and so does unmatched", function()
     local record = record_at(1800000031)
     local s = { kind = "reconciling", record = record }
-    local e = { kind = "unmatched", queried_at = 1800000000 }
+    local e = { kind = "match" }
     local s_copy, e_copy = vim.deepcopy(s), vim.deepcopy(e)
     sm.transition(s, e)
+    sm.unmatched(s, 1800000000)
+    sm.unmatched(s, 1800009999)
     eq(s_copy, s)
     eq(e_copy, e)
+  end)
+end)
+
+describe("submit_machine.unmatched", function()
+  it("AS-033: before the settle window ends the next action is wait, in unknown naming settle_until", function()
+    local record = record_at(1800000031)
+    local got = sm.unmatched({ kind = "reconciling", record = record }, 1800000030)
+    eq({ ok = true, next = "wait", state = { kind = "unknown", wait_until = 1800000031 } }, got)
+  end)
+
+  it("at settle_until and after it the next action is replace, in replacing with the record", function()
+    local record = record_at(1800000031)
+    for _, queried_at in ipairs({ 1800000031, 1800009999 }) do
+      local got = sm.unmatched({ kind = "reconciling", record = record }, queried_at)
+      eq({ ok = true, next = "replace", state = { kind = "replacing", record = record } }, got, queried_at)
+    end
+  end)
+
+  it("from every state but reconciling it is the illegal step, naming no next action", function()
+    for _, kind in ipairs(STATES) do
+      if kind ~= "reconciling" then
+        eq({ ok = false, illegal = { from = kind, event = "unmatched" } }, sm.unmatched(fixed_state(kind), FIXED_RECORD.settle_until), kind)
+      end
+    end
   end)
 end)
 
 -- Property tests -----------------------------------------------------------------------------------
 
 describe("submit_machine properties", function()
-  it("over every state and event pair, accepts exactly the declared rows", function()
+  it("AS-034: over every state and event pair, transition and unmatched accept exactly the declared rows", function()
     for _, from in ipairs(STATES) do
       for _, event in ipairs(EVENT_KINDS) do
-        local got = sm.transition(fixed_state(from), fixed_event(event))
-        if declared(from, event) then
-          truthy(got.ok and vim.tbl_contains(DECLARED[event][from], got.state.kind), ("%s --%s--> not as declared"):format(from, event))
-        else
-          eq({ ok = false, illegal = { from = from, event = event } }, got, ("%s --%s-->"):format(from, event))
+        local s = fixed_state(from)
+        for _, queried_at in ipairs(event == "unmatched" and { FIXED_RECORD.settle_until - 1, FIXED_RECORD.settle_until } or { false }) do
+          local e = fixed_event(event, queried_at or nil)
+          check_step(s, e, take(s, e))
         end
       end
     end
   end)
 
-  it("accepts exactly the declared transitions, each to its declared destination", function()
+  it("AS-034: over generated walks no undeclared step is accepted, every state is a declared variant, and at most one send follows each won claim", function()
     local bogus_events = { "claim_lost", "submit", "settle", "", "RECORD" }
-    local bogus_states = { "settled", "pending", "", "IDLE" }
-    property(300, function(rand)
-      local from = rand(1, 10) == 1 and pick(rand, bogus_states) or pick(rand, STATES)
-      local event = rand(1, 10) == 1 and pick(rand, bogus_events) or pick(rand, EVENT_KINDS)
-      local s = vim.tbl_contains(STATES, from) and gen_state(rand, from) or { kind = from }
-      local around = s.record and s.record.settle_until
-      return { state = s, event = DECLARED[event] and gen_event(rand, event, around) or { kind = event } }
-    end, function(case)
-      local got = sm.transition(case.state, case.event)
-      local from, event = case.state.kind, case.event.kind
-      if declared(from, event) then
-        truthy(got.ok, ("declared %s --%s--> refused"):format(from, event))
-        truthy(vim.tbl_contains(DECLARED[event][from], got.state.kind), ("%s --%s--> %s is undeclared"):format(from, event, got.state.kind))
-      else
-        eq({ ok = false, illegal = { from = from, event = event } }, got)
-      end
-    end)
-  end)
-
-  it("every reachable state is a declared variant with exactly its fields", function()
-    local FIELDS = {
-      idle = {},
-      recorded = {},
-      sent = {},
-      posted = {},
-      rejected = {},
-      unknown = { wait_until = "number" },
-      reconciling = { record = "table" },
-      replacing = { record = "table" },
-    }
     property(300, function(rand)
       local walk = {}
       for i = 1, rand(1, 25) do
-        walk[i] = pick(rand, EVENT_KINDS)
+        walk[i] = rand(1, 10) == 1 and pick(rand, bogus_events) or pick(rand, EVENT_KINDS)
       end
       return { start = rand(0, 1) == 1 and gen_record(rand) or false, walk = walk }
     end, function(case)
       local rand = math.random -- payloads depend on the state reached; property() seeded the sequence
       local s = sm.hydrate(case.start or nil)
+      local unsent = false -- a won claim no send has followed yet
       for _, kind in ipairs(case.walk) do
-        local got = sm.transition(s, gen_event(rand, kind, s.record and s.record.settle_until))
+        local e = DECLARED[kind] and gen_event(rand, kind, s.record and s.record.settle_until) or { kind = kind }
+        local got = take(s, e)
+        check_step(s, e, got)
         if got.ok then
+          if WON_CLAIM[kind] then
+            unsent = true
+          elseif kind == "send" then
+            truthy(unsent, "a send no won claim preceded, or a second send after one claim")
+            unsent = false
+          end
           s = got.state
         end
-        local fields = truthy(FIELDS[s.kind], "undeclared state " .. tostring(s.kind))
+        local fields = FIELDS[s.kind]
         for k, v in pairs(s) do
           truthy(k == "kind" or type(v) == fields[k], ("%s carries undeclared field %s"):format(s.kind, k))
         end
@@ -327,6 +376,31 @@ describe("submit_machine properties", function()
             truthy(type(s[k]) == "table", ("%s lacks %s"):format(s.kind, k))
           end
         end
+      end
+    end)
+  end)
+
+  it("transition never answers replacing nor names a next action, from any state on any event it takes", function()
+    property(300, function(rand)
+      local s = gen_state(rand, pick(rand, STATES))
+      return { state = s, event = gen_event(rand, pick(rand, SETTLED_EVENT_KINDS)) }
+    end, function(case)
+      local got = sm.transition(case.state, case.event)
+      eq(nil, got.next)
+      truthy(not (got.ok and got.state.kind == "replacing"), "transition entered replacing")
+    end)
+  end)
+
+  it("AS-033: unmatched answers replace exactly when queried_at >= settle_until, else wait until settle_until", function()
+    property(500, function(rand)
+      local record = gen_record(rand)
+      return { record = record, queried_at = record.settle_until + rand(-3600, 3600) }
+    end, function(case)
+      local got = sm.unmatched({ kind = "reconciling", record = case.record }, case.queried_at)
+      if case.queried_at < case.record.settle_until then
+        eq({ ok = true, next = "wait", state = { kind = "unknown", wait_until = case.record.settle_until } }, got)
+      else
+        eq({ ok = true, next = "replace", state = { kind = "replacing", record = case.record } }, got)
       end
     end)
   end)
@@ -350,34 +424,6 @@ describe("submit_machine properties", function()
         else
           eq({ kind = "idle" }, s)
         end
-      end
-    end)
-  end)
-
-  it("unmatched never yields replacing before record.settle_until", function()
-    property(500, function(rand)
-      local record = gen_record(rand)
-      return { record = record, queried_at = record.settle_until + rand(-3600, 3600) }
-    end, function(case)
-      local got = sm.transition({ kind = "reconciling", record = case.record }, { kind = "unmatched", queried_at = case.queried_at })
-      if case.queried_at < case.record.settle_until then
-        eq({ ok = true, state = { kind = "unknown", wait_until = case.record.settle_until } }, got)
-      else
-        eq({ ok = true, state = { kind = "replacing", record = case.record } }, got)
-      end
-    end)
-  end)
-
-  it("replacing is entered only by unmatched at or after settle_until", function()
-    property(300, function(rand)
-      local from = pick(rand, STATES)
-      local s = gen_state(rand, from)
-      return { state = s, event = gen_event(rand, pick(rand, EVENT_KINDS), s.record and s.record.settle_until) }
-    end, function(case)
-      local got = sm.transition(case.state, case.event)
-      if got.ok and got.state.kind == "replacing" then
-        eq("unmatched", case.event.kind)
-        truthy(case.event.queried_at >= case.state.record.settle_until, "replacing before settle_until")
       end
     end)
   end)

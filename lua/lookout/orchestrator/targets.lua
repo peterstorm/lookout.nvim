@@ -25,8 +25,10 @@
 -- Every expected failure is answered as a lookout.Result; a request outside lookout.TargetRequest is the
 -- caller's defect and raises.
 --
--- Stale-work exemption (tests/matrix/stale_work_spec.lua): it draws nothing and answers Review, which
--- checks its own token after the await.
+-- A resolution is an effect flow: no tab starts it, it draws nothing, and staleness is that of Review's view
+-- flow awaiting it (tests/matrix/stale_work_spec.lua). A defect in one unpins the PR it pinned, answers
+-- local_failed{op = "targets.resolve"} and surfaces (async.answering). A resolution holds one pin: a second
+-- is such a defect.
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -34,6 +36,10 @@ local result = require("lookout.core.result")
 local target = require("lookout.core.target")
 
 local M = {}
+
+---Pins what the resolution's target needs, until it fails. Called at most once per resolution: a second
+---call raises, pinning nothing.
+---@alias lookout.targets.Pin fun(need: lookout.ObjectNeed)
 
 ---@param op string
 ---@param detail string
@@ -83,17 +89,17 @@ function M.new(objects, ports)
 
   ---PR n's target, its head and base fetched and the PR pinned.
   ---@param n integer
-  ---@param cb lookout.Callback<lookout.ReviewTarget>
-  local function resolve_pr(n, cb)
+  ---@param pin lookout.targets.Pin
+  ---@return lookout.Result<lookout.ReviewTarget>
+  local function resolve_pr(n, pin)
     local detail = async.await(function(answer)
       gh.pr(n, answer)
     end)
     if not detail.ok then
-      return cb(detail)
+      return detail
     end
     local t = target.of_detail(detail.value)
-    local held = need.pr(n)
-    objects:pin(held)
+    pin(need.pr(n))
     local steps = {
       function(answer)
         objects:fetch_pr(n, { head = t.pr.head_oid, base = t.pr.base_oid }, answer)
@@ -107,114 +113,118 @@ function M.new(objects, ports)
       end
     end
     local fetched = async.all(steps)[1]
-    if not fetched.ok then
-      objects:unpin(held)
-      return cb(fetched)
-    end
-    cb(result.ok(t))
+    return fetched.ok and result.ok(t) or fetched
   end
 
   ---A branch review of `head` from its merge base with the local `base_branch`, read from `root`.
   ---@param head lookout.CommittedHead
   ---@param base_branch string
   ---@param root string
-  ---@param cb lookout.Callback<lookout.ReviewTarget>
-  local function resolve_branch(head, base_branch, root, cb)
+  ---@return lookout.Result<lookout.ReviewTarget>
+  local function resolve_branch(head, base_branch, root)
     local tip = async.await(function(answer)
       git.resolve_rev("refs/heads/" .. base_branch, answer)
     end)
     if not tip.ok then
-      return cb(tip)
+      return tip
     end
     local held = need.oids({ head.oid, tip.value })
     if not held.ok then
-      return cb(held)
+      return held
     end
     local merge_base = async.await(function(answer)
       objects:reads(held.value).merge_base(head.oid, tip.value, answer)
     end)
     if not merge_base.ok then
-      return cb(merge_base)
+      return merge_base
     end
-    cb(result.ok({ kind = "branch", head = head, base_branch = base_branch, merge_base = merge_base.value, root = root }))
+    return result.ok({ kind = "branch", head = head, base_branch = base_branch, merge_base = merge_base.value, root = root })
   end
 
-  ---Each DefaultTarget kind's resolution, given the facts it was chosen from.
-  ---@type table<string, fun(choice: lookout.DefaultTarget, facts: lookout.GitFacts, cb: lookout.Callback<lookout.ReviewTarget>)>
+  ---@param request lookout.CatchUpRequest
+  ---@return lookout.Result<lookout.ReviewTarget>
+  local function resolve_catch_up(request)
+    return async.await(function(answer)
+      catch_up(request, answer)
+    end)
+  end
+
+  ---Each DefaultTarget kind's resolution, run inside a flow, given the facts it was chosen from.
+  ---@type table<string, fun(choice: lookout.DefaultTarget, facts: lookout.GitFacts, pin: lookout.targets.Pin): lookout.Result<lookout.ReviewTarget>>
   local DEFAULT = {
-    open_pr = function(choice, _, cb)
-      resolve_pr(choice.number, cb)
+    open_pr = function(choice, _, pin)
+      return resolve_pr(choice.number, pin)
     end,
-    since_last_look = function(choice, _, cb)
-      catch_up({ branch = choice.branch }, cb)
+    since_last_look = function(choice)
+      return resolve_catch_up({ branch = choice.branch })
     end,
-    branch = function(choice, facts, cb)
-      resolve_branch(choice.head, choice.base_branch, facts.toplevel, cb)
+    branch = function(choice, facts)
+      return resolve_branch(choice.head, choice.base_branch, facts.toplevel)
     end,
-    unborn = function(choice, _, cb)
-      cb(local_failed("review.default", ("a review is of commits, and %s has none yet"):format(choice.branch)))
+    unborn = function(choice)
+      return local_failed("review.default", ("a review is of commits, and %s has none yet"):format(choice.branch))
     end,
   }
 
-  ---Each request kind's resolution, run inside async.run; each answers `cb` exactly once.
-  ---@type table<string, fun(request: lookout.TargetRequest, cb: lookout.Callback<lookout.ReviewTarget>)>
+  ---Each request kind's resolution, run inside a flow.
+  ---@type table<string, fun(request: lookout.TargetRequest, pin: lookout.targets.Pin): lookout.Result<lookout.ReviewTarget>>
   local RESOLVE = {
-    pr = function(request, cb)
-      resolve_pr(request.number, cb)
+    pr = function(request, pin)
+      return resolve_pr(request.number, pin)
     end,
 
-    commit = function(request, cb)
+    commit = function(request)
       local sha = sha_of(request.rev)
       if not sha.ok then
-        return cb(sha)
+        return sha
       end
       local held = need.oids({ sha.value })
       if not held.ok then
-        return cb(held)
+        return held
       end
       local log = async.await(function(answer)
         objects:reads(held.value).log(sha.value, { max_count = 1 }, answer)
       end)
       if not log.ok then
-        return cb(log)
+        return log
       end
       local c = log.value[1]
       if not c then
-        return cb(local_failed("review.commit", ("git log of %s named no commit"):format(sha.value)))
+        return local_failed("review.commit", ("git log of %s named no commit"):format(sha.value))
       end
-      cb(result.ok({
+      return result.ok({
         kind = "commit",
         sha = sha.value,
         parent = c.parents[1],
         subject = c.subject,
         message = message_of(c),
         author = c.author,
-      }))
+      })
     end,
 
-    since = function(request, cb)
+    since = function(request)
       local facts = async.await(git.facts)
       if not facts.ok then
-        return cb(facts)
+        return facts
       end
       local branch = catch_up_branch(facts.value.head)
       if not branch.ok then
-        return cb(branch)
+        return branch
       end
       local from = request.rev and sha_of(request.rev)
       if from and not from.ok then
-        return cb(from)
+        return from
       end
-      catch_up({ branch = branch.value, from = from and from.value }, cb)
+      return resolve_catch_up({ branch = branch.value, from = from and from.value })
     end,
 
-    default = function(_, cb)
+    default = function(_, pin)
       local facts = async.await(git.facts)
       if not facts.ok then
-        return cb(facts)
+        return facts
       end
       local choice = target.choose_default(facts.value.head, session.default_branch(), session.open_prs())
-      DEFAULT[choice.kind](choice, facts.value, cb)
+      return DEFAULT[choice.kind](choice, facts.value, pin)
     end,
   }
 
@@ -225,9 +235,22 @@ function M.new(objects, ports)
     if not resolve then
       error("targets: no resolution for request " .. vim.inspect(request), 2)
     end
-    async.run(function()
-      resolve(request, cb)
-    end)
+    local held ---@type lookout.ObjectNeed?  what this resolution pinned: its target's while it answers ok
+    local answer, on_error = async.answering(function(r)
+      if held and not r.ok then
+        objects:unpin(held)
+      end
+      cb(r)
+    end, "targets.resolve")
+    async.effect(function()
+      answer(resolve(request, function(wanted)
+        if held then
+          error("targets: a resolution pinned twice")
+        end
+        objects:pin(wanted)
+        held = wanted
+      end))
+    end, on_error)
   end
 
   return targets

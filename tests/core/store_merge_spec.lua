@@ -391,6 +391,106 @@ describe("store_merge.describe_lost", function()
   end)
 end)
 
+describe("store_merge.SECTIONS", function()
+  it("is the review document's five sections, in the order conflicts and lost entries are listed", function()
+    eq({ "drafts", "viewed", "notes", "refused", "submissions" }, store_merge.SECTIONS)
+  end)
+end)
+
+describe("store_merge.overlay", function()
+  it("lays every entry of `more` over `saved`: its rev wins an id both hold, the rest of each is kept", function()
+    local out = store_merge.overlay(
+      { drafts = { d1 = "s1", d2 = "s2" }, notes = { n = "sn" } },
+      { drafts = { d2 = "m2", d3 = "m3" }, viewed = { ["src/a.lua"] = "mv" } }
+    )
+    eq({
+      drafts = { d1 = "s1", d2 = "m2", d3 = "m3" },
+      viewed = { ["src/a.lua"] = "mv" },
+      notes = { n = "sn" },
+      refused = {},
+      submissions = {},
+    }, out)
+  end)
+
+  it("answers every section present, also when neither side holds it", function()
+    eq({ drafts = {}, viewed = {}, notes = {}, refused = {}, submissions = {} }, store_merge.overlay({}, {}))
+  end)
+
+  it("leaves out a key that is no section", function()
+    local out = store_merge.overlay({ comments = { c = "r" } }, { schema = { x = "y" } })
+    eq({ drafts = {}, viewed = {}, notes = {}, refused = {}, submissions = {} }, out)
+  end)
+
+  it("answers fresh tables and changes neither input", function()
+    local saved, more = { drafts = { d1 = "s1" } }, { drafts = { d2 = "m2" } }
+    local out = store_merge.overlay(saved, more)
+    out.drafts.d9 = "x"
+    eq({ drafts = { d1 = "s1" } }, saved)
+    eq({ drafts = { d2 = "m2" } }, more)
+  end)
+end)
+
+describe("store_merge.winners", function()
+  ---A lost entry whose winner is stored under `rev`.
+  local function entry(section, id, rev, deleted)
+    local item = deleted and { rev = rev, at = 5, deleted = true }
+      or { rev = rev, at = 5, deleted = false, value = file_draft(id) }
+    return { section = section, id = id, item = item }
+  end
+
+  it("answers nothing for no lost entry", function()
+    eq({}, store_merge.winners({}))
+  end)
+
+  it("answers each entry's winner rev under its section and id, a deleted winner's too", function()
+    eq({
+      drafts = { d1 = "w1", d2 = "w2" },
+      notes = { n = "wn" },
+    }, store_merge.winners({ entry("drafts", "d1", "w1"), entry("notes", "n", "wn", true), entry("drafts", "d2", "w2") }))
+  end)
+
+end)
+
+describe("store_merge.adopt", function()
+  ---A stored file whose save replaced d1 and deleted d2 blind, and my saved revs it never saw.
+  local function replaced_blind()
+    local base = base_doc()
+    local theirs = edit(base, 25, { put(file_draft("d1", "theirs")), del("d2") }, { "t1", "t2" })
+    local mine = { drafts = { d1 = "m-unseen-1", d2 = "m-unseen-2" }, viewed = { ["src/a.lua"] = "bv" } }
+    return mine, theirs
+  end
+
+  it("answers what lost names, and my saved revs with each lost item's winner rev laid over them", function()
+    local mine, theirs = replaced_blind()
+    local adopted = store_merge.adopt(mine, theirs)
+    eq(store_merge.lost(mine, theirs), adopted.lost)
+    eq({
+      drafts = { d1 = "t1", d2 = "t2" },
+      viewed = { ["src/a.lua"] = "bv" },
+      notes = {},
+      refused = {},
+      submissions = {},
+    }, adopted.saved)
+  end)
+
+  it("reports each replaced item once: what it adopted loses nothing against the same file", function()
+    local mine, theirs = replaced_blind()
+    local adopted = store_merge.adopt(mine, theirs)
+    eq(2, #adopted.lost)
+    eq({}, store_merge.adopt(adopted.saved, theirs).lost)
+  end)
+
+  it("keeps my saved revs, every section present, when nothing was lost, and changes neither input", function()
+    local base = base_doc()
+    local mine = { drafts = { d1 = "b1" } }
+    local adopted = store_merge.adopt(mine, base)
+    eq({}, adopted.lost)
+    eq({ drafts = { d1 = "b1" }, viewed = {}, notes = {}, refused = {}, submissions = {} }, adopted.saved)
+    eq({ drafts = { d1 = "b1" } }, mine)
+    eq(base_doc(), base)
+  end)
+end)
+
 -- Properties ---------------------------------------------------------------------------------------
 
 local IDS = { "a", "b", "c", "d" }
@@ -574,6 +674,7 @@ describe("store_merge properties", function()
         end
       end
       eq(sorted_entries(overwritten), lost_ids(store_merge.lost(one.saved, two.doc), two.doc))
+      eq({}, store_merge.adopt(store_merge.adopt(one.saved, two.doc).saved, two.doc).lost, "adopted, told once")
       eq(sorted_entries(overwritten), two.conflicts)
       eq({}, store_merge.lost(two.saved, two.doc), "the later saver loses nothing")
     end)
@@ -621,6 +722,110 @@ describe("store_merge properties", function()
           eq(not expired and item or nil, gc[section][k], section .. "/" .. k)
         end
       end
+    end)
+  end)
+end)
+
+-- AS-003: the merge a load and a save run, through the core, against the former shell path ---------------
+
+-- The oracle: shell/store.lua's parse_saved, overlay and winners as they stood before they moved into
+-- core/store_parse and core/store_merge, kept here only, so production has one copy (FR-009).
+local former = {}
+
+function former.parse_saved(ok, decoded)
+  local saved, dropped = {}, {}
+  local whole = (not ok and ("is not JSON: " .. tostring(decoded)))
+    or (type(decoded) ~= "table" and "is not a table of saved revs")
+    or nil
+  local sections = whole and {} or decoded
+  for _, section in ipairs(SECTIONS) do
+    saved[section] = {}
+    local node = sections[section]
+    if whole or (node ~= nil and type(node) ~= "table") then
+      dropped[#dropped + 1] = { kind = "section", section = section, reason = whole or "is not a table of saved revs" }
+    end
+    for id, rev in pairs(type(node) == "table" and node or {}) do
+      if type(id) == "string" and type(rev) == "string" then
+        saved[section][id] = rev
+      else
+        dropped[#dropped + 1] = { kind = "item", section = section, id = tostring(id), reason = "is not a saved rev" }
+      end
+    end
+  end
+  return saved, dropped
+end
+
+function former.overlay(saved, more)
+  local out = {}
+  for _, section in ipairs(SECTIONS) do
+    out[section] = vim.tbl_extend("force", {}, saved[section] or {}, more[section] or {})
+  end
+  return out
+end
+
+function former.winners(entries)
+  local out = {}
+  for _, e in ipairs(entries) do
+    out[e.section] = out[e.section] or {}
+    out[e.section][e.id] = e.item.rev
+  end
+  return out
+end
+
+---What the shell composed on every load and save: the lost entries, and the saved revs with their winners.
+function former.adopt(saved, theirs)
+  local lost = store_merge.lost(saved, theirs)
+  return { lost = lost, saved = former.overlay(saved, former.winners(lost)) }
+end
+
+local core = { parse_saved = require("lookout.core.store_parse").parse_saved, overlay = store_merge.overlay, adopt = store_merge.adopt }
+
+---What the store decides on a load and on a save, as JSON bytes, through `rules`: the saved revs it reads
+---from the writer's file, what it drops, the lost entries, the document it writes and the revs it keeps.
+local function store_decisions(rules, c)
+  local saved, dropped = rules.parse_saved(c.decoded_ok, c.decoded)
+  -- each a store's first call after a restart: a load, or a save, reads the saved revs from the file
+  local adopted = rules.adopt(saved, c.theirs)
+  local merged = store_merge.merge(c.base, c.mine, c.theirs, PNOW)
+  local kept = c.written and rules.overlay(adopted.saved, merged.saved) or adopted.saved
+  return {
+    saved = vim.json.encode(saved),
+    dropped = vim.json.encode(dropped),
+    lost = vim.json.encode(adopted.lost),
+    load = vim.json.encode(adopted.saved),
+    doc = vim.json.encode(merged.doc),
+    save = vim.json.encode({ kept = kept, conflicts = merged.conflicts }),
+  }
+end
+
+---A writer's saved revs file after its save of `first`, as bytes, now and then corrupted.
+local function saved_file(rand, revs)
+  local pick = rand(6)
+  if pick == 1 then
+    return "not json"
+  elseif pick == 2 then
+    revs = vim.deepcopy(revs)
+    revs[SECTIONS[rand(#SECTIONS)]] = rand(2) == 1 and 42 or { bad = 7, [1] = "r" }
+  end
+  return vim.json.encode(revs)
+end
+
+describe("AS-003: stored files merge through the core as they did through the shell", function()
+  it("AS-003: two sessions' versions merge to byte-identical results through core/store_parse and core/store_merge", function()
+    property(50, function(rand)
+      local c = gen_concurrent(rand)
+      local one, two = save_both(c.base, c.first, c.second)
+      local decoded_ok, decoded = pcall(vim.json.decode, saved_file(rand, one.saved), { luanil = { object = true, array = true } })
+      return {
+        decoded_ok = decoded_ok,
+        decoded = decoded,
+        base = one.doc,
+        mine = apply_batches(one.doc, c.later, "l", 4),
+        theirs = two.doc,
+        written = rand(4) > 1,
+      }
+    end, function(c)
+      eq(store_decisions(former, c), store_decisions(core, c))
     end)
   end)
 end)

@@ -1,6 +1,7 @@
 -- core/notice: whether a background failure is shown, once per notice key (AD-13, FR-072): the kind, and
 -- for local_failed its op's family too (ADR-0007). Pure over a seen set; shell/notify.background holds
--- the one process-wide set and adopts the set a `show` answers.
+-- the one process-wide set and adopts the set a `show` answers. And the wording of Placements' combined
+-- warning (FR-021).
 
 ---A local_failed of `op`.
 local function local_failed(op)
@@ -164,5 +165,58 @@ describe("notice.key", function()
       end
       eq(families, once)
     end)
+  end)
+end)
+
+describe("notice.unreadable_items", function()
+  ---The line for `drafts` drafts and `notes` notes; `fields` overrides the warning's others.
+  local function line(drafts, notes, fields)
+    return require("lookout.core.notice").unreadable_items(vim.tbl_extend("force", {
+      path = "src/a.lua",
+      commit = "0123456789abcdef0123456789abcdef01234567",
+      drafts = drafts,
+      notes = notes,
+      error = { kind = "local_failed", op = "show", detail = "bad object" },
+    }, fields or {}))
+  end
+
+  it("is FR-021's whole line", function()
+    eq(
+      "lookout: 2 drafts and 1 note on src/a.lua written at 0123456 are outdated, as how that file changed since "
+        .. "could not be read (local operation show failed: bad object); R reads it again",
+      line(2, 1)
+    )
+  end)
+
+  it("names only the kinds affected, one in the singular, with the verb of the whole", function()
+    for _, c in ipairs({
+      { 1, 0, "1 draft", "is" },
+      { 0, 1, "1 note", "is" },
+      { 2, 0, "2 drafts", "are" },
+      { 0, 3, "3 notes", "are" },
+      { 1, 1, "1 draft and 1 note", "are" },
+      { 1, 2, "1 draft and 2 notes", "are" },
+      { 2, 1, "2 drafts and 1 note", "are" },
+      { 12, 21, "12 drafts and 21 notes", "are" },
+    }) do
+      local want = ("lookout: %s on src/a.lua written at 0123456 %s outdated, as "):format(c[3], c[4])
+      eq(want, line(c[1], c[2]):sub(1, #want))
+    end
+  end)
+
+  it("keeps a hostile path and reason on one clean line", function()
+    local hostile = "evil\n2nd\r\n\27[31mred\0\127\194\155x\194\133nel\226\128\168ls   gap\t"
+    local clean = "evil 2nd [31mredx nel ls gap"
+    eq(
+      ("lookout: 1 note on %s written at 0123456 is outdated, as how that file changed since could not be read "):format(clean)
+        .. ("(local operation show failed: %s); R reads it again"):format(clean),
+      line(0, 1, { path = hostile, error = { kind = "local_failed", op = "show", detail = hostile } })
+    )
+  end)
+
+  it("raises for a warning about no item", function()
+    local ok, e = pcall(line, 0, 0)
+    eq(false, ok)
+    truthy(tostring(e):find("notice: a warning about no draft and no note", 1, true), tostring(e))
   end)
 end)

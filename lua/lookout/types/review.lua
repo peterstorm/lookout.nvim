@@ -10,7 +10,9 @@
 -- lookout.BufferSnapshot (types/overlay.lua, CT-2); lookout.LineRange, lookout.FileDiff
 -- (types/mapping.lua, CT-1); lookout.ReviewDoc, lookout.DocChange, lookout.ReviewKey,
 -- lookout.ReviewState (types/store.lua, CT-8); lookout.Thread, lookout.PlacedDraft, lookout.PlacedNote
--- (types/comments.lua, CT-6); lookout.Result, lookout.Callback, lookout.Token, lookout.NotifyFn, lookout.BackgroundFn
+-- (types/comments.lua, CT-6); lookout.Placements, lookout.PlacementsDeps, lookout.PlacedItems
+-- (types/placements.lua);
+-- lookout.Result, lookout.Callback, lookout.Token, lookout.NotifyFn, lookout.BackgroundFn
 -- (types/errors.lua, CT-10); lookout.Config, lookout.Sha, lookout.RepoPath (core/config.lua,
 -- core/path.lua).
 
@@ -97,8 +99,8 @@
 
 -- Effects of a key (AD-25) -----------------------------------------------------------------------------
 
----What Review:dispatch runs, in order, after review_core.decide; the tab token is called after each
----awaited effect. Closed: later phases add decide cases, not effect kinds.
+---What Review:dispatch runs, in order, after review_core.decide, in one view flow on the tab's token: a tab
+---closed at an effect's await runs none of the rest. `close` is always the only effect. Closed: later phases add decide cases, not effect kinds.
 ---@alias lookout.ReviewEffect
 ---| { kind: "apply", changes: lookout.DocChange[] }        -- through ReviewState:apply
 ---| { kind: "record_reviewed" }                           -- Review:note_review_work's write (AD-20)
@@ -106,7 +108,7 @@
 ---| { kind: "open_file", path: lookout.RepoPath, line: integer? }
 ---| { kind: "load_files" }                                -- re-read the file list of review.view (narrow, widen)
 ---| { kind: "interdiff", paths: lookout.RepoPath[] }
----| { kind: "goto_worktree", path: lookout.RepoPath, line: integer }   -- line already translated through drift
+---| { kind: "goto_worktree", path: lookout.RepoPath, line: integer }   -- an untranslated line of the version shown (the pane's cursor line, a panel hunk line's diff line, or 1 for a panel file line): Review translates it through drift when it runs the effect
 ---| { kind: "open_url", url: string }                     -- built only by core/urls.lua
 ---| { kind: "panel_item", action: lookout.PanelAction }   -- a thread or draft line: handed to ReviewHandle.on_panel_item subscribers
 ---| { kind: "refresh" }                                   -- R: session:refresh("manual"), PR detail, threads, head, state reload
@@ -307,9 +309,16 @@
 ---@field targets lookout.Targets
 ---@field reviewed lookout.Reviewed
 ---@field states fun(key: lookout.ReviewKey, token: lookout.Token): lookout.ReviewState
+---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   built once per tab, as it opens (AD-1)
 ---@field checkouts lookout.Checkouts
 ---@field branch lookout.BranchReview?
 ---@field interdiff lookout.Interdiff?
+
+---The tab's Placements as everyone but Review has it: `placed` as lookout.Placements declares it, and
+---nothing that sets the span or forgets a read. A deviation from the plan, whose handle carries the whole
+---lookout.Placements: Review keeps that on its own Tab, so only its load of the whole target sets the span.
+---@class lookout.ReviewPlacements
+---@field placed fun(self: lookout.ReviewPlacements, cb: fun(p: lookout.PlacedItems))
 
 ---What on_open subscribers (Comments) get per tab (AD-1, AD-24).
 ---@class lookout.ReviewHandle
@@ -317,6 +326,7 @@
 ---@field target lookout.ReviewTarget
 ---@field state lookout.ReviewState
 ---@field current lookout.Token                                        the tab's token
+---@field placements lookout.ReviewPlacements                          where the tab's stored drafts and notes stand (AD-1), for the signs and the note copy: answered by the tab's one Placements, which the panel reads too
 ---@field note_review_work fun()                                       AD-20: a draft saved, a reply or a submission posted
 ---@field on_panel_item fun(fn: fun(action: lookout.PanelAction)): fun()   thread and draft lines' <CR>; returns unsubscribe
 

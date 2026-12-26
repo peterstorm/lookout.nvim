@@ -325,6 +325,20 @@ local function timed(fn)
   return (vim.uv.hrtime() - t0) / 1e6
 end
 
+---Runs `fn` with vim.uv.fs_fsync answering success at once, and restores it even when `fn` raises.
+---@param fn fun()
+local function without_disk_flush(fn)
+  local fsync = vim.uv.fs_fsync
+  vim.uv.fs_fsync = function()
+    return true
+  end
+  local ok, err = pcall(fn)
+  vim.uv.fs_fsync = fsync
+  if not ok then
+    error(err, 0)
+  end
+end
+
 -- The submit view ----------------------------------------------------------------------------------------------------------
 
 describe("the submit view", function()
@@ -957,14 +971,19 @@ describe("dispatches return at once", function()
     local view = wait_for("the submit view", submit_view)
     type_body(view, BODY)
     vim.api.nvim_set_current_win(view.editor.win)
-    local monitor = tick_monitor()
-    local ms = timed(function()
-      press("<C-s>")
+    local ms, done, gap
+    -- This case bounds the wait for GitHub. The store also flushes the review file and its directory
+    -- synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
+    without_disk_flush(function()
+      local monitor = tick_monitor()
+      ms = timed(function()
+        press("<C-s>")
+      end)
+      done = vim.wait(WAIT + DELAY_MS, function()
+        return pending_header(tab) == drafts_header(0)
+      end, 5)
+      gap = monitor.stop()
     end)
-    local done = vim.wait(WAIT + DELAY_MS, function()
-      return pending_header(tab) == drafts_header(0)
-    end, 5)
-    local gap = monitor.stop()
     truthy(s_ms <= RETURN_MS, ("s returned after %.1f ms (limit %.0f)"):format(s_ms, RETURN_MS))
     truthy(ms <= RETURN_MS, ("<C-s> returned after %.1f ms (limit %.0f)"):format(ms, RETURN_MS))
     truthy(done, "the submission completes once GitHub answers")

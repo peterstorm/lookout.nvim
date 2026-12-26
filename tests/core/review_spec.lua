@@ -9,6 +9,9 @@
 --   summary        "#142 · 3/7 · 1 draft"
 --   header         PanelHeader with one Byline variant per target kind
 --   decide         total over (view, ref, target kind) x action -> { review, effects }
+--   apply_diff, worktree_candidates, worktree_file, worktree_merge
+--                  a working tree's files as I have them now (AS-069, FR-008): which paths, each file's
+--                  content and diff, and the span's files with them
 
 local function core()
   return require("lookout.core.review")
@@ -16,6 +19,7 @@ end
 
 local review_doc = require("lookout.core.review_doc")
 local review_keys = require("lookout.core.review_keys")
+local gen = require("support.gen")
 
 local HEAD = ("a"):rep(40)
 local BASE = ("b"):rep(40)
@@ -946,6 +950,256 @@ describe("review_core properties", function()
           truthy(records <= 1, "a second record_reviewed at one head")
           r = d.review
         end
+      end
+    end)
+  end)
+end)
+
+-- The working tree as I have it now (AS-069, FR-008) --------------------------------------------------------
+
+local function hunk(old_start, old_lines, new_start, new_lines)
+  return {
+    old_start = old_start,
+    old_count = #old_lines,
+    new_start = new_start,
+    new_count = #new_lines,
+    old_lines = old_lines,
+    new_lines = new_lines,
+  }
+end
+
+local function file_diff(path, status, hunks)
+  return { path = path, status = status, binary = false, hunks = hunks }
+end
+
+local function change(path, status, previous_path)
+  return { path = path, status = status, previous_path = previous_path }
+end
+
+local SKIP = { kind = "skip" }
+local THREE = { "one", "two", "three" }
+local TWO_EDITED = file_diff("src/a.lua", "M", { hunk(2, { "two" }, 2, { "TWO" }) })
+
+describe("review_core.apply_diff", function()
+  it("lays a zero-context diff's new side over its old side: a change, an insertion after a line, a deletion", function()
+    eq({ "one", "TWO", "three" }, core().apply_diff(THREE, TWO_EDITED))
+    eq({ "one", "new", "two", "three" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(1, {}, 2, { "new" }) })))
+    eq({ "zero", "one", "two", "three" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(0, {}, 1, { "zero" }) })))
+    eq({ "one", "three" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(2, { "two" }, 1, {}) })))
+    eq({ "ONE", "two", "THREE", "four" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(1, { "one" }, 1, { "ONE" }), hunk(3, { "three" }, 3, { "THREE", "four" }) })))
+  end)
+
+  it("no diff answers the base's lines, and a new file is its diff's new side", function()
+    eq(THREE, core().apply_diff(THREE, nil))
+    eq({ "a", "b" }, core().apply_diff({}, file_diff("p", "A", { hunk(0, {}, 1, { "a", "b" }) })))
+  end)
+end)
+
+---A change git reports present, as a candidate.
+local function reported(c)
+  return { kind = "reported", change = c }
+end
+
+---A loaded buffer's file git does not report, as a candidate: "M".
+local function unreported(path)
+  return { kind = "unreported", change = change(path, "M") }
+end
+
+local A = reported(change("src/a.lua", "M"))
+
+describe("review_core.worktree_candidates", function()
+  it("every change but a deletion, reported, in git's order; then each loaded file git does not report, unreported, in path order", function()
+    local changes = { change("src/b.lua", "M"), change("src/gone.lua", "D"), change("src/a.lua", "A") }
+    local got = core().worktree_candidates(changes, { "src/z.lua", "src/b.lua", "src/c.lua", "src/z.lua" })
+    eq({ reported(change("src/b.lua", "M")), reported(change("src/a.lua", "A")), unreported("src/c.lua"), unreported("src/z.lua") }, got)
+  end)
+
+  it("a loaded buffer of a deleted file or of a rename's old path is no candidate: git reported both paths", function()
+    local changes = { change("src/gone.lua", "D"), change("src/new.lua", "R", "src/old.lua") }
+    eq({ reported(change("src/new.lua", "R", "src/old.lua")) }, core().worktree_candidates(changes, { "src/gone.lua", "src/old.lua", "src/new.lua" }))
+  end)
+
+  it("changes nothing it is given", function()
+    local changes, loaded = { change("src/b.lua", "M"), change("src/gone.lua", "D") }, { "src/z.lua", "src/c.lua" }
+    local before = vim.deepcopy({ changes, loaded })
+    core().worktree_candidates(changes, loaded)
+    eq(before, { changes, loaded })
+  end)
+end)
+
+---A loaded buffer whose diff from the merge base is `diff`, asked for at most once.
+local function buffer(lines, diff)
+  local asked = 0
+  return {
+    lines = lines,
+    diff = function()
+      asked = asked + 1
+      assert(asked == 1, "a buffer's diff is asked for twice")
+      return diff
+    end,
+  }
+end
+
+---A loaded buffer the rule must never diff, since the answer needs no diff of it: its lines are the file on
+---disk (git's diff, or its reporting no change, already answers), or its path is no file git tracks.
+local function never_diffed(lines)
+  return {
+    lines = lines,
+    diff = function()
+      error("a buffer was diffed again that needed no diff")
+    end,
+  }
+end
+
+describe("review_core.worktree_file", function()
+  it("a reported file with no buffer loaded is the file on disk: the base with git's diff laid over it", function()
+    eq({ kind = "file", candidate = A, content = { "one", "TWO", "three" }, diff = TWO_EDITED }, core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED }))
+  end)
+
+  it("a reported file whose buffer holds the file's own lines keeps git's diff, and the buffer is not diffed again", function()
+    local got = core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED, buffer = never_diffed({ "one", "TWO", "three" }) })
+    eq({ kind = "file", candidate = A, content = { "one", "TWO", "three" }, diff = TWO_EDITED }, got)
+  end)
+
+  it("AS-069: a reported file whose buffer holds unsaved edits is the buffer's lines and their diff from the merge base", function()
+    local edited = { "one", "TWO", "three", "four" }
+    local diff = file_diff("src/a.lua", "M", { hunk(2, { "two" }, 2, { "TWO" }), hunk(3, {}, 4, { "four" }) })
+    eq({ kind = "file", candidate = A, content = edited, diff = diff }, core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED, buffer = buffer(edited, diff) }))
+  end)
+
+  it("AS-069: a reported file whose buffer's edits undo git's diff is kept, the buffer's lines with their empty diff: git listed it", function()
+    local none = file_diff("src/a.lua", "M", {})
+    eq({ kind = "file", candidate = A, content = THREE, diff = none }, core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED, buffer = buffer(vim.deepcopy(THREE), none) }))
+  end)
+
+  it("a new path (no base) is its diff's new side", function()
+    local n = reported(change("src/n.lua", "A"))
+    local added = file_diff("src/n.lua", "A", { hunk(0, {}, 1, { "n1", "n2" }) })
+    eq({ kind = "file", candidate = n, content = { "n1", "n2" }, diff = added }, core().worktree_file({ candidate = n, base = nil, disk_diff = added }))
+  end)
+
+  it("a reported file with no change left is still a file: git listed it", function()
+    eq({ kind = "file", candidate = A, content = THREE }, core().worktree_file({ candidate = A, base = THREE, buffer = never_diffed(THREE) }))
+  end)
+
+  it("AS-069: a file changed only in a loaded buffer's unsaved edits is the buffer's lines and their diff", function()
+    local c = unreported("src/c.lua")
+    local lines, diff = { "c1", "C2", "c3" }, file_diff("src/c.lua", "M", { hunk(2, { "c2" }, 2, { "C2", "c3" }) })
+    eq({ kind = "file", candidate = c, content = lines, diff = diff }, core().worktree_file({ candidate = c, base = { "c1", "c2" }, buffer = buffer(lines, diff) }))
+  end)
+
+  it("AS-069: a loaded buffer git does not report whose lines are the merge base's is skipped, and not diffed again", function()
+    eq(SKIP, core().worktree_file({ candidate = unreported("src/c.lua"), base = { "c1", "c2" }, buffer = never_diffed({ "c1", "c2" }) }))
+  end)
+
+  it("AS-069: a loaded buffer git does not report whose diff from the merge base is empty is skipped", function()
+    eq(SKIP, core().worktree_file({ candidate = unreported("src/empty.lua"), base = {}, buffer = buffer({ "" }, file_diff("src/empty.lua", "M", {})) }))
+  end)
+
+  it("AS-069: a loaded buffer of a path the merge base lacks and git does not report is no file git tracks: skipped, and not diffed", function()
+    eq(SKIP, core().worktree_file({ candidate = unreported("src/z.lua"), base = nil, buffer = never_diffed({ "zzz" }) }))
+  end)
+end)
+
+describe("review_core.worktree_merge", function()
+  it("each file's content, blob and diff by its candidate's path, in any order; an unreported file joins the changes in path order, a skipped one is left out", function()
+    local changes = { change("src/a.lua", "M"), change("src/gone.lua", "D") }
+    local gone = file_diff("src/gone.lua", "D", { hunk(1, { "x" }, 0, {}) })
+    local diffs = { ["src/a.lua"] = TWO_EDITED, ["src/gone.lua"] = gone }
+    local c_diff = file_diff("src/c.lua", "M", { hunk(2, { "c2" }, 2, { "C2" }) })
+    local d_diff = file_diff("src/d.lua", "M", { hunk(1, { "d1" }, 1, { "D1" }) })
+    local files = {
+      { kind = "file", candidate = unreported("src/d.lua"), content = { "D1" }, diff = d_diff, blob = BLOB.user },
+      SKIP,
+      { kind = "file", candidate = unreported("src/c.lua"), content = { "c1", "C2" }, diff = c_diff, blob = BLOB.token },
+      { kind = "file", candidate = A, content = { "one", "TWO", "three" }, diff = TWO_EDITED, blob = BLOB.auth },
+    }
+    local before = vim.deepcopy({ changes, diffs, files })
+    eq({
+      changes = { change("src/a.lua", "M"), change("src/gone.lua", "D"), change("src/c.lua", "M"), change("src/d.lua", "M") },
+      blobs = { ["src/a.lua"] = BLOB.auth, ["src/c.lua"] = BLOB.token, ["src/d.lua"] = BLOB.user },
+      contents = { ["src/a.lua"] = { "one", "TWO", "three" }, ["src/c.lua"] = { "c1", "C2" }, ["src/d.lua"] = { "D1" } },
+      diffs = { ["src/a.lua"] = TWO_EDITED, ["src/gone.lua"] = gone, ["src/c.lua"] = c_diff, ["src/d.lua"] = d_diff },
+    }, core().worktree_merge(changes, diffs, files))
+    eq(before, { changes, diffs, files }, "changes nothing it is given")
+  end)
+
+  it("with every answer skipped, the span's files are git's own, in new tables", function()
+    local changes, diffs = { change("src/a.lua", "M") }, { ["src/a.lua"] = TWO_EDITED }
+    local got = core().worktree_merge(changes, diffs, { SKIP, SKIP })
+    eq({ changes = changes, blobs = {}, contents = {}, diffs = diffs }, got)
+    truthy(got.changes ~= changes and got.diffs ~= diffs, "the given tables are not handed back")
+  end)
+end)
+
+describe("review_core worktree properties", function()
+  local PATHS = { "a", "b", "c", "d", "e", "f" }
+
+  ---Distinct paths, each a change (a deletion, a rename from a path no other change names, a modification
+  ---or an addition) or no change. Each path, and each rename's old path, is loaded or not, so a path that
+  ---is no change is either only loaded or in neither list.
+  local function gen_tree(rand)
+    local changes, loaded = {}, {}
+    for _, p in ipairs(PATHS) do
+      local roll = rand(1, 5)
+      if roll == 1 then
+        changes[#changes + 1] = change(p, "D")
+      elseif roll == 2 then
+        changes[#changes + 1] = change(p, "R", "old/" .. p)
+      elseif roll == 3 then
+        changes[#changes + 1] = change(p, rand(1, 2) == 1 and "M" or "A")
+      end
+      if rand(1, 2) == 1 then
+        loaded[#loaded + 1] = p
+      end
+      if roll == 2 and rand(1, 2) == 1 then
+        loaded[#loaded + 1] = "old/" .. p
+      end
+    end
+    return { changes = changes, loaded = loaded }
+  end
+
+  it("a deleted file is never a candidate; every other change is, reported; every loaded path git did not report is, once, unreported", function()
+    property(gen_tree, function(t)
+      local got = core().worktree_candidates(t.changes, t.loaded)
+      local reported_paths, seen = {}, {}
+      for _, c in ipairs(t.changes) do
+        reported_paths[c.path], reported_paths[c.previous_path or c.path] = true, true
+      end
+      for _, c in ipairs(got) do
+        local path = c.change.path
+        truthy(c.change.status ~= "D", "a deletion is a candidate: " .. path)
+        truthy(not seen[path], "a candidate twice: " .. path)
+        seen[path] = true
+        eq(reported_paths[path] and "reported" or "unreported", c.kind, path)
+      end
+      for _, p in ipairs(t.loaded) do
+        truthy(reported_paths[p] or seen[p], "a loaded path git did not report is no candidate: " .. p)
+      end
+      for _, c in ipairs(t.changes) do
+        eq(c.status ~= "D", seen[c.path] == true, c.path)
+      end
+    end)
+  end)
+
+  it("a reported file is always kept as the buffer's lines; an unreported one only when its buffer differs from the merge base; an unedited buffer is not diffed again", function()
+    property(function(rand)
+      return { base = gen.random_lines(rand, { max = 8 }), unreported = rand(1, 2) == 1, edit = rand(1, 3) }
+    end, function(c)
+      local candidate = c.unreported and unreported("p") or reported(change("p", "M"))
+      local lines, diff, loaded = vim.deepcopy(c.base), nil, nil
+      if c.edit == 1 then
+        loaded = never_diffed(lines)
+      else
+        lines[#lines + 1] = "edited"
+        diff = file_diff("p", "M", c.edit == 2 and { hunk(#c.base, {}, #lines, { "edited" }) } or {})
+        loaded = buffer(lines, diff)
+      end
+      local got = core().worktree_file({ candidate = candidate, base = c.base, buffer = loaded })
+      if c.unreported and c.edit ~= 2 then
+        eq(SKIP, got)
+      else
+        eq({ kind = "file", candidate = candidate, content = lines, diff = diff }, got)
       end
     end)
   end)

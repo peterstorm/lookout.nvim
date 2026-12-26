@@ -488,6 +488,32 @@ describe("overlay: stale work", function()
   end)
 end)
 
+describe("overlay: defects", function()
+  it("AS-027: a defect in a load surfaces on the main loop, not in the HunkCache that answered it, and the next load draws", function()
+    local w = world({ state = fresh({ PR1 }) })
+    local lines = w.buffers[1].lines
+    w.hold = true
+    w.overlay:buf_enter(1)
+    w.buffers[1].lines = nil -- the snapshot taken once the hunks answer raises
+    local real, scheduled = vim.schedule, {}
+    vim.schedule = function(f)
+      scheduled[#scheduled + 1] = f
+    end
+    local fine, why = pcall(w.release)
+    vim.schedule = real
+    truthy(fine, why)
+    eq({ 1, 0 }, { #scheduled, #w.draws })
+    local returned, raised = pcall(scheduled[1])
+    eq(false, returned)
+    truthy(tostring(raised):find("stack traceback", 1, true), tostring(raised))
+
+    w.buffers[1].lines = lines
+    w.overlay:buf_enter(1)
+    w.release()
+    eq(1, w.drawn(1))
+  end)
+end)
+
 -- Edits -----------------------------------------------------------------------------------------------
 
 describe("overlay: edits", function()
@@ -814,6 +840,24 @@ describe("overlay: peek", function()
     w.overlay:buf_changed(1)
     local p = assert(w.overlay:peek(1, 6, 1))
     eq({ "@@ -6,1 +5,1 @@", "-mine 5", "+LINE 5" }, p.diff)
+    eq(5, p.line)
+  end)
+
+  it("AS-012: an insertion, a deletion and a trailing addition each get their own hunk, numbered past a local edit", function()
+    local rewrite = {
+      old_start = 5,
+      old_count = 5,
+      new_start = 5,
+      new_count = 6,
+      old_lines = vim.list_slice(BASE, 5, 9),
+      new_lines = { "line 5", "NEW", "line 6", "line 8", "line 9", "TAIL" },
+    }
+    local w = world({ state = fresh({ PR1 }), answers = { [1] = pr_hunks({ rewrite }) } })
+    w.overlay:buf_enter(1)
+    w.edit(1, 0, 0, { "-- top" })
+    w.overlay:buf_changed(1)
+    local p = assert(w.overlay:peek(1, 6, 1))
+    eq({ "@@ -6,0 +6,1 @@", "+NEW", "@@ -8,1 +7,0 @@", "-line 7", "@@ -10,0 +10,1 @@", "+TAIL" }, p.diff)
     eq(5, p.line)
   end)
 

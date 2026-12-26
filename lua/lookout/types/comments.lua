@@ -4,12 +4,13 @@
 -- orchestrator"; AD-1, AD-6, AD-20, AD-24, AD-27; FR-050 to FR-053, FR-105). Declarations only: no file
 -- requires this module, and implementation files never redeclare these names.
 --
--- Names used here and declared by their own contracts: lookout.Result, lookout.Callback, lookout.Token,
--- lookout.NotifyFn (types/errors.lua, CT-10); lookout.LineRange, lookout.Drift, lookout.Relocation
--- (types/mapping.lua, CT-1); lookout.Sha, lookout.RepoPath, lookout.ObjectStore (types/overlay.lua,
--- CT-2); lookout.Actor (types/target.lua, CT-4); lookout.ReviewHandle (types/review.lua, CT-5);
+-- Names used here and declared by their own contracts: lookout.Callback, lookout.NotifyFn
+-- (types/errors.lua, CT-10); lookout.LineRange, lookout.Relocation (types/mapping.lua, CT-1);
+-- lookout.Sha, lookout.RepoPath, lookout.ObjectStore (types/overlay.lua, CT-2); lookout.Actor
+-- (types/target.lua, CT-4); lookout.ReviewHandle (types/review.lua, CT-5);
+-- lookout.Placements (types/placements.lua, reached through the ReviewHandle);
 -- lookout.SubmitPlan, lookout.ReviewSummary, lookout.PermittedEvent, lookout.SubmitView
--- (types/submit.lua, CT-7); lookout.Config (core/config.lua).
+-- (types/submit.lua, CT-7); lookout.Config (core/config.lua); lookout.LogPort (shell/ports.lua).
 --
 -- What CT-6's acceptance tests observe (tests/acceptance/comments_spec.lua) is declared in the sections
 -- "On screen" and "The GitHub boundary" below; the rest is the cross-module surface consumers import.
@@ -40,7 +41,7 @@
 -- file as the tab showed it for that head: RIGHT, the head's file at `commit`; LEFT, the base's file
 -- GitHub diffed `commit` against (the merge base). A line draft keeps `snapshot`, the code it was
 -- written against (#snapshot == the lines it covers, FR-105), so an outdated draft can quote it without
--- reading git. Relocation is never stored: drafts.place computes it (AD-6).
+-- reading git. Relocation is never stored: core/placement computes it (AD-6).
 
 ---A file-level comment (C, or an outdated draft posted as a file-level comment).
 ---@class lookout.FileDraft
@@ -118,10 +119,11 @@
 
 -- Placement (AD-6, AD-27): computed, never stored ----------------------------------------------------------
 
----A draft as the tab shows it. A line draft never reaches drawing, the panel or submission unplaced:
----its relocation from its commit to the loaded head is always attached. `anchored` and `drifted` carry
----the range it is drawn on (drifted: the lines moved, the panel marks it ↷); `outdated` lists it in the
----panel's Outdated section quoting its snapshot.
+---A draft as the tab shows it. A line draft never reaches the signs or the panel unplaced: its relocation
+---from its commit to the loaded head is always attached. `anchored` and `drifted` carry the range it is
+---drawn on (drifted: the lines moved, the panel marks it ↷); `outdated` lists it in the panel's Outdated
+---section quoting its snapshot. The submission takes no PlacedDraft: submit.plan positions the document's
+---Drafts themselves, on the PR's diff from its merge base.
 ---@alias lookout.PlacedDraft lookout.PlacedFileDraft | lookout.PlacedLineDraft
 
 ---@class lookout.PlacedFileDraft
@@ -367,14 +369,16 @@
 -- The Comments orchestrator (orchestrator/comments.lua) -----------------------------------------------------------
 --
 -- One per Session, built by wiring/comments.lua and subscribed to review:on_open. Every method returns at
--- once (NFR-001); after every await it calls the tab's handle.current() and drops stale work. Drafts and
--- refused replies change only through handle.state:apply({ put_draft | delete_draft | put_refused |
--- delete_refused }); threads through handle.state:set_threads. Drafts are placed whenever the tab loads
--- a head other than a draft's commit (open, R). A saved draft, a posted reply and a posted submission
--- call handle.note_review_work() (AD-20).
+-- once (NFR-001) and does nothing to a closed tab; work that awaits runs in view flows on the tab's
+-- handle.current, which end with the tab. The user's edits of drafts and refused replies are stored through
+-- handle.state:apply({ put_draft | delete_draft | put_refused | delete_refused }). A submission writes the
+-- document through handle.state:claim_submission and settle_submission, and a posted settle ends the drafts
+-- it sent. Threads change through handle.state:set_threads. Where drafts and notes stand comes from the
+-- handle's Placements (types/placements.lua), for the signs and for y; Comments reads no item drift. A
+-- saved draft, a posted reply and a posted submission call handle.note_review_work() (AD-20).
 
 ---@class lookout.CommentsOrchestrator
----@field attach fun(self: lookout.CommentsOrchestrator, h: lookout.ReviewHandle)                   on_open: read threads, place drafts, draw signs, handle panel items
+---@field attach fun(self: lookout.CommentsOrchestrator, h: lookout.ReviewHandle)                   on_open: read threads, draw signs where the handle's Placements stand the drafts, handle panel items
 ---@field compose fun(self: lookout.CommentsOrchestrator, tab: integer, req: lookout.ComposeRequest, at: lookout.ComposerAnchor)   c, S, C; resumes a draft on the same range
 ---@field edit fun(self: lookout.CommentsOrchestrator, tab: integer, draft_id: string)              <CR> on a Pending or Outdated entry
 ---@field to_file fun(self: lookout.CommentsOrchestrator, tab: integer, draft_id: string)           C on an Outdated entry
@@ -399,24 +403,6 @@
 ---  blank lines dropped; a suggestion's block lines become its replacement).
 ---resume(drafts, req): the draft req would edit (same path, side and range; for C the file draft of the
 ---  path), or nil.
----Where a stored draft or note stands against the file the tab loaded (AD-6). Tagged, so "written at the
----loaded head" and "its drift could not be read" can never be confused:
----  head:       its commit is the loaded head: the stored lines stand (anchored)
----  drift:      the drift from the file its numbers count to the loaded one
----  unreadable: that drift could not be read: a line draft or note is outdated, never placed at its
----              stored lines
----@alias lookout.DraftDrift
----| { kind: "head" }
----| { kind: "drift", drift: lookout.Drift }
----| { kind: "unreadable" }
-
----place(d, at): `at` places d against the same side's file the tab loaded (lookout.DraftDrift); the drift
----  runs from the file d's numbers count (its side at d.commit, per "Drafts" above). A RIGHT draft takes the
----  head file's drift from d.commit to the loaded head; a LEFT draft takes the base file's drift, from
----  the base d.commit was diffed against to the base the tab loaded (identity when the base did not
----  move). anchor relocation through drift (AD-6): same → anchored, moved → drifted, any changed or gone
----  line → outdated; unreadable → outdated. A file draft ignores `at`. place_all places each line draft through
----  drift_of(d.side, d.commit, d.path), so a LEFT draft never meets a head file's drift.
 ---to_file(d, head): the file-level draft an outdated draft becomes: same id and path, RIGHT side,
 ---  commit = head (the head the tab loaded), body = d.body, a blank line, then the snapshot as a fenced
 ---  code block (FR-053, FR-105).
@@ -426,9 +412,6 @@
 ---@field with_text fun(d: lookout.Draft, lines: string[]): lookout.Draft
 ---@field composer_model fun(d: lookout.Draft): lookout.ComposerModel
 ---@field resume fun(drafts: lookout.Draft[], req: lookout.ComposeRequest): lookout.Draft?
----@field relocation fun(a: lookout.LinesAnchor, at: lookout.DraftDrift): lookout.Relocation   the one placement rule: head → its own lines; drift whose old side holds them → anchor.relocate; old side lacking them or unreadable → outdated (notes.place answers through it)
----@field place fun(d: lookout.Draft, at: lookout.DraftDrift): lookout.PlacedDraft
----@field place_all fun(drafts: lookout.Draft[], drift_of: fun(side: lookout.Side, commit: lookout.Sha, path: lookout.RepoPath): lookout.DraftDrift): lookout.PlacedDraft[]
 ---@field to_file fun(d: lookout.LineDraft, head: lookout.Sha): lookout.FileDraft
 
 ---require("lookout.core.threads")
@@ -444,5 +427,4 @@
 
 ---require("lookout.core.notes") (Phase 7)
 ---@class lookout.NotesModule
----@field place fun(n: lookout.Note, at: lookout.DraftDrift): lookout.PlacedNote   head → anchored; unreadable → outdated (never copied or shown at its stored range)
----@field markdown fun(notes: lookout.Note[], quote: fun(path: lookout.RepoPath, range: lookout.LineRange): string[]): string
+---@field markdown fun(notes: lookout.Note[]): string

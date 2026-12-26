@@ -353,6 +353,19 @@ edits in a branch review), the draft follows it (shown `↷` moved) or, when
 its lines were rewritten, lands in Outdated with the code it was written
 on. A draft is never placed on different code.
 
+                                                           *lookout-outdated*
+To follow a draft or note, lookout reads how its file changed since the
+commit it was written at. When that cannot be read (the commit is gone after
+a force-push, say), the drafts and notes that need it land in Outdated too,
+and one warning per file and commit says how many, and why:
+>
+    lookout: 2 drafts and 1 note on <path> written at <sha7> are outdated,
+    as how that file changed since could not be read (<why>); R reads it
+    again
+<
+It names only the kinds affected (`1 draft on … is outdated`) and shows once
+until `R` in the panel, or Neovim regaining focus, reads the change again.
+
 On a commit, a branch or a catch-up there is no PR to post to: the same keys
 write local notes, kept the same way. `y` in the panel copies every note as
 markdown, each with its `path:line` and quoted code.

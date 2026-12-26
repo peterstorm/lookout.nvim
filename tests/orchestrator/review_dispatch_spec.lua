@@ -92,7 +92,41 @@ describe("Review:dispatch", function()
     end
   end)
 
-  it("stops at a stale token: a tab closed while <Space> saves draws nothing after", function()
+  it("a <Space> whose save fails and a reload that fails each say why once at ERROR, and the tab stays open", function()
+    local failed = { kind = "local_failed", op = "store", detail = "the lock is held" }
+    for _, case in ipairs({
+      {
+        name = "save",
+        run = function(w, tab)
+          local saves = 0
+          function w.store.save(_, _, _, cb)
+            saves = saves + 1
+            cb(err(failed))
+          end
+          w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+          eq(1, saves, "<Space> saves")
+        end,
+      },
+      {
+        name = "reload",
+        run = function(w, tab)
+          w.store.fail_load = failed
+          w.review:reload_state(tab)
+          eq(2, w.store.loads, "the reload reads the store")
+        end,
+      },
+    }) do
+      local w = world()
+      local tab = open_pr(w)
+      eq({}, w.notes, case.name)
+      case.run(w, tab)
+      eq({ { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes, case.name)
+      eq({}, w.view.closed, case.name)
+      truthy(w.review:handle(tab) ~= nil, case.name .. ": the review is still open")
+    end
+  end)
+
+  it("AS-023: a tab closed while <Space> saves runs none of its later effects", function()
     local w = world()
     local tab = open_pr(w)
     local shown, draws = #w.view.shown, w.view.draws
@@ -103,6 +137,33 @@ describe("Review:dispatch", function()
     eq(draws, w.view.draws)
     eq(shown, #w.view.shown)
     eq({}, w.reviewed.records)
+  end)
+
+  it("AS-023, AS-024: gF closed while the working tree's diff is read opens nothing; its tab open, it opens the file once", function()
+    for _, closes in ipairs({ true, false }) do
+      local w = world()
+      local tab = open_pr(w)
+      w.g.holding.diff = true
+      w.review:dispatch(tab, "goto_worktree", { tab = tab, buf_kind = "object", line = 2 })
+      eq({}, w.view.gotos, "the diff is out")
+      if closes then
+        w.review:close(tab)
+      end
+      w.g.release()
+      eq(closes and {} or { { abs = "/repo/src/a.lua", line = 2 } }, w.view.gotos)
+      eq({}, w.notes)
+    end
+  end)
+
+  it("AS-024: a key pressed twice while the first is out: both answers arrive, and only the later view is drawn", function()
+    local w = world()
+    local tab = open_pr(w)
+    w.g.holding.diff_files = true
+    w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+    w.review:dispatch(tab, "widen", panel_ctx(tab))
+    w.g.release()
+    truthy(has_line(w.view.panels[tab], "src/b.lua"), "the whole PR's files stay")
+    truthy(not has_line(w.view.panels[tab], "Narrowed"), vim.inspect(texts(w.view.panels[tab])))
   end)
 
   it("t shows the same file side by side, attaching its base buffer, and t again goes back", function()
@@ -425,6 +486,37 @@ describe("Review:dispatch", function()
     w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
     eq({ "one", "two", "three" }, last_shown(w).file.base_lines, "the file at the reviewed head")
     eq(need.pr_oids(142, { C1 }).value, w.objects.needs[#w.objects.needs])
+  end)
+
+  it("AS-024: an interdiff still out when a commit is narrowed to never draws; not superseded, it does", function()
+    for _, superseded in ipairs({ true, false }) do
+      local w = world()
+      w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
+      local answer ---@type lookout.Callback<{ diffs: lookout.FileDiff[], rebased: boolean }>?
+      function w.interdiff.compute(_, _, _, _, _, cb)
+        answer = cb
+      end
+      local tab = open_pr(w)
+      local before = #w.view.log
+      w.review:dispatch(tab, "interdiff", panel_ctx(tab))
+      if superseded then
+        w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+        truthy(has_line(w.view.panels[tab], "Narrowed"), vim.inspect(texts(w.view.panels[tab])))
+      end
+      -- the interdiff lists src/b.lua alone, C2 src/a.lua alone: each panel's files name the view they are of
+      assert(answer, "Interdiff is asked")(ok({
+        diffs = { { path = "src/b.lua", status = "M", binary = false, hunks = { { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "b" }, new_lines = { "b1" } } } } },
+        rebased = false,
+      }))
+      local lines = w.view.panels[tab]
+      eq(superseded, has_line(lines, "Narrowed"), vim.inspect(texts(lines)))
+      eq(superseded, has_line(lines, "src/a.lua"), vim.inspect(texts(lines)))
+      local drew = vim.tbl_filter(function(d)
+        return d.what == "panel" and (has_line(d.lines, "Interdiff  ") or has_line(d.lines, "src/b.lua"))
+      end, vim.list_slice(w.view.log, before + 1))
+      eq(not superseded, #drew > 0, "the interdiff draws only when nothing superseded it")
+      eq({}, w.notes)
+    end
   end)
 
   it("i after a rebase says the interdiff includes base-branch changes", function()

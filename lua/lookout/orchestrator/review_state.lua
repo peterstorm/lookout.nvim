@@ -10,8 +10,8 @@
 -- item. Those conflicts stay in the merge base (`rebase`), so the save that stores the edits reports them
 -- and the other session is told, by its lost check, that its edit was replaced. Failures the store answers
 -- (a held lock, a saved-revs file it cannot read or write, a readonly file) reach the caller's callback as
--- they came; a defect raised while an operation runs (a subscriber's) answers its caller local_failed once
--- and then surfaces.
+-- they came; a defect raised while an operation runs (a subscriber's too) answers its caller local_failed
+-- once, then surfaces, and the operations queued behind it still run.
 --
 -- A readonly document (FR-101) is written like any other: the store re-reads the file under its lock and
 -- refuses every write to one it cannot parse or that a later lookout wrote, naming the file and why, and
@@ -19,11 +19,12 @@
 -- shown in memory as after any failed save.
 --
 -- Fan-out: every change of the held document calls the subscribers with it, so each sees the same last
--- document: `loaded` (load), `reloaded` (reload), `saved` (an apply, a claim, a settle) and `threads`
--- (set_threads). After every store answer the tab's token is called; once it is stale, or the tab closed,
--- nothing is fanned out, and the caller is still answered (it checks its own token). Calls made after
--- `close` are refused without reaching the store; calls queued before it still run, so an edit the user
--- made is stored.
+-- document: `loaded` (load), `reloaded` (reload), `saved` (an apply, whether or not its save succeeded; a
+-- successful claim or settle) and `threads` (set_threads). An operation is an effect flow: it runs to its end and answers its caller whatever the tab
+-- does (the caller checks its own token), so an edit the user made is stored even when the tab closes first.
+-- The fan-out is a view flow on the tab's token, started once the store answered: a tab gone stale, or
+-- closed, fans nothing out. A subscriber that raises does not keep the others from hearing. Calls made after
+-- `close` are refused without reaching the store; calls queued before it still run.
 
 local async = require("lookout.async")
 local repo = require("lookout.core.repo")
@@ -72,16 +73,32 @@ function M.new(key, ports, token)
     return result.err({ kind = "local_failed", op = op, detail = ("the review %s %s"):format(name, why) })
   end
 
+  ---Calls every subscriber with the held document; what they raised is raised here, after the last of them.
   ---@param why lookout.ReviewStateWhy
   local function fan_out(why)
-    if closed or not held then
-      return
-    end
-    local doc = held.doc
-    for _, s in ipairs(vim.list_slice(subscribers)) do
-      if s.active then
-        s.fn(doc, why)
+    local defect ---@type string?
+    async.view(token, function()
+      if closed or not held then
+        return
       end
+      local doc = held.doc
+      local defects = {} ---@type string[]
+      for _, s in ipairs(vim.list_slice(subscribers)) do
+        if s.active then
+          local good, raised = xpcall(s.fn, debug.traceback, doc, why)
+          if not good then
+            defects[#defects + 1] = tostring(raised)
+          end
+        end
+      end
+      if #defects > 0 then
+        error(table.concat(defects, "\n"), 0)
+      end
+    end, function(msg)
+      defect = msg
+    end)
+    if defect then
+      error(defect, 0)
     end
   end
 
@@ -102,34 +119,28 @@ function M.new(key, ports, token)
   ---@field op string
   ---@field body fun(): lookout.Result
   ---@field cb lookout.Callback<any>
-  ---@field answered boolean
 
   local function run_next()
     local head = queue[1] ---@type lookout.review_state.Pending
-    local function finish()
+    local returned = false -- whether the body did: an answer before that is a defect's
+    local answer, on_error = async.answering(function(r)
+      if not returned and not r.ok and r.error.kind == "local_failed" then
+        r = refused(head.op, "stopped on a defect: " .. r.error.detail)
+      end
+      local good, raised = xpcall(head.cb, debug.traceback, r)
       table.remove(queue, 1)
       if queue[1] then
         run_next()
       end
-    end
-    async.run(function()
-      local r = head.body()
-      head.answered = true
-      head.cb(r)
-      finish()
-    end, function(msg)
-      -- a defect raised by a subscriber or the caller: the caller is answered once, the tab's later store
-      -- operations still run, and the defect surfaces (with the callback's own, when answering it raised)
-      if not head.answered then
-        head.answered = true
-        local answered, cb_msg = pcall(head.cb, refused(head.op, "stopped on a defect: " .. msg:match("[^\n]*")))
-        if not answered then
-          msg = ("%s\nand its caller's callback raised on that answer: %s"):format(msg, tostring(cb_msg))
-        end
+      if not good then
+        error(raised, 0)
       end
-      finish()
-      error(msg, 0)
-    end)
+    end, head.op)
+    async.effect(function()
+      local r = head.body()
+      returned = true
+      answer(r)
+    end, on_error)
   end
 
   ---Runs `body` after the tab's earlier store operations and answers `cb` with its Result; refused once closed.
@@ -140,7 +151,7 @@ function M.new(key, ports, token)
     if closed then
       return cb(refused(op, "is closed"))
     end
-    queue[#queue + 1] = { op = op, body = body, cb = cb, answered = false }
+    queue[#queue + 1] = { op = op, body = body, cb = cb }
     if #queue == 1 then
       run_next()
     end
@@ -152,14 +163,11 @@ function M.new(key, ports, token)
     local r = async.await(function(cb)
       ports.store.load(key, cb)
     end)
-    local current = token()
     if not r.ok then
       return r
     end
     adopt(r.value.loaded)
-    if current then
-      fan_out(why)
-    end
+    fan_out(why)
     return result.ok(held)
   end
 
@@ -173,14 +181,11 @@ function M.new(key, ports, token)
       return refused(op, "is not loaded")
     end
     local r = async.await(start)
-    local current = token()
     if not r.ok then
       return r
     end
     adopt({ kind = "writable", doc = r.value.doc })
-    if current then
-      fan_out("saved")
-    end
+    fan_out("saved")
     return r
   end
 
@@ -217,14 +222,11 @@ function M.new(key, ports, token)
       local r = async.await(function(done)
         ports.store.save(key, base, mine, done)
       end)
-      local current = token()
       if r.ok then
         base = r.value.doc
         held = { kind = "writable", doc = r.value.doc }
       end
-      if current then
-        fan_out("saved")
-      end
+      fan_out("saved")
       return r.ok and result.ok(held.doc) or r
     end, cb)
   end

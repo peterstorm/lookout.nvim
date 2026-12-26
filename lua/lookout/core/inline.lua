@@ -1,6 +1,7 @@
 -- core/inline: a head file drawn over itself, the review tab's inline pane (FR-033, AS-025). Pure.
 --
--- The buffer holds exactly the head's lines; what the base had instead comes from the drift (AD-6):
+-- The buffer holds exactly the head's lines; what the base had instead comes from the drift's changes
+-- (AD-6, drift.changes):
 --   * virt_lines: each change's deleted base lines, shown above head line `above`. `above` runs from 1 to
 --     #head + 1, where #head + 1 means below the last line (a deletion that ends the file).
 --   * added: every head line a change brought in, ascending.
@@ -21,51 +22,13 @@ local M = {}
 ---Unchanged lines kept open on each side of a change.
 local CONTEXT = 3
 
----One change: base lines old_before+1 .. old_before+old_count became head lines
----new_before+1 .. new_before+new_count. One count may be 0, never both.
----@class lookout.inline.Change
----@field old_before integer
----@field old_count integer
----@field new_before integer
----@field new_count integer
-
----The changes between base and head, in order, read from the drift's line translations: a base line
----the drift keeps (same or moved) is unchanged, and between two kept lines lies at most one change.
----@param base string[]
----@param head string[]
----@return lookout.inline.Change[]
-local function changes(base, head)
-  local d = drift.compute(base, head)
-  local found, last_old, last_new = {}, 0, 0
-  ---The next kept pair: base line `old` is head line `new`.
-  local function keep(old, new)
-    if old > last_old + 1 or new > last_new + 1 then
-      found[#found + 1] = {
-        old_before = last_old,
-        old_count = old - last_old - 1,
-        new_before = last_new,
-        new_count = new - last_new - 1,
-      }
-    end
-    last_old, last_new = old, new
-  end
-  for n = 1, #base do
-    local t = drift.translate_line(d, n)
-    if t.kind == "same" or t.kind == "moved" then
-      keep(n, t.line)
-    end
-  end
-  keep(#base + 1, #head + 1) -- both ends are kept
-  return found
-end
-
 ---@param base string[]
 ---@param head string[]
 ---@return lookout.InlineRender
 function M.render(base, head)
   local r = { virt_lines = {}, added = {}, words = {}, folds = {}, hunks = {} }
   local open_until = 0 -- the last head line kept open so far
-  for _, c in ipairs(changes(base, head)) do
+  for _, c in ipairs(drift.changes(drift.compute(base, head))) do
     if c.old_count > 0 then
       r.virt_lines[#r.virt_lines + 1] =
         { above = c.new_before + 1, lines = vim.list_slice(base, c.old_before + 1, c.old_before + c.old_count) }

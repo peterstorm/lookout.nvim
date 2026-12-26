@@ -239,6 +239,22 @@ local function blame(h, snap, line)
   return got
 end
 
+---Runs `fn` with vim.schedule collecting instead of scheduling: the errors the scheduled functions raise.
+local function surfaced(fn)
+  local real, scheduled = vim.schedule, {}
+  vim.schedule = function(f)
+    scheduled[#scheduled + 1] = f
+  end
+  local fine, why = xpcall(fn, debug.traceback)
+  vim.schedule = real
+  truthy(fine, why)
+  return vim.tbl_map(function(f)
+    local returned, e = pcall(f)
+    eq(false, returned, "only a defect is scheduled")
+    return tostring(e)
+  end, scheduled)
+end
+
 -- Blame to PR (US9, FR-060, FR-104) ------------------------------------------------------------------------
 
 describe("blame", function()
@@ -459,6 +475,40 @@ describe("blame stale work (NFR-006)", function()
     w.release()
     eq(1, #got)
   end)
+end)
+
+describe("blame at each of its awaits", function()
+  local PORTS = { "resolve_rev", "blame_line", "commit_prs_get", "commit_prs", "commit_prs_put" }
+
+  ---How many calls each port took.
+  local function counts(w)
+    local out = {}
+    for _, name in ipairs(PORTS) do
+      out[name] = count(w, name)
+    end
+    return out
+  end
+
+  for _, held in ipairs(PORTS) do
+    it(("FR-031: a blame left while %s is out ends there: no further port is asked and nobody is answered"):format(held), function()
+      for _, left in ipairs({ false, true }) do
+        local w = world()
+        w.blame["src/user.lua:3"] = ok(porcelain(sha(7), "Add login form"))
+        w.prs[sha(7)] = ok({ merged_pr(120) })
+        w.hold[held] = true
+        local h = new_history(w)
+        local got = blame(h, snapshot({ bufnr = 5 }), 3)
+        local before = counts(w)
+        eq(1, before[held])
+        if left then
+          h:buf_leave(5)
+        end
+        w.release()
+        eq(left and 0 or 1, #got, left and "left" or "control: not left")
+        eq(left and before or { resolve_rev = 1, blame_line = 1, commit_prs_get = 1, commit_prs = 1, commit_prs_put = 1 }, counts(w))
+      end
+    end)
+  end
 end)
 
 -- Blame from a commit fugitive's blame names (AS-075) ---------------------------------------------------
@@ -886,6 +936,89 @@ describe("catch_up", function()
     eq(1, #got)
     eq(true, got[1].ok)
     eq(1, #blamed, "the blame had answered before the buffer was left")
+  end)
+end)
+
+-- Defects ------------------------------------------------------------------------------------------------
+
+describe("history defects", function()
+  local function broken()
+    error("it broke")
+  end
+
+  ---A world whose catch-up of main starts at its last-look point.
+  local function looked_world()
+    local w = catch_up_world()
+    w.refs["refs/lookout/last-look/main"] = FROM
+    return w
+  end
+
+  it("AS-027: a defect in a blame surfaces on the main loop, not in the port that answered it", function()
+    local w = world()
+    w.blame["src/user.lua:3"] = ok(porcelain(sha(7), "Add login form"))
+    w.ports.default_branch = broken
+    w.hold.blame_line = true
+    local got = blame(new_history(w), snapshot(), 3)
+    local raised = surfaced(w.release)
+    eq({ 1, 0 }, { #raised, #got })
+    truthy(raised[1]:find("it broke", 1, true), raised[1])
+  end)
+
+  it("AS-027: a defect in a catch-up answers its caller local_failed{op = 'catch_up'} once and surfaces", function()
+    local w = catch_up_world()
+    w.logs[DIRECT] = ok({ { sha = MERGE, parents = { FROM, PR_COMMIT }, subject = "Merge", author = "Bob", at = 200 } })
+    w.ports.start_picker = { choose = broken }
+    local got
+    local raised = surfaced(function()
+      got = catch_up(new_history(w), { branch = "main" })
+    end)
+    eq({ 1, 1 }, { #raised, #got })
+    eq({ "local_failed", "catch_up" }, { got[1].error.kind, got[1].error.op })
+    truthy(raised[1]:find("it broke", 1, true), raised[1])
+  end)
+
+  it("AS-027: a defect while a catch-up reads one of its commits still answers its caller, once", function()
+    local w = looked_world()
+    w.prs[DIRECT] = ok({ 7 }) -- choosing among them raises; the other commit reads well
+    local got
+    local raised = surfaced(function()
+      got = catch_up(new_history(w), { branch = "main" })
+    end)
+    eq({ 1, 1 }, { #raised, #got })
+    eq({ "local_failed", "catch_up" }, { got[1].error.kind, got[1].error.op })
+  end)
+
+  it("NFR-022: a catch-up and its reads of each commit are effect flows: none can end stale, so none takes a cleanup", function()
+    local w = looked_world()
+    local async = require("lookout.async")
+    local taken = {}
+    local function probed(holder, method)
+      local port = holder[method]
+      holder[method] = function(...)
+        taken[method] = pcall(async.on_stale, function() end)
+        return port(...)
+      end
+    end
+    probed(w.ports.git, "resolve_rev") -- awaited by the catch-up itself
+    probed(w.ports.gh, "commit_prs") -- awaited by the read of one commit
+    local got = catch_up(new_history(w), { branch = "main" })
+    eq({ 1, true }, { #got, got[1].ok })
+    eq({ resolve_rev = false, commit_prs = false }, taken)
+  end)
+
+  it("a caller raising as it is answered: the raise surfaces, and it is not answered again", function()
+    local w = looked_world()
+    w.blame["src/user.lua:3"] = ok(porcelain(sha(7), "Add login form"))
+    local h, answered = new_history(w), 0
+    local function broken_caller()
+      answered = answered + 1
+      broken()
+    end
+    local raised = surfaced(function()
+      h:blame(snapshot(), 3, broken_caller)
+      h.catch_up({ branch = "main" }, broken_caller)
+    end)
+    eq({ 2, 2 }, { #raised, answered })
   end)
 end)
 

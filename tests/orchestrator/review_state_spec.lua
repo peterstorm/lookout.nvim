@@ -1,7 +1,7 @@
 -- orchestrator/review_state (AD-24): one review tab's document and threads. The only caller of a store's
 -- load, save, claim_submission and settle_submission for review documents; its operations queue, one at a
 -- time per tab, against one merge base (the document last loaded, saved, or answered by a claim or settle);
--- the tab's token is called after every store answer, and a stale or closed tab fans nothing out.
+-- each operation runs to its end whatever the tab does (AS-025), and a stale or closed tab fans nothing out.
 --
 -- Driven through ReviewState.new over an in-memory StorePort whose documents come from the pure core
 -- (review_doc, store_merge), so its answers are what a store would answer; answers can be held to model a
@@ -242,6 +242,46 @@ local function loaded_tab(store)
   local t = tab(store or fake_store())
   value(now(t, "load"))
   return t
+end
+
+---Runs fn and the loop until what it scheduled ran; answers every error raised on a later tick, the way a
+---defect surfaces (async.surface), and raises what fn itself raises.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local original, surfaced, drained = vim.schedule, {}, false
+  vim.schedule = function(cb)
+    original(function()
+      local good, e = pcall(cb)
+      if not good then
+        surfaced[#surfaced + 1] = tostring(e)
+      end
+    end)
+  end
+  local good, e = xpcall(fn, debug.traceback)
+  vim.schedule(function()
+    vim.schedule(function() -- after what the first tick scheduled
+      drained = true
+    end)
+  end)
+  local waited = pcall(await, function()
+    return drained
+  end)
+  vim.schedule = original
+  if not good then
+    error(e, 0)
+  end
+  truthy(waited, "the scheduled work did not run")
+  return surfaced
+end
+
+---Fails unless surfaced is one error naming defect, with a traceback.
+---@param surfaced string[]
+---@param defect string
+local function surfaced_once(surfaced, defect)
+  eq(1, #surfaced, vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), surfaced[1])
 end
 
 -- Load ----------------------------------------------------------------------------------------------------------
@@ -682,110 +722,143 @@ describe("ReviewState: threads and subscribers", function()
     eq({ "a" }, called)
   end)
 
-  it("a subscriber that raises surfaces its error and leaves the queue running", function()
-    local store = fake_store()
-    local t = loaded_tab(store)
-    local raise = true
-    t.state:subscribe(function()
-      if raise then
-        error("subscriber defect")
-      end
-    end)
-    local ran, e = pcall(t.state.apply, t.state, { put_draft("d1") }, function() end)
-    eq(false, ran)
-    truthy(tostring(e):find("subscriber defect", 1, true), tostring(e))
-    raise = false
-    local doc = value(now(t, "apply", { put_draft("d2") }))
-    eq(draft("d2"), live(doc, "drafts", "d2"))
-  end)
-
-  ---Subscribes a subscriber that raises until `t.raise` is false, runs `method` (with `arg`, when it takes
-  ---one) on the tab and answers the raised error and every Result the caller got.
-  local function raising(t, method, arg, cb_raises)
+  ---Subscribes a subscriber that raises on every fan-out until t.raise is false.
+  local function subscribe_raising(t)
     t.state:subscribe(function()
       if t.raise ~= false then
         error("subscriber defect")
       end
     end)
-    local answers = {}
-    local function cb(r)
+  end
+
+  ---Runs method (with arg, when it takes one) on the tab; answers what surfaced and every Result the caller
+  ---got. With cb_raises the caller raises on each.
+  local function surfaced_and_answers(t, method, arg, cb_raises)
+    local answers, args = {}, { arg }
+    args[#args + 1] = function(r)
       answers[#answers + 1] = r
       if cb_raises then
         error("caller defect")
       end
     end
-    local ran, e
-    if arg == nil then
-      ran, e = pcall(t.state[method], t.state, cb)
-    else
-      ran, e = pcall(t.state[method], t.state, arg, cb)
-    end
-    eq(false, ran, method .. " raised nothing")
-    return tostring(e), answers
+    return surfaced_by(function()
+      t.state[method](t.state, unpack(args))
+    end), answers
   end
 
-  it("an operation whose fan-out raises answers its caller local_failed once, naming its op and the defect on one line", function()
-    for _, op in ipairs({
-      { "reload", nil, "store.load" },
-      { "apply", { put_draft("d1") }, "store.save" },
-      { "claim_submission", { kind = "new", record = record("rec1") }, "store.claim" },
-      { "settle_submission", { kind = "rejected", record_id = "rec1" }, "store.settle" },
-    }) do
+  ---Fails unless answers is one local_failed{op} naming the review and the defect on one line.
+  local function answered_defect(answers, op, defect)
+    eq(1, #answers, op .. ": answers")
+    local r = answers[1]
+    eq({ false, "local_failed", op }, { r.ok, r.error and r.error.kind, r.error and r.error.op })
+    truthy(r.error.detail:find("the review pr-7 stopped on a defect: ", 1, true), r.error.detail)
+    truthy(r.error.detail:find(defect, 1, true), r.error.detail)
+    eq(nil, r.error.detail:find("\n", 1, true), r.error.detail)
+  end
+
+  ---Each operation of a loaded tab: its method, its argument (nil: none), its op, the store method it calls.
+  local OPERATIONS = {
+    { "reload", nil, "store.load", "load" },
+    { "apply", { put_draft("d1") }, "store.save", "save" },
+    { "claim_submission", { kind = "new", record = record("rec1") }, "store.claim", "claim_submission" },
+    { "settle_submission", { kind = "rejected", record_id = "rec1" }, "store.settle", "settle_submission" },
+  }
+
+  it("AS-028: an operation whose fan-out raises answers its caller local_failed once, naming its op and the defect on one line, and surfaces it", function()
+    for _, op in ipairs(OPERATIONS) do
       local t = loaded_tab()
-      local e, answers = raising(t, op[1], op[2])
-      truthy(e:find("subscriber defect", 1, true), e)
-      eq(1, #answers, op[1] .. " left its caller unanswered")
-      local r = answers[1]
-      eq({ false, "local_failed", op[3] }, { r.ok, r.error and r.error.kind, r.error and r.error.op }, op[1])
-      truthy(r.error.detail:find("pr-7", 1, true), r.error.detail)
-      truthy(r.error.detail:find("subscriber defect", 1, true), r.error.detail)
-      eq(nil, r.error.detail:find("\n", 1, true), r.error.detail)
+      subscribe_raising(t)
+      local surfaced, answers = surfaced_and_answers(t, op[1], op[2])
+      answered_defect(answers, op[3], "subscriber defect")
+      surfaced_once(surfaced, "subscriber defect")
     end
+  end)
+
+  it("AS-028: an operation whose store call raises answers its caller local_failed once, surfaces it, and the next queued operation runs", function()
+    for _, op in ipairs(OPERATIONS) do
+      local store = fake_store()
+      local t = loaded_tab(store)
+      store.hold = true
+      local before = call(t, "claim_submission", { kind = "new", record = record("rec0") }) -- held: the next two queue
+      local surfaced, answers = surfaced_and_answers(t, op[1], op[2])
+      eq({ {}, {} }, { surfaced, answers }, op[1] .. " ran before its turn")
+      local after = call(t, "apply", { put_draft("after") })
+      local working = store[op[4]]
+      store[op[4]] = function()
+        store[op[4]] = working
+        error("store defect")
+      end
+      store.hold = false
+      surfaced = surfaced_by(store.land)
+      truthy(before.answered)
+      answered_defect(answers, op[3], "store defect")
+      surfaced_once(surfaced, "store defect")
+      eq(draft("after"), live(value(after.r), "drafts", "after"))
+      eq(draft("after"), live(store.disk, "drafts", "after"))
+    end
+  end)
+
+  it("a subscriber that raises does not keep the others from hearing, and every defect surfaces", function()
+    local t = tab(fake_store())
+    subscribe_raising(t)
+    local heard = {}
+    for _, defect in ipairs({ "second defect", false }) do
+      t.state:subscribe(function(_, why)
+        heard[#heard + 1] = why
+        if defect then
+          error(defect)
+        end
+      end)
+    end
+    local surfaced = surfaced_and_answers(t, "load")
+    eq({ "loaded", "loaded" }, heard)
+    surfaced_once(surfaced, "subscriber defect")
+    truthy(surfaced[1]:find("second defect", 1, true), surfaced[1])
+
+    local ran, e = pcall(t.state.set_threads, t.state, {})
+    eq({ "loaded", "loaded", "threads", "threads" }, heard)
+    eq(false, ran, "set_threads answers nobody: it raises the defect")
+    truthy(tostring(e):find("subscriber defect", 1, true), tostring(e))
   end)
 
   it("a fan-out that raises after a late store answer answers the caller local_failed and runs the next queued operation", function()
     local store = fake_store()
     local t = loaded_tab(store)
     store.hold = true
-    local e, answers = nil, {}
-    t.state:subscribe(function()
-      error("subscriber defect")
-    end)
-    t.state:apply({ put_draft("d1") }, function(r)
-      answers[#answers + 1] = r
-    end)
+    subscribe_raising(t)
+    local a = call(t, "apply", { put_draft("d1") })
     local b = call(t, "apply", { put_draft("d2") })
-    local ran
-    ran, e = pcall(store.land)
-    eq(false, ran)
-    truthy(tostring(e):find("subscriber defect", 1, true), tostring(e))
-    eq(1, #answers)
-    eq("local_failed", answers[1].error.kind)
+    surfaced_once(surfaced_by(store.land), "subscriber defect")
+    answered_defect({ a.r }, "store.save", "subscriber defect")
     eq(2, #store.of("save"), "the queued apply did not start")
-    pcall(store.land)
+    surfaced_once(surfaced_by(store.land), "subscriber defect")
     truthy(b.answered)
+    eq(draft("d2"), live(store.disk, "drafts", "d2"))
   end)
 
   it("a caller whose callback raises is answered once, and its error surfaces with the queue still running", function()
-    local t = loaded_tab()
-    local answers = {}
-    local ran, e = pcall(t.state.apply, t.state, { put_draft("d1") }, function(r)
-      answers[#answers + 1] = r
-      error("caller defect")
-    end)
-    eq(false, ran)
-    truthy(tostring(e):find("caller defect", 1, true), tostring(e))
+    local store = fake_store()
+    local t = loaded_tab(store)
+    store.hold = true
+    local _, answers = surfaced_and_answers(t, "apply", { put_draft("d1") }, true)
+    local b = call(t, "apply", { put_draft("d2") })
+    surfaced_once(surfaced_by(store.land), "caller defect")
     eq(1, #answers)
     truthy(answers[1].ok)
-    eq(draft("d2"), live(value(now(t, "apply", { put_draft("d2") })), "drafts", "d2"))
+    eq(2, #store.of("save"), "the queued apply did not start")
+    store.land()
+    eq(draft("d2"), live(value(b.r), "drafts", "d2"))
   end)
 
   it("when the fan-out raises and then the caller's callback raises on its local_failed answer, both errors surface and the queue runs on", function()
     local t = loaded_tab()
-    local e, answers = raising(t, "apply", { put_draft("d1") }, true)
-    eq(1, #answers)
-    truthy(e:find("subscriber defect", 1, true), e)
-    truthy(e:find("caller defect", 1, true), e)
+    subscribe_raising(t)
+    local surfaced, answers = surfaced_and_answers(t, "apply", { put_draft("d1") }, true)
+    answered_defect(answers, "store.save", "subscriber defect")
+    eq(2, #surfaced, vim.inspect(surfaced))
+    local all = table.concat(surfaced, "\n")
+    truthy(all:find("subscriber defect", 1, true), all)
+    truthy(all:find("caller defect", 1, true), all)
     t.raise = false
     eq(draft("d2"), live(value(now(t, "apply", { put_draft("d2") })), "drafts", "d2"))
   end)
@@ -815,6 +888,34 @@ describe("ReviewState: stale token and close", function()
       truthy(box.answered, op[1] .. " left its caller unanswered")
       eq(before, #t.seen, op[1] .. " fanned out after its token went stale")
     end
+  end)
+
+  it("AS-025: the saves the queue holds complete and are stored when the tab closes before they answer, and fan nothing out", function()
+    local store = fake_store()
+    local t = loaded_tab(store)
+    store.hold = true
+    local a = call(t, "apply", { put_draft("d1") })
+    local b = call(t, "apply", { put_draft("d2") }) -- queued: the store has not seen it
+    t.current = false
+    t.state:close()
+    eq(1, #store.of("save"))
+    eq({}, surfaced_by(function()
+      store.land()
+      store.land()
+    end))
+    eq(draft("d1"), live(value(a.r), "drafts", "d1"))
+    eq(draft("d2"), live(value(b.r), "drafts", "d2"))
+    eq(draft("d1"), live(store.disk, "drafts", "d1"))
+    eq(draft("d2"), live(store.disk, "drafts", "d2"))
+    eq({ "loaded" }, whys(t))
+  end)
+
+  it("threads set once the token is stale are held and fan nothing out", function()
+    local t = loaded_tab()
+    t.current = false
+    t.state:set_threads({ { id = "PRRT_1" } })
+    eq({ { id = "PRRT_1" } }, t.state:threads())
+    eq({ "loaded" }, whys(t))
   end)
 
   it("close: an answer in flight fans nothing out, a call queued before close still reaches the store, a later call is refused", function()

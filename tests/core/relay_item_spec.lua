@@ -565,3 +565,169 @@ describe("relay_item.quote_github", function()
     end)
   end)
 end)
+
+-- relay_side ------------------------------------------------------------------------------------------
+
+describe("relay_item.relay_side", function()
+  it("FR-152: GitHub's LEFT is relay's base side and RIGHT its head side; no other spelling is a side", function()
+    local ri = require("lookout.core.relay_item")
+    eq("base", ri.relay_side("LEFT"), "LEFT: the base")
+    eq("head", ri.relay_side("RIGHT"), "RIGHT: the head")
+    for _, other in ipairs({ "left", "base", "head", "" }) do
+      eq(false, (pcall(ri.relay_side, other)), "not a pane side: " .. other)
+    end
+  end)
+end)
+
+-- unified, relay_diff, all_added ----------------------------------------------------------------------
+
+---A -U0 hunk; its lines named by side and position, so each hunk's lines are its own.
+local function hunk(old_start, old_count, new_start, new_count)
+  local old, new = {}, {}
+  for i = 1, old_count do
+    old[i] = ("old %d"):format(old_start + i - 1)
+  end
+  for i = 1, new_count do
+    new[i] = ("new %d"):format(new_start + i - 1)
+  end
+  return { old_start = old_start, old_count = old_count, new_start = new_start, new_count = new_count, old_lines = old, new_lines = new }
+end
+
+local function lines_range(first, last)
+  local out = {}
+  for l = first, last do
+    out[#out + 1] = "line " .. l
+  end
+  return out
+end
+
+-- The review world's src/auth.lua diff: base lines 30-31 changed to head line 32, head line 47 added.
+local CHANGED = hunk(30, 2, 32, 1)
+local ADDED = hunk(45, 0, 47, 1)
+
+describe("relay_item.unified", function()
+  it("headers a -U0 hunk as git does: a side of one line by its start alone, else <start>,<count>", function()
+    local ri = require("lookout.core.relay_item")
+    eq({ "@@ -30,2 +32 @@", "-old 30", "-old 31", "+new 32" }, ri.unified(CHANGED), "removed lines, then added")
+    eq({ "@@ -45,0 +47 @@", "+new 47" }, ri.unified(ADDED), "an insertion: no line on the old side")
+    eq({ "@@ -5,2 +4,0 @@", "-old 5", "-old 6" }, ri.unified(hunk(5, 2, 4, 0)), "a deletion: no line on the new side")
+    eq({ "@@ -7 +7,3 @@", "-old 7", "+new 7", "+new 8", "+new 9" }, ri.unified(hunk(7, 1, 7, 3)), "one line for three")
+  end)
+end)
+
+describe("relay_item.relay_diff", function()
+  it("AS-071: head lines 40-62 hold the hunk overlapping them on the head side, its header first", function()
+    local ri = require("lookout.core.relay_item")
+    eq(
+      { kind = "hunks", lines = { "@@ -45,0 +47 @@", "+new 47" } },
+      ri.relay_diff({ CHANGED, ADDED }, "head", { first = 40, last = 62 }, lines_range(40, 62))
+    )
+  end)
+
+  it("AS-071: base lines 29-31 hold the hunk overlapping them on the base side", function()
+    local ri = require("lookout.core.relay_item")
+    eq(
+      { kind = "hunks", lines = { "@@ -30,2 +32 @@", "-old 30", "-old 31", "+new 32" } },
+      ri.relay_diff({ CHANGED, ADDED }, "base", { first = 29, last = 31 }, lines_range(29, 31))
+    )
+  end)
+
+  it("AS-071: lines no change overlaps are the selected lines, each a context line", function()
+    local ri = require("lookout.core.relay_item")
+    eq(
+      { kind = "unchanged", lines = { " line 10", " line 11", " line 12" } },
+      ri.relay_diff({ CHANGED, ADDED }, "head", { first = 10, last = 12 }, lines_range(10, 12))
+    )
+    eq({ kind = "unchanged", lines = { " a" } }, ri.relay_diff({}, "base", { first = 3, last = 3 }, { "a" }), "an empty diff")
+  end)
+
+  it("a hunk with no line on a side covers the line it follows there and the next one", function()
+    local ri = require("lookout.core.relay_item")
+    local function kind(hunks, side, line)
+      return ri.relay_diff(hunks, side, { first = line, last = line }, { "x" }).kind
+    end
+    eq("unchanged", kind({ ADDED }, "base", 44), "before the insertion point")
+    eq("hunks", kind({ ADDED }, "base", 45), "the line the insertion follows")
+    eq("hunks", kind({ ADDED }, "base", 46), "the line after it")
+    eq("unchanged", kind({ ADDED }, "base", 47), "past it")
+    eq("hunks", kind({ hunk(0, 0, 1, 2) }, "base", 1), "an insertion at the top covers line 1, never line 0")
+    eq("unchanged", kind({ hunk(0, 0, 1, 2) }, "base", 2), "and nothing past it")
+    eq("hunks", kind({ hunk(5, 2, 4, 0) }, "head", 5), "a deletion covers the head lines around it")
+  end)
+
+  it("holds every overlapping hunk, in the diff's order", function()
+    local ri = require("lookout.core.relay_item")
+    eq(
+      { kind = "hunks", lines = { "@@ -30,2 +32 @@", "-old 30", "-old 31", "+new 32", "@@ -45,0 +47 @@", "+new 47" } },
+      ri.relay_diff({ CHANGED, ADDED }, "head", { first = 30, last = 50 }, lines_range(30, 50))
+    )
+  end)
+
+  it("property: covers exactly the hunks with a line of the range on its side, each whole and in order", function()
+    local ri = require("lookout.core.relay_item")
+    ---Whether `h` covers line `l` on `side`, read line by line: its own lines, or, with none, the line it
+    ---follows and the next one (never a line before 1).
+    local function covers(h, side, l)
+      local start, count = h.new_start, h.new_count
+      if side == "base" then
+        start, count = h.old_start, h.old_count
+      end
+      if count == 0 then
+        return l >= 1 and (l == start or l == start + 1)
+      end
+      return start <= l and l < start + count
+    end
+    property(function(rand)
+      -- a -U0 diff walked down both files: unchanged gaps between hunks, each side 0 to 3 lines, never both 0
+      local hunks, old_next, new_next = {}, 1, 1
+      for i = 1, rand(0, 5) do
+        local gap = rand(i == 1 and 0 or 1, 4)
+        old_next, new_next = old_next + gap, new_next + gap
+        local old_count, new_count = rand(0, 3), rand(0, 3)
+        if old_count + new_count == 0 then
+          new_count = 1
+        end
+        local h = hunk(old_count > 0 and old_next or old_next - 1, old_count, new_count > 0 and new_next or new_next - 1, new_count)
+        hunks[i] = h
+        old_next, new_next = old_next + old_count, new_next + new_count
+      end
+      local first = rand(1, 30)
+      local last = first + rand(0, 5)
+      return { hunks = hunks, side = rand(1, 2) == 1 and "head" or "base", range = { first = first, last = last } }
+    end, function(c)
+      local selected = lines_range(c.range.first, c.range.last)
+      local want = {}
+      for _, h in ipairs(c.hunks) do
+        for l = c.range.first, c.range.last do
+          if covers(h, c.side, l) then
+            vim.list_extend(want, ri.unified(h))
+            break
+          end
+        end
+      end
+      local got = ri.relay_diff(c.hunks, c.side, c.range, selected)
+      if #want == 0 then
+        eq({ kind = "unchanged", lines = vim.tbl_map(function(l)
+          return " " .. l
+        end, selected) }, got, "no hunk overlaps: the selection as context lines")
+      else
+        eq({ kind = "hunks", lines = want }, got, "exactly the overlapping hunks")
+      end
+    end)
+  end)
+end)
+
+describe("relay_item.all_added", function()
+  it("FR-152: a root commit's file is one hunk adding every line", function()
+    local ri = require("lookout.core.relay_item")
+    local file = { "# lookout", "", "a plugin" }
+    eq({ { old_start = 0, old_count = 0, new_start = 1, new_count = 3, old_lines = {}, new_lines = file } }, ri.all_added(file))
+    eq({ "@@ -0,0 +1,3 @@", "+# lookout", "+", "+a plugin" }, ri.unified(ri.all_added(file)[1]), "as unified lines")
+    eq({ "@@ -0,0 +1 @@", "+only" }, ri.unified(ri.all_added({ "only" })[1]), "a one-line file")
+    eq(
+      { kind = "hunks", lines = { "@@ -0,0 +1 @@", "+only" } },
+      ri.relay_diff(ri.all_added({ "only" }), "head", { first = 1, last = 1 }, { "only" }),
+      "its head lines send the whole file, added"
+    )
+  end)
+end)

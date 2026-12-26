@@ -9,7 +9,9 @@
 --     through `objects:reads` answered (FR-074's one refetch ran first), so fugitive finds the object
 --     locally.
 --   * Blame: lookout's blame key in fugitive's `fugitiveblame` buffers hands the caller the commit the
---     cursor line names, read by core/history's pure parser (`parse_fugitive_blame_line`).
+--     cursor line names, read by core/history's pure parser (`parse_fugitive_blame_line`), with the git
+--     directory fugitive blamed in (lookout.BlameDir: as fugitive names it, and its real path, resolved
+--     here so core/history.foreign_blame compares plain strings).
 --
 -- This module runs no git and starts no process: fugitive reads the object, Review read it first.
 
@@ -25,13 +27,6 @@ local M = {}
 ---@field common_dir string    absolute; open_object refuses any other as local_failed
 ---@field sha lookout.Sha
 ---@field path lookout.RepoPath
-
----What the blame key found on the cursor line of a fugitiveblame buffer.
----commit: `rev` is the commit as fugitive shows it (abbreviated), `git_dir` the repository fugitive
----blamed in (nil when fugitive cannot say); no_commit: the parser read no commit off `line`.
----@alias lookout.FugitiveBlamePick
----| { kind: "commit", rev: string, git_dir: string? }
----| { kind: "no_commit", line: string }
 
 ---@class lookout.FugitiveBlameHook
 ---@field lhs string|false                        config keys.blame_pr; false maps nothing
@@ -98,15 +93,19 @@ function M.open_object(object)
   return result.ok(loaded)
 end
 
----The repository fugitive blamed in for `bufnr`, or nil.
+---The git directory fugitive blamed in for `bufnr`, as fugitive names it and as its real path (the name
+---itself when it has none: fs_realpath failed), or nil when fugitive cannot say.
 ---@param bufnr integer
----@return string?
-local function git_dir(bufnr)
+---@return lookout.BlameDir?
+local function blame_dir(bufnr)
   if vim.fn.exists("*FugitiveGitDir") == 0 then
     return nil
   end
-  local dir = vim.fn.FugitiveGitDir(bufnr)
-  return dir ~= "" and dir or nil
+  local raw = vim.fn.FugitiveGitDir(bufnr)
+  if raw == "" then
+    return nil
+  end
+  return { raw = raw, real = vim.uv.fs_realpath(raw) or raw }
 end
 
 ---@param hook lookout.FugitiveBlameHook
@@ -117,7 +116,7 @@ local function map_blame(hook, bufnr)
     local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, true)[1]
     local rev = hook.parse(line)
     if rev then
-      hook.on_pick({ kind = "commit", rev = rev, git_dir = git_dir(bufnr) })
+      hook.on_pick({ kind = "commit", rev = rev, dir = blame_dir(bufnr) })
     else
       hook.on_pick({ kind = "no_commit", line = line })
     end

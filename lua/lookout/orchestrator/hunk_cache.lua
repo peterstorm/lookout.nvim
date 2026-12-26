@@ -18,8 +18,10 @@
 -- belongs to one HEAD: a call naming another HEAD starts afresh, which bounds the cache by the PR heads
 -- and paths asked about since HEAD last moved.
 --
--- Stale-work exemption (tests/matrix/stale_work_spec.lua): it draws nothing and answers callers that
--- check their own lookout.Token after the await.
+-- Each computation of a kept answer is an effect flow: no tab starts it, it draws nothing, and staleness is
+-- the awaiting view flow's (tests/matrix/stale_work_spec.lua). A defect in one answers every caller that
+-- joined it local_failed{op = "hunks"} and surfaces (async.answering); nothing stays in flight, so the next
+-- call reads again. A caller that raises on its answer surfaces too, and keeps no other from its answer.
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -75,14 +77,20 @@ end
 
 -- Shell ---------------------------------------------------------------------------------------------
 
----@alias lookout.hunk_cache.Memo fun(key: string, compute: fun(cb: lookout.Callback<any>), cb: lookout.Callback<any>)
+---Answers `cb` with the kept value of `key`, or with what `compute`, run inside a flow, returns.
+---@alias lookout.hunk_cache.Memo<T> fun(key: string, compute: (fun(): lookout.Result<T>), cb: lookout.Callback<T>)
+
+---What the memos answer (the payloads of lookout.hunk_cache.Memos): a function's generic does not reach the
+---types of its locals, so memo's tables name these.
+---@alias lookout.hunk_cache.Value lookout.PrHunks | lookout.FileChange[] | string[]
 
 ---Answers by key, each computed once at a time: a call for a key in flight joins it, an ok answer is
 ---kept and answered at once after, a failure is answered and forgotten.
----@return lookout.hunk_cache.Memo
+---@generic T
+---@return lookout.hunk_cache.Memo<T>
 local function memo()
-  local kept = {} ---@type table<string, lookout.Ok>
-  local waiting = {} ---@type table<string, lookout.Callback<any>[]>
+  local kept = {} ---@type table<string, lookout.Ok<lookout.hunk_cache.Value>>
+  local waiting = {} ---@type table<string, lookout.Callback<lookout.hunk_cache.Value>[]>
   return function(key, compute, cb)
     if kept[key] then
       return cb(kept[key])
@@ -91,25 +99,31 @@ local function memo()
       return
     end
     waiting[key] = { cb }
-    compute(function(r)
+    local answer, on_error = async.answering(function(r)
       local cbs = waiting[key]
       waiting[key] = nil
       if r.ok then
         kept[key] = r
       end
       for _, waiter in ipairs(cbs) do
-        waiter(r)
+        local good, raised = xpcall(waiter, debug.traceback, r)
+        if not good then
+          async.surface(tostring(raised))
+        end
       end
-    end)
+    end, "hunks")
+    async.effect(function()
+      answer(compute())
+    end, on_error)
   end
 end
 
 ---What one HEAD keeps: answers by (PR head, path), rename detections by PR head, base lines by
 ---(merge base, path).
 ---@class lookout.hunk_cache.Memos
----@field hunks lookout.hunk_cache.Memo
----@field renames lookout.hunk_cache.Memo
----@field lines lookout.hunk_cache.Memo
+---@field hunks lookout.hunk_cache.Memo<lookout.PrHunks>
+---@field renames lookout.hunk_cache.Memo<lookout.FileChange[]>
+---@field lines lookout.hunk_cache.Memo<string[]>
 
 ---@param session lookout.Session
 ---@return lookout.HunkCache
@@ -144,8 +158,10 @@ function M.new(session)
     local paths = listed_paths(pr, path)
     if not paths then
       local changes = async.await(function(answer)
-        kept.renames(pr.head_oid, function(got)
-          reads.diff_files(base.value, pr.head_oid, got)
+        kept.renames(pr.head_oid, function()
+          return async.await(function(got)
+            reads.diff_files(base.value, pr.head_oid, got)
+          end)
         end, answer)
       end)
       if not changes.ok then
@@ -162,8 +178,10 @@ function M.new(session)
     local file = file_diff(diffs.value, paths[1])
     local at = base_path(file)
     local base_lines = at == nil and result.ok({}) or async.await(function(answer)
-      kept.lines(base.value .. ":" .. at, function(got)
-        reads.show(base.value, at, got)
+      kept.lines(base.value .. ":" .. at, function()
+        return async.await(function(got)
+          reads.show(base.value, at, got)
+        end)
       end, answer)
     end)
     if not base_lines.ok then
@@ -180,13 +198,8 @@ function M.new(session)
       return cb(result.err({ kind = "local_failed", op = "hunks", detail = "HEAD is on " .. current.name .. ", which has no commit yet" }))
     end
     local kept = at_head(current.oid)
-    kept.hunks(pr.head_oid .. ":" .. path, function(answer)
-      async.run(function()
-        answer(read(pr, path, current.oid, kept))
-      end, function(msg)
-        answer(result.err({ kind = "local_failed", op = "hunks", detail = vim.split(msg, "\n", { plain = true })[1] }))
-        error(msg, 0) -- a defect: its waiters are answered and it still surfaces
-      end)
+    kept.hunks(pr.head_oid .. ":" .. path, function()
+      return read(pr, path, current.oid, kept)
     end, cb)
   end
 

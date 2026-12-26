@@ -5,9 +5,9 @@
 -- disabled, unmapped by a second setup), the blame answer in the peek float and its `o` opening the
 -- PR's review, a failed blame said at ERROR, a blame dropped when its buffer is left before it answers,
 -- the same key in vim-fugitive's blame buffers (a stand-in buffer of filetype fugitiveblame: the line's
--- commit or PR, an uncommitted line, a commit the repository lacks, a blame of another repository or of
--- one fugitive cannot name, a blame buffer left before the repository is chosen, the key remapped and
--- disabled),
+-- commit or PR, an uncommitted line, a commit the repository lacks, a blame of another repository refused
+-- through the glue, a blame buffer left before the repository is chosen, the key remapped and disabled;
+-- which blames are foreign is core/history.foreign_blame's, decided in tests/core/history_spec.lua),
 -- `:Review done` and `D` acting on the current tab's catch-up and saying what they did in one line
 -- (moved, moved meanwhile by another writer, failed), and a first catch-up with no merge to start from.
 -- Last, the review world's own reads these cases and tests/acceptance lean on: focus_panel and
@@ -330,11 +330,18 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
     end, rw.floats()), "no lookout float")
   end)
 
-  case("AS-075: <leader>rb in a blame fugitive made in another repository than the current directory's says so at ERROR, naming both", function()
+  -- The glue alone: the pick's dir and the Session's common_dir reach core/history.foreign_blame, and its
+  -- refusal is said at ERROR before any git call. The rule's own cases are in tests/core/history_spec.lua.
+  case("AS-075: a blame in a repo other than the current directory's is refused at ERROR naming the raw dir, with no float and no git call naming the commit", function()
     local w = start()
-    local other = world.tmpdir("history-wiring-other") .. "/.git"
-    fugitive_blamed_in(other, function()
-      blame_buffer({ blame_line(rw.short(w.repo:rev("main"))) })
+    local short = rw.short(w.repo:rev("main"))
+    local other = world.tmpdir("history-wiring-other")
+    vim.fn.mkdir(other .. "/.git", "p")
+    local raw = world.tmpdir("history-wiring-link") .. "/other-git" -- a symlink: raw and real differ
+    assert(vim.uv.fs_symlink(other .. "/.git", raw))
+    world.git_log()
+    fugitive_blamed_in(raw, function()
+      blame_buffer({ blame_line(short) })
       press("<leader>rb")
       wait_for("a message", function()
         return #messages() > 0
@@ -343,25 +350,10 @@ describe("history wiring: the blame key in fugitive's blame buffers", function()
     settle(200)
     eq(1, #messages(), vim.inspect(messages()))
     eq(vim.log.levels.ERROR, world.notifications()[1].level)
-    truthy(has(messages()[1], other) and has(messages()[1], vim.uv.fs_realpath(w.git_dir)), messages()[1])
-    eq({}, vim.tbl_filter(function(f)
-      return f.safe
-    end, rw.floats()), "no lookout float")
-  end)
-
-  case("AS-075: <leader>rb in a blame whose repository fugitive cannot name says so at ERROR and resolves the commit nowhere", function()
-    local w = start()
-    local short = rw.short(w.repo:rev("main"))
-    blame_buffer({ blame_line(short) }) -- no FugitiveGitDir: fugitive cannot say which repository it blamed
-    world.git_log()
-    press("<leader>rb")
-    wait_for("a message", function()
-      return #messages() > 0
-    end, WAIT * 2)
-    settle(200)
-    eq(1, #messages(), vim.inspect(messages()))
-    eq(vim.log.levels.ERROR, world.notifications()[1].level)
-    truthy(vim.startswith(messages()[1], "lookout: ") and has(messages()[1], "fugitive"), messages()[1])
+    local msg = messages()[1]
+    truthy(vim.startswith(msg, "lookout: "), msg)
+    truthy(has(msg, raw), "names the raw dir fugitive gave: " .. msg)
+    truthy(has(msg, vim.uv.fs_realpath(w.git_dir)), "names the current directory's repository: " .. msg)
     eq({}, vim.tbl_filter(function(f)
       return f.safe
     end, rw.floats()), "no lookout float")

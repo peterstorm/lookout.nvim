@@ -10,6 +10,9 @@
 --   of_detail       the only constructor of the PR targets: the variant follows the PR's state (AD-27)
 --   pick_list       review requested, then mine, then the rest, each most recently updated (FR-024)
 --   hidden_line     the one renderer of `showing <shown> of <total_open> open PRs` (FR-010)
+--   is_pr           whether a ReviewTarget reviews a PR, by its kind
+--   side_commits    the commit each side of a ReviewTarget shows
+--   diff_key        what a ReviewTarget's diff is kept under: its span, or nil without a commit on a side
 
 local path = require("lookout.core.path")
 local repo = require("lookout.core.repo")
@@ -223,6 +226,53 @@ function M.hidden_line(count)
     return ("showing %d of %d open PRs"):format(count.shown, count.total_open)
   end
   return nil
+end
+
+---The ReviewTarget kinds that review a PR: each carries `pr`, and its diff runs from the merge base.
+---@type table<lookout.ReviewTargetKind, true>
+local PR_KINDS = { open_pr = true, merged_pr = true, closed_pr = true }
+
+---Whether `t` reviews a PR, by its kind; a kind outside lookout.ReviewTarget's closed set is a defect,
+---raised.
+---@param t lookout.ReviewTarget
+---@return boolean
+function M.is_pr(t)
+  local kind = t.kind
+  if PR_KINDS[kind] then
+    return true
+  elseif kind == "commit" or kind == "since_last_look" or kind == "branch" then
+    return false
+  end
+  error(("core/target: a ReviewTarget kind outside the closed set: %s"):format(tostring(kind)), 2)
+end
+
+---The commit each side of a target shows (nil: that side is the working tree, or a root commit's missing
+---base). Its diff runs from base to head, a PR's from their merge base. A narrowed view's object buffer
+---shows another commit than `head`.
+---@param t lookout.ReviewTarget
+---@return { head: lookout.Sha?, base: lookout.Sha? }
+function M.side_commits(t)
+  if M.is_pr(t) then
+    return { head = t.pr.head_oid, base = t.pr.base_oid }
+  elseif t.kind == "commit" then
+    return { head = t.sha, base = t.parent }
+  elseif t.kind == "since_last_look" then
+    return { head = t.to, base = t.from }
+  end
+  return { base = t.merge_base } -- a branch, diffed against the working tree
+end
+
+---What a target's diff is kept under: its span, `<base>...<head>` for a PR, `<base>..<head>` otherwise.
+---Nil when a side has no commit: a branch's, diffed against the working tree, and a root commit's, whose
+---diff is read from its lines.
+---@param t lookout.ReviewTarget
+---@return string?
+function M.diff_key(t)
+  local sides = M.side_commits(t)
+  if sides.head == nil or sides.base == nil then
+    return nil
+  end
+  return (M.is_pr(t) and "%s...%s" or "%s..%s"):format(sides.base, sides.head)
 end
 
 return M

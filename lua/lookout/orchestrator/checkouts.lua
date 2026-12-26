@@ -25,11 +25,10 @@
 -- never notify it again. create's failures are a user action's: answered, never passed to `background`.
 --
 -- One operation runs at a time, in call order, so a create never races a removal of the same
--- directory. A raise inside one is a defect, answered as local_failed{op = "checkouts.<op>"} so the
--- next operation still runs.
---
--- Stale-work exemption (tests/matrix/stale_work_spec.lua): it draws nothing and answers callers that
--- check their own lookout.Token after the await.
+-- directory. Each is an effect flow: no tab owns it and it draws nothing. create's staleness is that of
+-- Review's view flow awaiting it (tests/matrix/stale_work_spec.lua); no flow awaits cleanup_closed or
+-- release. A defect in one is answered as local_failed{op = "checkouts.<op>"} and surfaces
+-- (async.answering), a raise in its caller's callback surfaces, and the next operation runs either way.
 
 local async = require("lookout.async")
 local index_machine = require("lookout.core.index_machine")
@@ -47,7 +46,7 @@ local M = {}
 -- Pure ----------------------------------------------------------------------------------------------
 
 ---`pr` as a PR number, or a raise naming the caller's defect.
----@param pr any
+---@param pr unknown
 ---@return integer
 local function pr_number(pr)
   local n = type(pr) == "number" and path.pr_number(pr) or nil
@@ -131,30 +130,24 @@ function M.new(session, ports)
   local waiting = {} ---@type fun()[]  operations called while one ran, in call order
 
   ---Runs `body` as a flow once every earlier operation answered, and answers what it returns.
-  ---@param op string
-  ---@param body fun(): lookout.Result
-  ---@param cb lookout.Callback<any>
+  ---@generic T
+  ---@param op "create" | "cleanup_closed" | "release"
+  ---@param body fun(): lookout.Result<T>
+  ---@param cb lookout.Callback<T>
   local function serially(op, body, cb)
     local function start()
-      local answered = false
-      local function finish(r)
-        answered = true
-        local next_op = table.remove(waiting, 1)
+      local answer, on_error = async.answering(function(r)
+        local next_op = table.remove(waiting, 1) -- before `cb`: a raise there must not stop the queue
         if next_op then
           next_op()
         else
           busy = false
         end
         cb(r)
-      end
-      async.run(function()
-        finish(body())
-      end, function(msg)
-        if answered then
-          error(msg, 0) -- raised by `cb`: the caller's
-        end
-        finish(result.err({ kind = "local_failed", op = "checkouts." .. op, detail = vim.split(msg, "\n", { plain = true })[1] }))
-      end)
+      end, "checkouts." .. op)
+      async.effect(function()
+        answer(body())
+      end, on_error)
     end
     if busy then
       waiting[#waiting + 1] = start

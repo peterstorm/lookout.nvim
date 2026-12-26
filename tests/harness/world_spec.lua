@@ -12,6 +12,12 @@ describe("world environment", function()
     eq("Lookout Test", vim.trim(require("support.system").run({ "git", "config", "--global", "user.name" }):wait().stdout))
   end)
 
+  it("git reads core.fsync as none in a fresh world repository", function()
+    local r = repo.new()
+    local got = require("support.system").run({ "git", "config", "--get", "core.fsync" }, { cwd = r.dir }):wait()
+    eq("none", vim.trim(got.stdout))
+  end)
+
   it("WAIT_MS is 1500 unless LOOKOUT_WAIT_MS says otherwise", function()
     eq(tonumber(vim.env.LOOKOUT_WAIT_MS) or 1500, world.WAIT_MS)
   end)

@@ -5,6 +5,7 @@
 --   group                      a catch-up's first-parent log as MergedPrGroups, oldest first
 --   recent_merges              the merges a first catch-up offers as start points
 --   last_look_ref              refs/lookout/last-look/<branch>
+--   foreign_blame              why a fugitive blame is not of the current directory's repository (nil: it is)
 -- The plan's `rebased` is not here: Baseline.rebased is `not is_ancestor`, set by orchestrator/reviewed.lua
 -- (types/history.lua's deviations).
 
@@ -136,6 +137,26 @@ end
 function M.last_look_ref(branch)
   assert(type(branch) == "string" and branch ~= "", "last_look_ref needs a branch name")
   return "refs/lookout/last-look/" .. branch
+end
+
+---Why a commit fugitive's blame names cannot be answered from the repository whose common directory is
+---`common_dir` (a real path): fugitive cannot name the git directory it blamed in, or that directory's
+---real path is neither `common_dir` nor inside it (a linked worktree's). Nil: it is that repository. The
+---abbreviated rev means nothing outside the repository fugitive blamed in, so neither is guessed. The
+---refusal names `dir.raw`, as fugitive names it.
+---@param dir lookout.BlameDir?
+---@param common_dir string
+---@return lookout.Error?
+function M.foreign_blame(dir, common_dir)
+  local detail
+  if not dir then
+    detail = ("fugitive cannot say which repository this blame is of; it is not answered from the current directory's repository %s"):format(common_dir)
+  elseif dir.real == common_dir or vim.startswith(dir.real, common_dir .. "/") then
+    return nil
+  else
+    detail = ("this blame is of %s, not of the current directory's repository %s"):format(dir.raw, common_dir)
+  end
+  return { kind = "local_failed", op = "blame", detail = detail }
 end
 
 return M

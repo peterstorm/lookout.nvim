@@ -26,8 +26,15 @@
 --
 -- Who shows a failure (AD-13), so callers never show a refresh's answer again: a quiet error nothing
 -- (FR-073); a loud one of a manual refresh (or one a manual trigger joined) `notify` at ERROR, every
--- time; of an automatic one `background`, once per kind. Failures of sync_heads and prune are the
--- ObjectStore's to log and pass to `background`; a failed prune leaves the index fresh.
+-- time; of an automatic one `background`, once per kind. The failures sync_heads and prune meet are the
+-- ObjectStore's to log and pass to `background`; a defect in the sync_heads flow itself, which it only logs,
+-- is shown here like any other failure (object_store.sync_shown). A failed prune leaves the index fresh, and
+-- a defect in it is only logged and surfaced.
+--
+-- The choice and a refresh are effect flows: no tab starts them, and they run to their end. A defect in one
+-- is logged with its traceback, answered as local_failed{op} and surfaced (async.answering), so no waiter is
+-- left unanswered and no later refresh joins a flight that will never land. A notice, a subscriber or a
+-- caller that raises surfaces too, and keeps no other from its answer.
 
 local async = require("lookout.async")
 local index_machine = require("lookout.core.index_machine")
@@ -107,15 +114,32 @@ local function choose_repo(ports, facts)
   return parent.ok and repo.choose(facts, parent.value, nil) or parent
 end
 
+---Runs `fn`; a raise in it surfaces, and what follows still runs.
+---@param fn fun()
+local function surfacing(fn)
+  local good, raised = xpcall(fn, debug.traceback)
+  if not good then
+    async.surface(tostring(raised))
+  end
+end
+
 ---One refresh in flight: every caller waiting on it, and whether a manual trigger did.
 ---@class lookout.session.Flight
 ---@field cbs lookout.Callback<lookout.IndexState>[]
 ---@field manual boolean
 
----What a refresh or a choice ended with, and whether its failure was already shown (by the ObjectStore).
----@class lookout.session.Outcome
----@field answer lookout.Result
----@field shown boolean
+---The repository a Session talks to and the ObjectStore built over it. A refresh replaces the facts (HEAD
+---moves); the ObjectStore stays.
+---@class lookout.session.Chosen
+---@field facts lookout.RepoFacts
+---@field objects lookout.ObjectStore
+
+---A flow's failure the ObjectStore already showed; a plain lookout.Err is still to be shown.
+---@class lookout.session.ShownErr : lookout.Err
+---@field shown true
+
+---What a flow ends with.
+---@alias lookout.session.Ended<T> lookout.Result<T> | lookout.session.ShownErr
 
 ---@param cwd string
 ---@param ports lookout.LateSessionPorts
@@ -126,15 +150,14 @@ function M.for_dir(cwd, ports, cb)
   local read_facts = ports.git.facts
   local config = ports.config
   local state = { kind = "empty" } ---@type lookout.IndexState
-  local facts ---@type lookout.RepoFacts?
-  local objects ---@type lookout.ObjectStore?
+  local chosen ---@type lookout.session.Chosen?
   local choice_failure ---@type lookout.Error?  why the last choice failed, while none is chosen
   local flight ---@type lookout.session.Flight?
   local listeners = {} ---@type { fn: fun(state: lookout.IndexState) }[]  one entry per subscription
   local session = {} ---@type lookout.Session
 
   ---Applies an LC-2 event; LC-2 refusing one the Session built is a defect, raised with the step and its
-  ---cause (an error outside the closed set), which `run` writes to the log.
+  ---cause (an error outside the closed set), which the flow's handler logs.
   ---@param event lookout.IndexEvent
   local function step(event)
     local t = index_machine.transition(state, event)
@@ -151,20 +174,22 @@ function M.for_dir(cwd, ports, cb)
   local function show(e, manual)
     if result.split(e).kind == "quiet" then
       return
-    elseif manual then
-      ports.notify(result.describe(e), vim.log.levels.ERROR)
-    else
-      ports.background(e)
     end
+    surfacing(function()
+      if manual then
+        ports.notify(result.describe(e), vim.log.levels.ERROR)
+      else
+        ports.background(e)
+      end
+    end)
   end
 
-  ---A failure as an Outcome, after driving LC-2 with it.
+  ---What a flow ends with after a failure: LC-2 driven with it, then its Result.
   ---@param e lookout.Error
-  ---@param shown boolean
-  ---@return lookout.session.Outcome
-  local function failed(e, shown)
+  ---@return lookout.Err
+  local function failed(e)
     step(index_machine.failure_event(e, ports.now()))
-    return { answer = result.err(e), shown = shown }
+    return result.err(e)
   end
 
   ---Inside a flow: the git facts, the repository choice and the ObjectStore over it.
@@ -179,9 +204,12 @@ function M.for_dir(cwd, ports, cb)
       return choice
     end
     ports.bind_repo(choice.value.repo)
+    local facts = repo_facts(got.value, choice.value)
+    chosen = {
+      facts = facts,
+      objects = object_store.new(facts, { git = ports.git, background = ports.background, log = ports.log }),
+    }
     choice_failure = nil
-    facts = repo_facts(got.value, choice.value)
-    objects = object_store.new(facts, { git = ports.git, background = ports.background, log = ports.log })
     return result.ok(nil)
   end
 
@@ -192,9 +220,9 @@ function M.for_dir(cwd, ports, cb)
     local function open_prs(answer)
       ports.gh.open_prs(config.max_prs, answer)
     end
-    if not objects then
-      local chosen = choose()
-      return chosen.ok and async.await(open_prs) or chosen
+    if not chosen then
+      local choice = choose()
+      return choice.ok and async.await(open_prs) or choice
     end
     local index, now = unpack(async.all({ open_prs, read_facts }))
     if not index.ok then
@@ -202,69 +230,72 @@ function M.for_dir(cwd, ports, cb)
     elseif not now.ok then
       return now
     end
-    facts = repo_facts(now.value, assert(facts).github)
+    chosen.facts = repo_facts(now.value, chosen.facts.github)
     return index
   end
 
   ---Inside a flow: one refresh that goes (LC-2's decide said go).
   ---@param reset boolean
-  ---@return lookout.session.Outcome
+  ---@return lookout.session.Ended<lookout.IndexState>
   local function go(reset)
     if reset then
       step({ kind = "reset" })
     end
     local read = read_index()
     if not read.ok then
-      return failed(read.error, false)
+      return failed(read.error)
     end
     local index = read.value
-    local store = assert(objects)
+    local store = assert(chosen).objects
     local synced = async.await(function(answer)
       store:sync_heads(changed_heads(index_machine.good_index(state), index), answer)
     end)
     if not synced.ok then
-      return failed(synced.error, true)
+      local failure = failed(synced.error)
+      if object_store.sync_shown(synced.error) then
+        return { ok = false, error = synced.error, shown = true } ---@type lookout.session.ShownErr
+      end
+      return failure
     end
     step({ kind = "succeed", index = index, at = ports.now() })
     async.await(function(answer)
       store:prune(index, answer) -- a failure is the ObjectStore's to show; the index stands
     end)
-    return { answer = result.ok(state), shown = false }
+    return result.ok(state)
   end
 
-  ---Runs `body` as a flow and hands its outcome to `done` on the main loop, so a waiter is answered
-  ---after its call returned and outside a fast event. A raise in the flow is a defect: logged with its
-  ---traceback and handed on as local_failed{op}, so no waiter is left unanswered and no later refresh
-  ---joins a flight that will never land.
+  ---Runs `body` as a flow and hands what it ended with to `done` on the main loop, so a waiter is answered
+  ---after its call returned and outside a fast event.
+  ---@generic T
   ---@param op string
-  ---@param body fun(): lookout.session.Outcome
-  ---@param done fun(outcome: lookout.session.Outcome)
+  ---@param body fun(): lookout.session.Ended<T>
+  ---@param done fun(ended: lookout.session.Ended<T>)
   local function run(op, body, done)
-    async.run(function()
-      local outcome = body()
+    local answer, on_error = async.answering(function(ended)
       vim.schedule(function()
-        done(outcome)
+        done(ended)
       end)
-    end, function(msg)
-      ports.log(msg)
-      local first = vim.split(msg, "\n", { plain = true })[1]
-      vim.schedule(function()
-        done({ answer = result.err({ kind = "local_failed", op = op, detail = first }), shown = false })
-      end)
+    end, op, function(line)
+      ports.log(line) -- wrapped: the LogPort is a callable table, and answering takes a function
     end)
+    async.effect(function()
+      answer(body())
+    end, on_error)
   end
 
   ---Calls every refreshed subscriber with the state, over a copy (one may unsubscribe while called).
   local function refreshed()
     for _, sub in ipairs(vim.list_slice(listeners)) do
-      sub.fn(state)
+      surfacing(function()
+        sub.fn(state)
+      end)
     end
   end
 
   ---After a flow that may have chosen: an answer that failed while none is chosen is the choice's.
   ---@param answer lookout.Result
   local function note_choice(answer)
-    if not answer.ok and not facts then
+    if not answer.ok and not chosen then
       choice_failure = answer.error
     end
   end
@@ -289,15 +320,18 @@ function M.for_dir(cwd, ports, cb)
       flight = f
       return run("refresh", function()
         return go(decision.reset)
-      end, function(outcome)
+      end, function(ended)
         flight = nil
-        note_choice(outcome.answer)
-        if not outcome.answer.ok and not outcome.shown then
-          show(outcome.answer.error, f.manual)
+        note_choice(ended)
+        if not ended.ok and not ended.shown then
+          show(ended.error, f.manual)
         end
+        local answer = ended.ok and ended or result.err(ended.error) -- waiters get no `shown` mark
         refreshed()
         for _, waiter in ipairs(f.cbs) do
-          waiter(outcome.answer)
+          surfacing(function()
+            waiter(answer)
+          end)
         end
       end)
     end
@@ -331,33 +365,36 @@ function M.for_dir(cwd, ports, cb)
   end
 
   function session:choice()
-    if facts then
-      return { kind = "chosen", facts = facts }
+    if chosen then
+      return { kind = "chosen", facts = chosen.facts }
     end
     return choice_failure and { kind = "failed", error = choice_failure } or { kind = "pending" }
   end
 
-
   function session:facts()
-    return facts or error("session: facts() before for_dir chose the repository", 2)
+    return chosen and chosen.facts or error("session: facts() before for_dir chose the repository", 2)
   end
 
   function session:objects()
-    return objects or error("session: objects() before for_dir chose the repository", 2)
+    return chosen and chosen.objects or error("session: objects() before for_dir chose the repository", 2)
   end
 
   run("for_dir", function()
-    local chosen = choose()
-    return chosen.ok and { answer = result.ok(session), shown = false } or failed(chosen.error, false)
-  end, function(outcome)
+    local choice = choose()
+    return choice.ok and result.ok(session) or failed(choice.error)
+  end, function(answer)
     choosing = false
-    note_choice(outcome.answer)
-    if not outcome.answer.ok and not outcome.shown then
-      show(outcome.answer.error, false)
+    note_choice(answer)
+    if not answer.ok then
+      show(answer.error, false)
     end
-    cb(outcome.answer)
+    surfacing(function()
+      cb(answer)
+    end)
     for _, d in ipairs(deferred) do
-      session:refresh(d.reason, d.cb)
+      surfacing(function()
+        session:refresh(d.reason, d.cb)
+      end)
     end
     deferred = {}
   end)

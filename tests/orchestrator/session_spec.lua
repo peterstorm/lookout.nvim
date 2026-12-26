@@ -162,9 +162,11 @@ local function fake_world(opts)
     background = function(e)
       w.backgrounds[#w.backgrounds + 1] = e
     end,
-    log = function(line)
-      w.logged[#w.logged + 1] = line
-    end,
+    log = setmetatable({}, { -- a callable table, as shell/ports.lua's LogPort is
+      __call = function(_, line)
+        w.logged[#w.logged + 1] = line
+      end,
+    }),
     config = config.value,
     bind_dir = function(d)
       w.bound.dir[#w.bound.dir + 1] = d
@@ -237,6 +239,46 @@ local function heads_of(state)
     heads[pr.number] = pr.head_oid
   end
   return heads
+end
+
+---Runs fn and the loop until what it scheduled ran; answers every error raised on a later tick, the way a
+---defect surfaces (async.surface), and raises what fn itself raises.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local original, surfaced, drained = vim.schedule, {}, false
+  vim.schedule = function(cb)
+    original(function()
+      local good, e = pcall(cb)
+      if not good then
+        surfaced[#surfaced + 1] = tostring(e)
+      end
+    end)
+  end
+  local good, e = xpcall(fn, debug.traceback)
+  vim.schedule(function()
+    vim.schedule(function() -- after what the first tick scheduled
+      drained = true
+    end)
+  end)
+  local waited = pcall(await, function()
+    return drained
+  end)
+  vim.schedule = original
+  if not good then
+    error(e, 0)
+  end
+  truthy(waited, "the scheduled work did not run")
+  return surfaced
+end
+
+---Fails unless surfaced is one error naming defect, with a traceback.
+---@param surfaced string[]
+---@param defect string
+local function surfaced_once(surfaced, defect)
+  eq(1, #surfaced, vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), surfaced[1])
 end
 
 local GH_502 = { kind = "fetch_failed", from = "github", op = "LookoutOpenPrs", detail = "HTTP 502" }
@@ -433,12 +475,40 @@ describe("Session.for_dir", function()
     w.ports.git.facts = function()
       error("facts exploded")
     end
-    local session, r = open(w)
+    local session, r
+    surfaced_once(surfaced_by(function()
+      session, r = open(w)
+    end), "facts exploded")
     eq(false, r.ok)
     local choice = session:choice()
     eq("failed", choice.kind)
     eq(r.error, choice.error)
     eq("local_failed", choice.error.kind)
+  end)
+
+  it("whose ObjectStore cannot be built has chosen nothing: choice() answers failed, facts() and objects() raise, and the next refresh chooses again", function()
+    local w = fake_world()
+    local object_store = require("lookout.orchestrator.object_store")
+    local new = object_store.new
+    object_store.new = function()
+      object_store.new = new -- once: the refresh builds it
+      error("store exploded")
+    end
+    local session, r
+    local opened, e = pcall(surfaced_by, function()
+      session, r = open(w)
+    end)
+    object_store.new = new
+    truthy(opened, tostring(e))
+    eq(false, r.ok)
+    eq({ kind = "failed", error = r.error }, session:choice())
+    for _, method in ipairs({ "facts", "objects" }) do
+      eq(false, (pcall(session[method], session)), method .. "() raises")
+    end
+
+    eq(true, refresh(session, "focus").ok)
+    eq({ kind = "chosen", facts = session:facts() }, session:choice())
+    truthy(session:objects(), "objects() once chosen")
   end)
 
   it("defers triggers that arrive while it chooses and replays them through refresh after its answer: one index query, each answered once", function()
@@ -469,7 +539,7 @@ describe("Session.for_dir", function()
     eq(ok(session:index_state()), got.focus)
   end)
 
-  it("whose choice raises answers local_failed{for_dir}, logs the traceback and passes it to background; a deferred trigger then chooses again", function()
+  it("AS-028: whose choice raises answers local_failed{for_dir}, logs the traceback, surfaces it and passes it to background; a deferred trigger then chooses again", function()
     local w = fake_world()
     local facts = w.ports.git.facts
     local exploding = true
@@ -481,15 +551,17 @@ describe("Session.for_dir", function()
       facts(cb)
     end
     local got = {}
-    local session = require(MODULE).for_dir("/repo", w.ports, function(r)
-      got.for_dir = r
-    end)
-    session:refresh("focus", function(r)
-      got.focus = r
-    end)
-    await(function()
-      return got.for_dir ~= nil and got.focus ~= nil
-    end, nil, "for_dir and its deferred trigger")
+    surfaced_once(surfaced_by(function()
+      local session = require(MODULE).for_dir("/repo", w.ports, function(r)
+        got.for_dir = r
+      end)
+      session:refresh("focus", function(r)
+        got.focus = r
+      end)
+      await(function()
+        return got.for_dir ~= nil and got.focus ~= nil
+      end, nil, "for_dir and its deferred trigger")
+    end), "facts exploded")
     local r = got.for_dir
     eq(false, r.ok)
     eq("local_failed", r.error.kind)
@@ -505,6 +577,30 @@ describe("Session.for_dir", function()
     eq("fresh", got.focus.value.kind, "the deferred focus trigger went")
     eq({ ORIGIN_REPO }, w.bound.repo, "and chose the repository the raise left unchosen")
     eq(1, w.facts_calls, "the raising read reached no facts; the deferred choice read them once")
+  end)
+
+  it("whose callback raises surfaces it once and still replays every deferred trigger, past one that raises", function()
+    local w = fake_world()
+    local answered, got = 0, {}
+    local surfaced = surfaced_by(function()
+      local session = require(MODULE).for_dir("/repo", w.ports, function()
+        answered = answered + 1
+        error("caller defect")
+      end)
+      session:refresh("focus", function()
+        error("trigger defect")
+      end)
+      session:refresh("focus", function(r)
+        got[#got + 1] = r
+      end)
+      settle(got, 1, "the second deferred trigger")
+    end)
+    eq(1, answered)
+    eq(true, got[1].ok, vim.inspect(got[1]))
+    eq(2, #surfaced, vim.inspect(surfaced))
+    truthy(surfaced[1]:find("caller defect", 1, true), surfaced[1])
+    truthy(surfaced[2]:find("trigger defect", 1, true), surfaced[2])
+    eq({}, w.logged, "the choice itself met no defect")
   end)
 end)
 
@@ -651,6 +747,76 @@ describe("session:refresh", function()
     eq("fresh", session:index_state().kind)
   end)
 
+  ---A Session over one good index whose PR 1 then moved, so its next refresh syncs that head.
+  local function moved_head()
+    local w = fake_world()
+    local session = open(w)
+    w.index = ok(index_of({ { 1, sha(11) } }))
+    refresh(session)
+    w.index = ok(index_of({ { 1, sha(21) } }))
+    return w, session
+  end
+
+  ---Refreshes, fails unless `defect` surfaced once, and returns the refresh's answer.
+  local function refresh_surfacing(session, reason, defect)
+    local r
+    surfaced_once(surfaced_by(function()
+      r = refresh(session, reason)
+    end), defect)
+    return r
+  end
+
+  for _, case in ipairs({ { reason = "manual", shows = "notify at ERROR" }, { reason = "focus", shows = "background" } }) do
+    it(("whose changed-head sync raises shows it once itself, a %s one through %s, and logs its traceback once"):format(case.reason, case.shows), function()
+      local w, session = moved_head()
+      w.ports.git.list_refs = function()
+        error("list_refs exploded")
+      end
+      local r = refresh_surfacing(session, case.reason, "list_refs exploded")
+      eq(false, r.ok)
+      eq("local_failed", r.error.kind)
+      eq("objects.sync_heads", r.error.op)
+      eq("stale", session:index_state().kind)
+      eq(1, #w.logged, vim.inspect(w.logged))
+      truthy(w.logged[1]:find("list_refs exploded", 1, true), w.logged[1])
+      truthy(w.logged[1]:find("stack traceback", 1, true), w.logged[1])
+      if case.reason == "manual" then
+        eq({ { msg = require("lookout.core.result").describe(r.error), level = vim.log.levels.ERROR } }, w.notified)
+        eq({}, w.backgrounds)
+      else
+        eq({}, w.notified)
+        eq({ r.error }, w.backgrounds)
+      end
+    end)
+  end
+
+  it("whose changed-head fetch raises shows nothing itself: the ObjectStore passed it to background once", function()
+    local w, session = moved_head()
+    w.ports.git.fetch = function()
+      error("fetch exploded")
+    end
+    local r = refresh_surfacing(session, "manual", "fetch exploded")
+    eq(false, r.ok)
+    eq(err(r.error), r, "a waiter gets a plain Result")
+    eq("objects.fetch", r.error.op)
+    eq({ r.error }, w.backgrounds)
+    eq({}, w.notified)
+  end)
+
+  it("whose prune raises answers the fresh index; the defect is logged once and surfaced", function()
+    local w = fake_world()
+    local session = open(w)
+    w.ports.git.list_refs = function()
+      error("list_refs exploded") -- only the prune lists refs: no head changed
+    end
+    eq(true, refresh_surfacing(session, "manual", "list_refs exploded").ok)
+    eq("fresh", session:index_state().kind)
+    eq(1, #w.logged, vim.inspect(w.logged))
+    truthy(w.logged[1]:find("list_refs exploded", 1, true), w.logged[1])
+    eq({}, w.notified)
+    eq({}, w.backgrounds)
+  end)
+
   it("whose index query fails quietly switches LC-2 off and shows nothing, even when manual (FR-073)", function()
     local w = fake_world()
     local session = open(w)
@@ -767,7 +933,7 @@ describe("session:refresh", function()
     eq({ "fresh" }, seen)
   end)
 
-  it("whose flow raises answers every waiter local_failed{refresh}, logs the traceback, shows it and clears the flight", function()
+  it("AS-028: whose flow raises answers every waiter local_failed{refresh}, logs the traceback, surfaces it, shows it and clears the flight", function()
     local w = fake_world()
     local session = open(w)
     w.index = ok(index_of({ { 1, sha(11) } }))
@@ -792,8 +958,10 @@ describe("session:refresh", function()
       end)
     end
     exploding = true -- the flow raises when it stamps the index, after the index answered
-    w.release()
-    settle(got, 2, "both waiters")
+    surfaced_once(surfaced_by(function()
+      w.release()
+      settle(got, 2, "both waiters")
+    end), "clock exploded")
     eq(got[1], got[2])
     local e = got[1].error
     eq(false, got[1].ok)
@@ -825,7 +993,10 @@ describe("session:refresh", function()
     local session = open(w)
     local before = session:index_state()
     w.index = err({ kind = "bogus" })
-    local r = refresh(session, "focus")
+    local r
+    surfaced_once(surfaced_by(function()
+      r = refresh(session, "focus")
+    end), "LC-2 has no fail from empty")
     eq(false, r.ok)
     eq("local_failed", r.error.kind)
     eq("refresh", r.error.op)
@@ -835,5 +1006,57 @@ describe("session:refresh", function()
     truthy(line:find("stack traceback", 1, true), "the log keeps the traceback")
     eq({ r.error }, w.backgrounds, "an automatic refresh's failure goes to background")
     eq(before, session:index_state(), "LC-2 is left as it was")
+  end)
+
+  it("answers every waiter past a notify, a subscriber and a waiter that raise, surfaces each defect, and the next refresh goes", function()
+    local w = fake_world()
+    local session = open(w)
+    w.index = err(GH_502)
+    w.hold_index = true
+    w.ports.notify = function()
+      error("notify defect")
+    end
+    local seen, got = {}, {}
+    session:on_refreshed(function()
+      error("subscriber defect")
+    end)
+    session:on_refreshed(function(state)
+      seen[#seen + 1] = state.kind
+    end)
+    session:refresh("manual", function()
+      error("waiter defect")
+    end)
+    session:refresh("manual", function(r)
+      got[#got + 1] = r
+    end)
+    local surfaced = surfaced_by(function()
+      w.release()
+      settle(got, 1, "the second waiter")
+    end)
+    eq({ err(GH_502) }, got)
+    eq({ "failing" }, seen)
+    eq(3, #surfaced, vim.inspect(surfaced))
+    for i, defect in ipairs({ "notify defect", "subscriber defect", "waiter defect" }) do
+      truthy(surfaced[i]:find(defect, 1, true), surfaced[i])
+    end
+    w.index, w.hold_index = ok(index_of({})), false
+    surfaced_once(surfaced_by(function()
+      eq(true, refresh(session, "focus").ok)
+    end), "subscriber defect")
+    eq(2, w.index_calls)
+  end)
+
+  it("a gated manual refresh whose notify raises is still answered, and the defect surfaces", function()
+    local w = fake_world()
+    local session = open(w)
+    local limited = { kind = "rate_limited", reset_at = w.clock + 600 }
+    w.index = err(limited)
+    refresh(session, "focus")
+    w.ports.notify = function()
+      error("notify defect")
+    end
+    surfaced_once(surfaced_by(function()
+      eq(err(limited), refresh(session, "manual"))
+    end), "notify defect")
   end)
 end)

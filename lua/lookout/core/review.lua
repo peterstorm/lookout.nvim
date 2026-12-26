@@ -10,6 +10,12 @@
 --   * `files` are in path order.
 -- Viewed marks are not here: the ReviewDoc is their only copy (AD-24), read through `status_of`.
 --
+-- A working tree's span (AS-069, FR-008) is decided here too: `worktree_candidates` (which paths are
+-- read), `worktree_file` (each one's content and diff, or skipped) and `worktree_merge` (the span's files
+-- with them). The orchestrator supplies what they decide from: the loaded buffers' lines and, when asked,
+-- their diffs from the merge base (`buffer.diff`, computed by branch_review.diff); the merge base's lines,
+-- where an unreported path's `local_failed` read means the merge base lacks it; each kept content's blob.
+--
 -- `decide` is total over every ReviewActionId: an action another module handles (hunk motions in the
 -- file pane; thread, comment and submit keys in Comments; `D` in History; `g?` in the help view) or one
 -- that does not apply to the review's target, view or cursor answers the review unchanged and no
@@ -270,6 +276,128 @@ end
 ---@return lookout.Review
 function M.with_files(r, files)
   return with(r, { files = in_path_order(files) })
+end
+
+-- A working tree's files as I have them now (AS-069, FR-008) -------------------------------------------------
+
+---The new side of a zero-context diff laid over its old side (no diff: `base` unchanged). A new table.
+---@param base string[]
+---@param diff lookout.FileDiff?
+---@return string[]
+function M.apply_diff(base, diff)
+  local out, at = {}, 1
+  for _, h in ipairs(diff and diff.hunks or {}) do
+    local before = h.old_count == 0 and h.old_start or h.old_start - 1
+    vim.list_extend(out, base, at, before)
+    vim.list_extend(out, h.new_lines)
+    at = before + h.old_count + 1
+  end
+  return vim.list_extend(out, base, at, #base)
+end
+
+---A path a working tree's span reads, and whether git reported it: only an unreported one may be skipped.
+---@alias lookout.review.WorktreeCandidate
+---| { kind: "reported", change: lookout.FileChange }   a change git reports present
+---| { kind: "unreported", change: lookout.FileChange }   a loaded buffer's file git does not report, as "M"
+
+---Which working-tree files are read: every file git reports present (a deleted file has no content), and
+---every loaded buffer's file git does not report, since its unsaved edits may change it (a tracked file
+---changed only in a buffer). A path is unreported when no change names it (neither its path nor its
+---previous path). New tables; nothing given is changed.
+---@param changes lookout.FileChange[]   git's, from the files on disk
+---@param loaded_paths lookout.RepoPath[]   the paths of the buffers loaded under the working tree
+---@return lookout.review.WorktreeCandidate[]   the reported in git's order, then the unreported in path order
+function M.worktree_candidates(changes, loaded_paths)
+  local named, out = {}, {}
+  for _, c in ipairs(changes) do
+    named[c.path], named[c.previous_path or c.path] = true, true
+    if c.status ~= "D" then
+      out[#out + 1] = { kind = "reported", change = c }
+    end
+  end
+  local paths = vim.list_slice(loaded_paths)
+  table.sort(paths)
+  for _, p in ipairs(paths) do
+    if not named[p] then
+      named[p] = true
+      out[#out + 1] = { kind = "unreported", change = { path = p, status = "M" } }
+    end
+  end
+  return out
+end
+
+---What one candidate's reads gave: the merge base's lines, git's diff of the file on disk, and the loaded
+---buffer, if any.
+---@class lookout.review.WorktreeRead
+---@field candidate lookout.review.WorktreeCandidate
+---@field base string[]?   the merge base's lines; nil: the merge base lacks the path
+---@field disk_diff lookout.FileDiff?   git's diff of the file on disk; nil: git reports no change
+---@field buffer lookout.review.WorktreeBuffer?   nil: none loaded
+
+---A loaded buffer: its lines, and their diff from the merge base. The diff is asked for at most once, and
+---only when the lines are not the file on disk: for lines that are, git's diff of that file (or its
+---reporting no change) already answers, and diffing the whole buffer again would be wasted work.
+---@class lookout.review.WorktreeBuffer
+---@field lines string[]
+---@field diff fun(): lookout.FileDiff   pure: the lines' diff from the merge base
+
+---@alias lookout.review.WorktreeFile
+---| { kind: "skip" }   an unreported path that is no change: no file git tracks, or the merge base's lines
+---| { kind: "file", candidate: lookout.review.WorktreeCandidate, content: string[], diff: lookout.FileDiff? }
+
+local SKIP = { kind = "skip" }
+
+---A candidate as I have it now: a loaded buffer whose lines are not the file on disk is its lines and their
+---diff (asked for then, and only then); anything else is the file on disk (the base with git's diff laid
+---over it) and git's diff. An unreported path the merge base lacks is no file git tracks (git would have
+---reported it), and one whose content has no change from the merge base adds nothing: both are skipped.
+---A reported path never is: git listed it.
+---@param input lookout.review.WorktreeRead
+---@return lookout.review.WorktreeFile
+function M.worktree_file(input)
+  local unreported = input.candidate.kind == "unreported"
+  if unreported and input.base == nil then
+    return SKIP
+  end
+  local disk, buffer = M.apply_diff(input.base or {}, input.disk_diff), input.buffer
+  -- the loaded buffer when its lines are not the file on disk
+  local edited = buffer and not vim.deep_equal(buffer.lines, disk) and buffer or nil
+  local diff = edited and edited.diff() or input.disk_diff
+  if unreported and #(diff and diff.hunks or {}) == 0 then
+    return SKIP
+  end
+  return { kind = "file", candidate = input.candidate, content = edited and edited.lines or disk, diff = diff }
+end
+
+---worktree_file's answer with a kept file's blob (its content hashed).
+---@alias lookout.review.WorktreeBlob
+---| { kind: "skip" }
+---| { kind: "file", candidate: lookout.review.WorktreeCandidate, content: string[], diff: lookout.FileDiff?, blob: lookout.Sha }
+
+---The span's files with the working tree's laid over git's: each kept file's content, blob and diff under
+---its own candidate's path (so the answers' order does not matter), and each kept unreported file added
+---to the changes as "M", in path order. New tables; nothing given is changed.
+---@param changes lookout.FileChange[]   git's
+---@param diffs table<lookout.RepoPath, lookout.FileDiff>   git's, by path
+---@param files lookout.review.WorktreeBlob[]   worktree_file's answers, each kept file with its blob
+---@return { changes: lookout.FileChange[], blobs: table<lookout.RepoPath, lookout.Sha>, contents: table<lookout.RepoPath, string[]>, diffs: table<lookout.RepoPath, lookout.FileDiff> }
+function M.worktree_merge(changes, diffs, files)
+  local out = { changes = vim.list_slice(changes), blobs = {}, contents = {}, diffs = vim.tbl_extend("force", {}, diffs) }
+  local added = {}
+  for _, file in ipairs(files) do
+    if file.kind == "file" then
+      local c = file.candidate.change
+      if file.candidate.kind == "unreported" then
+        added[#added + 1] = c
+      end
+      out.blobs[c.path], out.contents[c.path], out.diffs[c.path] = file.blob, file.content, file.diff
+    end
+  end
+  table.sort(added, function(a, b)
+    return a.path < b.path
+  end)
+  vim.list_extend(out.changes, added)
+  return out
 end
 
 -- Viewed status and navigation (AD-24, FR-035) ----------------------------------------------------------------

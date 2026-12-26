@@ -557,6 +557,159 @@ describe("parse_review_doc properties", function()
   end)
 end)
 
+-- A writer's saved revs (NFR-023) --------------------------------------------------------------------------------
+
+---What a saved-revs file read as `decoded` holds, with every section present.
+local function saved_revs(sections)
+  local out = {}
+  for _, section in ipairs(SECTIONS) do
+    out[section] = (sections or {})[section] or {}
+  end
+  return out
+end
+
+---`dropped` in a stable order: pairs decides the order of a section's item drops.
+local function sorted_drops(dropped)
+  local out = vim.deepcopy(dropped)
+  table.sort(out, function(a, b)
+    return (a.section .. "\0" .. (a.id or "")) < (b.section .. "\0" .. (b.id or ""))
+  end)
+  return out
+end
+
+describe("parse_saved", function()
+  it("reads each section's string id -> string rev entries and drops nothing", function()
+    local file = { drafts = { d1 = "r1", d2 = "r2" }, viewed = { ["src/a.lua"] = "rv" }, submissions = { s = "rs" } }
+    local saved, dropped = store_parse.parse_saved(true, file)
+    eq(saved_revs(file), saved)
+    eq({}, dropped)
+  end)
+
+  it("reads no file, an empty table, as every section present and empty", function()
+    local saved, dropped = store_parse.parse_saved(true, {})
+    eq(saved_revs(), saved)
+    eq({}, dropped)
+  end)
+
+  it("drops every section of bytes that are not JSON, each naming the decoder's error", function()
+    local saved, dropped = store_parse.parse_saved(false, "Expected value but found invalid token at character 1")
+    eq(saved_revs(), saved)
+    eq(vim.tbl_map(function(section)
+      return { kind = "section", section = section, reason = "is not JSON: Expected value but found invalid token at character 1" }
+    end, SECTIONS), dropped)
+  end)
+
+  it("drops every section of JSON that is not an object of sections", function()
+    for _, decoded in ipairs({ "revs", 42, true }) do
+      local saved, dropped = store_parse.parse_saved(true, decoded)
+      eq(saved_revs(), saved)
+      eq(vim.tbl_map(function(section)
+        return { kind = "section", section = section, reason = "is not a table of saved revs" }
+      end, SECTIONS), dropped, vim.inspect(decoded))
+    end
+  end)
+
+  it("drops a section that is not a table as a section drop, naming no item, and keeps the others", function()
+    local saved, dropped = store_parse.parse_saved(true, { drafts = "r1", notes = { n = "rn" } })
+    eq(saved_revs({ notes = { n = "rn" } }), saved)
+    eq({ { kind = "section", section = "drafts", reason = "is not a table of saved revs" } }, dropped)
+  end)
+
+  it("drops an item whose rev is not a string or whose id is not a string, naming the id, and keeps the rest", function()
+    local saved, dropped = store_parse.parse_saved(true, { drafts = { ok = "r1", bad = 42, [3] = "r3", gone = {} } })
+    eq(saved_revs({ drafts = { ok = "r1" } }), saved)
+    eq({
+      { kind = "item", section = "drafts", id = "3", reason = "is not a saved rev" },
+      { kind = "item", section = "drafts", id = "bad", reason = "is not a saved rev" },
+      { kind = "item", section = "drafts", id = "gone", reason = "is not a saved rev" },
+    }, sorted_drops(dropped))
+  end)
+
+  it("reports drops in section order", function()
+    local _, dropped = store_parse.parse_saved(true, { submissions = 1, drafts = 2, refused = { x = 3 } })
+    eq({ "drafts", "refused", "submissions" }, vim.tbl_map(function(d)
+      return d.section
+    end, dropped))
+  end)
+
+  it("ignores a key that is no section", function()
+    local saved, dropped = store_parse.parse_saved(true, { drafts = { d = "r" }, comments = { c = "rc" }, schema = 1 })
+    eq(saved_revs({ drafts = { d = "r" } }), saved)
+    eq({}, dropped)
+  end)
+end)
+
+describe("parse_saved properties", function()
+  ---A saved-revs file with random corruption: a section, an id or a rev replaced by any JSON-ish value.
+  local function gen_saved_file(rand)
+    if rand(4) == 1 then
+      return gen_any(rand, 0)
+    end
+    local file = {}
+    for _, section in ipairs(SECTIONS) do
+      if rand(5) > 1 then
+        local revs = {}
+        for i = 1, rand(0, 3) do
+          revs["id" .. i] = "r" .. rand(9)
+        end
+        file[section] = revs
+      end
+    end
+    for _ = 1, rand(0, 2) do
+      local section = SECTIONS[rand(#SECTIONS)]
+      if rand(2) == 1 or type(file[section]) ~= "table" then
+        file[section] = gen_any(rand, 1)
+      else
+        file[section][rand(2) == 1 and "x" or rand(3)] = gen_any(rand, 1)
+      end
+    end
+    return file
+  end
+
+  ---The number of entries in a table.
+  local function size(t)
+    return vim.tbl_count(type(t) == "table" and t or {})
+  end
+
+  it("never raises, answers every section as string -> string, and accounts for every stored entry", function()
+    property(gen_saved_file, function(input)
+      local before = vim.deepcopy(input)
+      local ok, saved, dropped = pcall(store_parse.parse_saved, true, input)
+      truthy(ok, "raised: " .. tostring(saved))
+      eq(SECTIONS, vim.tbl_filter(function(s)
+        return saved[s] ~= nil
+      end, SECTIONS))
+      eq(#SECTIONS, vim.tbl_count(saved), "only the review document's sections")
+      local items = 0
+      for _, section in ipairs(SECTIONS) do
+        for id, rev in pairs(saved[section]) do
+          truthy(type(id) == "string" and type(rev) == "string", section .. ": " .. vim.inspect({ id, rev }))
+          eq(rev, input[section][id], "kept as stored")
+        end
+        items = items + size(saved[section])
+      end
+      local item_drops = #vim.tbl_filter(function(d)
+        return d.kind == "item"
+      end, dropped)
+      local stored = 0
+      for _, section in ipairs(SECTIONS) do
+        stored = stored + (type(input) == "table" and size(input[section]) or 0)
+      end
+      eq(stored, items + item_drops, "every stored entry is kept or dropped")
+      eq(vim.inspect(before), vim.inspect(input), "the input is unchanged")
+    end)
+  end)
+
+  it("re-reading what it answered drops nothing and answers the same revs (idempotent)", function()
+    property(gen_saved_file, function(input)
+      local saved = store_parse.parse_saved(true, input)
+      local again, dropped = store_parse.parse_saved(true, saved)
+      eq(saved, again)
+      eq({}, dropped)
+    end)
+  end)
+end)
+
 -- The commit-to-PR cache (FR-104) ------------------------------------------------------------------------------
 
 local function pr_ref(n, state)

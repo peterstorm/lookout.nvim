@@ -46,6 +46,9 @@
 -- Session's catch-up (wiring/history); `catch_up` asks it at each call, so the Targets built inside the
 -- parts reach History's catch-up without either module requiring the other.
 --
+-- deps.placements is orchestrator/placements' constructor, for the wiring that builds Review: an
+-- orchestrator requires no other (AD-1), so Review is given it and builds one Placements per tab.
+--
 -- A wiring module registers (on_session, on_buf, fill, review_command, lookout_command, status,
 -- kept_checkouts, reviews.provide, reviews.on_parts, reviews.provide_catch_up) during its attach only:
 -- once every attach returned, a registration raises. A registration's error names the wiring module's
@@ -60,6 +63,7 @@ local buffers = require("lookout.shell.buffers")
 local event_order = require("lookout.core.event_order")
 local index_machine = require("lookout.core.index_machine")
 local notify = require("lookout.shell.notify")
+local placements = require("lookout.orchestrator.placements")
 local ports = require("lookout.shell.ports")
 local result = require("lookout.core.result")
 local Session = require("lookout.orchestrator.session")
@@ -162,6 +166,7 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field status fun(kind: lookout.StatusKind, fn: fun(): string)
 ---@field kept_checkouts fun(fn: fun(session: lookout.Session): string[])   what health_deps().kept_checkouts answers (FR-106)
 ---@field chosen fun(fn: fun(session: lookout.Session, ports: lookout.LateSessionPorts))   fn once the current directory's repository is chosen; a failed choice is shown instead
+---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   a review tab's (see the header)
 ---@field reviews lookout.ReviewSeam
 
 ---@class lookout.Wiring
@@ -620,6 +625,7 @@ local function build(cfg)
         end
       end)
     end,
+    placements = placements.new,
     reviews = review_seam(during_attach),
   }
 

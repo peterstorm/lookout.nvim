@@ -7,15 +7,19 @@
 --     and only then: a real file that leaves its review is relay's own again;
 --   * the selection's item and the context line are what core/relay_item builds from the tab's target
 --     and the pane's path and side: a ref for a real file, the origin and the overlapping hunks of the
---     target's diff for a read-only file (each side its own origin, `unchanged` lines when no hunk
---     overlaps), the attributed comments of the thread a float shows;
+--     target's diff for a read-only file (each side its own origin), the attributed comments of the
+--     thread a float shows;
 --   * nothing reaches GitHub and nothing is written for an agent; without relay nothing changes.
 --
 --   * a read-only selection's diff is the target's one -U0 read, kept for the next presses on the same
 --     span and read again when the span moves (R after a push) or the read failed; a branch's base side
 --     is read at each press; a failed or late read sends nothing and raises its error line;
---   * a narrowed view's file, showing another commit than the target's head, gets no shadow;
---   * the pane's side (GitHub's LEFT/RIGHT) maps to relay's base/head through one pure function.
+--   * a narrowed view's file, showing another commit than the target's head, gets no shadow.
+--
+-- The pure rules the wiring calls are decided by their own specs, from plain tables: the pane side's
+-- relay side, the hunks overlapping a range and the root commit's diff (tests/core/relay_item_spec.lua),
+-- the threads a float shows and the one a selection starts in (tests/core/threads_spec.lua), and a
+-- target's kind, side commits and diff key (tests/core/target_spec.lua).
 --
 -- relay.nvim runs from its pinned checkout with its transport replaced by a capturing fake (as CT-12's
 -- spec does), set up with its own default keys (prefix <leader>a). Triggers are Neovim's own dispatchers
@@ -29,6 +33,7 @@ local rd = require("acceptance.support.review_driver")
 local cases = require("wiring.support.cases")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
+local cw = require("acceptance.support.comments_world")
 
 local WAIT = world.WAIT_MS
 local FILE = "src/auth.lua"
@@ -180,14 +185,17 @@ local function send_lines(win, first, last)
   press(("zR%dGV%dG<leader>as"):format(first, last))
 end
 
----K on `line` of `win`; the float, other than `win`, whose lookout buffer shows `needle`.
+---K on `line` of `win`; returns the window, other than `win` and the panel (which lists the threads
+---too), whose lookout buffer shows `needle` (the thread's peek).
 local function peek_thread(win, line, needle)
+  cw.wait_signs(win, { line }) -- the thread placed first: K on a line without one is the hover
   rw.focus(win, line)
   press("K")
   return wait_for("the thread's peek", function()
+    local panel = rw.panel()
     for _, other in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
       local buf = vim.api.nvim_win_get_buf(other)
-      if other ~= win and rw.is_safe(buf) and table.concat(rw.buf_lines(buf), "\n"):find(needle, 1, true) then
+      if other ~= win and other ~= panel and rw.is_safe(buf) and table.concat(rw.buf_lines(buf), "\n"):find(needle, 1, true) then
         return other
       end
     end
@@ -471,6 +479,7 @@ describe("wiring/integrations: read-only files", function()
     local lines = lines_of(d.text)
     local at = expect_line(d, ("#142:%s:10-12 (head %s)"):format(FILE, w:pr().head), "the origin")
     local block = assert(block_after(lines, at), "a fenced block after the origin:\n" .. d.text)
+    eq("diff", block.info, "fenced as a diff")
     eq({ " " .. HEAD[10], " " .. HEAD[11], " " .. HEAD[12] }, block.lines, "the selected lines, each a context line")
   end)
 
@@ -483,17 +492,21 @@ describe("wiring/integrations: read-only files", function()
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
     vim.api.nvim_set_current_win(win)
-    press("t")
+    press("t") -- a read-only file's own toggle key
     local pair = wait_for("the split layout", function()
       return rw.split()
     end)
+    vim.api.nvim_set_current_win(pair.base)
+    truthy(#shadows(vim.api.nvim_win_get_buf(pair.base)) > 0, "the PR's base pane shadows relay's keys")
 
     send_lines(pair.base, 29, 31)
     local d = delivered(deliveries)
     local pr = w:pr()
+    eq({ "text", "text" }, kinds(d), "the base side is text, never a ref")
     local lines = lines_of(d.text)
     local at = expect_line(d, ("#142:%s:29-31 (base %s)"):format(FILE, pr.base), "the base side's origin")
     local block = assert(block_after(lines, at), "a fenced block after the origin:\n" .. d.text)
+    eq("diff", block.info, "fenced as a diff")
     eq({ "@@ -30,2 +32 @@", "-local secure = false", "-local legacy = 1", "+local secure = true" }, block.lines, "the hunk on base lines 30-31")
     expect_line(d, pr_line(pr, FILE), "the PR's context line")
   end)
@@ -761,7 +774,7 @@ describe("wiring/integrations: GitHub threads", function()
     expect_line(d, pr_line(w:pr(), FILE), "the PR's context line")
   end)
 
-  it("AS-072: a thread whose comment bodies hold control characters is still found in its peek and sent attributed, sanitized, line breaks kept", function()
+  it("AS-072: a thread whose comment bodies hold control characters is found in its peek and reaches the agent with none", function()
     local hostile = {
       { id = 3101, author = "carol", body = "Looks \27[31mfine\27[0m\r\nto me\7" },
       { id = 3102, author = "bob", body = "Second \27]0;title\7look" },
@@ -780,13 +793,13 @@ describe("wiring/integrations: GitHub threads", function()
     press("<leader>as")
     local d = delivered(deliveries)
     eq({ "text", "text" }, kinds(d), "a thread is text, never a ref")
-    local lines = lines_of(d.text)
-    local carol = expect_line(d, "Written by @carol on GitHub, not by me:", "carol's attribution")
-    eq({ "Looks [31mfine[0m", "to me" }, assert(block_after(lines, carol)).lines, "carol's comment sanitized, its line break kept")
-    local bob = expect_line(d, "Written by @bob on GitHub, not by me:", "bob's attribution")
-    eq({ "Second ]0;titlelook" }, assert(block_after(lines, bob)).lines, "bob's comment sanitized")
-    eq(nil, d.text:find("[%z\1-\8\11-\31\127]"), "no control character but tab and newline reaches the agent")
     expect_line(d, ("#142:%s:40 (GitHub thread)"):format(FILE), "the thread's origin")
+    expect_line(d, "Written by @carol on GitHub, not by me:", "carol's attribution")
+    expect_line(d, "Written by @bob on GitHub, not by me:", "bob's attribution")
+    for i, item in ipairs(d.items) do
+      eq(nil, item.text:find("[%z\1-\8\11-\31\127]"), ("item %d: no control character but tab and newline"):format(i))
+    end
+    eq(nil, d.text:find("[%z\1-\8\11-\31\127]"), "no control character but tab and newline reaches the agent")
   end)
 
   it("AS-072: a float that shows no thread of the tab gets no shadow", function()
@@ -919,6 +932,7 @@ describe("wiring/integrations: relay absent, and nothing written for an agent", 
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
+    cw.wait_signs(win, { 40, 52 }) -- the threads read: the panel lists them from here on
     local panel_before = rw.panel_lines()
 
     send_lines(win, 40, 62)
@@ -991,16 +1005,6 @@ describe("wiring/integrations: a diff read", function()
     eq({ { "diff", PARENT, HEAD_OID } }, calls, "a commit's own parent..sha, no merge base")
   end)
 
-  it("raises on a target kind outside the closed set, naming it", function()
-    local integrations = require("lookout.wiring.integrations")
-    local objects = fake_objects()
-    for _, target in ipairs({ { kind = "pr", pr = PR }, { kind = "tag", sha = HEAD_OID } }) do
-      local ok, e = pcall(integrations.diff_read, objects, target)
-      eq(false, ok, target.kind)
-      truthy(tostring(e):find("ReviewTarget kind outside the closed set: " .. target.kind, 1, true), tostring(e))
-    end
-  end)
-
   it("FR-152: is pending until its answer comes, then done with that answer, which nothing outside it can set", function()
     local integrations = require("lookout.wiring.integrations")
     local objects, answers = fake_objects()
@@ -1025,18 +1029,5 @@ describe("wiring/integrations: a diff read", function()
     eq(false, state.answer.ok, "with the failure")
     eq("object_need", state.answer.error.op, "the object need's failure")
     eq(0, #answers, "no diff was asked for")
-  end)
-end)
-
--- The pane's side ------------------------------------------------------------------------------------------
-
-describe("wiring/integrations: the pane's side as relay names it", function()
-  it("FR-152: GitHub's LEFT is relay's base side and RIGHT its head side; no other spelling is a side", function()
-    local integrations = require("lookout.wiring.integrations")
-    eq("base", integrations.relay_side("LEFT"), "LEFT: the base")
-    eq("head", integrations.relay_side("RIGHT"), "RIGHT: the head")
-    for _, other in ipairs({ "left", "base", "head", "" }) do
-      eq(false, (pcall(integrations.relay_side, other)), "not a pane side: " .. other)
-    end
   end)
 end)

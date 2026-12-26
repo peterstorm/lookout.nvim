@@ -46,7 +46,7 @@ Lua has no static checker in this project's CI. The types are LuaLS `---@meta` d
   - `ReviewKey = pr | commit | branch{name, hash8} | since{branch, hash8, from}` is built only by `repo.review_key` and rendered only by `repo.key_string`, which raises on a key `review_key` could not have built.
 - **Drafts and notes** (`types/comments.lua`):
   - `Draft = FileDraft | LineDraft`, with `LineDraft = LineDraftOne | LineDraftRange | SuggestionDraft`. A suggestion's `side` admits `"RIGHT"` only.
-  - `PlacedDraft = file{draft} | lines{draft, relocation}` comes from `drafts.place`, so drawing, the panel and planning never see an unplaced line draft. `Note`/`PlacedNote` mirror this shape, and relocation is never stored (ADR-0006).
+  - `PlacedDraft = file{draft} | lines{draft, relocation}` comes from `core/placement.lua` (`place_file_draft`, `place_line_draft`, `place_drafts`), so drawing, the panel and planning never see an unplaced line draft. `Note`/`PlacedNote` mirror this shape, and relocation is never stored (ADR-0006).
 - **ObjectNeed** (`types/overlay.lua`, ADR-0022): `pr | oids | pr_oids`, never empty.
   - `core/object_need.lua` is the only builder. `oids`/`pr_oids` answer `local_failed` for an empty or non-SHA list and copy the input, so the caller cannot empty the need later.
 - **Submission** (`types/submit.lua`, ADR-0005):

@@ -4,6 +4,10 @@
 --   context_line(ctx)      -> one line per context kind
 --   items(send)            -> the selection's item, then the context item
 --   quote_github(author, body) -> "Written by @<login> on GitHub, not by me:" and the body, fenced
+--   relay_side(side)       -> the relay side a pane side shows: LEFT the base, RIGHT the head
+--   relay_diff(hunks, side, range, selected) -> a read-only selection's diff block (RelayDiff)
+--   unified(hunk)          -> a -U0 hunk as unified-diff lines, its `@@` header first
+--   all_added(lines)       -> a root commit's diff of a file: one hunk adding every line
 
 local text = require("lookout.core.text")
 
@@ -173,6 +177,95 @@ function M.quote_github(author, body)
   local inner = table.concat(vim.tbl_map(text.sanitize, vim.split(body, "\n", { plain = true })), "\n")
   local fence = text.fence_for(inner)
   return table.concat({ ("Written by @%s on GitHub, not by me:"):format(login(author, "ghost")), fence, inner, fence }, "\n")
+end
+
+-- relay_side, relay_diff -----------------------------------------------------------------------------
+
+---The side relay names for each pane side: GitHub's LEFT shows the base, RIGHT the head.
+---@type table<lookout.Side, lookout.RelaySide>
+local RELAY_SIDE = { LEFT = "base", RIGHT = "head" }
+
+---The relay side a pane side shows. Total over lookout.Side; any other value is a programming error,
+---raised.
+---@param side lookout.Side
+---@return lookout.RelaySide
+function M.relay_side(side)
+  return (assert(RELAY_SIDE[side], "a pane side is LEFT or RIGHT"))
+end
+
+---The lines `hunk` covers on `side`, as a range to test overlap against. A hunk with no line on that side
+---sits between its start line and the next one, so it covers both (never a line before 1).
+---@param hunk lookout.PrHunk
+---@param side lookout.RelaySide
+---@return integer first, integer last
+local function hunk_span(hunk, side)
+  local start, count
+  if side == "head" then
+    start, count = hunk.new_start, hunk.new_count
+  else
+    start, count = hunk.old_start, hunk.old_count
+  end
+  if count == 0 then
+    return math.max(start, 1), start + 1
+  end
+  return start, start + count - 1
+end
+
+---git's `-U<n>` side of a hunk header: `<start>` for one line, `<start>,<count>` otherwise.
+---@param start integer
+---@param count integer
+---@return string
+local function header_side(start, count)
+  return count == 1 and tostring(start) or ("%d,%d"):format(start, count)
+end
+
+---A -U0 hunk as unified-diff lines: its `@@` header, the removed lines, then the added ones.
+---@param hunk lookout.PrHunk
+---@return string[]
+function M.unified(hunk)
+  local out = {
+    ("@@ -%s +%s @@"):format(header_side(hunk.old_start, hunk.old_count), header_side(hunk.new_start, hunk.new_count)),
+  }
+  for _, line in ipairs(hunk.old_lines) do
+    out[#out + 1] = "-" .. line
+  end
+  for _, line in ipairs(hunk.new_lines) do
+    out[#out + 1] = "+" .. line
+  end
+  return out
+end
+
+---What a read-only selection's diff block holds (lookout.RelayDiff): the hunks overlapping `range` on
+---`side`, whole and in the diff's order, else the selected lines as unchanged context lines.
+---@param hunks lookout.PrHunk[]
+---@param side lookout.RelaySide
+---@param range lookout.LineRange
+---@param selected string[]   the buffer's lines in `range`
+---@return lookout.RelayDiff
+function M.relay_diff(hunks, side, range, selected)
+  local lines = {}
+  for _, hunk in ipairs(hunks) do
+    local first, last = hunk_span(hunk, side)
+    if first <= range.last and range.first <= last then
+      vim.list_extend(lines, M.unified(hunk))
+    end
+  end
+  if #lines > 0 then
+    return { kind = "hunks", lines = lines }
+  end
+  return {
+    kind = "unchanged",
+    lines = vim.tbl_map(function(l)
+      return " " .. l
+    end, selected),
+  }
+end
+
+---A root commit's diff of a file: every line added, one hunk.
+---@param lines string[]
+---@return lookout.PrHunk[]
+function M.all_added(lines)
+  return { { old_start = 0, old_count = 0, new_start = 1, new_count = #lines, old_lines = {}, new_lines = lines } }
 end
 
 -- items ----------------------------------------------------------------------------------------------

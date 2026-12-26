@@ -2,9 +2,11 @@
 -- The only file that passes exe = "gh" to shell/process.lua. Every GraphQL call is the request
 -- core/gh_query builds (core/gh_mutation for the mutations, loaded on first use): `gh api graphql
 -- --hostname <host> --input -` with the body on stdin, never a value in argv. Reads are parsed by
--- core/gh_parse, which also classifies a failed run. `new({ cwd, repo, on_dropped }, timeouts)` binds a
--- port to one GitHub repository; every method answers its callback exactly once with a lookout.Result,
--- after it has returned (NFR-001).
+-- core/gh_parse, which also classifies a failed run and reads gh auth status; core/gh_mutation
+-- classifies how a mutation's run ended and what GitHub refused or posted. This file runs gh, arms each
+-- run's timeout and answers what those pure rules decide. `new({ cwd, repo, on_dropped }, timeouts)`
+-- binds a port to one GitHub repository; every method answers its callback exactly once with a
+-- lookout.Result, after it has returned (NFR-001); only a defect raised before gh runs is answered at once.
 --
 -- What a call answers:
 --   * the process could not run → process's error as it answered it (gh_missing when gh is not on PATH);
@@ -23,9 +25,11 @@
 --     `errors` (a lost connection), `errors` holding INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT (GitHub may
 --     have posted it), an answer that does not show the posted review — is submit_unknown{pr} (LC-1's
 --     lose: the record is kept and the next submit reconciles first);
---   * a reply or resolve whose outcome is not known — the same endings, when they answer fetch_failed —
---     is fetch_failed whose detail ends saying GitHub may have done it ("the reply may have been posted:
---     check the thread before sending it again"), as the closed set has no unknown-outcome kind for them.
+--   * a reply or resolve whose outcome is not known — the same endings, when they answer fetch_failed, and a
+--     defect once gh ran it, which is then surfaced — is fetch_failed whose detail ends saying GitHub may
+--     have done it ("the reply may have been posted: check the thread before sending it again"), as the
+--     closed set has no unknown-outcome kind for them;
+--   * any other defect in the call itself → local_failed{op}, then surfaced on the next tick (FR-032).
 -- auth_status answers fetch_failed{op = "auth_status"} when gh's report names no account it can read.
 -- open_prs takes the viewer's login (for review_requested) from that same `gh auth status` read, run
 -- beside the first index page, so a refresh runs no GraphQL query but the index's; an auth failure is
@@ -40,7 +44,6 @@ local gh_parse = require("lookout.core.gh_parse")
 local gh_query = require("lookout.core.gh_query")
 local process = require("lookout.shell.process")
 local result = require("lookout.core.result")
-local text = require("lookout.core.text")
 
 local M = {}
 
@@ -96,77 +99,11 @@ local TOGGLE = {
   [false] = { op = OP.unresolve, action = "unresolve", field = "unresolveReviewThread", unknown = "the thread may have been unresolved" },
 }
 
----GitHub's GraphQL error types that say it did not decide to refuse: a mutation answered with one was
----not refused. RATE_LIMITED: GitHub did not take it. The rest: GitHub may or may not have done it.
----@type table<string, "rate_limited" | "undecided">
-local TRANSIENT = { RATE_LIMITED = "rate_limited", INTERNAL = "undecided", SERVICE_UNAVAILABLE = "undecided", TIMEOUT = "undecided" }
+local at, is_name, is_integer, clean = gh_parse.at, gh_parse.is_name, gh_parse.is_integer, gh_parse.clean
 
----GitHub's PullRequestReviewState.
----@type table<string, true>
-local REVIEW_STATES = { PENDING = true, COMMENTED = true, APPROVED = true, CHANGES_REQUESTED = true, DISMISSED = true }
-
--- Pure: reading an answer --------------------------------------------------------------------------------
-
----@param stdout string
----@return any  nil when stdout is not JSON; a JSON null field reads as absent
-local function decode(stdout)
-  local ok, v = pcall(vim.json.decode, stdout, { luanil = { object = true } })
-  return ok and v or nil
-end
-
----The value at `v.k1.k2...`, or nil where a step is not a table.
----@return any
-local function at(v, ...)
-  for i = 1, select("#", ...) do
-    if type(v) ~= "table" then
-      return nil
-    end
-    v = v[(select(i, ...))]
-  end
-  return v
-end
-
----@param v any
----@return boolean
-local function is_name(v)
-  return type(v) == "string" and v ~= ""
-end
-
----@param v any
----@return boolean
-local function is_integer(v)
-  return type(v) == "number" and v == math.floor(v) and v > -math.huge and v < math.huge
-end
-
----GitHub's text, one clean line.
----@param s string
----@return string
-local function clean(s)
-  return text.single_line(text.sanitize(s))
-end
-
-local DAYS_IN_MONTH = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
-
----GitHub's DateTime (`YYYY-MM-DDTHH:MM:SSZ`, fractional seconds dropped) as epoch seconds; nil for
----anything else. Days from the civil date after Howard Hinnant's `days_from_civil`.
----@param v any
----@return integer?
-local function epoch(v)
-  local y, mo, d, h, mi, s = (type(v) == "string" and v or ""):match("^(%d%d%d%d)-(%d%d)-(%d%d)T(%d%d):(%d%d):(%d%d)%.?%d*Z$")
-  if not y then
-    return nil
-  end
-  y, mo, d, h, mi, s = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s)
-  local leap = (y % 4 == 0 and y % 100 ~= 0) or y % 400 == 0
-  if mo < 1 or mo > 12 or d < 1 or d > DAYS_IN_MONTH[mo] + ((mo == 2 and leap) and 1 or 0) or h > 23 or mi > 59 or s > 60 then
-    return nil
-  end
-  local yy = mo <= 2 and y - 1 or y
-  local era = math.floor(yy / 400)
-  local yoe = yy - era * 400
-  local doy = math.floor((153 * ((mo + 9) % 12) + 2) / 5) + d - 1
-  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-  return (era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + s
+---core/gh_mutation, loaded on first use: it builds the mutations and classifies how they ended.
+local function mutations()
+  return require("lookout.core.gh_mutation")
 end
 
 -- Pure: errors -------------------------------------------------------------------------------------------
@@ -191,156 +128,29 @@ local function submit_unknown(pr)
   return result.err({ kind = "submit_unknown", pr = pr })
 end
 
--- Pure: how a mutation ended -----------------------------------------------------------------------------
-
----@alias lookout.gh.MutationEnding
----| { kind: "answered", decoded: any }               -- exited 0 without GitHub's errors
----| { kind: "refused", errors: table[] }                 -- GitHub's errors, none transient: nothing was done
----| { kind: "rate_limited", out: lookout.ProcessOutput } -- GitHub's errors, the transient ones RATE_LIMITED
----| { kind: "undecided", out: lookout.ProcessOutput }    -- GitHub's errors, one INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT
----| { kind: "timed_out" }
----| { kind: "failed", out: lookout.ProcessOutput }       -- a non-zero exit without GitHub's errors
-
----@param out lookout.ProcessOutput
----@return lookout.gh.MutationEnding
-local function mutation_ending(out)
-  if out.timed_out then
-    return { kind = "timed_out" }
-  end
-  local decoded = decode(out.stdout)
-  local errors = vim.tbl_filter(function(e)
-    return type(e) == "table"
-  end, vim.islist(at(decoded, "errors")) and decoded.errors or {})
-  local function any(transient)
-    return vim.iter(errors):any(function(e)
-      return TRANSIENT[e.type] == transient
-    end)
-  end
-  if any("undecided") then -- an unknown outcome outranks a rate limit: a retry could post twice
-    return { kind = "undecided", out = out }
-  elseif any("rate_limited") then
-    return { kind = "rate_limited", out = out }
-  elseif #errors > 0 then
-    return { kind = "refused", errors = errors }
-  elseif out.code ~= 0 then
-    return { kind = "failed", out = out }
-  end
-  return { kind = "answered", decoded = decoded }
-end
-
----@param e table  one of GitHub's errors
----@return string?
-local function message_of(e)
-  return is_name(e.message) and clean(e.message) or nil
-end
-
----The 0-based index of the thread a GitHub error's path names (`[..., "threads", i, ...]`).
----@param path any
----@return integer?
-local function thread_index(path)
-  for k, step in ipairs(vim.islist(path) and path or {}) do
-    local i = path[k + 1]
-    if step == "threads" and is_integer(i) and i >= 0 then
-      return i
-    end
-  end
-  return nil
-end
-
----GitHub's refusal of a review: an error naming threads[i] refuses the plan's i-th inline thread (its
----draft), any other error's message is the review's reason.
----@param errors table[]
----@param plan lookout.SubmitPlan
----@return lookout.Err
-local function rejection(errors, plan)
-  local per_thread, reason = {}, nil
-  for _, e in ipairs(errors) do
-    local i = thread_index(e.path)
-    local thread = i and plan.inline[i + 1]
-    if thread then
-      per_thread[#per_thread + 1] = { draft_id = thread.draft_id, reason = message_of(e) or "GitHub refused this comment" }
-    else
-      reason = reason or message_of(e)
-    end
-  end
-  if #per_thread == 0 then
-    reason = reason or "GitHub refused the review"
-  end
-  return result.err({ kind = "submit_rejected", per_thread = per_thread, reason = reason })
-end
-
----The review GitHub created: its id, state and submission time as GitHub answers them, the rest as the
----plan sent it (a review posts all of it or nothing). nil when the answer does not show its id and state.
----@param review any  data.addPullRequestReview.pullRequestReview
----@param plan lookout.SubmitPlan
----@return lookout.ReviewSummary?
-local function posted_review(review, plan)
-  if not (is_name(at(review, "id")) and REVIEW_STATES[at(review, "state")]) then
-    return nil
-  end
-  return {
-    id = review.id,
-    author = { kind = "user", login = plan.login },
-    commit = plan.commit,
-    state = review.state,
-    body = plan.body_final,
-    inline_count = #plan.inline,
-    submitted_at = epoch(review.submittedAt),
-  }
-end
-
----The comment a reply posted (types/comments.lua's ThreadComment). nil when its id or url is not a
----non-empty string, its databaseId not a positive integer, its body not a string, its createdAt not a
----UTC ISO 8601 timestamp, or its author not a user: the viewer just posted it, so a null or absent author (GitHub's
----unknown Actor) is a malformed answer, as is a login gh_parse.actor rejects after sanitizing (FR-152, NFR-012).
----@param c any  data.addPullRequestReviewThreadReply.comment
----@return lookout.ThreadComment?
-local function posted_comment(c)
-  local author = gh_parse.actor(at(c, "author"))
-  local database_id, created_at = at(c, "databaseId"), epoch(at(c, "createdAt"))
-  if not (is_name(at(c, "id")) and is_integer(database_id) and database_id > 0 and author and author.kind == "user" and type(c.body) == "string" and created_at and is_name(c.url)) then
-    return nil
-  end
-  return { id = c.id, database_id = database_id, author = author, body = c.body, created_at = created_at, url = c.url }
-end
-
----The account `gh auth status` reports for `host`: the active one when gh holds several, else the first
----named; nil when it names none it can read. gh prints `Logged in to <host> account <login>` (older: `as <login>`).
----@param output string  stdout and stderr: older gh writes the report to stderr
----@param host string
----@return string?
-local function logged_in_as(output, host)
-  local lead = "Logged in to " .. vim.pesc(host)
-  local login_pat = "([%w][%w_.%-%[%]]*)"
-  local first, last, active
-  for line in output:gmatch("[^\n]+") do
-    local login = line:match(lead .. " account " .. login_pat) or line:match(lead .. " as " .. login_pat)
-    if login then
-      first, last = first or login, login
-    elseif last and not active and line:find("Active account: true", 1, true) then
-      active = last
-    end
-  end
-  return active or first
-end
-
 -- Shell ------------------------------------------------------------------------------------------------
 
----Runs `fn` as a flow and answers its Result to `cb`.
----@param cb lookout.Callback<any>
----@param fn fun(): lookout.Result
-local function flow(cb, fn)
-  async.run(function()
-    cb(fn())
-  end)
+---Runs `fn` as an effect flow and answers `cb` with what it returns; a defect in it is answered
+---local_failed{op}, then surfaced.
+---@generic T
+---@param cb lookout.Callback<T>
+---@param op string
+---@param fn fun(): lookout.Result<T>
+local function flow(cb, op, fn)
+  local answer, on_error = async.answering(cb, op)
+  async.effect(function()
+    answer(fn())
+  end, on_error)
 end
 
 ---`fn` as a port call, for async.all.
----@param fn fun(): lookout.Result
----@return fun(cb: lookout.Callback<any>)
-local function started(fn)
+---@generic T
+---@param op string
+---@param fn fun(): lookout.Result<T>
+---@return fun(cb: lookout.Callback<T>)
+local function started(op, fn)
   return function(cb)
-    flow(cb, fn)
+    flow(cb, op, fn)
   end
 end
 
@@ -437,7 +247,7 @@ local function reader(cwd, host, gh_ms)
     if not r.ok then
       return r
     end
-    local login = logged_in_as(r.value.stdout .. "\n" .. r.value.stderr, host)
+    local login = gh_parse.logged_in_as(r.value.stdout .. "\n" .. r.value.stderr, host)
     return login and result.ok({ host = host, login = login }) or fetch_failed(OP.auth_status, "gh auth status names no account it can read for " .. host)
   end
 
@@ -453,7 +263,7 @@ end
 ---@param cb lookout.Callback<vim.Version>
 function M.version(cwd, timeouts, cb)
   check_run("gh.version", cwd, timeouts, { "gh_ms" })
-  flow(cb, function()
+  flow(cb, OP.version, function()
     local r = run(cwd, OP.version, { "--version" }, nil, timeouts.gh_ms)
     if not r.ok then
       return r
@@ -484,7 +294,7 @@ end
 function M.auth_status_for(host, cwd, timeouts, cb)
   assert(is_name(host), "gh.auth_status_for: host must be a non-empty string")
   check_run("gh.auth_status_for", cwd, timeouts, { "gh_ms" })
-  flow(cb, reader(cwd, host, timeouts.gh_ms).auth_status)
+  flow(cb, OP.auth_status, reader(cwd, host, timeouts.gh_ms).auth_status)
 end
 
 ---The GhPort over `binding.repo`, run in `binding.cwd`, each call armed with its kind's timeout
@@ -545,24 +355,50 @@ function M.new(binding, timeouts)
     return r
   end
 
-  ---A failure of `m` whose outcome is unknown: a fetch_failed says in its detail that GitHub may have done
-  ---it (the closed set has no unknown-outcome kind for a thread mutation, ADR-0007); any other error
-  ---(logged out, rate limited) says GitHub did not, and is answered as it is.
+  ---`m`'s outcome is unknown: a fetch_failed whose detail says GitHub may have done it (the closed set has no
+  ---unknown-outcome kind for a thread mutation, ADR-0007).
+  ---@param m lookout.gh.ThreadMutation
+  ---@param detail string
+  ---@return lookout.Err
+  local function outcome_unknown(m, detail)
+    return fetch_failed(m.op, ("%s; %s"):format(detail, m.unknown))
+  end
+
+  ---A failure of `m` that may leave its outcome unknown: a fetch_failed does; any other error (logged out,
+  ---rate limited) says GitHub did not do it, and is answered as it is.
   ---@param m lookout.gh.ThreadMutation
   ---@param r lookout.Err
   ---@return lookout.Err
   local function maybe_done(m, r)
-    if r.error.kind ~= "fetch_failed" then
-      return r
-    end
-    return fetch_failed(m.op, ("%s; %s"):format(r.error.detail, m.unknown))
+    return r.error.kind == "fetch_failed" and outcome_unknown(m, r.error.detail) or r
   end
 
-  ---Inside a flow: a reply or resolve mutation, armed with gh_ms: `answer(payload)` of what GitHub
-  ---answered in data.<m.field>, reply_refused{m.action} when GitHub refuses it. A run that never started
-  ---and a rate limit GitHub did not take are answered as they are; a timeout, a non-zero exit without
-  ---GitHub's errors (a lost connection), a transient GitHub error and an answer `answer` cannot read
-  ---leave the outcome unknown, and their fetch_failed says so (maybe_done).
+  ---Inside a flow: what the finished run `out` of `m` answers: `answer(payload)` of what GitHub answered
+  ---in data.<m.field>, reply_refused{m.action} when GitHub refuses it. A rate limit GitHub did not take is
+  ---answered as it is; a timeout, a non-zero exit without GitHub's errors (a lost connection), a transient
+  ---GitHub error and an answer `answer` cannot read leave the outcome unknown (maybe_done).
+  ---@param m lookout.gh.ThreadMutation
+  ---@param out lookout.ProcessOutput
+  ---@param answer fun(payload: any): lookout.Result
+  ---@return lookout.Result
+  local function read_mutation(m, out, answer)
+    local ending = mutations().ending(out)
+    if ending.kind == "timed_out" then
+      return maybe_done(m, timed_out(m.op, timeouts.gh_ms))
+    elseif ending.kind == "rate_limited" then
+      return failed(ending.out, { op = m.op, host = host })
+    elseif ending.kind == "failed" or ending.kind == "undecided" then
+      return maybe_done(m, failed(ending.out, { op = m.op, host = host }))
+    elseif ending.kind == "refused" then
+      return mutations().refusal(ending.errors, m.action)
+    end
+    local answered = answer(at(ending.decoded, "data", m.field))
+    return answered.ok and answered or maybe_done(m, answered)
+  end
+
+  ---Inside a flow: a reply or resolve mutation, armed with gh_ms. A run process answers with an error is
+  ---answered as it is; a finished one is read by read_mutation, in a flow of its own: a defect there comes
+  ---when GitHub may have done it, so it surfaces and leaves the outcome unknown.
   ---@param m lookout.gh.ThreadMutation
   ---@param req lookout.GhRequest
   ---@param answer fun(payload: any): lookout.Result
@@ -572,36 +408,35 @@ function M.new(binding, timeouts)
     if not r.ok then
       return r
     end
-    local ending = mutation_ending(r.value)
-    if ending.kind == "timed_out" then
-      return maybe_done(m, timed_out(m.op, timeouts.gh_ms))
-    elseif ending.kind == "rate_limited" then
-      return failed(ending.out, { op = m.op, host = host })
-    elseif ending.kind == "failed" or ending.kind == "undecided" then
-      return maybe_done(m, failed(ending.out, { op = m.op, host = host }))
-    elseif ending.kind == "refused" then
-      local reason = message_of(ending.errors[1]) or ("GitHub refused to " .. m.action .. " the thread")
-      return result.err({ kind = "reply_refused", action = m.action, reason = reason })
+    local read_out = async.await(started(m.op, function()
+      return read_mutation(m, r.value, answer)
+    end))
+    if read_out.ok then
+      return read_out
     end
-    local answered = answer(at(ending.decoded, "data", m.field))
-    return answered.ok and answered or maybe_done(m, answered)
+    local e = read_out.error
+    -- Only the flow's handler answers local_failed under m.op; a rate_limit read's carries its own op.
+    if e.kind == "local_failed" and e.op == m.op then
+      return outcome_unknown(m, e.detail)
+    end
+    return read_out
   end
 
   ---@type lookout.GhPort
   local port = {}
 
   function port.viewer(cb)
-    flow(cb, function()
+    flow(cb, OP.viewer, function()
       return query(OP.viewer, gh_query.viewer(host), gh_parse.viewer)
     end)
   end
 
   function port.auth_status(cb)
-    flow(cb, auth_status)
+    flow(cb, OP.auth_status, auth_status)
   end
 
   function port.fork_parent(cb)
-    flow(cb, function()
+    flow(cb, OP.fork_parent, function()
       local slug = ("%s/%s/%s"):format(host, repo.owner, repo.name)
       local r = read(OP.fork_parent, { "repo", "view", slug, "--json", "parent" })
       return r.ok and gh_parse.fork_parent(r.value.stdout) or r
@@ -610,13 +445,13 @@ function M.new(binding, timeouts)
 
   function port.open_prs(max_prs, cb)
     assert(is_integer(max_prs) and max_prs >= 1, "gh.open_prs: max_prs must be a positive integer")
-    flow(cb, function()
+    flow(cb, OP.open_prs, function()
       local function stdout_of(after)
         return function()
           return query(OP.open_prs, gh_query.open_prs(repo, after), result.ok)
         end
       end
-      local auth, first = unpack(async.all({ started(auth_status), started(stdout_of(nil)) }))
+      local auth, first = unpack(async.all({ started(OP.auth_status, auth_status), started(OP.open_prs, stdout_of(nil)) }))
       if not auth.ok then
         return auth
       end
@@ -637,7 +472,7 @@ function M.new(binding, timeouts)
   end
 
   function port.pr(number, cb)
-    flow(cb, function()
+    flow(cb, OP.pr, function()
       return parsed(OP.pr, query(OP.pr, gh_query.pr_detail(repo, number), function(stdout)
         return gh_parse.pr_detail(stdout, number)
       end, number))
@@ -645,7 +480,7 @@ function M.new(binding, timeouts)
   end
 
   function port.threads(number, cb)
-    flow(cb, function()
+    flow(cb, OP.threads, function()
       local function page(after)
         return parsed(OP.threads, query(OP.threads, gh_query.threads(repo, number, after), gh_parse.threads_page, number))
       end
@@ -664,7 +499,7 @@ function M.new(binding, timeouts)
   end
 
   function port.my_reviews(number, login, cb)
-    flow(cb, function()
+    flow(cb, OP.my_reviews, function()
       return parsed(OP.my_reviews, query(OP.my_reviews, gh_query.my_reviews(repo, number, login), function(stdout)
         return gh_parse.my_reviews(stdout, login)
       end, number))
@@ -672,25 +507,26 @@ function M.new(binding, timeouts)
   end
 
   function port.commit_prs(sha, cb)
-    flow(cb, function()
+    flow(cb, OP.commit_prs, function()
       return parsed(OP.commit_prs, query(OP.commit_prs, gh_query.commit_prs(repo, sha), gh_parse.commit_prs))
     end)
   end
 
   function port.reply(thread_id, body, cb)
-    local req = require("lookout.core.gh_mutation").reply(host, thread_id, body)
-    flow(cb, function()
+    local gm = mutations()
+    local req = gm.reply(host, thread_id, body)
+    flow(cb, REPLY.op, function()
       return thread_mutation(REPLY, req, function(payload)
-        local comment = posted_comment(at(payload, "comment"))
+        local comment = gm.posted_comment(at(payload, "comment"))
         return comment and result.ok(comment) or fetch_failed(REPLY.op, ("the answer holds no well-formed data.%s.comment"):format(REPLY.field))
       end)
     end)
   end
 
   function port.set_resolved(thread_id, resolved, cb)
-    local req = require("lookout.core.gh_mutation").set_resolved(host, thread_id, resolved)
+    local req = mutations().set_resolved(host, thread_id, resolved)
     local m = TOGGLE[resolved] -- gh_mutation raised above unless `resolved` is a boolean
-    flow(cb, function()
+    flow(cb, m.op, function()
       return thread_mutation(m, req, function(payload)
         local state = at(payload, "thread", "isResolved")
         return type(state) == "boolean" and result.ok(state) or fetch_failed(m.op, ("the answer holds no data.%s.thread.isResolved"):format(m.field))
@@ -699,19 +535,20 @@ function M.new(binding, timeouts)
   end
 
   function port.submit_review(plan, cb)
-    local req = require("lookout.core.gh_mutation").submit_review(host, plan)
-    flow(cb, function()
+    local gm = mutations()
+    local req = gm.submit_review(host, plan)
+    flow(cb, OP.submit, function()
       local r = run(binding.cwd, OP.submit, req.argv, req.stdin, timeouts.submit_ms)
       if not r.ok then
         return r
       end
-      local ending = mutation_ending(r.value)
+      local ending = gm.ending(r.value)
       if ending.kind == "refused" then
-        return rejection(ending.errors, plan)
+        return gm.rejection(ending.errors, plan)
       elseif ending.kind == "rate_limited" then
         return failed(ending.out, { op = OP.submit, host = host })
       elseif ending.kind == "answered" then
-        local review = posted_review(at(ending.decoded, "data", "addPullRequestReview", "pullRequestReview"), plan)
+        local review = gm.posted_review(at(ending.decoded, "data", "addPullRequestReview", "pullRequestReview"), plan)
         if review then
           return result.ok(review)
         end

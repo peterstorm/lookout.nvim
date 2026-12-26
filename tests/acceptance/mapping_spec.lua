@@ -1,7 +1,7 @@
 -- CT-1 acceptance: line mapping laws (FR-002; decides SC-001). Frozen after Wave 1.
 --
 -- Entry point lookout.core.mapping (map_hunk), over lookout.core.drift (compute, identity, compose)
--- and lookout.core.anchor (capture, relocate); types in lua/lookout/types/mapping.lua. Modules are
+-- and lookout.core.placement (capture, relocate); types in lua/lookout/types/mapping.lua. Modules are
 -- required inside each `it`, so a missing module fails the testcase, not collection.
 --
 -- Properties are seeded through LOOKOUT_SEED (`property`, tests/run.lua). The oracle is the edit
@@ -226,7 +226,7 @@ describe("line mapping laws", function()
   it("FR-002: with no drift every hunk maps exact to its own range and every anchor stays anchored (SC-001)", function()
     local mapping = require("lookout.core.mapping")
     local drift = require("lookout.core.drift")
-    local anchor = require("lookout.core.anchor")
+    local placement = require("lookout.core.placement")
     property(function(rand)
       local case = overlay_case(rand, { min_len = 1, max_len = 40, max_density = 0 })
       case.anchor_range = random_range(rand, #case.base, 6)
@@ -239,7 +239,7 @@ describe("line mapping laws", function()
             or { kind = "exact", range = hunk_range(h) }
           eq(want, mapping.map_hunk(h, d), "hunk " .. vim.inspect(h))
         end
-        eq({ kind = "anchored", range = c.anchor_range }, anchor.relocate(anchor.capture(c.base, c.anchor_range), d))
+        eq({ kind = "anchored", range = c.anchor_range }, placement.relocate(placement.capture(c.base, c.anchor_range), d))
       end
     end)
   end)
@@ -353,7 +353,7 @@ describe("line mapping laws", function()
 
   it("FR-002: an anchor with any changed line is outdated, never re-placed; an untouched one follows its lines", function()
     local drift = require("lookout.core.drift")
-    local anchor = require("lookout.core.anchor")
+    local placement = require("lookout.core.placement")
     local counts = {}
     property(function(rand)
       local n = rand(1, 30)
@@ -371,10 +371,10 @@ describe("line mapping laws", function()
       local buffer, pos = apply_edit(base, edit, fresh_source(rand, "local "))
       return { base = base, range = range, edit = edit, buffer = buffer, pos = pos }
     end, function(c)
-      local got = anchor.relocate(anchor.capture(c.base, c.range), drift.compute(c.base, c.buffer))
+      local got = placement.relocate(placement.capture(c.base, c.range), drift.compute(c.base, c.buffer))
       if range_touched(c.edit, c.range.first, c.range.last) then
         seen(counts, "outdated")
-        eq({ kind = "outdated" }, got)
+        eq({ kind = "outdated", cause = "changed" }, got)
       else
         local want = { first = c.pos[c.range.first], last = c.pos[c.range.last] }
         local kind = vim.deep_equal(want, c.range) and "anchored" or "drifted"
@@ -388,7 +388,7 @@ describe("line mapping laws", function()
 
   it("FR-002: relocating an anchor through drift A then B equals relocating it through compose(A, B) (SC-001)", function()
     local drift = require("lookout.core.drift")
-    local anchor = require("lookout.core.anchor")
+    local placement = require("lookout.core.placement")
     local counts = {}
     -- Scenarios: "random" edits; B "inserts inside" the anchor's lines A left alone; A inserts inside
     -- and B "removes A's insert", which compose must still count as a change.
@@ -424,14 +424,14 @@ describe("line mapping laws", function()
       return { x = x, y = y, z = z, range = range, scenario = scenario }
     end, function(c)
       local a, b = drift.compute(c.x, c.y), drift.compute(c.y, c.z)
-      local start = anchor.capture(c.x, c.range)
-      local step = anchor.relocate(start, a)
-      local through = step.kind == "outdated" and step or anchor.relocate(anchor.capture(c.y, step.range), b)
-      local composed = anchor.relocate(start, drift.compose(a, b))
+      local start = placement.capture(c.x, c.range)
+      local step = placement.relocate(start, a)
+      local through = step.kind == "outdated" and step or placement.relocate(placement.capture(c.y, step.range), b)
+      local composed = placement.relocate(start, drift.compose(a, b))
       seen(counts, c.scenario)
       if through.kind == "outdated" then
         seen(counts, "outdated")
-        eq({ kind = "outdated" }, composed)
+        eq({ kind = "outdated", cause = "changed" }, composed)
       else
         local kind = vim.deep_equal(through.range, c.range) and "anchored" or "drifted"
         seen(counts, kind)
@@ -443,14 +443,14 @@ describe("line mapping laws", function()
 
   it("FR-002: compose keeps a gap whose inserted lines a later drift removed, so the anchor across it stays outdated", function()
     local drift = require("lookout.core.drift")
-    local anchor = require("lookout.core.anchor")
+    local placement = require("lookout.core.placement")
     local x = { "one", "two", "three", "four" }
     local y = { "one", "two", "inserted", "three", "four" }
     local a, b = drift.compute(x, y), drift.compute(y, x)
-    local start = anchor.capture(x, { first = 2, last = 3 })
-    eq({ kind = "outdated" }, anchor.relocate(start, a))
-    eq({ kind = "outdated" }, anchor.relocate(start, drift.compose(a, b)))
-    eq({ kind = "anchored", range = { first = 2, last = 3 } }, anchor.relocate(start, drift.compute(x, x)))
+    local start = placement.capture(x, { first = 2, last = 3 })
+    eq({ kind = "outdated", cause = "changed" }, placement.relocate(start, a))
+    eq({ kind = "outdated", cause = "changed" }, placement.relocate(start, drift.compose(a, b)))
+    eq({ kind = "anchored", range = { first = 2, last = 3 } }, placement.relocate(start, drift.compute(x, x)))
   end)
 end)
 
@@ -593,21 +593,21 @@ local DOMAIN = {
   {
     supported = false,
     input = "capturing an anchor outside its file's lines",
-    check = function(_, _, anchor)
+    check = function(_, _, placement)
       local lines = { "a", "b", "c" }
-      eq({ range = { first = 2, last = 3 }, snapshot = { "b", "c" } }, anchor.capture(lines, { first = 2, last = 3 }))
-      raises("capture", anchor.capture, lines, { first = 3, last = 4 })
-      raises("capture", anchor.capture, lines, { first = 0, last = 1 })
-      raises("capture", anchor.capture, lines, { first = 3, last = 2 })
+      eq({ range = { first = 2, last = 3 }, snapshot = { "b", "c" } }, placement.capture(lines, { first = 2, last = 3 }))
+      raises("capture", placement.capture, lines, { first = 3, last = 4 })
+      raises("capture", placement.capture, lines, { first = 0, last = 1 })
+      raises("capture", placement.capture, lines, { first = 3, last = 2 })
     end,
   },
   {
     supported = false,
     input = "relocating an anchor through a drift whose old side ends before the anchor",
-    check = function(_, drift, anchor)
-      local a = anchor.capture({ "a", "b", "c", "d" }, { first = 3, last = 4 })
-      eq({ kind = "anchored", range = { first = 3, last = 4 } }, anchor.relocate(a, drift.identity(4)))
-      raises("relocate", anchor.relocate, a, drift.identity(3))
+    check = function(_, drift, placement)
+      local a = placement.capture({ "a", "b", "c", "d" }, { first = 3, last = 4 })
+      eq({ kind = "anchored", range = { first = 3, last = 4 } }, placement.relocate(a, drift.identity(4)))
+      raises("relocate", placement.relocate, a, drift.identity(3))
     end,
   },
   {
@@ -626,7 +626,7 @@ describe("supported domain", function()
   for _, row in ipairs(DOMAIN) do
     local title = row.supported and "FR-002: supported: " or "FR-002: unsupported, raises: "
     it(title .. row.input, function()
-      row.check(require("lookout.core.mapping"), require("lookout.core.drift"), require("lookout.core.anchor"))
+      row.check(require("lookout.core.mapping"), require("lookout.core.drift"), require("lookout.core.placement"))
     end)
   end
 end)

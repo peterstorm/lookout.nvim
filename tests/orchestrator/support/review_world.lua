@@ -2,8 +2,8 @@
 -- (round-2 review, s22 architecture-tech-lead-2: one 1900-line spec split by Review's entry points over
 -- this one shared world): Review.new over in-memory collaborators, a fake ObjectStore whose reads answer
 -- from tables (every need recorded; orchestrator.support.object_store), fake Targets, Reviewed, Checkouts,
--- Session, BranchReview and Interdiff, a recording view and key port, and the real ReviewState over an
--- in-memory StorePort. Every fake answers synchronously unless a test holds it, so each call has finished
+-- Session, BranchReview and Interdiff, a recording view and key port, the real Placements, and the real
+-- ReviewState over an in-memory StorePort. Every fake answers synchronously unless a test holds it, so each call has finished
 -- by the time it returns. A spec takes the names it uses from
 -- `local W = require("orchestrator.support.review_world")`.
 
@@ -436,6 +436,7 @@ local function world()
       return st
     end,
     checkouts = w.checkouts,
+    placements = require("lookout.orchestrator.placements").new,
     branch = w.branch,
     interdiff = w.interdiff,
   }

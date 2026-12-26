@@ -6,6 +6,7 @@
 
 local MODULE = "lookout.orchestrator.targets"
 
+local patch = require("support.patch")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -191,7 +192,7 @@ end
 ---A world: the fake git (origin serving every PR's head and base), the real ObjectStore over it, a gh
 ---answering `prs` (pr_not_found otherwise, or `gh_fail` when set), a catch_up answering
 ---`catch_up_answer` or a catch-up of the asked branch, and a session whose default branch is
----`default_branch` and whose index lists `open_prs`.
+---`default_branch` and whose index lists `open_prs`. The catch_up raises `catch_up_defect` when set.
 local function world()
   local w = {
     git = fake_git(),
@@ -209,7 +210,7 @@ local function world()
     end,
     log = function() end,
   })
-  local gh = {
+  w.gh = {
     pr = function(n, cb)
       w.asked[#w.asked + 1] = n
       if w.gh_fail then
@@ -224,9 +225,12 @@ local function world()
   }
   local function catch_up(request, cb)
     w.catch_ups[#w.catch_ups + 1] = request
+    if w.catch_up_defect then
+      error(w.catch_up_defect)
+    end
     cb(w.catch_up_answer or ok({ kind = "since_last_look", branch = request.branch, from = request.from or sha(9), to = sha(10), groups = {} }))
   end
-  local session = {
+  w.session = {
     default_branch = function()
       return w.default_branch
     end,
@@ -234,7 +238,7 @@ local function world()
       return w.open_prs
     end,
   }
-  w.targets = require(MODULE).new(w.objects, { gh = gh, git = w.git, session = session, catch_up = catch_up, config = {} })
+  w.targets = require(MODULE).new(w.objects, { gh = w.gh, git = w.git, session = w.session, catch_up = catch_up, config = {} })
 
   ---Serves PR n from gh and its head and base from origin.
   function w.pr(n, state)
@@ -690,6 +694,202 @@ describe("resolve the default", function()
         eq({}, w.asked)
       end
     end)
+  end)
+end)
+
+---Runs `fn` and answers every defect it handed to async.surface.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local surfaced = {}
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    surfaced[#surfaced + 1] = msg
+  end), fn)
+  return surfaced
+end
+
+---Fails unless `surfaced` is one error naming `defect`, with a traceback.
+---@param surfaced string[]
+---@param defect string
+---@param what string
+local function surfaced_once(surfaced, defect, what)
+  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
+end
+
+---Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
+---@param got lookout.Result[]
+---@param op string
+---@param defect string
+---@param what string
+local function answered_defect(got, op, defect, what)
+  eq(1, #got, what .. ": answers " .. vim.inspect(got))
+  local e = results.error_of(got[1], what, "local_failed")
+  eq(op, e.op, what)
+  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
+  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
+end
+
+---Each request, and every port its resolution calls: `git` methods, and `w`'s other ports by name.
+---@type { what: string, request: lookout.TargetRequest, arrange: fun(w: table), ports: string[] }[]
+local RESOLUTIONS = {
+  {
+    what = "an open PR",
+    request = { kind = "pr", number = 7 },
+    arrange = function(w)
+      w.pr(7, OPEN)
+    end,
+    ports = { "gh.pr", "objects.pin", "objects.fetch_pr" },
+  },
+  {
+    what = "a merged PR",
+    request = { kind = "pr", number = 7 },
+    arrange = function(w)
+      w.pr(7, MERGED)
+    end,
+    ports = { "gh.pr", "objects.pin", "objects.fetch_pr", "objects.drop_reviewed" },
+  },
+  {
+    what = "a commit",
+    request = { kind = "commit", rev = { kind = "short", rev = "abc1234" } },
+    arrange = function(w)
+      w.git.revs.abc1234 = sha(50)
+      w.git.commit(sha(50), { parents = { sha(49) }, subject = "Split util", author = "Ada", at = 1 })
+    end,
+    ports = { "git.resolve_rev", "objects.reads" },
+  },
+  {
+    what = "a catch-up",
+    request = { kind = "since", rev = { kind = "short", rev = "abc1234" } },
+    arrange = function(w)
+      w.git.revs.abc1234 = sha(50)
+    end,
+    ports = { "git.facts", "git.resolve_rev", "catch_up" },
+  },
+  {
+    what = "the default, a branch review",
+    request = { kind = "default" },
+    arrange = function(w)
+      w.git.head = { kind = "branch", name = "topic", oid = sha(60) }
+      w.topic_branch()
+    end,
+    ports = { "git.facts", "session.default_branch", "session.open_prs", "git.resolve_rev", "objects.reads" },
+  },
+  {
+    what = "the default, an open PR",
+    request = { kind = "default" },
+    arrange = function(w)
+      w.git.head = { kind = "branch", name = "topic", oid = sha(207) }
+      w.pr(7, OPEN)
+      w.open_prs = { summary(7, "topic") }
+    end,
+    ports = { "gh.pr", "objects.fetch_pr" },
+  },
+  {
+    what = "the default, a catch-up",
+    request = { kind = "default" },
+    arrange = function() end,
+    ports = { "catch_up" },
+  },
+}
+
+---Makes the port named "<holder>.<method>" (or "catch_up") raise.
+local function break_port(w, name)
+  local holder, method = name:match("^(%w+)%.([%w_]+)$")
+  if holder then
+    w[holder][method] = function()
+      error(name .. " exploded")
+    end
+  else
+    w.catch_up_defect = name .. " exploded"
+  end
+end
+
+describe("a defect", function()
+  it("raised in any port before the answer answers local_failed{targets.resolve} once, surfaces once and leaves no PR pinned", function()
+    for _, c in ipairs(RESOLUTIONS) do
+      for _, port in ipairs(c.ports) do
+        local what = c.what .. " / " .. port
+        local w = world()
+        c.arrange(w)
+        break_port(w, port)
+        local got = {}
+        surfaced_once(surfaced_by(function()
+          w.targets:resolve(c.request, function(r)
+            got[#got + 1] = r
+          end)
+        end), port .. " exploded", what)
+        answered_defect(got, "targets.resolve", port .. " exploded", what)
+        eq(false, w.objects:pinned(7), what .. ": the PR is unpinned")
+      end
+    end
+  end)
+
+  it("raised once a held port answered answers the caller all the same, the PR unpinned", function()
+    local w = world()
+    w.pr(7, OPEN)
+    local answer_fetch
+    w.objects.fetch_pr = function(_, _, _, cb)
+      answer_fetch = cb
+    end
+    local got = {}
+    w.targets:resolve({ kind = "pr", number = 7 }, function(r)
+      got[#got + 1] = r
+    end)
+    eq({ {}, true }, { got, w.objects:pinned(7) }, "pinned while its objects are fetched")
+    surfaced_once(surfaced_by(function()
+      answer_fetch(nil) -- no Result: reading it raises in the flow
+    end), "nil value", "the fetch")
+    answered_defect(got, "targets.resolve", "nil value", "the fetch")
+    eq(false, w.objects:pinned(7))
+  end)
+
+  it("a resolution that pins twice raises, its first pin released: it holds one pin", function()
+    local w = world()
+    w.pr(7, OPEN)
+    local need = require("lookout.core.object_need")
+    local need_pr = need.pr
+    ---No request pins twice, so the resolution's own `pin`, a local of the function asking for the PR's
+    ---need, is called once more, for PR 8, just before that function pins PR 7.
+    local function pinning_first(n)
+      local i = 1
+      repeat
+        local name, value = debug.getlocal(2, i)
+        if name == "pin" then
+          value(need_pr(8))
+        end
+        i = i + 1
+      until name == nil
+      return need_pr(n)
+    end
+    local got = {}
+    surfaced_once(surfaced_by(function()
+      patch.with_patched(patch.field(need, "pr", pinning_first), function()
+        w.targets:resolve({ kind = "pr", number = 7 }, function(r)
+          got[#got + 1] = r
+        end)
+      end)
+    end), "pinned twice", "a second pin")
+    answered_defect(got, "targets.resolve", "pinned twice", "a second pin")
+    eq({ false, false }, { w.objects:pinned(7), w.objects:pinned(8) }, "nothing stays pinned")
+  end)
+
+  it("raised by the caller on its answer surfaces once and answers nothing more; the PR it was given stays pinned", function()
+    for _, c in ipairs(RESOLUTIONS) do
+      local w = world()
+      c.arrange(w)
+      local got = {}
+      surfaced_once(surfaced_by(function()
+        w.targets:resolve(c.request, function(r)
+          got[#got + 1] = r
+          error("caller defect")
+        end)
+      end), "caller defect", c.what)
+      eq(1, #got, c.what .. ": answers")
+      eq(true, got[1].ok, c.what .. ": " .. vim.inspect(got[1]))
+      eq(got[1].value.pr ~= nil, w.objects:pinned(7), c.what .. ": pinned")
+    end
   end)
 end)
 

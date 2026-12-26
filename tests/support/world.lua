@@ -53,6 +53,10 @@ gitconfig:write(table.concat({
   "\tgpgsign = false",
   "[advice]",
   "\tdetachedHead = false",
+  -- git flushes nothing in the world's repositories: a flush waits for other writes, so a timed case would
+  -- time the disk. lookout's own store still fsyncs each save (shell/store.lua).
+  "[core]",
+  "\tfsync = none",
   "",
 }, "\n"))
 gitconfig:close()

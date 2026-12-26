@@ -71,6 +71,20 @@ local function timed(fn)
   return (vim.uv.hrtime() - t0) / 1e6
 end
 
+---Runs `fn` with vim.uv.fs_fsync answering success at once, and restores it even when `fn` raises.
+---@param fn fun()
+local function without_disk_flush(fn)
+  local fsync = vim.uv.fs_fsync
+  vim.uv.fs_fsync = function()
+    return true
+  end
+  local ok, err = pcall(fn)
+  vim.uv.fs_fsync = fsync
+  if not ok then
+    error(err, 0)
+  end
+end
+
 -- The world ---------------------------------------------------------------------------------------------------
 
 ---A Neovim restart: only disk state crosses. `between` runs while no lookout is loaded (a push).
@@ -691,12 +705,17 @@ describe("the composer", function()
       wait_for("the peer holding the lock", function()
         return p:holding()
       end)
-      local monitor = tick_monitor()
-      local ms = timed(case.save)
-      local stored = vim.wait(WAIT + 1500, function()
-        return cw.draft(w, case.text) ~= nil
-      end, 5)
-      local gap = monitor.stop()
+      local ms, stored, gap
+      -- This case bounds the wait for the lock. Once it is free the store flushes the file and its
+      -- directory synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
+      without_disk_flush(function()
+        local monitor = tick_monitor()
+        ms = timed(case.save)
+        stored = vim.wait(WAIT + 1500, function()
+          return cw.draft(w, case.text) ~= nil
+        end, 5)
+        gap = monitor.stop()
+      end)
       truthy(ms <= limits.return_ms, ("%s returned after %.1f ms (bound %d ms)"):format(case.key, ms, limits.return_ms))
       truthy(stored, case.key .. ": the draft is stored once the lock is free")
       truthy(gap <= limits.gap_ms, ("%s: the longest gap between 10 ms timer ticks was %.1f ms (bound %d ms)"):format(case.key, gap, limits.gap_ms))

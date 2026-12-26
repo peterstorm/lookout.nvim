@@ -67,6 +67,21 @@
 ---@field pr lookout.PrRef
 ---@field commit lookout.Sha     the line's last commit
 
+---The git directory a fugitive blame was made in, as shell/fugitive reads it (FR-051; AD-2): `raw` as
+---fugitive names it, which a refusal quotes (v1's text), and `real` its real path (vim.uv.fs_realpath, or
+---`raw` when that fails), which history_core.foreign_blame compares with the common directory. Built
+---only by shell/fugitive.
+---@class lookout.BlameDir
+---@field raw string
+---@field real string
+
+---What the blame key found on the cursor line of a fugitiveblame buffer (shell/fugitive.attach_blame).
+---commit: `rev` is the commit as fugitive shows it (abbreviated), `dir` the git directory fugitive blamed
+---in (nil when fugitive cannot say); no_commit: the parser read no commit off `line`.
+---@alias lookout.FugitiveBlamePick
+---| { kind: "commit", rev: string, dir: lookout.BlameDir? }
+---| { kind: "no_commit", line: string }
+
 ---What `<leader>rb` shows for the cursor line (FR-060): the PR merged into the default branch that
 ---brought the line's last commit in, else that commit itself, else `uncommitted`. `o` in the float opens
 ---a review of the PR or of the commit; an `uncommitted` answer offers none.
@@ -171,3 +186,4 @@
 ---@field group fun(commits: lookout.LogCommit[], prs_by_commit: table<lookout.Sha, lookout.PrRef[]>, files_by_commit: table<lookout.Sha, lookout.FileEntry[]>, branch: string): lookout.MergedPrGroup[]   -- commits newest first (git log); groups oldest first
 ---@field recent_merges fun(log: lookout.LogCommit[], limit: integer): lookout.RecentMerge[]   -- merge commits only, newest first
 ---@field last_look_ref fun(branch: string): string                   -- "refs/lookout/last-look/<branch>"
+---@field foreign_blame fun(dir: lookout.BlameDir?, common_dir: string): lookout.Error?   -- nil: a blame of the repository whose common dir is common_dir

@@ -1,4 +1,10 @@
--- core/hunks: git's unified diff (-U0 or -U3) → lookout.FileDiff[] (AD-6). Pure and total.
+-- core/hunks: git's unified diff (-U0 or -U3) → lookout.FileDiff[] (AD-6), and the one derivation of
+-- hunks from two versions of lines (from_lines, AD-4 / FR-011). Pure and total.
+--
+-- from_lines(base, head) numbers its hunks as git -U0 does, on drift.changes: no context lines, each
+-- side holding exactly its changed lines. Every hunk derivation in lookout is this one (the branch
+-- review's live diff, the overlay's peek), or reads drift.changes as it does (the inline view);
+-- tests/matrix/drift_translation_spec.lua holds it to that.
 --
 -- Input is `git diff` output with git's default `a/` and `b/` prefixes (gitcmd builds the argv).
 -- Text before the first `diff --git` line is ignored. Each line ends at LF; a CR right before the LF
@@ -14,6 +20,7 @@
 -- names no path (it yields no FileDiff), and inside a named section a hunk cut short, an `@@` line that
 -- is no hunk header (skipped), and a line after a hunk's counted lines that no hunk holds.
 
+local drift = require("lookout.core.drift")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -301,6 +308,30 @@ function M.parse(diff_text)
     end
   end
   return files, dropped
+end
+
+---@param before integer  the lines before the change on this side
+---@param count integer
+---@return integer  -U0 numbering: the first changed line, or for none the line the change follows
+local function start(before, count)
+  return count == 0 and before or before + 1
+end
+
+---The hunks from `base` to `head`, -U0: one per change drift.changes reports, in order.
+---@param base string[]
+---@param head string[]
+---@return lookout.PrHunk[]
+function M.from_lines(base, head)
+  return vim.tbl_map(function(c)
+    return {
+      old_start = start(c.old_before, c.old_count),
+      old_count = c.old_count,
+      new_start = start(c.new_before, c.new_count),
+      new_count = c.new_count,
+      old_lines = vim.list_slice(base, c.old_before + 1, c.old_before + c.old_count),
+      new_lines = vim.list_slice(head, c.new_before + 1, c.new_before + c.new_count),
+    }
+  end, drift.changes(drift.compute(base, head)))
 end
 
 return M

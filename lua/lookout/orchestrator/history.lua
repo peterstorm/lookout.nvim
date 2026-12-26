@@ -19,10 +19,14 @@
 -- cannot be read or written is warned about at most once per blame or per catch-up (however many commits
 -- it covers) and GitHub answers; GitHub's own failure is answered. blame and blame_commit share it.
 --
--- Stale work (NFR-006, tests/matrix/stale_work_spec.lua): a blame (or blame_commit) is discarded, never
--- answered, when its buffer is left (`buf_leave`) or blamed again before it completes. A catch-up is never stale: it always
--- answers (NFR-022), also when a newer catch-up of the same branch overtook it, so its flow runs under a
--- token that stays current. `last_look` and `done` await nothing and always answer.
+-- Stale work (NFR-006, tests/matrix/stale_work_spec.lua): a blame (or blame_commit) is a view flow of its
+-- buffer (async.view): it ends, never answered, when that buffer is left (`buf_leave`) or blamed again before
+-- it completes. A catch-up is never stale: it always answers (NFR-022), also when a newer catch-up of the same
+-- branch overtook it, so it and its reads of each commit are effect flows (async.effect). `last_look` and
+-- `done` await nothing and always answer.
+--
+-- A defect surfaces on the main loop. One in a catch-up first answers its caller local_failed{ catch_up }, as
+-- Targets awaits that answer; a blame's caller waits for nothing, so it is told nothing more.
 --
 -- The default branch (blame's PR choice) is asked of `ports.default_branch` at each blame, the lockfile
 -- names (a catch-up's FileEntry.generated) read from `ports.config` at each catch-up: both stay current.
@@ -45,12 +49,6 @@ local START_CHOICES = 20
 ---How many first-parent commits of the branch are scanned for them.
 local START_SCAN = 500
 
----A catch-up's token: always current, because an overtaken catch-up still answers (NFR-022).
----@type lookout.Token
-local CATCH_UP_CURRENT = function()
-  return true
-end
-
 ---@param op string
 ---@param detail string
 ---@return lookout.Err
@@ -58,28 +56,15 @@ local function failed(op, detail)
   return result.err({ kind = "local_failed", op = op, detail = detail })
 end
 
----Awaits `start` and answers its Result while `token` is still current, else nil: the flow went stale.
----@param token lookout.Token
----@param start fun(cb: lookout.Callback<any>)
----@return lookout.Result?
-local function await_current(token, start)
-  local r = async.await(start)
-  if not token() then
-    return nil
-  end
-  return r
-end
-
----Runs `flow` and answers `cb` with what it returns, unless it returns nil: it went stale (NFR-006).
----@param flow fun(): lookout.Result?
----@param cb lookout.Callback<any>
-local function answer_unless_stale(flow, cb)
-  async.run(function()
-    local answer = flow()
-    if answer then
-      cb(answer)
-    end
-  end)
+---Runs `flow` to its end and answers `cb` with what it returns, or with local_failed{ catch_up } when it raises.
+---@generic T
+---@param flow fun(): lookout.Result<T>
+---@param cb lookout.Callback<T>
+local function run_catch_up(flow, cb)
+  local answer, on_error = async.answering(cb, "catch_up")
+  async.effect(function()
+    answer(flow())
+  end, on_error)
 end
 
 -- Pure: a catch-up's file entries ------------------------------------------------------------------
@@ -171,49 +156,43 @@ function M.new(objects, ports)
   end
 
   ---The PRs GitHub associates with `commit`: from the cache when it names one merged into `branch`,
-  ---else from GitHub, cached when it does. Nil: the flow went stale.
+  ---else from GitHub, cached when it does.
   ---@param commit lookout.Sha
   ---@param branch string
-  ---@param token lookout.Token
   ---@param warn fun(e: lookout.Error)
-  ---@return lookout.Result<lookout.PrRef[]>?
-  local function prs_of(commit, branch, token, warn)
-    local cached = await_current(token, function(cb)
+  ---@return lookout.Result<lookout.PrRef[]>
+  local function prs_of(commit, branch, warn)
+    local cached = async.await(function(cb)
       store.commit_prs_get(commit, cb)
     end)
-    if cached == nil then
-      return nil
-    elseif not cached.ok then
+    if not cached.ok then
       warn(cached.error)
     elseif cached.value and history_core.choose_pr(cached.value, branch) then
       return cached
     end
-    local asked = await_current(token, function(cb)
+    local asked = async.await(function(cb)
       gh.commit_prs(commit, cb)
     end)
-    if asked == nil or not (asked.ok and history_core.choose_pr(asked.value, branch)) then
+    if not (asked.ok and history_core.choose_pr(asked.value, branch)) then
       return asked
     end
-    local put = await_current(token, function(cb)
+    local put = async.await(function(cb)
       store.commit_prs_put(commit, asked.value, cb)
     end)
-    if put == nil then
-      return nil
-    elseif not put.ok then
+    if not put.ok then
       warn(put.error)
     end
     return asked
   end
 
   ---What the blame key shows for `blamed`: the PR merged into the default branch that holds its commit,
-  ---else the commit itself. Nil: stale.
+  ---else the commit itself.
   ---@param blamed lookout.BlamedCommit
-  ---@param token lookout.Token
-  ---@return lookout.Result<lookout.BlameAnswer>?
-  local function answer_of(blamed, token)
+  ---@return lookout.Result<lookout.BlameAnswer>
+  local function answer_of(blamed)
     local default_branch = ports.default_branch()
-    local prs = prs_of(blamed.commit, default_branch, token, warner())
-    if prs == nil or not prs.ok then
+    local prs = prs_of(blamed.commit, default_branch, warner())
+    if not prs.ok then
       return prs
     end
     local pr = history_core.choose_pr(prs.value, default_branch)
@@ -222,26 +201,25 @@ function M.new(objects, ports)
 
   ---@param snapshot lookout.BufferSnapshot
   ---@param line integer
-  ---@param token lookout.Token
-  ---@return lookout.Result<lookout.BlameAnswer>?  nil: stale
-  local function blame_of(snapshot, line, token)
+  ---@return lookout.Result<lookout.BlameAnswer>
+  local function blame_of(snapshot, line)
     if snapshot.path == nil then
       return failed("blame", ("buffer %d is not a file of the repository"):format(snapshot.bufnr))
     end
-    local head = await_current(token, function(cb)
+    local head = async.await(function(cb)
       git.resolve_rev("HEAD", cb)
     end)
-    if head == nil or not head.ok then
+    if not head.ok then
       return head
     end
     local reads = reads_for({ head.value })
     if not reads.ok then
       return reads
     end
-    local porcelain = await_current(token, function(cb)
+    local porcelain = async.await(function(cb)
       reads.value.blame_line(head.value, snapshot.path, line, snapshot.lines, cb)
     end)
-    if porcelain == nil or not porcelain.ok then
+    if not porcelain.ok then
       return porcelain
     end
     local blamed = history_core.parse_blame(porcelain.value)
@@ -250,44 +228,42 @@ function M.new(objects, ports)
     elseif blamed.kind == "uncommitted" then
       return result.ok(blamed)
     end
-    return answer_of(blamed, token)
+    return answer_of(blamed)
   end
 
   ---The commit fugitive's blame names by `rev` (its abbreviation), read through need.oids({ commit }),
   ---then its PR as blame finds one.
   ---@param rev string
-  ---@param token lookout.Token
-  ---@return lookout.Result<lookout.BlameAnswer>?  nil: stale
-  local function blame_commit_of(rev, token)
-    local commit = await_current(token, function(cb)
+  ---@return lookout.Result<lookout.BlameAnswer>
+  local function blame_commit_of(rev)
+    local commit = async.await(function(cb)
       git.resolve_rev(rev, cb)
     end)
-    if commit == nil or not commit.ok then
+    if not commit.ok then
       return commit
     end
     local reads = reads_for({ commit.value })
     if not reads.ok then
       return reads
     end
-    local log = await_current(token, function(cb)
+    local log = async.await(function(cb)
       reads.value.log(commit.value, { max_count = 1 }, cb)
     end)
-    if log == nil or not log.ok then
+    if not log.ok then
       return log
     end
     local c = log.value[1]
     if c == nil then
       return failed("blame", ("git log of %s lists no commit"):format(commit.value))
     end
-    return answer_of({ kind = "commit", commit = c.sha, summary = c.subject, git_author = c.author }, token)
+    return answer_of({ kind = "commit", commit = c.sha, summary = c.subject, git_author = c.author })
   end
 
-  ---One commit's changes against its first parent, in diff order. Nil: stale.
+  ---One commit's changes against its first parent, in diff order.
   ---@param reads lookout.ObjectReads
   ---@param commit lookout.LogCommit
-  ---@param token lookout.Token
-  ---@return lookout.Result<lookout.FileEntry[]>?
-  local function files_of(reads, commit, token)
+  ---@return lookout.Result<lookout.FileEntry[]>
+  local function files_of(reads, commit)
     local parent = commit.parents[1]
     if parent == nil then
       return failed("catch_up", commit.sha .. " has no parent to compare with")
@@ -300,9 +276,6 @@ function M.new(objects, ports)
         reads.diff_files(parent, commit.sha, cb)
       end,
     })
-    if not token() then
-      return nil
-    end
     local diffs, changes = read[1], read[2]
     if not diffs.ok then
       return diffs
@@ -311,66 +284,64 @@ function M.new(objects, ports)
     elseif #diffs.value == 0 then
       return result.ok({}) -- check-attr takes no empty path list
     end
-    local marks = await_current(token, function(cb)
+    local marks = async.await(function(cb)
       reads.check_attr(commit.sha, vim.tbl_map(function(d)
         return d.path
       end, diffs.value), cb)
     end)
-    if marks == nil or not marks.ok then
+    if not marks.ok then
       return marks
     end
     return file_entries(commit.sha, diffs.value, changes.value, marks.value, ports.config.generated.lockfiles)
   end
 
-  ---One commit's PRs and files. Nil: stale.
+  ---One commit's PRs and files.
   ---@param reads lookout.ObjectReads
   ---@param commit lookout.LogCommit
   ---@param branch string
-  ---@param token lookout.Token
   ---@param warn fun(e: lookout.Error)
-  ---@return lookout.Result<{ prs: lookout.PrRef[], files: lookout.FileEntry[] }>?
-  local function commit_parts(reads, commit, branch, token, warn)
-    local prs = prs_of(commit.sha, branch, token, warn)
-    if prs == nil or not prs.ok then
+  ---@return lookout.Result<{ prs: lookout.PrRef[], files: lookout.FileEntry[] }>
+  local function commit_parts(reads, commit, branch, warn)
+    local prs = prs_of(commit.sha, branch, warn)
+    if not prs.ok then
       return prs
     end
-    local files = files_of(reads, commit, token)
-    if files == nil or not files.ok then
+    local files = files_of(reads, commit)
+    if not files.ok then
       return files
     end
     return result.ok({ prs = prs.value, files = files.value })
   end
 
-  ---Where a catch-up of `request` up to `to` starts. Nil: stale.
+  ---Where a catch-up of `request` up to `to` starts.
   ---@param request lookout.CatchUpRequest
   ---@param to lookout.Sha
-  ---@param token lookout.Token
-  ---@return lookout.Result<lookout.Sha>?
-  local function start_of(request, to, token)
+  ---@return lookout.Result<lookout.Sha>
+  local function start_of(request, to)
     if request.from then
       return result.ok(request.from)
     end
-    local stored = await_current(token, function(cb)
+    local stored = async.await(function(cb)
       git.read_ref(history_core.last_look_ref(request.branch), cb)
     end)
-    if stored == nil or not stored.ok or stored.value then
+    if not stored.ok or stored.value then
       return stored
     end
     local reads = reads_for({ to })
     if not reads.ok then
       return reads
     end
-    local log = await_current(token, function(cb)
+    local log = async.await(function(cb)
       reads.value.log(to, { first_parent = true, max_count = START_SCAN }, cb)
     end)
-    if log == nil or not log.ok then
+    if not log.ok then
       return log
     end
     local merges = history_core.recent_merges(log.value, START_CHOICES)
     if #merges == 0 then
       return failed("catch_up.start", ("%s has no merge to start a catch-up from; use :Review since <rev>"):format(request.branch))
     end
-    return await_current(token, function(cb)
+    return async.await(function(cb)
       ports.start_picker.choose(merges, function(merge)
         cb(merge and result.ok(merge.from) or failed("catch_up.start", "no start point chosen for " .. request.branch))
       end)
@@ -378,40 +349,36 @@ function M.new(objects, ports)
   end
 
   ---@param request lookout.CatchUpRequest
-  ---@param token lookout.Token
-  ---@return lookout.Result<lookout.SinceLastLookTarget>?  nil: stale
-  local function catch_up_of(request, token)
-    local to = await_current(token, function(cb)
+  ---@return lookout.Result<lookout.SinceLastLookTarget>
+  local function catch_up_of(request)
+    local to = async.await(function(cb)
       git.resolve_rev("refs/heads/" .. request.branch, cb)
     end)
-    if to == nil or not to.ok then
+    if not to.ok then
       return to
     end
-    local from = start_of(request, to.value, token)
-    if from == nil or not from.ok then
+    local from = start_of(request, to.value)
+    if not from.ok then
       return from
     end
     local reads = reads_for({ from.value })
     if not reads.ok then
       return reads
     end
-    local log = await_current(token, function(cb)
+    local log = async.await(function(cb)
       reads.value.log(from.value .. ".." .. to.value, { first_parent = true }, cb)
     end)
-    if log == nil or not log.ok then
+    if not log.ok then
       return log
     end
     local warn = warner()
     local parts = async.all(vim.tbl_map(function(commit)
       return function(cb)
-        answer_unless_stale(function()
-          return commit_parts(reads.value, commit, request.branch, token, warn)
+        run_catch_up(function()
+          return commit_parts(reads.value, commit, request.branch, warn)
         end, cb)
       end
     end, log.value))
-    if not token() then
-      return nil
-    end
     local prs_by_commit, files_by_commit = {}, {}
     for i, commit in ipairs(log.value) do
       if not parts[i].ok then
@@ -430,16 +397,16 @@ function M.new(objects, ports)
 
   function history:blame(snapshot, line, cb)
     local token = gens:bump(snapshot.bufnr)
-    answer_unless_stale(function()
-      return blame_of(snapshot, line, token)
-    end, cb)
+    async.view(token, function()
+      cb(blame_of(snapshot, line))
+    end, async.surface)
   end
 
   function history:blame_commit(bufnr, rev, cb)
     local token = gens:bump(bufnr)
-    answer_unless_stale(function()
-      return blame_commit_of(rev, token)
-    end, cb)
+    async.view(token, function()
+      cb(blame_commit_of(rev))
+    end, async.surface)
   end
 
   ---Discards the blame of `bufnr` still running (BufLeave).
@@ -449,8 +416,8 @@ function M.new(objects, ports)
   end
 
   function history.catch_up(request, cb)
-    answer_unless_stale(function()
-      return catch_up_of(request, CATCH_UP_CURRENT)
+    run_catch_up(function()
+      return catch_up_of(request)
     end, cb)
   end
 

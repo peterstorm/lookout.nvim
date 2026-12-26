@@ -598,3 +598,94 @@ describe("target.hidden_line", function()
     end)
   end)
 end)
+
+-- is_pr, side_commits, diff_key --------------------------------------------------------------------------
+
+describe("target sides", function()
+  local BASE, HEAD, PARENT = ("a"):rep(40), ("b"):rep(40), ("c"):rep(40)
+  local FROM, TO, MB = ("1"):rep(40), ("2"):rep(40), ("3"):rep(40)
+  local PR = { number = 142, base_oid = BASE, head_oid = HEAD }
+
+  ---One target of every kind, the fields these rules read.
+  local TARGETS = {
+    open_pr = { kind = "open_pr", pr = PR, mode = { kind = "snapshot" } },
+    merged_pr = { kind = "merged_pr", pr = PR },
+    closed_pr = { kind = "closed_pr", pr = PR },
+    commit = { kind = "commit", sha = HEAD, parent = PARENT },
+    root_commit = { kind = "commit", sha = HEAD },
+    since_last_look = { kind = "since_last_look", from = FROM, to = TO },
+    branch = { kind = "branch", merge_base = MB },
+  }
+
+  it("FR-152: the PR targets review a PR; a commit, a catch-up and a branch do not", function()
+    for name, t in pairs(TARGETS) do
+      eq(vim.endswith(name, "_pr"), target().is_pr(t), name)
+    end
+  end)
+
+  it("reads a target's kind, never a pr field another kind carries", function()
+    eq(false, target().is_pr({ kind = "commit", sha = HEAD, parent = PARENT, pr = PR }))
+  end)
+
+  it("raises on a target kind outside the closed set, naming it", function()
+    for _, t in ipairs({ { kind = "pr", pr = PR }, { kind = "tag", sha = HEAD }, {} }) do
+      local ok, e = pcall(target().is_pr, t)
+      eq(false, ok, tostring(t.kind))
+      truthy(tostring(e):find("ReviewTarget kind outside the closed set: " .. tostring(t.kind), 1, true), tostring(e))
+    end
+  end)
+
+  it("FR-152: each side's commit: a PR's base and head, a commit's parent and itself, a catch-up's from and to", function()
+    eq({ base = BASE, head = HEAD }, target().side_commits(TARGETS.open_pr))
+    eq({ base = BASE, head = HEAD }, target().side_commits(TARGETS.merged_pr))
+    eq({ base = BASE, head = HEAD }, target().side_commits(TARGETS.closed_pr))
+    eq({ base = PARENT, head = HEAD }, target().side_commits(TARGETS.commit))
+    eq({ base = FROM, head = TO }, target().side_commits(TARGETS.since_last_look))
+  end)
+
+  it("FR-152: a root commit has no base commit, a branch's head is the working tree", function()
+    eq({ head = HEAD }, target().side_commits(TARGETS.root_commit))
+    eq({ base = MB }, target().side_commits(TARGETS.branch))
+  end)
+
+  it("FR-152: a diff is kept under its span: a PR's three-dot range, a commit's and a catch-up's two-dot", function()
+    eq(BASE .. "..." .. HEAD, target().diff_key(TARGETS.open_pr))
+    eq(BASE .. "..." .. HEAD, target().diff_key(TARGETS.merged_pr))
+    eq(BASE .. "..." .. HEAD, target().diff_key(TARGETS.closed_pr))
+    eq(PARENT .. ".." .. HEAD, target().diff_key(TARGETS.commit))
+    eq(FROM .. ".." .. TO, target().diff_key(TARGETS.since_last_look))
+  end)
+
+  it("FR-152: no key for a span with no commit on a side: a branch's, diffed against the working tree, and a root commit's", function()
+    eq(nil, target().diff_key(TARGETS.branch))
+    eq(nil, target().diff_key(TARGETS.root_commit))
+  end)
+
+  it("property: two targets share a key only when they show the same commits on both sides and both review a PR or neither", function()
+    local SHAS = { BASE, HEAD, PARENT, FROM }
+    local function any_target(rand)
+      local a, b = SHAS[rand(1, #SHAS)], SHAS[rand(1, #SHAS)]
+      local k = rand(1, 6)
+      if k <= 3 then
+        return { kind = ({ "open_pr", "merged_pr", "closed_pr" })[k], pr = { number = 1, base_oid = a, head_oid = b } }
+      elseif k == 4 then
+        return { kind = "commit", sha = b, parent = rand(1, 4) > 1 and a or nil }
+      elseif k == 5 then
+        return { kind = "since_last_look", from = a, to = b }
+      end
+      return { kind = "branch", merge_base = a }
+    end
+    property(function(rand)
+      return { any_target(rand), any_target(rand) }
+    end, function(c)
+      local t, u = c[1], c[2]
+      local kt, ku = target().diff_key(t), target().diff_key(u)
+      local st, su = target().side_commits(t), target().side_commits(u)
+      eq(kt ~= nil, st.base ~= nil and st.head ~= nil, "a key iff both sides are commits")
+      if kt ~= nil and kt == ku then
+        eq(st, su, "one key, one span")
+        eq(target().is_pr(t), target().is_pr(u), "one key, one kind of range")
+      end
+    end)
+  end)
+end)

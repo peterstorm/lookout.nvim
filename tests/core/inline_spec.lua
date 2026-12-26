@@ -131,6 +131,24 @@ describe("inline.render", function()
     }, inline.render(BASE, HEAD))
   end)
 
+  it("AS-012: draws a file with every kind of change as its former hunk-rebuilding loop did: an edit, an insertion, a moved line, deletions inside and at the end", function()
+    local inline = require("lookout.core.inline")
+    local base = { "local x = 1", "keep 1", "keep 2", "gone", "keep 3", "p", "q", "keep 4", "tail" }
+    local head = { "local x = 2", "keep 1", "inserted", "keep 2", "keep 3", "q", "p", "keep 4" }
+    eq({
+      virt_lines = {
+        { above = 1, lines = { "local x = 1" } },
+        { above = 5, lines = { "gone" } },
+        { above = 6, lines = { "p" } },
+        { above = 9, lines = { "tail" } },
+      },
+      added = { 1, 3, 7 },
+      words = { { line = 1, col = 10, end_col = 11 } },
+      folds = {},
+      hunks = { 1, 3, 5, 6, 7, 8 },
+    }, inline.render(base, head))
+  end)
+
   it("puts a deletion's lines above the line that follows it and starts its hunk there", function()
     local inline = require("lookout.core.inline")
     eq({

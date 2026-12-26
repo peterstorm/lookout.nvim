@@ -12,6 +12,7 @@ require("support.world") -- the real git behind the shim, a hermetic HOME; fresh
 local MODULE = "lookout.orchestrator.reviewed"
 local REF = "refs/lookout/reviewed/142"
 
+local patch = require("support.patch")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -203,6 +204,126 @@ describe("reviewed:record", function()
     for _, bad in ipairs({ 0, -1, 1.5, "142" }) do
       truthy(not pcall(reviewed.record, reviewed, bad, HEAD, nil, function() end), "record(" .. vim.inspect(bad) .. ")")
       truthy(not pcall(reviewed.read, reviewed, bad, HEAD, function() end), "read(" .. vim.inspect(bad) .. ")")
+    end
+  end)
+end)
+
+---Runs `fn` and answers every defect it handed to async.surface.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local surfaced = {}
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    surfaced[#surfaced + 1] = msg
+  end), fn)
+  return surfaced
+end
+
+---Fails unless `surfaced` is one error naming `defect`, with a traceback.
+---@param surfaced string[]
+---@param defect string
+---@param what string
+local function surfaced_once(surfaced, defect, what)
+  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
+end
+
+---Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
+---@param got lookout.Result[]
+---@param op string
+---@param defect string
+---@param what string
+local function answered_defect(got, op, defect, what)
+  eq(1, #got, what .. ": answers " .. vim.inspect(got))
+  local e = results.error_of(got[1], what, "local_failed")
+  eq(op, e.op, what)
+  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
+  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
+end
+
+describe("a defect in Reviewed", function()
+  ---An ObjectStore of a PR two commits past OLDER, answering at once.
+  local function objects_behind()
+    return require("orchestrator.support.object_store").new({ answers = { rev_list_count = ok(2), is_ancestor = ok(true) } })
+  end
+
+  ---Each operation, on a ref at OLDER.
+  local OPERATIONS = {
+    read = {
+      value = { kind = "behind", baseline = { reviewed = OLDER, commits = 2, rebased = false } },
+      start = function(reviewed, cb)
+        reviewed:read(142, HEAD, cb)
+      end,
+    },
+    record = {
+      value = { moved = true },
+      start = function(reviewed, cb)
+        reviewed:record(142, HEAD, OLDER, cb)
+      end,
+    },
+  }
+
+  ---@param op "read" | "record"
+  ---@param git table
+  ---@param objects table
+  ---@param defect string
+  local function answers_defect(op, git, objects, defect)
+    git.refs[REF] = OLDER
+    local reviewed = reviewed_over(git, objects)
+    local got, collect = answers.collect()
+    surfaced_once(surfaced_by(function()
+      OPERATIONS[op].start(reviewed, collect)
+    end), defect, op .. " / " .. defect)
+    answered_defect(got, "reviewed." .. op, defect, op .. " / " .. defect)
+  end
+
+  it("raised by a git port or an object read answers local_failed{reviewed.<op>} once and surfaces once", function()
+    for op, port in pairs({ read = "read_ref", record = "update_ref" }) do
+      local git = fake_git()
+      git[port] = function()
+        error(port .. " exploded")
+      end
+      answers_defect(op, git, objects_behind(), port .. " exploded")
+    end
+    for _, name in ipairs({ "rev_list_count", "is_ancestor" }) do
+      local objects = objects_behind()
+      objects.answers[name] = function()
+        error(name .. " exploded")
+      end
+      answers_defect("read", fake_git(), objects, name .. " exploded")
+    end
+  end)
+
+  it("raised by background, given record's failure, still answers record's caller once and surfaces once", function()
+    local git = fake_git()
+    git.fail.update_ref = { kind = "local_failed", op = "update_ref", detail = "cannot lock ref" }
+    local reviewed = require(MODULE).new(objects_behind(), {
+      git = git,
+      background = function()
+        error("background exploded")
+      end,
+    })
+    local got, collect = answers.collect()
+    surfaced_once(surfaced_by(function()
+      reviewed:record(142, HEAD, nil, collect)
+    end), "background exploded", "record")
+    answered_defect(got, "reviewed.record", "background exploded", "record")
+  end)
+
+  it("raised by the caller on its answer surfaces once and answers nothing more", function()
+    for op, operation in pairs(OPERATIONS) do
+      local git = fake_git()
+      git.refs[REF] = OLDER
+      local got = {}
+      local reviewed = reviewed_over(git, objects_behind())
+      surfaced_once(surfaced_by(function()
+        operation.start(reviewed, function(r)
+          got[#got + 1] = r
+          error("caller defect")
+        end)
+      end), "caller defect", op)
+      eq({ ok(operation.value) }, got, op)
     end
   end)
 end)

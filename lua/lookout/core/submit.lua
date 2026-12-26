@@ -1,12 +1,14 @@
--- core/submit: what a review submission may be and what it sends (AD-5, FR-055, FR-056, FR-057,
--- NFR-013). Pure: the target, drafts, diff, clock and GitHub's answers arrive as parameters.
+-- core/submit: what a review submission may be, what it sends, the record it stores and what replaces it
+-- when GitHub never got it (AD-5, AD-6, FR-035, FR-055, FR-056, FR-057, NFR-013). Pure: the target,
+-- drafts, diff, ids, clock and GitHub's answers arrive as parameters.
 --
 -- Owned rule (tests/matrix/submit_events_spec.lua): Approve and Request changes are impossible on one's
 -- own, merged or closed PRs. `allowed_events` is the only constructor of a PermittedEvent; outside
--- lua/lookout/types/, the event literals and `permitted = true` appear only in this file. Each value it
--- builds is registered in a private, weakly keyed table with the event it was built for, and
--- `is_permitted` accepts only those values, unchanged: one built by hand, copied, or edited after issue
--- fails closed in `plan` and in `gh_mutation.submit_review`.
+-- lua/lookout/types/, `permitted = true` appears only in this file, and the event names only here and in
+-- core/review_event.lua, which holds the vocabulary and permits nothing. Each value it builds is
+-- registered in a private, weakly keyed table with the event it was built for, and `is_permitted` accepts
+-- only those values, unchanged: one built by hand, copied, or edited after issue fails closed in `plan`
+-- and in `gh_mutation.submit_review`.
 --
 -- Shapes this module reads and builds (declared in types/submit.lua, CT-7):
 --   PermittedEvent  { event: ReviewEvent, permitted: true }
@@ -20,6 +22,7 @@
 --   SubmitPlan      { login, pr, pr_id: string (from SubmitAt; not fingerprinted), commit,
 --                     event: PermittedEvent, inline: InlineThread[] (by draft id),
 --                     to_body: Draft[] (in body order), body_final: string, fingerprint: string }
+--   SubmissionRecord, ReplacementInput, Replacement: see types/submit.lua
 
 local result = require("lookout.core.result")
 local review_event = require("lookout.core.review_event")
@@ -412,6 +415,134 @@ function M.match(record, reviews)
     end
   end
   return nil
+end
+
+-- Record and replacement ------------------------------------------------------------------------------
+
+---The revision `doc` holds of a draft the plan sends. A draft it lacks is a defect, raised at
+---record_of's caller.
+---@param doc lookout.ReviewDoc
+---@param draft_id string
+---@return string
+local function sent_rev(doc, draft_id)
+  local item = doc.drafts[draft_id]
+  if not item then
+    error(('submit.record_of needs every draft the plan sends in doc.drafts, which lacks "%s"'):format(draft_id), 3)
+  end
+  return item.rev
+end
+
+---The record a won claim stores before `plan` is sent (AD-5): what it sends, the revision `doc` holds of
+---each draft it sends, and the window its outcome may still arrive in. A plan sending a draft `doc` lacks
+---was not made from it: a defect, raised at the caller.
+---@param id string
+---@param plan lookout.SubmitPlan
+---@param doc lookout.ReviewDoc  the document the plan's drafts were read from
+---@param started_at integer  epoch seconds
+---@param submit_ms integer
+---@return lookout.SubmissionRecord
+function M.record_of(id, plan, doc, started_at, submit_ms)
+  local revs = {}
+  for _, t in ipairs(plan.inline) do
+    revs[t.draft_id] = sent_rev(doc, t.draft_id)
+  end
+  for _, d in ipairs(plan.to_body) do
+    revs[d.id] = sent_rev(doc, d.id)
+  end
+  return {
+    id = id,
+    login = plan.login,
+    pr = plan.pr,
+    commit = plan.commit,
+    event = plan.event.event,
+    body = plan.body_final,
+    inline_count = #plan.inline,
+    draft_revs = revs,
+    fingerprint = plan.fingerprint,
+    started_at = started_at,
+    settle_until = M.settle_until(started_at, submit_ms),
+  }
+end
+
+---The event the target offers for a recorded one, or nil when it no longer offers it (an Approve recorded
+---before the PR was merged): only allowed_events builds the value plan takes.
+---@param target lookout.ReviewTarget
+---@param record lookout.SubmissionRecord
+---@return lookout.PermittedEvent?
+local function permitted_for(target, record)
+  for _, p in ipairs(M.allowed_events(target, record.login)) do
+    if p.event == record.event then
+      return p
+    end
+  end
+  return nil
+end
+
+---The drafts `record` sent that are still live in `doc`, in no particular order (plan sorts them).
+---@param record lookout.SubmissionRecord
+---@param doc lookout.ReviewDoc
+---@return lookout.Draft[]
+local function live_sent(record, doc)
+  local out = {}
+  for id in pairs(record.draft_revs) do
+    local item = doc.drafts[id]
+    if item and not item.deleted then
+      out[#out + 1] = item.value
+    end
+  end
+  return out
+end
+
+---The body to send again as the one the reviewer typed for `record`. The recorded body is that text, then
+---the body sections of the drafts sent then; `sections` are those of the drafts sent now (a plan of them
+---with an empty body). They are stripped only when they still end the recorded body; otherwise (a draft
+---edited since, or gone inline to body because the head moved) all of it is kept. Either way the section
+---of a sent draft deleted or changed since can remain in it: no text is lost, but it may be sent again.
+---@param record lookout.SubmissionRecord
+---@param sections string
+---@return string
+local function typed_body(record, sections)
+  if sections == "" then
+    return record.body
+  elseif record.body == sections then
+    return ""
+  end
+  local tail = "\n\n" .. sections
+  if #record.body > #tail and record.body:sub(-#tail) == tail then
+    return record.body:sub(1, #record.body - #tail)
+  end
+  return record.body
+end
+
+---What an unmatched submission past its settle window becomes (AD-6, FR-035): the drafts it sent, planned
+---again with its event and typed body, in a replace claim. The recorded event is decided first, so the
+---caller asks with no `placeable`, reads it only on `needs_placeable`, and asks again.
+---@param input lookout.ReplacementInput
+---@return lookout.Replacement
+function M.replacement(input)
+  local target, old, doc, placeable = input.target, input.old, input.doc, input.placeable
+  local choice = permitted_for(target, old)
+  if not choice then
+    return { kind = "unofferable" }
+  end
+  local at = M.review_at(target.pr, old.login)
+  if not at.ok then
+    return { kind = "unplaceable", error = at.error }
+  elseif placeable == nil then
+    return { kind = "needs_placeable" }
+  elseif not placeable.ok then
+    return { kind = "unplaceable", error = placeable.error }
+  end
+  local sent = live_sent(old, doc)
+  local sections = M.plan(sent, placeable.value, choice, "", at.value).body_final
+  local plan = M.plan(sent, placeable.value, choice, typed_body(old, sections), at.value)
+  local record = M.record_of(input.id, plan, doc, input.now, input.submit_ms)
+  return {
+    kind = "replace",
+    plan = plan,
+    record = record,
+    claim = { kind = "replace", expected_id = old.id, record = record },
+  }
 end
 
 return M

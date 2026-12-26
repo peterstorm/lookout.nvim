@@ -48,13 +48,14 @@
 --                  pushed head, and s reads the PR's -U3 diff from its merge base (the lines GitHub can
 --                  place a comment on): origin serves the head -> one git fetch, the composer or the submit
 --                  view opens; origin lacks it -> one refetch, object_missing{sha, pr}, one notice, nothing
---                  opens, and the next key's miss one refetch and no notice. Placement: a draft written at
---                  #142's head, #142 then force-pushed to one commit on its base and the old head lost
---                  locally; R places the draft through its drift from the old head: origin still holds it
---                  (refs/keep/old) -> one git fetch of it, the draft follows its code (↷); origin pruned
---                  it -> each orchestrator reading that drift (Review's panel, Comments' signs) refetches
---                  once (joined when both are out at once), object_missing{sha, pr} noticed once, the
---                  draft outdated; the next R the same, and no second notice.
+--                  opens, and the next key's miss one refetch and no notice.
+--   placements     orchestrator/placements.lua through the same setup: a draft written at #142's head, #142
+--                  then force-pushed to one commit on its base and the old head lost locally; R places the
+--                  draft through its item drift from the old head, read once for the panel and the signs:
+--                  origin still holds it (refs/keep/old) -> one git fetch of it, the draft follows its code
+--                  (↷), the review file unchanged (FR-041); origin pruned it -> one read and one refetch,
+--                  object_missing{sha, pr} noticed once, the draft outdated and said so; the next R one read,
+--                  one refetch and that line again, and no second notice.
 --   targets        orchestrator/targets.lua's commit read through the same setup: `:Review <sha>` of
 --                  #142's head, lost locally -> one git fetch and the commit review opens; origin lacking
 --                  it -> one refetch, object_missing{sha}, one notice, no tab; the next sha one refetch, no
@@ -297,12 +298,14 @@ describe("parallel-miss", function()
     local n = KINDS[1].setup(repo, objects, true)
     repo.fetch_log = {}
     local results
-    async.run(function()
+    async.effect(function()
       local reads = objects:reads(n)
       local function read(cb)
         reads.show(sha(1), "a.lua", cb)
       end
       results = async.all({ read, read, read })
+    end, function(msg)
+      error("unexpected defect in the reads' flow: " .. msg, 0)
     end)
     await(function()
       return results
@@ -481,16 +484,32 @@ end)
 -- The review rows: a review tab through setup (CT-5's review world) -----------------------------------------------
 
 local REVIEW_WAIT_MS = 4 * world.WAIT_MS
--- After a read's outcome, the quiet window a further fetch or notice gets to show up in. It scales with
--- the declared wait budget (300 ms at the default 1500, 1000 ms at CI's 5000), so a loaded runner gives a
--- stray second fetch as long to start as it gives everything else.
-local SETTLE_MS = math.max(300, math.floor(world.WAIT_MS / 5))
+-- The quiet window that ends settled(). It does not grow with the wait budget: what a loaded runner slows
+-- down (a git or gh process, a timer lookout armed) is waited for until it ended, however long that takes.
+-- All the window has to outlast is the work the event loop already holds, a few turns of it.
+local QUIET_MS = 100
 
----Waits until lookout has run no process for SETTLE_MS: every git or gh process it started has exited
----and none followed, so a duplicate refetch (a process) or the notice its answer raises has landed
----before a row checks that it did not happen.
+---Whether a one-shot timer is armed: a debounce, a retry, a deferred call, a run's timeout. Every timer of
+---lookout's is one; a repeating one is the poll of the vim.wait this is asked in.
+---@return boolean
+local function timer_armed()
+  local armed = false
+  vim.uv.walk(function(handle)
+    armed = armed or (handle:get_type() == "timer" and handle:is_active() and handle:get_repeat() == 0)
+  end)
+  return armed
+end
+
+---Waits until lookout has nothing left to do: no process of it runs, no timer is armed, and QUIET_MS of the
+---event loop brought neither. A duplicate refetch, even one started after a delay, and the notice its answer
+---raises have then landed, before a row checks that they did not happen.
 local function settled()
-  world.settle_processes(SETTLE_MS, REVIEW_WAIT_MS)
+  repeat
+    await(function()
+      return not timer_armed()
+    end, REVIEW_WAIT_MS, "the armed timers to end")
+    world.settle_processes(QUIET_MS, REVIEW_WAIT_MS)
+  until not timer_armed()
 end
 
 ---The pane's buffer when it shows `path`, else nil.
@@ -579,14 +598,29 @@ local function open_file(path)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
 end
 
----Waits for the one refetch a read that misses starts, then for its outcome to settle; answers the git
----fetches the shim logged since the shim log was started.
+---How many reads the Session's log says ended in object_missing: the ObjectStore logs each one, those it
+---shows no notice of included.
+---@return integer
+local function misses_logged()
+  local _, ports = require("lookout").health_deps().session_for(vim.uv.cwd())
+  return #vim.tbl_filter(function(note)
+    return note.line:find("^lookout: git object %x+.* is missing and could not be fetched$") ~= nil
+  end, ports.log.notes())
+end
+
+---Waits for the refetch a read that misses starts, for that read to end in object_missing, and for whatever
+---follows it to settle; answers the git fetches the shim logged since the shim log was started. Called right
+---after the key or command that starts the read, before the event loop could answer it.
 ---@param what string
 ---@return table[]
 local function refetched(what)
+  local before = misses_logged()
   await(function()
     return #world.git_calls("fetch") > 0
   end, REVIEW_WAIT_MS, what .. ": the refetch")
+  await(function()
+    return misses_logged() > before
+  end, REVIEW_WAIT_MS, what .. ": object_missing")
   settled()
   return world.git_calls("fetch")
 end
@@ -863,7 +897,7 @@ describe("row: orchestrator/comments.lua placeable diff (s reads #142's -U3 diff
   end)
 end)
 
-describe("row: orchestrator/comments.lua placement (the drift of a draft written at a head since force-pushed away)", function()
+describe("row: orchestrator/placements.lua (the item drift of a draft written at a head since force-pushed away)", function()
   local cw = require("acceptance.support.comments_world")
 
   ---The panel's section `name`: its header and its indented lines.
@@ -933,21 +967,30 @@ describe("row: orchestrator/comments.lua placement (the drift of a draft written
     return w, old
   end
 
-  ---The reads of src/auth.lua at `sha` the shim logged: each is one drift read's first try.
+  ---The reads of src/auth.lua at `sha` the shim logged: each is one item drift read's try.
   local function reads_of(sha)
     return vim.tbl_filter(function(c)
       return table.concat(c.argv, " "):find(sha .. ":src/auth.lua", 1, true) ~= nil
     end, world.git_calls("show"))
   end
 
-  ---Two orchestrators read this drift, Review (the panel's placement) and Comments (the signs'), each
-  ---exactly once per R, and each read that misses refetches once: `fetches` fetches name the old head, 2
-  ---when the reads ran one after the other, 1 when both were out together and joined one fetch.
+  ---The lines shown so far saying the draft is outdated because its item drift from `sha` could not be read.
+  ---@param sha string
+  ---@return string[]
+  local function outdated_lines(sha)
+    local missing = require("lookout.core.result").reason({ kind = "object_missing", sha = sha, pr = rw.PR })
+    local line = ("lookout: 1 draft on src/auth.lua written at %s is outdated, as how that file changed since could not be read (%s); R reads it again"):format(rw.short(sha), missing)
+    return vim.tbl_filter(function(m)
+      return m == line
+    end, driver.messages())
+  end
+
+  ---The panel and the signs place the draft from the tab's one Placements: one R reads the old head once,
+  ---and that read, missing it, refetches it once.
   ---@param old string
-  ---@param fetches integer
-  local function once_per_reader(old, fetches)
-    eq(2, #reads_of(old), "one read of the old head per reading orchestrator")
-    eq(fetches, #fetches_of(old), "fetches of the old head")
+  local function read_once(old)
+    eq(1, #reads_of(old), "reads of the old head")
+    eq(1, #fetches_of(old), "fetches of the old head")
   end
 
   ---R in the panel, with a fresh git shim log: the tab loads the pushed head and places the draft again.
@@ -958,7 +1001,8 @@ describe("row: orchestrator/comments.lua placement (the drift of a draft written
   end
 
   case("origin serves the old head: one git fetch of it, the draft follows its code", function()
-    local _, old = rewritten(true)
+    local w, old = rewritten(true)
+    local stored = scan.read(cw.review_file(w))
     reload()
     await(function()
       return vim.deep_equal({ "Pending  1 draft", "  src/auth.lua:41 ↷  follow me" }, section("Pending"))
@@ -966,31 +1010,30 @@ describe("row: orchestrator/comments.lua placement (the drift of a draft written
     settled()
     eq(1, #fetches_of(old), "git fetches of the old head")
     eq({}, driver.messages())
+    eq(stored, scan.read(cw.review_file(w)), "FR-041: the placement is not stored")
   end)
 
-  case("origin lacks the old head: one refetch per reading orchestrator, then object_missing, one notice the first time and none for the next", function()
+  case("origin lacks the old head: one read and one refetch, then object_missing, one notice the first time and none for the next, the draft's outdated line each time", function()
     local _, old = rewritten(false)
     reload()
     await(function()
       return #missing_notices(old) > 0
     end, REVIEW_WAIT_MS, "the notice of object_missing")
     settled()
-    -- R loads the pushed head as a new span: Review's placement reads the drift and waits on its refetch
-    -- before R reloads the state, on which Comments' signs read it. One after the other: two fetches.
-    once_per_reader(old, 2)
+    read_once(old)
     eq(1, #missing_notices(old), "one notice: " .. vim.inspect(driver.messages()))
+    eq(1, #outdated_lines(old), "the outdated line: " .. vim.inspect(driver.messages()))
     eq("  src/auth.lua:40  follow me", section("Outdated")[2], "the draft is outdated: " .. vim.inspect(section("Outdated")))
 
-    -- R on the same head forgets the unreadable drift, and both read it again on the state's reload. A
-    -- fetch held for half a bounded wait is still in flight when the second read misses: both join it.
-    world.slow_git({ fetch = math.floor(world.WAIT_MS / 2) })
+    -- R on the same head forgets the unreadable item drift, so it is read again.
     reload()
     await(function()
       return #fetches_of(old) > 0
     end, REVIEW_WAIT_MS, "the refetch of the old head")
     settled()
-    once_per_reader(old, 1)
+    read_once(old)
     eq(1, #missing_notices(old), "no second notice of object_missing: " .. vim.inspect(driver.messages()))
+    eq(2, #outdated_lines(old), "the outdated line again: " .. vim.inspect(driver.messages()))
   end)
 end)
 

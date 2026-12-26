@@ -1,6 +1,6 @@
--- core/notes: local notes on targets without a PR (FR-058, FR-064, FR-107). Pure: a note's placement
--- computed through drift (AD-6; never stored), and every note as markdown with `path:line` and the code
--- it was written on (AS-058, AS-068).
+-- core/notes: local notes on targets without a PR (FR-058, FR-064, FR-107). Pure: every note as
+-- markdown with `path:line` and the code it was written on (AS-058, AS-068). Where a note stands is
+-- core/placement's (placement_spec).
 
 local SHA = ("a"):rep(40)
 
@@ -15,88 +15,6 @@ end
 local function file_note(id, path, body)
   return { kind = "file", id = id, path = path, rev = { kind = "worktree" }, body = body }
 end
-
----Random lines over a small alphabet (repeats are common, so the diff has real choices to make) and
----random edits of them: support.gen.
-local gen = require("support.gen")
-
----The DraftDrift of a note written on the content loaded, of a drift, and of a drift that could not be read.
-local AT_HEAD, UNREADABLE = { kind = "head" }, { kind = "unreadable" }
-local function through(d)
-  return { kind = "drift", drift = d }
-end
-
-describe("place", function()
-  it("a file note is placed on its file, whatever `at` says", function()
-    local notes = require("lookout.core.notes")
-    local drift = require("lookout.core.drift")
-    local n = file_note("f1", "src/util.lua", "split this module?")
-    for _, at in ipairs({ AT_HEAD, UNREADABLE, through(drift.compute({ "a" }, { "b" })) }) do
-      eq({ kind = "file", note = n }, notes.place(n, at), vim.inspect(at))
-    end
-  end)
-
-  it("a lines note written on the content loaded stays anchored on its range", function()
-    local notes = require("lookout.core.notes")
-    local n = lines_note("n1", "src/util.lua", R(2, 3), { "b", "c" }, "why?")
-    eq({ kind = "lines", note = n, relocation = { kind = "anchored", range = R(2, 3) } }, notes.place(n, AT_HEAD))
-  end)
-
-  it("FR-107: a lines note whose drift could not be read is outdated, never placed at its stored range", function()
-    local notes = require("lookout.core.notes")
-    local n = lines_note("n1", "src/util.lua", R(2, 3), { "b", "c" }, "why?")
-    eq({ kind = "lines", note = n, relocation = { kind = "outdated" } }, notes.place(n, UNREADABLE))
-  end)
-
-  it("FR-107: a lines note whose range lies past the drift's old side is outdated", function()
-    local notes = require("lookout.core.notes")
-    local drift = require("lookout.core.drift")
-    local n = lines_note("n1", "src/util.lua", R(4, 5), { "d", "e" }, "why?")
-    eq({ kind = "outdated" }, notes.place(n, through(drift.identity(4))).relocation)
-    eq({ kind = "anchored", range = R(4, 5) }, notes.place(n, through(drift.identity(5))).relocation)
-  end)
-
-  it("raises for a lines note placed without a DraftDrift", function()
-    local notes = require("lookout.core.notes")
-    local n = lines_note("n1", "src/util.lua", R(2, 3), { "b", "c" }, "why?")
-    local ok, e = pcall(notes.place, n, nil)
-    eq(false, ok)
-    truthy(tostring(e):find("place", 1, true) and not tostring(e):find("attempt to", 1, true), tostring(e))
-  end)
-
-  it("a lines note follows moved lines, and goes outdated when one of its lines is rewritten or gone", function()
-    local notes = require("lookout.core.notes")
-    local drift = require("lookout.core.drift")
-    local old = { "local t1", "local t2", "local t3", "local t4" }
-    local n = lines_note("n1", "src/util.lua", R(2, 3), { "local t2", "local t3" }, "why?")
-    eq({ kind = "drifted", range = R(4, 5) }, notes.place(n, through(drift.compute(old, { "x", "y", "local t1", "local t2", "local t3", "local t4" }))).relocation)
-    eq({ kind = "anchored", range = R(2, 3) }, notes.place(n, through(drift.compute(old, { "local t1", "local t2", "local t3", "x" }))).relocation)
-    eq({ kind = "outdated" }, notes.place(n, through(drift.compute(old, { "local t1", "local T2", "local t3", "local t4" }))).relocation, "rewritten")
-    eq({ kind = "outdated" }, notes.place(n, through(drift.compute(old, { "local t1", "local t4" }))).relocation, "gone")
-  end)
-
-  it("places a lines note exactly where its anchor relocates, through drift", function()
-    local notes = require("lookout.core.notes")
-    local anchor = require("lookout.core.anchor")
-    local drift = require("lookout.core.drift")
-    local seen = {}
-    property(function(rand)
-      local old = gen.random_lines(rand, { min = 1, max = 14 })
-      local first = rand(1, #old)
-      return { old = old, new = gen.random_edit(rand, old), range = R(first, rand(first, math.min(#old, first + 4))) }
-    end, function(c)
-      local a = anchor.capture(c.old, c.range)
-      local n = lines_note("n", "f.lua", a.range, a.snapshot, "body")
-      local d = drift.compute(c.old, c.new)
-      local placed = notes.place(n, through(d))
-      eq("lines", placed.kind)
-      eq(n, placed.note)
-      eq(anchor.relocate(a, d), placed.relocation)
-      seen[placed.relocation.kind] = true
-    end)
-    eq({ anchored = true, drifted = true, outdated = true }, seen)
-  end)
-end)
 
 describe("markdown", function()
   it("no notes copy as nothing", function()

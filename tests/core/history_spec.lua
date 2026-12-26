@@ -1,6 +1,7 @@
 -- core/history: blame-to-PR and catch-up arithmetic (US9, US11; FR-060 to FR-062). Pure: git's blame
 -- porcelain and fugitive's blame lines parsed, the PR that landed a commit chosen, a catch-up's
--- first-parent log grouped by merged PR, recent merges offered as start points, the last-look ref named.
+-- first-parent log grouped by merged PR, recent merges offered as start points, the last-look ref named,
+-- and a fugitive blame of another repository than the current directory's refused (foreign_blame).
 
 local history = require("lookout.core.history")
 
@@ -298,5 +299,82 @@ describe("last_look_ref", function()
   it("raises for no branch", function()
     raises_precondition("last_look_ref", history.last_look_ref, "")
     raises_precondition("last_look_ref", history.last_look_ref, nil)
+  end)
+end)
+
+describe("foreign_blame", function()
+  local COMMON = "/home/carol/lookout/.git"
+
+  ---v1's refusal of a blame of another repository, naming the directory fugitive named.
+  local function foreign(raw)
+    return {
+      kind = "local_failed",
+      op = "blame",
+      detail = ("this blame is of %s, not of the current directory's repository %s"):format(raw, COMMON),
+    }
+  end
+
+  it("refuses a blame whose repository fugitive cannot name, naming the current directory's", function()
+    eq({
+      kind = "local_failed",
+      op = "blame",
+      detail = "fugitive cannot say which repository this blame is of; it is not answered from the current directory's repository "
+        .. COMMON,
+    }, history.foreign_blame(nil, COMMON))
+  end)
+
+  it("refuses a blame of another repository, naming both", function()
+    local other = "/home/carol/other/.git"
+    eq(foreign(other), history.foreign_blame({ raw = other, real = other }, COMMON))
+  end)
+
+  it("answers nil for a blame of the current directory's repository", function()
+    eq(nil, history.foreign_blame({ raw = COMMON, real = COMMON }, COMMON))
+  end)
+
+  it("answers nil for a blame in one of its linked worktrees, whose git dir lies inside the common dir", function()
+    local linked = COMMON .. "/worktrees/login"
+    eq(nil, history.foreign_blame({ raw = linked, real = linked }, COMMON))
+  end)
+
+  it("refuses a directory that only shares the common dir's name as a prefix", function()
+    local sibling = COMMON .. "-backup"
+    eq(foreign(sibling), history.foreign_blame({ raw = sibling, real = sibling }, COMMON))
+  end)
+
+  it("compares by the real path: a symlinked dir whose real path is the common dir is answered", function()
+    eq(nil, history.foreign_blame({ raw = "/tmp/link-to-lookout/.git", real = COMMON }, COMMON))
+    eq(nil, history.foreign_blame({ raw = "/tmp/link/worktrees/login", real = COMMON .. "/worktrees/login" }, COMMON))
+  end)
+
+  it("a symlinked dir whose real path lies outside the common dir is refused, the text naming the raw dir as v1", function()
+    local raw = COMMON .. "/worktrees/escape" -- a symlink inside the common dir, pointing out of it
+    eq(foreign(raw), history.foreign_blame({ raw = raw, real = "/srv/elsewhere/.git" }, COMMON))
+  end)
+
+  it("answers nil exactly when the real path is the common dir or inside it, and its refusal names raw, never real", function()
+    local parts = { "home", "carol", "lookout", ".git", "worktrees", "x", ".git-x", "link" }
+    property(function(rand)
+      local function dir()
+        local segs = {}
+        for i = 1, rand(1, 6) do
+          segs[i] = parts[rand(1, #parts)]
+        end
+        return "/" .. table.concat(segs, "/")
+      end
+      -- the common dir, inside it, a sibling sharing its name as a prefix, or elsewhere
+      local real = ({ COMMON, COMMON .. dir(), COMMON .. "-x" .. dir(), "/real" .. dir() })[rand(1, 4)]
+      return { raw = "/raw" .. dir(), real = real }
+    end, function(d)
+      local got = history.foreign_blame(d, COMMON)
+      local inside = d.real == COMMON or d.real:sub(1, #COMMON + 1) == COMMON .. "/"
+      eq(inside, got == nil, "nil iff the real path is the common dir or inside it")
+      if got then
+        eq(foreign(d.raw), got)
+        if vim.startswith(d.real, "/real/") then -- a path neither raw nor the common dir holds
+          eq(nil, got.detail:find(d.real, 1, true), "the refusal never names the real path")
+        end
+      end
+    end)
   end)
 end)

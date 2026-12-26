@@ -409,7 +409,7 @@ end
 ---Runs fn as an async flow and the loop until it returns; returns its result.
 local function run_flow(L, fn, what, ms)
   local done, result, failure = false, nil, nil
-  L.async.run(function()
+  L.async.effect(function()
     result = fn()
     done = true
   end, function(msg)
@@ -454,7 +454,7 @@ local function hunks_dispatch(L, w, session, cache_of, wrong)
   end, bench.TOUCHING)
   return function(done)
     local cache = cache_of()
-    L.async.run(function()
+    L.async.effect(function()
       local starts = {}
       for i, pr in ipairs(touching) do
         starts[i] = function(cb)
@@ -966,7 +966,7 @@ describe("CT-15 budget share (AD-16)", function()
       label = "gh.pr, fetch_pr, diff_files + check_attr + log",
       budget_ms = 350,
       dispatch = function(done)
-        L.async.run(function()
+        L.async.effect(function()
           local detail = L.async.await(function(cb)
             session_ports.gh.pr(pr.number, cb)
           end)
@@ -1025,7 +1025,7 @@ describe("CT-15 budget share (AD-16)", function()
       label = "show base and head of src/big.lua",
       budget_ms = 200,
       dispatch = function(done)
-        L.async.run(function()
+        L.async.effect(function()
           local answers = L.async.all({
             function(cb)
               reads.show(pr.base_oid, bench.BIG, cb)

@@ -4,8 +4,16 @@
 --
 -- Signs and K live in the buffer that shows a path's head file, so only RIGHT-side lines count there:
 -- a LEFT thread's or draft's numbers are the base file's, and signing them would mark different code.
+--
+-- For relay (FR-152): shown_threads finds the threads a float shows from its lines, thread_at the one a
+-- selection starts in, and thread_selection what is sent of it.
+
+local text = require("lookout.core.text")
 
 local M = {}
+
+---What thread_view's peek puts between two threads.
+local THREAD_SEPARATOR = { "", "---", "" }
 
 ---`n` for one line, `first-last` for more.
 ---@param r lookout.LineRange
@@ -145,6 +153,85 @@ function M.counts(threads)
     n[s] = n[s] + 1
   end
   return n
+end
+
+-- shown_threads, thread_at, thread_selection -------------------------------------------------------------
+
+---Whether `lines` holds `want` from `at` on.
+---@param lines string[]
+---@param at integer
+---@param want string[]   never empty: a thread's markdown has its header, and the separator is constant
+---@return boolean
+local function holds_at(lines, at, want)
+  return vim.deep_equal(vim.list_slice(lines, at, at + #want - 1), want)
+end
+
+---A thread a float shows and the float's lines it spans.
+---@class lookout.core.threads.ShownThread
+---@field thread lookout.Thread
+---@field first integer
+---@field last integer
+
+---The threads a float shows, in order, when its lines are exactly their markdown as it is put on screen
+---(each line sanitized) joined by THREAD_SEPARATOR: the peek's several threads, the thread view's one.
+---Empty when any line is no thread's. Of two candidates holding the same lines, the first given.
+---@param lines string[]
+---@param candidates lookout.Thread[]
+---@return lookout.core.threads.ShownThread[]
+function M.shown_threads(lines, candidates)
+  local shown, at = {}, 1
+  while at <= #lines do
+    local found
+    for _, t in ipairs(candidates) do
+      local md = vim.tbl_map(text.sanitize, M.markdown(t))
+      if holds_at(lines, at, md) then
+        found = { thread = t, first = at, last = at + #md - 1 }
+        break
+      end
+    end
+    if not found then
+      return {}
+    end
+    shown[#shown + 1] = found
+    at = found.last + 1
+    if at <= #lines then
+      if not holds_at(lines, at, THREAD_SEPARATOR) then
+        return {}
+      end
+      at = at + #THREAD_SEPARATOR
+    end
+  end
+  return shown
+end
+
+---The thread a selection starting at `line` is in: the last one starting at or above it (a selection
+---starting on a separator is in the thread above it).
+---@param shown lookout.core.threads.ShownThread[]   non-empty: shown_threads found the float's threads
+---@param line integer
+---@return lookout.Thread
+function M.thread_at(shown, line)
+  local pick = shown[1]
+  for _, s in ipairs(shown) do
+    if s.first <= line then
+      pick = s
+    end
+  end
+  return pick.thread
+end
+
+---The RelayThreadSelection of a thread: its opener and every reply, as GitHub returned them.
+---@param t lookout.Thread
+---@return lookout.RelayThreadSelection
+function M.thread_selection(t)
+  local function quote(c)
+    return { author = c.author, body = c.body }
+  end
+  return {
+    kind = "thread",
+    anchor = t.anchor,
+    opener = quote(t.comments[1]),
+    replies = vim.tbl_map(quote, vim.list_slice(t.comments, 2)),
+  }
 end
 
 return M

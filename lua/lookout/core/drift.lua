@@ -2,8 +2,10 @@
 --
 -- A drift is a line-index diff of two line lists (histogram). Every line translation in lookout goes
 -- through translate_range / translate_line: overlay mapping, draft and note relocation,
--- gF, branch-review relocation. This is the only module that calls Neovim's diff function
--- (vim.text.diff, or vim.diff on Neovim 0.10; tests/matrix/drift_translation_spec.lua holds it to that).
+-- gF, branch-review relocation. Every derivation of hunks from two versions of lines reads the drift's
+-- changes (core/hunks.from_lines, core/inline). This is the only module that calls Neovim's diff
+-- function (vim.text.diff, or vim.diff on Neovim 0.10; tests/matrix/drift_translation_spec.lua holds
+-- it to that).
 
 local M = {}
 
@@ -181,6 +183,20 @@ end
 function M.translate_line(d, n)
   local t = M.translate_range(d, { first = n, last = n })
   return { kind = t.kind, line = t.near or t.range.first }
+end
+
+---The drift's changes in order, scars left out: its hunks, which already hold at least one unchanged
+---line between two, so leaving a scar out joins no neighbours. Fresh tables, so the drift stays opaque.
+---@param d lookout.drift.Repr
+---@return lookout.drift.Change[]
+function M.changes(d)
+  local out = {}
+  for _, h in ipairs(d.hunks) do
+    if h.old_count > 0 or h.new_count > 0 then
+      out[#out + 1] = { old_before = h.old_before, old_count = h.old_count, new_before = h.new_before, new_count = h.new_count }
+    end
+  end
+  return out
 end
 
 ---A line split into words (letters, digits, `_` and any non-ASCII byte, so a multibyte character stays

@@ -154,9 +154,11 @@ local function store(git, facts)
     background = function(e)
       backgrounds[#backgrounds + 1] = e
     end,
-    log = function(msg)
-      logged[#logged + 1] = msg
-    end,
+    log = setmetatable({}, { -- a callable table, as shell/ports.lua's LogPort is
+      __call = function(_, line)
+        logged[#logged + 1] = line
+      end,
+    }),
   })
   return objects, backgrounds, logged
 end
@@ -209,6 +211,46 @@ local function index_of(numbers, total_open)
     return { number = n, head_oid = sha(1000 + n) }
   end, numbers)
   return { prs = prs, total_open = total_open or #prs, shown = #prs }
+end
+
+---Runs fn and the loop until what it scheduled ran; answers every error raised on a later tick, the way a
+---defect surfaces (async.surface), and raises what fn itself raises.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local original, surfaced, drained = vim.schedule, {}, false
+  vim.schedule = function(cb)
+    original(function()
+      local good, e = pcall(cb)
+      if not good then
+        surfaced[#surfaced + 1] = tostring(e)
+      end
+    end)
+  end
+  local good, e = xpcall(fn, debug.traceback)
+  vim.schedule(function()
+    vim.schedule(function() -- after what the first tick scheduled
+      drained = true
+    end)
+  end)
+  local waited = pcall(await, function()
+    return drained
+  end)
+  vim.schedule = original
+  if not good then
+    error(e, 0)
+  end
+  truthy(waited, "the scheduled work did not run")
+  return surfaced
+end
+
+---Fails unless surfaced is one error naming defect, with a traceback.
+---@param surfaced string[]
+---@param defect string
+local function surfaced_once(surfaced, defect)
+  eq(1, #surfaced, vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), surfaced[1])
 end
 
 -- fetch_pr ---------------------------------------------------------------------------------------------
@@ -715,6 +757,7 @@ describe("sync_heads", function()
     eq({ { remote = "origin", specs = { { oid = sha(2), ref = pr_ref(2) } } } }, git.fetches)
     objects:sync_heads({ { pr = 1, head = sha(1) }, { pr = 2, head = sha(2) } }, cb)
     eq(1, #git.fetches)
+    eq({ ok(nil), ok(nil) }, got, "the call with nothing to fetch answers too")
   end)
 
   it("answers at once with no git call when nothing changed", function()
@@ -1003,6 +1046,200 @@ describe("drop_reviewed", function()
     eq("local_failed", got[1].error.kind)
     eq({ got[1].error }, backgrounds)
     eq({ describe_error(got[1].error) }, logged)
+  end)
+end)
+
+-- Defects (FR-032, NFR-021) ---------------------------------------------------------------------------------------
+
+describe("a defect", function()
+  ---Fails unless got is one local_failed{op} naming the defect on one line.
+  local function answered_defect(got, op, defect)
+    eq(1, #got, op .. ": answers")
+    local e = got[1].error or {}
+    eq({ false, "local_failed", op }, { got[1].ok, e.kind, e.op })
+    truthy(e.detail:find(defect, 1, true), e.detail)
+    eq(nil, e.detail:find("\n", 1, true), e.detail)
+  end
+
+  ---Each flow: how it starts, every git method it calls itself, and its answer's value (nil: none).
+  local FLOWS = {
+    fetch_pr = {
+      ports = { "read_ref" },
+      start = function(objects, cb)
+        objects:fetch_pr(1, { head = sha(1) }, cb)
+      end,
+    },
+    sync_heads = {
+      ports = { "list_refs" },
+      start = function(objects, cb)
+        objects:sync_heads({ { pr = 1, head = sha(1) } }, cb)
+      end,
+    },
+    prune = {
+      ports = { "list_refs", "delete_ref" },
+      start = function(objects, cb)
+        objects:prune(index_of({}), cb)
+      end,
+    },
+    read = {
+      ports = { "show" },
+      value = "show answered",
+      start = function(objects, cb)
+        objects:reads(need().oids({ sha(1) }).value).show(sha(1), "a.lua", cb)
+      end,
+    },
+    drop_reviewed = {
+      ports = { "read_ref", "delete_ref" },
+      start = function(objects, cb)
+        objects:drop_reviewed(9, cb)
+      end,
+    },
+  }
+
+  local function world()
+    local git = fake_git({ auto = true })
+    git.origin[sha(1)] = true
+    git.refs[pr_ref(9)], git.refs["refs/lookout/reviewed/9"] = sha(9), sha(9)
+    return git
+  end
+
+  it("AS-028: raised by a git port before the answer answers local_failed{op} once and surfaces once", function()
+    for op, flow in pairs(FLOWS) do
+      for _, port in ipairs(flow.ports) do
+        local git = world()
+        git[port] = function()
+          error(port .. " exploded")
+        end
+        local objects = store(git)
+        local got, cb = answers()
+        local surfaced = surfaced_by(function()
+          flow.start(objects, cb)
+        end)
+        answered_defect(got, "objects." .. op, port .. " exploded")
+        surfaced_once(surfaced, port .. " exploded")
+      end
+    end
+  end)
+
+  ---Fails unless line is defect's with its traceback.
+  local function logged_defect(line, defect)
+    truthy(line:find(defect, 1, true), line)
+    truthy(line:find("stack traceback", 1, true), line)
+  end
+
+  it("raised by a git port in any operation is logged once with its traceback and not passed to background", function()
+    for op, flow in pairs(FLOWS) do
+      for _, port in ipairs(flow.ports) do
+        local git = world()
+        git[port] = function()
+          error(port .. " exploded")
+        end
+        local objects, backgrounds, logged = store(git)
+        surfaced_by(function()
+          flow.start(objects, function() end)
+        end)
+        eq(1, #logged, op .. ": " .. vim.inspect(logged))
+        logged_defect(logged[1], port .. " exploded")
+        eq({}, backgrounds, op)
+      end
+    end
+  end)
+
+  it("raised by a git fetch is logged with its traceback; in sync_heads it is then noticed as any failed batch", function()
+    local function exploding()
+      local git = world()
+      git.fetch = function()
+        error("fetch exploded")
+      end
+      return store(git)
+    end
+
+    local objects, backgrounds, logged = exploding()
+    surfaced_by(function()
+      FLOWS.fetch_pr.start(objects, function() end)
+    end)
+    eq(1, #logged, vim.inspect(logged))
+    logged_defect(logged[1], "fetch exploded")
+    eq({}, backgrounds, "fetch_pr's failure is its caller's to show")
+
+    objects, backgrounds, logged = exploding()
+    local got, cb = answers()
+    surfaced_by(function()
+      FLOWS.sync_heads.start(objects, cb)
+    end)
+    answered_defect(got, "objects.fetch", "fetch exploded")
+    eq({ got[1].error }, backgrounds)
+    eq(2, #logged, vim.inspect(logged))
+    logged_defect(logged[1], "fetch exploded")
+    eq(describe_error(got[1].error), logged[2])
+  end)
+
+  it("raised by the caller on its answer surfaces once and answers nothing more", function()
+    for op, flow in pairs(FLOWS) do
+      local objects = store(world())
+      local got = {}
+      local surfaced = surfaced_by(function()
+        flow.start(objects, function(r)
+          got[#got + 1] = r
+          error("caller defect")
+        end)
+      end)
+      eq({ ok(flow.value) }, got, op)
+      surfaced_once(surfaced, "caller defect")
+    end
+  end)
+
+  it("AS-028: raised by a git fetch answers every request that joined it, surfaces once, and the queue runs on", function()
+    local git = fake_git()
+    git.origin[sha(1)], git.origin[sha(3)] = true, true
+    local objects = store(git)
+    objects:fetch_pr(1, { head = sha(1) }, function() end) -- in flight: the next ones queue
+    local got, cb = answers()
+    objects:fetch_pr(2, { head = sha(2) }, cb)
+    objects:fetch_pr(2, { head = sha(2) }, cb)
+    local later, later_cb = answers()
+    objects:fetch_pr(3, { head = sha(3) }, later_cb)
+    local working = git.fetch
+    git.fetch = function()
+      git.fetch = working
+      error("fetch exploded")
+    end
+    local surfaced = surfaced_by(function()
+      git.land()
+      git.drain()
+    end)
+    answered_defect({ got[1] }, "objects.fetch", "fetch exploded")
+    eq({ got[1], got[1] }, got)
+    surfaced_once(surfaced, "fetch exploded")
+    eq({ ok(nil) }, later, "the fetch queued behind the one that raised")
+    eq(sha(3), git.refs[pr_ref(3)])
+  end)
+
+  it("AS-028: raised by the read run again after its refetch answers local_failed{objects.read} once and surfaces once", function()
+    local git = fake_git()
+    git.origin[sha(1)] = true
+    local got, cb = answers()
+    store(git):reads(need().oids({ sha(1) }).value).show(sha(1), "a.lua", cb)
+    git.show = function()
+      error("show exploded")
+    end
+    local surfaced = surfaced_by(git.land)
+    answered_defect(got, "objects.read", "show exploded")
+    surfaced_once(surfaced, "show exploded")
+  end)
+
+  it("raised by one request of a joined fetch does not keep the others from their answer", function()
+    local git = fake_git()
+    git.origin[sha(1)] = true
+    local reads = store(git):reads(need().oids({ sha(1) }).value)
+    reads.show(sha(1), "a.lua", function()
+      error("caller defect")
+    end)
+    local got, cb = answers()
+    reads.show(sha(1), "a.lua", cb)
+    eq(1, #git.fetches, "both joined one fetch")
+    surfaced_once(surfaced_by(git.land), "caller defect")
+    eq({ ok("show answered") }, got)
   end)
 end)
 

@@ -1,6 +1,7 @@
 -- core/submit: the permitted events, placeable lines, the submission plan, its fingerprint, matching
--- a recorded submission against GitHub's reviews, and the settle window (AD-5, FR-055, FR-056,
--- FR-057, NFR-013). Pure: every input is a parameter.
+-- a recorded submission against GitHub's reviews, the settle window, and what replaces an unmatched
+-- submission past it (AD-5, AD-6, FR-035, FR-055, FR-056, FR-057, NFR-013). Pure: every input is a
+-- parameter.
 
 local HEAD = "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
 local OLDER = "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841"
@@ -927,6 +928,390 @@ describe("submit.match", function()
       eq(s, submit.match(c.record, { s }))
       breakers[c.breaker](s)
       eq(nil, submit.match(c.record, { s }))
+    end)
+  end)
+end)
+
+-- record_of and replacement ------------------------------------------------------------------------
+
+local ID, NOW, SUBMIT_MS = "rec-2", 1765450000, 60000
+
+---`target` with PR #142's node id, as gh_parse gives it.
+local function with_id(target)
+  return vim.tbl_extend("force", target, { pr = vim.tbl_extend("force", target.pr, { id = AT.pr_id }) })
+end
+
+local OPEN = with_id(open_pr(user("alice"), false))
+
+---A head pushed after the recorded submission: no draft is written at it.
+local MOVED = "5d1f0c7be2a94836f07b1ce59a3d8264c0e9ab17"
+
+---`target` with its PR's head at `sha`.
+local function with_head(target, sha)
+  return vim.tbl_extend("force", target, { pr = vim.tbl_extend("force", target.pr, { head_oid = sha }) })
+end
+
+---A review document holding `drafts` live, each at rev "r-<id>".
+local function doc_with(drafts)
+  local items = {}
+  for _, d in ipairs(drafts) do
+    items[d.id] = { rev = "r-" .. d.id, at = 1765447100, deleted = false, value = d }
+  end
+  return { schema = 1, key = { kind = "pr", n = 142 }, drafts = items, viewed = {}, notes = {}, refused = {}, submissions = {} }
+end
+
+---The record a first submission of `drafts` from `doc` stored: planned with `event` and `body`.
+local function submitted(drafts, doc, event, body)
+  local submit = require("lookout.core.submit")
+  local plan = submit.plan(drafts, placeable(), choice(event), body, AT)
+  local revs = {}
+  for _, d in ipairs(drafts) do
+    revs[d.id] = doc.drafts[d.id].rev
+  end
+  return record({
+    event = event,
+    body = plan.body_final,
+    inline_count = #plan.inline,
+    draft_revs = revs,
+    fingerprint = plan.fingerprint,
+  })
+end
+
+---A ReplacementInput with the placeable lines read, `fields` over it (vim.NIL: absent).
+local function input_of(old, doc, fields)
+  local input = {
+    target = OPEN,
+    old = old,
+    doc = doc,
+    placeable = { ok = true, value = placeable() },
+    id = ID,
+    now = NOW,
+    submit_ms = SUBMIT_MS,
+  }
+  for k, v in pairs(fields or {}) do
+    if v == vim.NIL then
+      input[k] = nil
+    else
+      input[k] = v
+    end
+  end
+  return input
+end
+
+---A reference model for AS-030: the replace steps as orchestrator/comments.lua performed them inline
+---(its live_values, permitted_for, typed_body, record_of and the end of its replace), restated as a
+---function answering lookout.Replacement. Never derived from submit.replacement, so the two can disagree.
+local oracle = {}
+
+function oracle.live_values(section)
+  local ids = vim.tbl_keys(section)
+  table.sort(ids)
+  local out = {}
+  for _, id in ipairs(ids) do
+    if not section[id].deleted then
+      out[#out + 1] = section[id].value
+    end
+  end
+  return out
+end
+
+function oracle.permitted_for(target, old)
+  for _, p in ipairs(require("lookout.core.submit").allowed_events(target, old.login)) do
+    if p.event == old.event then
+      return p
+    end
+  end
+  return nil
+end
+
+function oracle.typed_body(old, sections)
+  if sections == "" then
+    return old.body
+  elseif old.body == sections then
+    return ""
+  end
+  local tail = "\n\n" .. sections
+  if #old.body > #tail and old.body:sub(-#tail) == tail then
+    return old.body:sub(1, #old.body - #tail)
+  end
+  return old.body
+end
+
+function oracle.record_of(id, plan, doc, started_at, submit_ms)
+  local revs = {}
+  for _, t in ipairs(plan.inline) do
+    revs[t.draft_id] = doc.drafts[t.draft_id].rev
+  end
+  for _, d in ipairs(plan.to_body) do
+    revs[d.id] = doc.drafts[d.id].rev
+  end
+  return {
+    id = id,
+    login = plan.login,
+    pr = plan.pr,
+    commit = plan.commit,
+    event = plan.event.event,
+    body = plan.body_final,
+    inline_count = #plan.inline,
+    draft_revs = revs,
+    fingerprint = plan.fingerprint,
+    started_at = started_at,
+    settle_until = require("lookout.core.submit").settle_until(started_at, submit_ms),
+  }
+end
+
+function oracle.replacement(input)
+  local submit = require("lookout.core.submit")
+  local old, doc = input.old, input.doc
+  local event = oracle.permitted_for(input.target, old)
+  if not event then
+    return { kind = "unofferable" }
+  end
+  local at = submit.review_at(input.target.pr, old.login)
+  if not at.ok then
+    return { kind = "unplaceable", error = at.error }
+  end
+  local lines = input.placeable
+  if lines == nil then
+    return { kind = "needs_placeable" }
+  elseif not lines.ok then
+    return { kind = "unplaceable", error = lines.error }
+  end
+  local sent = vim.tbl_filter(function(d)
+    return old.draft_revs[d.id] ~= nil
+  end, oracle.live_values(doc.drafts))
+  local body = oracle.typed_body(old, submit.plan(sent, lines.value, event, "", at.value).body_final)
+  local plan = submit.plan(sent, lines.value, event, body, at.value)
+  local new = oracle.record_of(input.id, plan, doc, input.now, input.submit_ms)
+  return { kind = "replace", plan = plan, record = new, claim = { kind = "replace", expected_id = old.id, record = new } }
+end
+
+describe("submit.record_of", function()
+  it("records what the plan sends, each sent draft's revision and the settle window", function()
+    local submit = require("lookout.core.submit")
+    local inline, to_body, unsent = line_draft("d1", "src/a.lua", 4), line_draft("d2", "src/b.lua", 9), file_draft("d3", "src/a.lua")
+    local doc = doc_with({ inline, to_body, unsent })
+    local plan = submit.plan({ inline, to_body }, placeable(), choice("APPROVE"), "Fine.", AT)
+    eq({
+      id = ID,
+      login = "bob",
+      pr = 142,
+      commit = HEAD,
+      event = "APPROVE",
+      body = plan.body_final,
+      inline_count = 1,
+      draft_revs = { d1 = "r-d1", d2 = "r-d2" },
+      fingerprint = plan.fingerprint,
+      started_at = NOW,
+      settle_until = NOW + 60 + 30,
+    }, submit.record_of(ID, plan, doc, NOW, SUBMIT_MS))
+  end)
+
+  it("raises on a plan sending a draft the document lacks, inline or in the body, blaming record_of's caller", function()
+    local submit = require("lookout.core.submit")
+    local inline, to_body = line_draft("d1", "src/a.lua", 4), line_draft("d2", "src/b.lua", 9)
+    local plan = submit.plan({ inline, to_body }, placeable(), choice("COMMENT"), "", AT)
+    for missing, doc in pairs({ d1 = doc_with({ to_body }), d2 = doc_with({ inline }) }) do
+      local needle = ('submit.record_of needs every draft the plan sends in doc.drafts, which lacks "%s"'):format(missing)
+      raises_blaming_caller(function() local r = submit.record_of(ID, plan, doc, NOW, SUBMIT_MS) return r end, needle)
+    end
+  end)
+end)
+
+describe("submit.replacement", function()
+  local INLINE, TO_BODY = line_draft("d1", "src/a.lua", 4), line_draft("d2", "src/b.lua", 9)
+  local READ_FAILED = { kind = "local_failed", op = "merge_base", detail = "bad object" }
+
+  it("AS-030: replaces with the sent drafts, the typed body once and the recorded event", function()
+    local submit = require("lookout.core.submit")
+    local later = line_draft("d3", "src/a.lua", 5)
+    local doc = doc_with({ INLINE, TO_BODY, later })
+    local old = submitted({ INLINE, TO_BODY }, doc, "APPROVE", "Two notes.")
+    local got = submit.replacement(input_of(old, doc))
+    eq("replace", got.kind)
+    eq({ "d1" }, ids_of(got.plan.inline, "draft_id"))
+    eq({ "d2" }, ids_of(got.plan.to_body, "id"))
+    eq("Two notes.\n\nsrc/b.lua:9\n```\ncode at 9\n```\ncomment d2", got.plan.body_final)
+    truthy(submit.is_permitted(got.plan.event), "the plan's event was not issued by allowed_events")
+    eq(vim.tbl_extend("force", old, { id = ID, started_at = NOW, settle_until = NOW + 90 }), got.record)
+    eq({ kind = "replace", expected_id = "rec-1", record = got.record }, got.claim)
+  end)
+
+  it("AS-030: sends an edited draft's new text and drops no recorded text", function()
+    local submit = require("lookout.core.submit")
+    local old = submitted({ INLINE, TO_BODY }, doc_with({ INLINE, TO_BODY }), "COMMENT", "Two notes.")
+    local doc = doc_with({ INLINE, line_draft("d2", "src/b.lua", 9, { body = "reworded" }) })
+    doc.drafts.d2.rev = "r-new"
+    local got = submit.replacement(input_of(old, doc))
+    eq(old.body .. "\n\nsrc/b.lua:9\n```\ncode at 9\n```\nreworded", got.plan.body_final)
+    eq({ d1 = "r-d1", d2 = "r-new" }, got.record.draft_revs)
+  end)
+
+  it("AS-030: leaves out a sent draft deleted since, as a tombstone or altogether", function()
+    local submit = require("lookout.core.submit")
+    local tombstoned = doc_with({ INLINE, TO_BODY })
+    local old = submitted({ INLINE, TO_BODY }, tombstoned, "COMMENT", "")
+    tombstoned.drafts.d2 = { rev = "r-gone", at = 1765447200, deleted = true }
+    for _, doc in ipairs({ tombstoned, doc_with({ INLINE }) }) do
+      local got = submit.replacement(input_of(old, doc))
+      eq({ d1 = "r-d1" }, got.record.draft_revs)
+      eq({}, got.plan.to_body)
+      eq(old.body, got.plan.body_final)
+    end
+  end)
+
+  it("AS-030: replaces on the PR's new head when it moved, with the line drafts written at the old one in the body", function()
+    local submit = require("lookout.core.submit")
+    local range = range_draft("d2", "src/a.lua", R(5, 6))
+    local doc = doc_with({ INLINE, range })
+    local old = submitted({ INLINE, range }, doc, "APPROVE", "Two notes.")
+    eq({ HEAD, 2, "Two notes." }, { old.commit, old.inline_count, old.body }, "recorded at the old head, both inline")
+    local got = submit.replacement(input_of(old, doc, { target = with_head(OPEN, MOVED) }))
+    eq("replace", got.kind)
+    eq({ MOVED, MOVED }, { got.plan.commit, got.record.commit })
+    eq({}, got.plan.inline)
+    eq({ "d1", "d2" }, ids_of(got.plan.to_body, "id"))
+    eq(
+      "Two notes.\n\nsrc/a.lua:4\n```\ncode at 4\n```\ncomment d1\n\nsrc/a.lua:5-6\n```\ncode at 5\ncode at 6\n```\ncomment d2",
+      got.plan.body_final
+    )
+    eq({ got.plan.body_final, 0 }, { got.record.body, got.record.inline_count })
+    eq(old.draft_revs, got.record.draft_revs)
+  end)
+
+  it("AS-030: the replacing record wins its claim on the document it was planned from", function()
+    local submit = require("lookout.core.submit")
+    local doc = doc_with({ INLINE, TO_BODY })
+    local old = submitted({ INLINE, TO_BODY }, doc, "COMMENT", "x")
+    doc.submissions[old.id] = { rev = "r-sub", at = NOW - 500, deleted = false, value = old }
+    local got = submit.replacement(input_of(old, doc))
+    local outcome = require("lookout.core.review_doc").claim(doc, got.claim, { now = NOW, rev_ids = { "r-claim" } })
+    eq("claimed", outcome.kind)
+    eq(got.record, outcome.doc.submissions[ID].value)
+    eq(true, outcome.doc.submissions[old.id].deleted)
+  end)
+
+  it("AS-031: is unofferable when the target no longer offers the recorded event, whatever else is wrong", function()
+    local submit = require("lookout.core.submit")
+    local doc = doc_with({ INLINE })
+    -- the PRs carry no node id either: the event is decided first
+    for name, target in pairs({
+      merged = merged_pr(user("alice")),
+      closed = closed_pr(user("alice")),
+      own = open_pr(user("bob"), true),
+    }) do
+      for _, event in ipairs({ "APPROVE", "REQUEST_CHANGES" }) do
+        local old = submitted({ INLINE }, doc, event, "x")
+        for _, read in ipairs({ vim.NIL, { ok = false, error = READ_FAILED }, { ok = true, value = placeable() } }) do
+          eq({ kind = "unofferable" }, submit.replacement(input_of(old, doc, { target = target, placeable = read })), name .. " " .. event)
+        end
+      end
+    end
+  end)
+
+  it("still replaces a Comment on a merged or closed PR", function()
+    local submit = require("lookout.core.submit")
+    local doc = doc_with({ INLINE })
+    local old = submitted({ INLINE }, doc, "COMMENT", "x")
+    for _, target in ipairs({ merged_pr(user("alice")), closed_pr(user("alice")) }) do
+      eq("replace", submit.replacement(input_of(old, doc, { target = with_id(target) })).kind, target.kind)
+    end
+  end)
+
+  it("AS-032: is unplaceable with the error of the failed read", function()
+    local submit = require("lookout.core.submit")
+    local doc = doc_with({ INLINE })
+    local old = submitted({ INLINE }, doc, "COMMENT", "x")
+    local got = submit.replacement(input_of(old, doc, { placeable = { ok = false, error = READ_FAILED } }))
+    eq({ kind = "unplaceable", error = READ_FAILED }, got)
+  end)
+
+  it("AS-032: is unplaceable with review_at's error on a PR without a node id, read or not", function()
+    local submit = require("lookout.core.submit")
+    local doc = doc_with({ INLINE })
+    local old = submitted({ INLINE }, doc, "COMMENT", "x")
+    local target = open_pr(user("alice"), false)
+    local want = { kind = "unplaceable", error = submit.review_at(target.pr, "bob").error }
+    for _, read in ipairs({ vim.NIL, { ok = false, error = READ_FAILED }, { ok = true, value = placeable() } }) do
+      eq(want, submit.replacement(input_of(old, doc, { target = target, placeable = read })))
+    end
+  end)
+
+  it("asks for the placeable lines when the event is still offered and they were not read", function()
+    local submit = require("lookout.core.submit")
+    local doc = doc_with({ INLINE })
+    local old = submitted({ INLINE }, doc, "APPROVE", "x")
+    eq({ kind = "needs_placeable" }, submit.replacement(input_of(old, doc, { placeable = vim.NIL })))
+  end)
+
+  ---A document of up to 6 drafts, a record of some of them, and the document as it may stand since: a
+  ---sent draft edited, tombstoned or gone.
+  local function random_case(rand)
+    local submit = require("lookout.core.submit")
+    local paths = { "src/a.lua", "docs/new.md", "img.png", "src/b.lua" }
+    local all, sent = {}, {}
+    for i = 1, rand(0, 6) do
+      local id, path, first = "d" .. i, paths[rand(1, #paths)], rand(1, 30)
+      local opts = { side = rand(0, 1) == 1 and "LEFT" or "RIGHT", commit = rand(0, 5) == 0 and OLDER or HEAD }
+      local kind = rand(1, 4)
+      all[i] = kind == 1 and line_draft(id, path, first, opts)
+        or kind == 2 and range_draft(id, path, R(first, first + rand(0, 3)), opts)
+        or kind == 3 and suggestion_draft(id, path, R(first, first), { "better" }, "", opts.commit)
+        or file_draft(id, path)
+      if rand(0, 3) > 0 then
+        sent[#sent + 1] = all[i]
+      end
+    end
+    local doc = doc_with(all)
+    local body = ({ "", "Overall fine.", "a\n\nb", "ends\n\n" })[rand(1, 4)]
+    local old = submitted(sent, doc, submit.EVENTS[rand(1, 3)], body)
+    local since = vim.deepcopy(doc)
+    for _, d in ipairs(sent) do
+      local fate = rand(1, 10)
+      if fate == 1 then
+        since.drafts[d.id] = { rev = "r-gone", at = NOW, deleted = true }
+      elseif fate == 2 then
+        since.drafts[d.id] = nil
+      elseif fate == 3 then
+        since.drafts[d.id].rev, since.drafts[d.id].value.body = "r-new", "reworded"
+      end
+    end
+    return { old = old, doc = doc, since = since }
+  end
+
+  it("AS-030: property: every answer, record and plan is the reference model's, and no input changes", function()
+    local submit = require("lookout.core.submit")
+    local targets = {
+      OPEN,
+      with_id(open_pr(user("bob"), true)),
+      with_id(merged_pr(user("alice"))),
+      with_id(closed_pr(user("alice"))),
+      open_pr(user("alice"), false),
+    }
+    -- unmoved, pushed to, or force-pushed back to the commit some drafts were written at
+    local heads = { HEAD, MOVED, OLDER }
+    local reads = { vim.NIL, { ok = false, error = READ_FAILED }, { ok = true, value = placeable() }, { ok = true, value = {} } }
+    property(function(rand)
+      local case = random_case(rand)
+      local target = with_head(rand(0, 1) == 1 and OPEN or targets[rand(1, #targets)], heads[rand(1, #heads)])
+      return input_of(case.old, case.since, { target = target, placeable = reads[rand(1, #reads)], submit_ms = rand(0, 90000) })
+    end, function(input)
+      local before = vim.deepcopy(input)
+      local got = submit.replacement(input)
+      eq(oracle.replacement(input), got)
+      eq(before, input, "the input changed")
+    end)
+  end)
+
+  it("property: with the drafts unchanged, a replacement sends what was recorded, however often it is taken", function()
+    local submit = require("lookout.core.submit")
+    property(random_case, function(case)
+      local first = submit.replacement(input_of(case.old, case.doc))
+      eq(case.old.fingerprint, first.record.fingerprint)
+      eq(case.old.draft_revs, first.record.draft_revs)
+      local second = submit.replacement(input_of(first.record, case.doc, { id = "rec-3" }))
+      eq(first.plan, second.plan)
+      eq(ID, second.claim.expected_id)
     end)
   end)
 end)

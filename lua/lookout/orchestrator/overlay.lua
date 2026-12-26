@@ -34,8 +34,9 @@
 --               a line, the peek float's model (AS-012, AS-013) and the picker's entries, each with its
 --               preview precomputed (AD-11).
 --
--- Each load holds a lookout.Token of its bufnr (async.Generations): entering again, leaving and each
--- refresh make the earlier token answer false, so only the latest load of an entered buffer draws.
+-- Each load is a view flow (async.view) on a lookout.Token of its bufnr (async.Generations): entering again,
+-- leaving and each refresh end the earlier load, so only the latest load of an entered buffer draws. A raise
+-- in one is a defect: it surfaces on the main loop (async.surface).
 --
 -- The viewer's own PRs are styled from PrSummary.viewer_is_author, which the index carries (gh reads it
 -- for the viewer gh is logged in as); the overlay has no login of its own to compare authors with.
@@ -43,6 +44,7 @@
 
 local async = require("lookout.async")
 local drift = require("lookout.core.drift")
+local hunks_core = require("lookout.core.hunks")
 local mapping = require("lookout.core.mapping")
 local overlay_core = require("lookout.core.overlay")
 local result = require("lookout.core.result")
@@ -223,51 +225,28 @@ local function touches_at(l, line)
   return out
 end
 
----A unified hunk header over 1-based first lines; a count of 0 names the line before, as git does.
----@return string
-local function header(old_first, old_count, new_first, new_count)
-  return HEADER:format(
-    old_count == 0 and old_first - 1 or old_first,
-    old_count,
-    new_count == 0 and new_first - 1 or new_first,
-    new_count
-  )
-end
-
----The stretches where `old` and `new` differ, through drift (the one diff in lookout): a line drift
----keeps (same or moved) pairs with its image, and the lines between two kept pairs are one change.
----@param old string[]
----@param new string[]
----@return { old_first: integer, old_count: integer, new_first: integer, new_count: integer }[]
-local function changes(old, new)
-  local d = drift.compute(old, new)
-  local image, imaged = {}, {} ---@type table<integer, integer>, table<integer, true>
-  for i = 1, #old do
-    local t = drift.translate_line(d, i)
-    if t.kind == "same" or t.kind == "moved" then
-      image[i], imaged[t.line] = t.line, true
+---Hunks as unified-diff lines: each one's header, then its old lines as `-`, its new lines as `+`. The
+---headers name lines `old_by` and `new_by` further down than the hunks do (0 for the hunks' own numbers).
+---@param hunks lookout.PrHunk[]
+---@param old_by integer
+---@param new_by integer
+---@return string[]
+local function unified(hunks, old_by, new_by)
+  local out = {}
+  for _, h in ipairs(hunks) do
+    out[#out + 1] = HEADER:format(old_by + h.old_start, h.old_count, new_by + h.new_start, h.new_count)
+    for _, l in ipairs(h.old_lines) do
+      out[#out + 1] = "-" .. l
     end
-  end
-  local out, i, j = {}, 1, 1
-  while i <= #old or j <= #new do
-    if image[i] and image[i] == j then
-      i, j = i + 1, j + 1
-    else
-      local old_first, new_first = i, j
-      while i <= #old and not image[i] do
-        i = i + 1
-      end
-      while j <= #new and not imaged[j] do
-        j = j + 1
-      end
-      out[#out + 1] = { old_first = old_first, old_count = i - old_first, new_first = new_first, new_count = j - new_first }
+    for _, l in ipairs(h.new_lines) do
+      out[#out + 1] = "+" .. l
     end
   end
   return out
 end
 
----The PR's version of a placed hunk diffed against the buffer lines in its place (AS-012): headers name
----buffer lines on the old side and the PR head's lines on the new side.
+---The PR's version of a placed hunk diffed against the buffer lines in its place (AS-012), by
+---hunks.from_lines: headers name buffer lines on the old side and the PR head's lines on the new side.
 ---@param p lookout.overlay_orch.Placed
 ---@param lines string[]
 ---@return string[]
@@ -278,17 +257,7 @@ local function against(p, lines)
     before, current = m.range.first - 1, vim.list_slice(lines, m.range.first, m.range.last)
   end
   local pr_before = h.new_count == 0 and h.new_start or h.new_start - 1 -- git names the line before
-  local out = {}
-  for _, c in ipairs(changes(current, h.new_lines)) do
-    out[#out + 1] = header(before + c.old_first, c.old_count, pr_before + c.new_first, c.new_count)
-    for k = c.old_first, c.old_first + c.old_count - 1 do
-      out[#out + 1] = "-" .. current[k]
-    end
-    for k = c.new_first, c.new_first + c.new_count - 1 do
-      out[#out + 1] = "+" .. h.new_lines[k]
-    end
-  end
-  return out
+  return unified(hunks_core.from_lines(current, h.new_lines), before, pr_before)
 end
 
 ---The PR head's line a buffer line in a placed hunk stands for: where `o` opens the review.
@@ -303,23 +272,6 @@ local function pr_line(p, line)
     return h.new_start
   end
   return h.new_start + math.min(line - m.range.first, h.new_count - 1)
-end
-
----A PR's hunks in the file as the diff from the merge base to its head (AS-014's preview).
----@param hunks lookout.PrHunk[]
----@return string[]
-local function preview(hunks)
-  local out = {}
-  for _, h in ipairs(hunks) do
-    out[#out + 1] = HEADER:format(h.old_start, h.old_count, h.new_start, h.new_count)
-    for _, l in ipairs(h.old_lines) do
-      out[#out + 1] = "-" .. l
-    end
-    for _, l in ipairs(h.new_lines) do
-      out[#out + 1] = "+" .. l
-    end
-  end
-  return out
 end
 
 ---How long ago `at` was: `just now` under a minute (or ahead of `now`), then minutes, hours, days.
@@ -396,20 +348,11 @@ local function entry(s, now)
   return {
     pr = pr,
     text = ("#%d %s · %s · %s · +%d −%d"):format(pr.number, pr.title, who(pr.author), age(now, pr.updated_at), additions, deletions),
-    preview = preview(hunks),
+    preview = unified(hunks, 0, 0), -- the PR's hunks in the file, merge base to head (AS-014)
   }
 end
 
 -- Shell ---------------------------------------------------------------------------------------------
-
----A raise in a load flow is a defect: re-raised on the main loop, so it surfaces without unwinding
----through the HunkCache callback that resumed the flow.
----@param msg string
-local function surface(msg)
-  vim.schedule(function()
-    error(msg, 0)
-  end)
-end
 
 ---@param session lookout.Session
 ---@param hunks lookout.HunkCache
@@ -454,15 +397,12 @@ function M.new(session, hunks, ports)
     end
     local path, prs = snap.path, state.index.prs
     local cands = candidates(prs, checked_out(session:facts(), prs), path, config.include_drafts)
-    async.run(function()
+    async.view(token, function()
       local answers = async.all(vim.tbl_map(function(c)
         return function(cb)
           hunks:hunks(c.pr, asked_path(c), cb)
         end
       end, cands))
-      if not token() then
-        return
-      end
       local current = snapshot(bufnr)
       if current and current.path == path then
         local kept = kept_sources(loaded[bufnr], path)
@@ -473,7 +413,7 @@ function M.new(session, hunks, ports)
       else
         load(bufnr) -- it became another file, or none, while its hunks loaded
       end
-    end, surface)
+    end, async.surface)
   end
 
   session:on_refreshed(function()

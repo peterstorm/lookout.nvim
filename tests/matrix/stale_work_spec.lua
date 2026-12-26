@@ -1,23 +1,27 @@
 -- Owned rule: work for a left buffer or a closed review is discarded, never drawn (NFR-006, AS-020).
--- Owner: lua/lookout/async.lua (Generations, lookout.Token). After every await an orchestrator calls its
--- token and drops the work when it answers false (AD-2).
+-- Owner: lua/lookout/async.lua (Generations, lookout.Token, and async.view, which ends a flow at its first
+-- stale answer: AD-5, its rules in tests/async_spec.lua).
+--
+-- Owned rule: an effect flow answers its caller exactly once, even on a defect (INV-13; FR-032, NFR-021).
+-- Owner: async.answering, whose handler answers local_failed{op} when nothing was answered yet, then
+-- surfaces the defect.
 --
 -- Rows:
---   owner        async.lua: a flow whose key is bumped or dropped mid-await sees its token answer false;
---                through async.run and async.await alone, a flow whose token is live resumes once, with
---                its port's answer, and a port answering twice raises in the port, never resuming it again.
+--   owner        async.lua: a view flow whose key is bumped or dropped mid-await is never resumed; one whose
+--                token is live resumes once, with its port's answer; and a port answering twice raises in the
+--                port, never resuming the flow again.
 --   siblings     orchestrator/overlay.lua (per bufnr): Overlay over a Session built as setup builds it
 --                (Session.for_dir over session_ports(config), refreshed once), the real HunkCache and the
 --                real overlay_view behind a recorder that announces each draw and clear with
 --                `User LookoutOverlayChanged { bufnr }`, as setup's wiring does (types/overlay.lua), in a
---                copy of the CT-2 overlay world (real git behind the shim). With LOOKOUT_SLOW_GIT
---                delaying `git diff`, a buffer entered and left while its diff runs gets no draw and no
+--                copy of the CT-2 overlay world (real git behind the shim). With `git diff`
+--                held (hold_git), a buffer entered and left while its diff runs gets no draw and no
 --                clear: nothing on screen, and a listener on LookoutOverlayChanged never runs for it; the
---                buffer entered next, still entered when its slow diff answers, is drawn exactly once.
+--                buffer entered next, still entered when its held diff answers, is drawn exactly once.
 --                orchestrator/review.lua (per tab): through setup in a copy of the CT-5 review world, the
 --                review tab's view (shell/tab, which the file pane's shows also reach) recorded per tab.
---                Each awaited step is held (LOOKOUT_SLOW_GIT on its git subcommand, the stand-in gh's
---                delay, or the review file's lock held as another Neovim's save would) while `:Review
+--                Each awaited step is held (its git command, the stand-in gh's answer, or the
+--                review file's lock, as another Neovim's save would hold it) while `:Review
 --                close` closes the tab: once the answer comes, nothing reaches the closed tab's view, no
 --                LookoutReviewChanged fires, nothing is said and no tab opens. The steps: reviewed:read
 --                (the first load), targets:resolve (R), and the awaited effects open_file (<CR>),
@@ -30,12 +34,17 @@
 --                orchestrator/comments.lua (per tab: handle.current): through setup in a copy of the CT-6
 --                comments world, with Comments' views recorded as well (shell/composer, shell/thread_view,
 --                shell/submit_view and the pane's signs, file_pane:set_signs). The tab is closed while
---                Comments awaits the threads read as the tab opens (the stand-in gh's delay), the drift
---                read placing a draft written before a push (R; LOOKOUT_SLOW_GIT on `git show`), a reply
---                (<C-s> in the thread view, GitHub's refusal delayed) and a submission (confirm, GitHub's
---                rejection delayed): no float, no sign, no notification, no LookoutReviewChanged, no tab.
+--                Comments awaits the threads read as the tab opens (the stand-in gh's answer held),
+--                the placements of a draft written before a push (R; `git show` held), a reply (<C-s> in
+--                the thread view, GitHub's refusal held) and a submission (confirm, GitHub's rejection
+--                held): no float, no sign, no notification, no LookoutReviewChanged, no tab.
 --                The controls get the threads' signs, the draft's sign, GitHub's reason in the thread view
 --                and the rejection's reasons.
+--                orchestrator/placements.lua (per tab): through setup in a copy of the CT-5 review world,
+--                with a draft whose file at its commit cannot be read. FocusGained reads that item drift
+--                again (that `git show` held), and it fails after the tab was closed, or after R
+--                loaded a pushed head whose own read of it answered: nothing is drawn and no outdated line
+--                is said (AS-021, FR-026). The control, a tab left on its span, says the line again.
 --                orchestrator/history.lua (per bufnr): through setup in a copy of the CT-5 review world,
 --                with shell/peek recorded. A blame (<leader>rb, `git blame` held) of a buffer left before it
 --                answers (BufLeave: history:buf_leave) shows nothing; one blamed again before it answers
@@ -45,17 +54,25 @@
 --                orchestrator/review_state.lua (per tab): over the real shell/store, an apply and a reload
 --                held by the review file's lock while the tab's token goes stale: no subscriber is called,
 --                both callers are answered and the edit is stored; the control, live, fans out both.
+--   effect flows session (for_dir, refresh), object_store (each operation, and the fetch queue), hunk_cache
+--                (its own read and the shared ones), checkouts, targets, reviewed, shell/git, shell/gh and
+--                review_state's save queue (each operation), each over fakes with one port under test. That
+--                port raises: the caller is answered local_failed{op} once, and then the defect surfaces, once.
+--                The control: the port answers, and so does the flow, with its result. And a caller that
+--                raises on its answer is told nothing more, its defect surfacing once. What each module
+--                must release on a defect (a queue, an entry in flight, a pin) is in its own spec.
 --   not covered  Comments' other awaits: the composer's read of the lines it anchors to (c, S), the
---                resolve toggle (<C-r>), copy_notes' drift reads (y) and the claim, settle and my-reviews
---                query of a submission retried with s. No row here drives them; catch-all 1 holds each to
---                calling handle.current() right after its await, as the rows above prove it drops the rest.
+--                resolve toggle (<C-r>), copy_notes' placements (y) and the claim, settle and my-reviews
+--                query of a submission retried with s. No row here drives them. What protects them is
+--                AS-027 (tests/acceptance/flow_kinds_spec.lua), which holds comments.lua to async.view, and
+--                the runtime, which ends a view flow at its first stale answer (tests/async_spec.lua).
+--                FR-031's scan there does not: it only forbids a token call after an await.
 --                The overlay's path through setup's wiring (its BufEnter and BufLeave handlers) is
 --                AS-020's, in tests/acceptance/overlay_spec.lua.
---   catch-all 1  every lua/lookout/orchestrator/*.lua calling async.await or async.all, exemptions aside,
---                obtains a lookout.Token and calls it right after each await.
---   catch-all 2  no exempt file (session, object_store, hunk_cache, checkouts, targets, reviewed,
---                branch_review, interdiff) names view, safe_buf, nvim_buf_, nvim_win_ or
---                nvim_exec_autocmds, or requires a lookout.shell. module: it has no path to the screen.
+--   catch-all    no orchestrator whose flows are effect flows (session, object_store, hunk_cache, checkouts,
+--                targets, reviewed), nor branch_review or interdiff, names view, safe_buf, nvim_buf_,
+--                nvim_win_ or nvim_exec_autocmds, or requires a lookout.shell. module: none has a path to
+--                the screen.
 
 local driver = require("support.driver")
 local fixtures = require("matrix.support.fixtures")
@@ -63,8 +80,9 @@ local scan = require("support.source_scan")
 
 local ROOT = scan.ROOT
 
----The named exemptions: they draw nothing and hand each result to a caller that checks its own token.
-local EXEMPT = {
+---The orchestrators with no path to the screen: the effect-flow ones, each handing its result to a caller
+---that drops it when stale, and branch_review and interdiff, which start no flow.
+local SCREENLESS = {
   ["session.lua"] = true,
   ["object_store.lua"] = true,
   ["hunk_cache.lua"] = true,
@@ -77,141 +95,7 @@ local EXEMPT = {
 
 -- Static analysis of Lua source --------------------------------------------------------------------
 
-local function closing_paren(code, open)
-  local depth = 0
-  for p = open, #code do
-    local ch = code:sub(p, p)
-    if ch == "(" then
-      depth = depth + 1
-    elseif ch == ")" then
-      depth = depth - 1
-      if depth == 0 then
-        return p
-      end
-    end
-  end
-  return #code
-end
-
----What follows an await call: the rest of the line its call closes on, and the next line holding code.
-local function after(code, close)
-  local line_end = code:find("\n", close + 1, true) or #code + 1
-  local s = line_end + 1
-  while s <= #code do
-    local e = code:find("\n", s, true) or #code + 1
-    if code:sub(s, e - 1):find("%S") then
-      return code:sub(close + 1, e - 1)
-    end
-    s = e + 1
-  end
-  return code:sub(close + 1)
-end
-
-local TOKEN = "lookout%.Token%f[^%w_]"
-
----Names typed lookout.Token in ---@ annotations: params, fields, inline shapes, an annotated local.
----@param src string
----@return table<string, true>
-local function annotated_tokens(src)
-  local names = {}
-  for line in (src .. "\n"):gmatch("([^\n]*)\n") do
-    local annotation = line:match("^%s*%-%-%-@(.*)$")
-    if annotation then
-      local name = annotation:match("^param%s+([%a_][%w_]*)%??%s+" .. TOKEN)
-        or annotation:match("^field%s+([%a_][%w_]*)%??%s+" .. TOKEN)
-      if name then
-        names[name] = true
-      end
-      for shaped in annotation:gmatch("([%a_][%w_]*)%??%s*:%s*" .. TOKEN) do
-        names[shaped] = true
-      end
-    end
-  end
-  for name in src:gmatch("%-%-%-@type%s+" .. TOKEN .. "[^\n]*\n%s*local%s+([%a_][%w_]*)") do
-    names[name] = true
-  end
-  return names
-end
-
----Field names the shared type declarations (lua/lookout/types/*.lua) type lookout.Token, e.g. ReviewHandle.current.
----@return table<string, true>
-local function shared_token_fields()
-  local names = {}
-  for _, path in ipairs(vim.fn.globpath(ROOT .. "/lua/lookout/types", "*.lua", false, true)) do
-    for name in pairs(annotated_tokens(scan.read(path))) do
-      names[name] = true
-    end
-  end
-  return names
-end
-
----Catch-all (1) over one orchestrator's source: the violations, one line each (empty when it conforms).
----@param src string
----@param shared table<string, true>  token field names declared in types/
----@return string[]
-local function token_violations(src, shared)
-  local code = scan.mask(src, { strings = true })
-  local with_strings = scan.mask(src)
-  local violations = {}
-
-  local aliases, bindings = {}, {}
-  for at, alias in with_strings:gmatch("()local%s+([%a_][%w_]*)%s*=%s*require%s*%(?%s*[\"']lookout%.async[\"']") do
-    aliases[#aliases + 1] = alias
-    bindings[at] = true
-  end
-  local mentions = 0
-  for _ in with_strings:gmatch("[\"']lookout%.async[\"']") do
-    mentions = mentions + 1
-  end
-  if mentions ~= #aliases then
-    violations[#violations + 1] = "binds lookout.async other than `local x = require(\"lookout.async\")`"
-  end
-
-  local awaits = {} ---@type integer[]  position of each await call's open paren
-  for _, alias in ipairs(aliases) do
-    for at in code:gmatch("()%f[%w_]" .. alias .. "%f[^%w_]") do
-      local member, paren = code:match("^%s*%.%s*([%a_][%w_]*)%s*()", at + #alias)
-      local binding_at = code:sub(1, at - 1):match("()local%s+$")
-      if not (binding_at and bindings[binding_at]) then
-        if not member then
-          violations[#violations + 1] = ("line %d: uses %s other than as %s.<member>"):format(scan.line_of(code, at), alias, alias)
-        elseif member == "await" or member == "all" then
-          if code:sub(paren, paren) == "(" then
-            awaits[#awaits + 1] = paren
-          else
-            violations[#violations + 1] = ("line %d: takes %s.%s without calling it"):format(scan.line_of(code, at), alias, member)
-          end
-        end
-      end
-    end
-  end
-  if #awaits == 0 then
-    return violations
-  end
-
-  local tokens = vim.tbl_extend("force", {}, shared, annotated_tokens(src))
-  for name in code:gmatch("([%a_][%w_]*)%s*=%s*[%a_][%w_%.]*:bump%s*%(") do
-    tokens[name] = true
-  end
-  if vim.tbl_isempty(tokens) then
-    violations[#violations + 1] = "awaits but obtains no lookout.Token (gens:bump, or a param or field typed lookout.Token)"
-    return violations
-  end
-  table.sort(awaits)
-  for _, open in ipairs(awaits) do
-    local window = after(code, closing_paren(code, open))
-    local checked = false
-    for name in pairs(tokens) do
-      checked = checked or window:find("%f[%w_]" .. name .. "%s*%(%s*%)") ~= nil
-    end
-    if not checked then
-      violations[#violations + 1] = ("line %d: no token call right after this await"):format(scan.line_of(code, open))
-    end
-  end
-  return violations
-end
-
----Catch-all (2) over one exempt module's source: each way it names the screen.
+---The catch-all over one screenless module's source: each way it names the screen.
 ---@param src string
 ---@return string[]
 local function screen_violations(src)
@@ -239,85 +123,81 @@ end
 -- Rows ---------------------------------------------------------------------------------------------
 
 describe("stale work", function()
-  ---A flow shaped like an orchestrator's: bump the key's token, await a port the event loop answers,
-  ---call the token, and draw only when it is current.
-  local function flow(async, gens, key, drawn, delay)
-    local token = gens:bump(key)
-    async.run(function()
+  ---A flow shaped like an orchestrator's: a view flow on the key's new token, which awaits a port the
+  ---event loop answers and draws. `ended` gets the key once that answer did its work.
+  local function flow(async, gens, key, drawn, ended, delay)
+    async.view(gens:bump(key), function()
       local r = async.await(function(cb)
         vim.defer_fn(function()
           cb({ ok = true, value = key })
+          ended[#ended + 1] = key
         end, delay)
       end)
-      if not token() then
-        drawn[#drawn + 1] = { key = key, dropped = true }
-        return
-      end
-      drawn[#drawn + 1] = { key = key, value = r.value }
-    end)
+      drawn[#drawn + 1] = r.value
+    end, async.surface)
   end
 
   it("owner: work for a buffer left mid-await is dropped before drawing", function()
     local async = require("lookout.async")
-    local gens, drawn = async.Generations.new(), {}
-    flow(async, gens, 1, drawn, 20)
+    local gens, drawn, ended = async.Generations.new(), {}, {}
+    flow(async, gens, 1, drawn, ended, 20)
     gens:drop(1) -- BufLeave
     await(function()
-      return #drawn == 1
-    end, nil, "the flow to finish")
-    eq({ { key = 1, dropped = true } }, drawn)
+      return #ended == 1
+    end, nil, "the port to answer")
+    eq({}, drawn)
   end)
 
   it("owner: work for a review closed mid-await is dropped before drawing", function()
     local async = require("lookout.async")
-    local gens, drawn = async.Generations.new(), {}
-    flow(async, gens, "tab:3", drawn, 20)
+    local gens, drawn, ended = async.Generations.new(), {}, {}
+    flow(async, gens, "tab:3", drawn, ended, 20)
     gens:drop("tab:3") -- the tab closed
     await(function()
-      return #drawn == 1
-    end, nil, "the flow to finish")
-    eq({ { key = "tab:3", dropped = true } }, drawn)
+      return #ended == 1
+    end, nil, "the port to answer")
+    eq({}, drawn)
   end)
 
   it("owner: a re-edited buffer draws only its latest flow's work", function()
     local async = require("lookout.async")
-    local gens, drawn = async.Generations.new(), {}
-    flow(async, gens, 5, drawn, 40) -- the first edit's flow answers last
-    flow(async, gens, 5, drawn, 5) -- the second edit bumps the key
+    local gens, drawn, ended = async.Generations.new(), {}, {}
+    flow(async, gens, 5, drawn, ended, 40) -- the first edit's flow answers last
+    flow(async, gens, 5, drawn, ended, 5) -- the second edit bumps the key
     await(function()
-      return #drawn == 2
-    end, nil, "both flows to finish")
-    eq({ { key = 5, value = 5 }, { key = 5, dropped = true } }, drawn)
+      return #ended == 1
+    end, nil, "the latest flow's port to answer")
+    eq({ 5 }, drawn, "the latest flow's work")
+    await(function()
+      return #ended == 2
+    end, nil, "both ports to answer")
+    eq({ 5 }, drawn, "and nothing more")
   end)
 
   it("owner: work for a buffer still current is drawn", function()
     local async = require("lookout.async")
-    local gens, drawn = async.Generations.new(), {}
-    flow(async, gens, 2, drawn, 5)
-    flow(async, gens, 9, drawn, 5)
+    local gens, drawn, ended = async.Generations.new(), {}, {}
+    flow(async, gens, 2, drawn, ended, 5)
+    flow(async, gens, 9, drawn, ended, 5)
     gens:drop(9) -- another buffer's leave does not touch buffer 2's work
     await(function()
-      return #drawn == 2
-    end, nil, "both flows to finish")
-    table.sort(drawn, function(a, b)
-      return a.key < b.key
-    end)
-    eq({ { key = 2, value = 2 }, { key = 9, dropped = true } }, drawn)
+      return #ended == 2
+    end, nil, "both ports to answer")
+    eq({ 2 }, drawn)
   end)
 
-  it("owner: through async.run and async.await, a flow with a live token resumes once, with its port's answer", function()
+  it("owner: through async.view and async.await, a flow with a live token resumes once, with its port's answer", function()
     local async = require("lookout.async")
     local gens = async.Generations.new()
-    local token = gens:bump(4)
     local resumed = {}
-    async.run(function()
+    async.view(gens:bump(4), function()
       local r = async.await(function(cb)
         vim.defer_fn(function()
           cb({ ok = true, value = "hunks" })
         end, 10)
       end)
-      resumed[#resumed + 1] = { live = token(), answer = r }
-    end)
+      resumed[#resumed + 1] = r
+    end, async.surface)
     eq({}, resumed, "the flow waits for its port")
     await(function()
       return #resumed > 0
@@ -325,13 +205,13 @@ describe("stale work", function()
     vim.wait(50, function()
       return false
     end, 10)
-    eq({ { live = true, answer = { ok = true, value = "hunks" } } }, resumed)
+    eq({ { ok = true, value = "hunks" } }, resumed)
   end)
 
   it("owner: a port answering twice raises in the port and never resumes the flow again", function()
     local async = require("lookout.async")
     local resumed, second = 0, nil
-    async.run(function()
+    async.effect(function()
       async.await(function(cb)
         vim.defer_fn(function()
           cb({ ok = true, value = 1 })
@@ -339,7 +219,7 @@ describe("stale work", function()
         end, 10)
       end)
       resumed = resumed + 1
-    end)
+    end, async.surface)
     await(function()
       return second ~= nil
     end, nil, "both answers")
@@ -348,25 +228,11 @@ describe("stale work", function()
     eq(1, resumed)
   end)
 
-  it("catch-all 1: every orchestrator that awaits calls its lookout.Token right after each await", function()
-    local shared = shared_token_fields()
+  it("catch-all: no effect-flow orchestrator, nor branch_review or interdiff, has a path to the screen", function()
     local failures = {}
     for _, path in ipairs(orchestrators()) do
       local name = vim.fs.basename(path)
-      if not EXEMPT[name] then
-        for _, v in ipairs(token_violations(scan.read(path), shared)) do
-          failures[#failures + 1] = ("orchestrator/%s %s"):format(name, v)
-        end
-      end
-    end
-    eq({}, failures)
-  end)
-
-  it("catch-all 2: no exempt orchestrator has a path to the screen", function()
-    local failures = {}
-    for _, path in ipairs(orchestrators()) do
-      local name = vim.fs.basename(path)
-      if EXEMPT[name] then
+      if SCREENLESS[name] then
         for _, v in ipairs(screen_violations(scan.read(path))) do
           failures[#failures + 1] = ("orchestrator/%s %s"):format(name, v)
         end
@@ -378,7 +244,162 @@ end)
 
 -- The rows ----------------------------------------------------------------------------------------------
 
+local fake_git = require("support.fake_git")
+local gh = require("support.gh")
+local patch = require("support.patch")
 local world = require("support.world")
+local rw = require("acceptance.support.review_world")
+
+-- Answers held by this test, and the quiet that follows them ----------------------------------------
+--
+-- A row needs its step's answer to come after the work went stale, not after some time: the answer is held,
+-- and release_all lets it come. Then `settled` waits for what lookout does with it.
+
+local releases = {} ---@type fun()[]
+
+---Lets every held answer come.
+local function release_all()
+  while #releases > 0 do
+    table.remove(releases)()
+  end
+end
+
+---Runs `body`; whatever it still holds when it ends or raises is let go.
+---@param body fun(): ...
+---@return ...
+local function holding(body)
+  return patch.restoring(release_all, body)
+end
+
+---@param file string
+---@param content string
+local function write_file(file, content)
+  local fd = assert(io.open(file, "wb"))
+  fd:write(content)
+  fd:close()
+end
+
+---Writes `file`, whose presence holds an answer; releasing removes it.
+---@param file string
+---@param content string
+local function hold_file(file, content)
+  write_file(file, content)
+  releases[#releases + 1] = function()
+    assert(os.remove(file))
+  end
+end
+
+---The completed git calls of subcommand `sub` whose argv holds `arg` (any, without it).
+local function completed(sub, arg)
+  return vim.tbl_filter(function(c)
+    return arg == nil or vim.tbl_contains(c.argv, arg)
+  end, world.git_calls(sub))
+end
+
+-- The git the shim runs while a hold is on: a command with both arguments waits while the file is there.
+local HELD_GIT = [=[
+sub= arg=
+for a in "$@"; do
+  if [ "$a" = %s ]; then sub=1; fi
+  if [ "$a" = %s ]; then arg=1; fi
+done
+if [ -n "$sub$arg" ] && [ "$sub" = "$arg" ]; then
+  while [ -e %s ]; do sleep 0.01; done
+fi
+exec %s "$@"]=]
+
+---Holds every git command of subcommand `sub` naming `arg` (any, without it) that starts from now on, and
+---logs every git call. Answers `under_way`: it waits until such a command runs, holds no further one, and
+---answers whether one of them completed, which none does before release_all.
+---@param sub string
+---@param arg string?
+---@return fun(): (fun(): boolean) under_way
+local function hold_git(sub, arg)
+  local before = #world.spawned(sub)
+  world.git_log()
+  local file = world.tmpdir("held-git") .. "/held"
+  hold_file(file, "")
+  local quoted = vim.tbl_map(vim.fn.shellescape, { sub, arg or sub, file, vim.env.LOOKOUT_REAL_GIT })
+  local real_git = fake_git.env({ LOOKOUT_REAL_GIT = fake_git.stand_in(HELD_GIT:format(unpack(quoted))) })()
+  releases[#releases + 1] = real_git
+  return function()
+    await(function()
+      return vim.iter(vim.list_slice(world.spawned(sub), before + 1)):any(function(s)
+        return arg == nil or vim.tbl_contains(s.args, arg)
+      end)
+    end, 4 * world.WAIT_MS, ("the held git %s to start"):format(sub))
+    real_git()
+    eq({}, completed(sub, arg), ("precondition: the held git %s has not answered"):format(sub))
+    return function()
+      return #completed(sub, arg) > 0
+    end
+  end
+end
+
+-- The gh every case through setup runs (`start`): the stand-in gh, whose answer to the operation the file
+-- GH_HELD names is held back while that file is there. The stand-in has logged the call by then.
+local GH_DIR = world.tmpdir("held-gh")
+local GH_HELD = GH_DIR .. "/held"
+write_file(
+  GH_DIR .. "/gh",
+  ([=[
+#!/usr/bin/env bash
+held=$(cat %s 2>/dev/null)
+body=$(cat)
+out=$0.$$
+printf '%%s' "$body" | %s "$@" >"$out.stdout" 2>"$out.stderr"
+code=$?
+if [ -n "$held" ] && [[ $body == *"$held"* ]]; then
+  while [ -e %s ]; do sleep 0.01; done
+fi
+cat "$out.stdout"
+cat "$out.stderr" >&2
+exit "$code"
+]=]):format(vim.fn.shellescape(GH_HELD), vim.fn.shellescape(world.BIN .. "/gh"), vim.fn.shellescape(GH_HELD))
+)
+assert(vim.uv.fs_chmod(GH_DIR .. "/gh", tonumber("755", 8)))
+
+---Holds the stand-in gh's answer to every call of operation `op` from now on. Answers `under_way`, which
+---waits until GitHub got one.
+---@param op string
+---@return fun() under_way
+local function hold_gh(op)
+  local before = gh.count(op)
+  hold_file(GH_HELD, op)
+  return function()
+    await(function()
+      return gh.count(op) > before
+    end, 4 * world.WAIT_MS, ("the held gh %s to start"):format(op))
+  end
+end
+
+-- The quiet window that ends settled(). What takes time, on a loaded host more of it, is a process or an
+-- armed timer (the 150 ms debounce, the store's lock retry), and settled() waits for each until it ended. All
+-- the window has to outlast is the work the event loop already holds, a few turns of it. Each control gets
+-- the same window, so it shows that what its step draws lands within it.
+local QUIET_MS = 100
+
+---Whether a one-shot timer is armed: a debounce, a retry, a deferred call, a run's timeout. Every timer of
+---lookout's is one; a repeating one is the poll of the vim.wait this is asked in.
+---@return boolean
+local function timer_armed()
+  local armed = false
+  vim.uv.walk(function(handle)
+    armed = armed or (handle:get_type() == "timer" and handle:is_active() and handle:get_repeat() == 0)
+  end)
+  return armed
+end
+
+---Waits until lookout has nothing left to do: no process of it runs, no timer is armed, and QUIET_MS of the
+---event loop brought neither. A late draw, even a deferred one, has then landed.
+local function settled()
+  repeat
+    await(function()
+      return not timer_armed()
+    end, 4 * world.WAIT_MS, "the armed timers to end")
+    world.settle_processes(QUIET_MS, 4 * world.WAIT_MS)
+  until not timer_armed()
+end
 
 -- The overlay row: Overlay over a Session built as setup builds it ----------------------------------
 
@@ -388,13 +409,6 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
   ---Answers what `start(cb)` called back with, running the event loop (up to 4 * WAIT_MS) until it did.
   local function answer_of(start, what)
     return fixtures.answer_of(start, what, 4 * world.WAIT_MS)
-  end
-
-  ---The shim's completed `git diff` calls naming `path`.
-  local function diffs_of(path)
-    return vim.tbl_filter(function(c)
-      return vim.tbl_contains(c.argv, path)
-    end, world.git_calls("diff"))
   end
 
   ---Opens a repository file in the current window, running no autocmd: lookout's are not set up here.
@@ -467,22 +481,23 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
 
   it("a buffer left while its git diff runs gets no draw and no clear; the buffer entered next is drawn once", function()
     local w = overlay_world()
-    world.slow_git({ diff = 800 })
-    local auth = open(w.repo, ow.AUTH)
-    w.overlay:buf_enter(auth)
-    driver.settle(150)
-    eq({}, diffs_of(ow.AUTH), "precondition: the left buffer's diff has not answered yet")
-    w.overlay:buf_leave(auth) -- BufLeave mid-await
+    local auth, third = holding(function()
+      local left_diff = hold_git("diff", ow.AUTH)
+      local left = open(w.repo, ow.AUTH)
+      w.overlay:buf_enter(left)
+      left_diff()
+      w.overlay:buf_leave(left) -- BufLeave mid-await
 
-    local third = open(w.repo, ow.THIRD)
-    w.overlay:buf_enter(third)
-    await(function()
-      return #diffs_of(ow.AUTH) > 0 and #diffs_of(ow.THIRD) > 0
-    end, 4 * world.WAIT_MS, "both slow diffs to answer")
+      local entered_diff = hold_git("diff", ow.THIRD)
+      local entered = open(w.repo, ow.THIRD)
+      w.overlay:buf_enter(entered)
+      entered_diff()
+      return left, entered
+    end)
     await(function()
       return #w.calls_for(third) > 0
-    end, nil, "the entered buffer's draw")
-    driver.settle(300)
+    end, 4 * world.WAIT_MS, "the entered buffer's draw")
+    settled() -- the left buffer's diff, let go with the other, has answered too
 
     eq({}, w.calls_for(auth), "the left buffer's work reached the view")
     eq({ marks = {}, labels = {} }, ow.view(auth), "nothing drawn into the left buffer")
@@ -494,16 +509,18 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
 
   it("a buffer entered again after leaving draws only the latest load's work", function()
     local w = overlay_world()
-    world.slow_git({ diff = 800 })
     local auth = open(w.repo, ow.AUTH)
-    w.overlay:buf_enter(auth)
-    driver.settle(150)
-    w.overlay:buf_leave(auth)
-    w.overlay:buf_enter(auth) -- a new load, whose token is the only live one
+    holding(function()
+      local first_diff = hold_git("diff", ow.AUTH)
+      w.overlay:buf_enter(auth)
+      first_diff()
+      w.overlay:buf_leave(auth)
+      w.overlay:buf_enter(auth) -- a new load, whose token is the only live one
+    end)
     await(function()
       return #w.calls_for(auth) > 0
     end, 4 * world.WAIT_MS, "the latest load's draw")
-    driver.settle(300)
+    settled()
     eq({ "draw" }, w.calls_for(auth), "one draw: the first load's late answer is dropped")
     eq(1, w.events.count("LookoutOverlayChanged", auth), "one LookoutOverlayChanged: the latest load's")
     eq({ [40] = { "exact:open" }, [41] = { "exact:open" } }, ow.marks(auth))
@@ -513,9 +530,8 @@ end)
 -- A review file's lock held by this test -----------------------------------------------------------------
 
 ---Holds the exclusive flock shell/store takes on `lock` (its own descriptor, so the store's attempts find
----it busy and retry every 20 ms, for up to 2 s), as another Neovim mid-save would. Answers the release.
+---it busy and retry every 20 ms, for up to 2 s), as another Neovim mid-save would, until release_all.
 ---@param lock string
----@return fun() release
 local function hold_lock(lock)
   local ffi = require("ffi")
   pcall(ffi.cdef, "int flock(int fd, int operation);") -- raises only when declared before (shell/store)
@@ -523,10 +539,19 @@ local function hold_lock(lock)
   local fd = assert(vim.uv.fs_open(lock, "a", 420))
   local LOCK_EX, LOCK_NB, LOCK_UN = 2, 4, 8
   assert(ffi.C.flock(fd, LOCK_EX + LOCK_NB) == 0, "the review file's lock is free: " .. lock)
-  return function()
+  releases[#releases + 1] = function()
     ffi.C.flock(fd, LOCK_UN)
     vim.uv.fs_close(fd)
   end
+end
+
+---Waits until a save is waiting for the held lock: no process of lookout's runs, and its retry is armed.
+local function save_waits()
+  await(function()
+    return timer_armed() and vim.iter(world.spawned()):all(function(s)
+      return s.exited
+    end)
+  end, 4 * world.WAIT_MS, "the save to wait for the lock")
 end
 
 ---The lock file shell/store takes for a review document (shell/store.lua: reviews/<repo key>/<key>.json).
@@ -545,15 +570,12 @@ end
 -- nvim_feedkeys) in a copy of a CT-5 world, with the screen recorded: the review tab's view (shell/tab)
 -- for the watched tab, and every call of the views the wiring modules build for Comments and History
 -- (shell/composer, shell/thread_view, shell/submit_view, the pane's signs, shell/peek). A step is held
--- (LOOKOUT_SLOW_GIT on its git subcommand, the stand-in gh's delay, or the review file's lock held as
--- another Neovim's save would) while its work goes stale; once its answer comes, nothing it would show
+-- (its git command, the stand-in gh's answer, or the review file's lock, as another Neovim's save would hold
+-- it) while its work goes stale; once its answer comes, nothing it would show
 -- reaches the screen. Each step has a control: the same step left current does reach it.
 
-local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
-local gh = require("support.gh")
 
-local SLOW = 500 -- far longer than the 150 to 300 ms each step runs before its `pending` check
 local DEMO = { host = "github.com", owner = "lookout", name = "demo" }
 local KEY = { kind = "pr", n = rw.PR }
 local REVIEWED_REF = "refs/lookout/reviewed/" .. rw.PR
@@ -635,6 +657,7 @@ end
 local function start(make)
   local w = (make or review_world)()
   local view = record_view()
+  rw.after_this_testcase(fake_git.env({ PATH = GH_DIR .. ":" .. vim.env.PATH })())
   require("lookout").setup(w:setup_opts())
   return w, view
 end
@@ -662,28 +685,6 @@ local function review_tab(ms)
       return vim.t[t].lookout_panel ~= nil
     end)
   end, ms, "the review tab to open")
-end
-
----Delays git subcommand `sub` from now on, logging every git call.
-local function delay(sub)
-  world.git_log()
-  world.slow_git({ [sub] = SLOW })
-end
-
----The completed git calls of subcommand `sub` whose argv holds `arg` (any, without it).
-local function completed(sub, arg)
-  return vim.tbl_filter(function(c)
-    return arg == nil or vim.tbl_contains(c.argv, arg)
-  end, world.git_calls(sub))
-end
-
----Answers, from now on, whether the delayed `sub` call naming `arg` completed, after asserting it has
----not yet: the awaited step is running.
-local function pending(sub, arg)
-  eq({}, completed(sub, arg), ("precondition: the delayed git %s has not answered"):format(sub))
-  return function()
-    return #completed(sub, arg) > 0
-  end
 end
 
 ---@class stale_work.Seen
@@ -735,14 +736,13 @@ end
 ---@field step string    the awaited step
 ---@field shows string   what its answer puts on screen for work still current
 ---@field world (fun(): review_world.World)?  builds, serves and enters the world (default: review_world)
----@field begin fun(w: review_world.World): integer, (fun(): boolean)?, fun()?
----  starts the step and answers once it is under way: the tab, whether the delayed answer came (nil:
----  wait SLOW), and what lets it come (a held lock's release; nil: time alone)
+---@field begin fun(w: review_world.World): integer, (fun(): boolean)?
+---  holds the step's answer, starts the step and answers once it is under way: the tab, and whether the held
+---  git command completed (nil: a gh answer or a save, whose end `settled` waits for)
 ---@field stale (fun(tab: integer, w: review_world.World))?  what makes the work stale (default: close(tab))
 ---@field when string?   the stale case's name for that (default: "a tab closed while it is awaited")
 ---@field reached (fun(seen: stale_work.Seen): boolean)?  the control's proof (default: any call, event or tab)
 ---@field stored fun(w: review_world.World)?  checked after the stale case: what it kept
----@field then_ms integer?  how long the rest of the step runs after that answer (default 400)
 
 ---Runs `c` with its work made stale mid-step (`stales`) or left current (the control), and answers what
 ---reached the screen once the step's answer came.
@@ -751,31 +751,20 @@ end
 ---@return stale_work.Seen seen
 ---@return review_world.World w
 local function run_case(c, stales)
-  local w, view = start(c.world)
-  local tab, answered, release = c.begin(w)
-  local ok, seen = xpcall(function()
+  local tab, seen, w = holding(function()
+    local w, view = start(c.world)
+    local tab, answered = c.begin(w)
     if stales then
       (c.stale or close)(tab, w)
     end
     local since = watch(tab, view)
-    if release then
-      release()
-      release = nil
-    end
+    release_all()
     if answered then
-      await(answered, 4 * world.WAIT_MS, "the delayed answer")
-    else
-      driver.settle(SLOW)
+      await(answered, 4 * world.WAIT_MS, "the held answer")
     end
-    driver.settle(c.then_ms or 400)
-    return since()
-  end, debug.traceback)
-  if release then
-    release()
-  end
-  if not ok then
-    error(seen, 0)
-  end
+    settled()
+    return tab, since(), w
+  end)
   if vim.api.nvim_tabpage_is_valid(tab) and vim.t[tab].lookout_panel ~= nil then
     close(tab) -- the control's tab, closed while lookout is loaded
   end
@@ -810,11 +799,11 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       step = "reviewed:read (the tab's first load)",
       shows = "the panel and the first file",
       begin = function()
-        delay("for-each-ref")
+        local reading = hold_git("for-each-ref", REVIEWED_REF)
         driver.review(tostring(rw.PR))
         local tab = review_tab(4 * world.WAIT_MS)
         eq({ "" }, rw.panel_lines(tab), "precondition: the panel is not drawn yet")
-        return tab, pending("for-each-ref", REVIEWED_REF)
+        return tab, reading()
       end,
     },
     {
@@ -822,13 +811,11 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the redrawn panel",
       begin = function(w)
         local tab = open_review()
-        w:serve({ detail_delay_ms = SLOW })
-        local before = gh.count(rw.OPS.detail)
+        w:serve()
+        local reading = hold_gh(rw.OPS.detail)
         rw.focus_panel("^#142")
         driver.press("R")
-        await(function()
-          return gh.count(rw.OPS.detail) > before
-        end, 4 * world.WAIT_MS, "R's PR read to start")
+        reading()
         return tab
       end,
     },
@@ -837,11 +824,10 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the file",
       begin = function()
         local tab = open_review()
-        delay("show")
+        local reading = hold_git("show")
         rw.focus_file("src/user.lua")
         driver.press("<CR>")
-        driver.settle(150)
-        return tab, pending("show")
+        return tab, reading()
       end,
     },
     {
@@ -849,11 +835,10 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the working tree's file in a new tab",
       begin = function()
         local tab = open_review()
-        delay("diff")
+        local reading = hold_git("diff")
         rw.focus(assert(rw.pane()), 40)
         driver.press("gF")
-        driver.settle(150)
-        return tab, pending("diff")
+        return tab, reading()
       end,
     },
     {
@@ -866,11 +851,10 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         await(function()
           return rw.find(rw.panel_lines(), "Harden session cookie") ~= nil
         end, nil, "the commit list")
-        delay("diff")
+        local reading = hold_git("diff")
         rw.focus_panel("Harden session cookie")
         driver.press("<CR>")
-        driver.settle(150)
-        return tab, pending("diff")
+        return tab, reading()
       end,
     },
     {
@@ -878,11 +862,10 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the panel and the next unviewed file",
       begin = function()
         local tab = open_review()
-        delay("update-ref")
+        local recording = hold_git("update-ref", REVIEWED_REF)
         rw.focus_file("src/auth.lua")
         driver.press("<Space>")
-        driver.settle(150)
-        return tab, pending("update-ref", REVIEWED_REF)
+        return tab, recording()
       end,
     },
     {
@@ -890,12 +873,12 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the panel with the viewed mark",
       begin = function(w)
         local tab = open_review()
-        local release = hold_lock(review_lock(w.git_dir, DEMO, KEY))
+        hold_lock(review_lock(w.git_dir, DEMO, KEY))
         rw.focus_file("src/user.lua")
         driver.press("<Space>") -- the viewed mark's save waits for the lock
         vim.api.nvim_exec_autocmds("FocusGained", { modeline = false }) -- the reload queues behind it
-        driver.settle(150)
-        return tab, nil, release
+        save_waits()
+        return tab
       end,
       stored = function(w)
         local store = require("lookout.shell.store").new({
@@ -925,12 +908,10 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the panel reopened checked out · private",
       begin = function()
         local tab = open_review()
-        delay("worktree")
+        local adding = hold_git("worktree", "add")
         driver.review("worktree")
-        driver.settle(150)
-        return tab, pending("worktree", "add")
+        return tab, adding()
       end,
-      then_ms = 2 * SLOW + 400, -- the reopen reads `git worktree list` next, delayed as well
     },
     {
       step = "interdiff:compute (i: the changes since the last-reviewed head)",
@@ -947,11 +928,10 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         await(function()
           return rw.find(rw.panel_lines(), "^↻ 1 commits? since your last look") ~= nil
         end, nil, "the ↻ line")
-        delay("diff")
+        local reading = hold_git("diff")
         rw.focus(assert(rw.panel()), 1)
         driver.press("i")
-        driver.settle(150)
-        return tab, pending("diff")
+        return tab, reading()
       end,
     },
     {
@@ -977,11 +957,11 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
           return b and vim.endswith(vim.api.nvim_buf_get_name(b), "/src/util.lua") and b
         end, nil, "the working file in the pane")
         local tab = vim.api.nvim_get_current_tabpage()
-        delay("show")
+        settled() -- <CR> reads that same object, and the pane showed the file already: held is the edit's read
+        local reading = hold_git("show", w.repo:rev("main") .. ":src/util.lua")
         vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "-- edited" })
         vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf, modeline = false })
-        driver.settle(300) -- the 150 ms debounce, then BranchReview's read of the merge base's file
-        return tab, pending("show", w.repo:rev("main") .. ":src/util.lua")
+        return tab, reading()
       end,
     },
   })
@@ -998,37 +978,25 @@ local function open_thread()
   end, nil, "the thread view's reply area")
 end
 
----The comments world (CT-6: #142 with its threads), served with `opts` (comments_world.ServeOpts), the
----threads read delayed `threads_ms` and addPullRequestReview answered by `submit` when given; entered.
----@param opts { serve: comments_world.ServeOpts?, threads_ms: integer?, submit: table? }
+---The comments world (CT-6: #142 with its threads), served with `opts` (comments_world.ServeOpts) and
+---addPullRequestReview answered by `submit` when given; entered.
+---@param opts { serve: comments_world.ServeOpts?, submit: table? }
 ---@return fun(): review_world.World
 local function comments_world(opts)
   return function()
     local w = cw.new()
     local serve = vim.deepcopy(opts.serve or {})
-    local responses = {}
-    if opts.threads_ms then
-      local fd = assert(io.open(cw.serve(w).path, "rb"))
-      local threads = vim.json.decode(fd:read("*a")).responses[cw.OPS.threads]
-      fd:close()
-      for _, r in ipairs(threads) do
-        r.delay_ms = opts.threads_ms
-      end
-      responses[cw.OPS.threads] = threads
-    end
-    responses[SUBMIT_OP] = opts.submit and { opts.submit } or nil
-    serve.review = { responses = responses }
+    serve.review = { responses = { [SUBMIT_OP] = opts.submit and { opts.submit } or nil } }
     cw.serve(w, serve)
     w:enter()
     return w
   end
 end
 
----GitHub's recorded rejection of a review (tests/fixtures/graphql/submit/my_reviews.json), answered
----after SLOW.
+---GitHub's recorded rejection of a review (tests/fixtures/graphql/submit/my_reviews.json).
 local function rejected()
   local f = fixture("graphql/submit/my_reviews.json").rejected
-  return { stdout = f.stdout, stderr = f.stderr, exit = f.exit, delay_ms = SLOW, repeats = true }
+  return { stdout = f.stdout, stderr = f.stderr, exit = f.exit, repeats = true }
 end
 
 ---Whether a recorded call `name` reached the screen.
@@ -1043,23 +1011,18 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
     {
       step = "Comments: the threads read as the tab opens (attach)",
       shows = "the threads' signs",
-      world = comments_world({ threads_ms = SLOW }),
+      world = comments_world({}),
       begin = function()
-        local before = gh.count(cw.OPS.threads)
+        local reading = hold_gh(cw.OPS.threads)
         driver.review(tostring(rw.PR))
         local tab = review_tab(4 * world.WAIT_MS)
-        await(function()
-          return gh.count(cw.OPS.threads) > before
-        end, 4 * world.WAIT_MS, "the threads read to start")
+        reading()
         return tab
       end,
       reached = called("file_pane.set_signs"),
-      -- the stand-in gh answers SLOW after the read started, so after the close that follows it at
-      -- once; the 600 ms that follow that answer leave the placement it starts time to reach the signs
-      then_ms = 600,
     },
     {
-      step = "Comments: the drift read placing a draft written before a push (R)",
+      step = "Comments: the placements of a draft written before a push (R)",
       shows = "the draft's sign on its moved line",
       world = comments_world({}),
       begin = function(w)
@@ -1080,30 +1043,28 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
         table.insert(pushed, 1, "-- pushed on top")
         w:push({ ["src/auth.lua"] = pushed }, "Push on top")
         cw.serve(w)
-        delay("show")
+        local reading = hold_git("show", w:pr().head .. ":src/auth.lua")
         rw.focus_panel("^#142")
         driver.press("R")
         -- the drift reads the draft's file at its commit, then at the pushed head: the second is held
         await(function()
           return #completed("show", head .. ":src/auth.lua") > 0
         end, 4 * world.WAIT_MS, "the drift's read of the draft's commit")
-        return tab
+        return tab, reading()
       end,
       reached = called("file_pane.set_signs"),
     },
     {
       step = "Comments: a reply (<C-s> in the thread view), GitHub's refusal on its way",
       shows = "GitHub's reason",
-      world = comments_world({ serve = { reply = "locked", delay_ms = SLOW } }),
+      world = comments_world({ serve = { reply = "locked" } }),
       begin = function()
         local tab = open_review()
         open_thread()
         driver.press("<Esc>ggcGplease reconsider<Esc>")
-        local before = gh.count(cw.OPS.reply)
+        local sending = hold_gh(cw.OPS.reply)
         driver.press("<C-s>")
-        await(function()
-          return gh.count(cw.OPS.reply) > before
-        end, nil, "the reply to be sent")
+        sending()
         return tab
       end,
       reached = function(seen)
@@ -1128,11 +1089,9 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
         end, nil, "the submit view's body editor")
         vim.api.nvim_set_current_win(editor)
         driver.press('gg"_dGiOverall this reads well.<Esc>')
-        local before = gh.count(SUBMIT_OP)
+        local sending = hold_gh(SUBMIT_OP)
         driver.press("<C-s>")
-        await(function()
-          return gh.count(SUBMIT_OP) > before
-        end, nil, "the review to be sent")
+        sending()
         return tab
       end,
       reached = function(seen)
@@ -1140,6 +1099,119 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       end,
     },
   })
+end)
+
+-- The placements row: an item drift read that fails once its tab closed or loaded another span -----------------------
+
+describe("sibling: orchestrator/placements.lua (per tab), through setup", function()
+  local AUTH = "src/auth.lua"
+
+  ---The commit the draft was written at, and its src/auth.lua's object in the repository.
+  local older ---@type { sha: string, blob: string }
+
+  local function lose()
+    assert(vim.uv.fs_rename(older.blob, older.blob .. ".gone"))
+  end
+
+  local function restore()
+    assert(vim.uv.fs_rename(older.blob .. ".gone", older.blob))
+  end
+
+  ---#142's review world with a draft stored on line 40 of src/auth.lua, written at a commit whose version of
+  ---that file (its line 60 its own) the repository lost.
+  ---@return review_world.World
+  local function lost_file_world()
+    local w = rw.new()
+    local lines = rw.lines("head", AUTH)
+    local code = lines[40]
+    lines[60] = "local only_here = true"
+    local commit = w.repo:commit_on(w:pr().base, rw.texts({ [AUTH] = lines }), "older", { where = "work" })
+    local oid = vim.trim((w.repo:query({ "rev-parse", commit .. ":" .. AUTH })))
+    older = { sha = commit, blob = ("%s/objects/%s/%s"):format(w.git_dir, oid:sub(1, 2), oid:sub(3)) }
+    lose()
+
+    local none = vim.empty_dict()
+    local draft = { id = "d", kind = "line", path = AUTH, side = "RIGHT", line = 40, commit = commit, body = "follow me", snapshot = { code } }
+    local file = review_lock(w.git_dir, DEMO, KEY):gsub("%.lock$", "")
+    vim.fn.mkdir(vim.fs.dirname(file), "p")
+    local fd = assert(io.open(file, "wb"))
+    fd:write(vim.json.encode({
+      schema = 1,
+      key = KEY,
+      drafts = { d = { rev = "seed", at = 1765411200, deleted = false, value = draft } },
+      notes = none,
+      viewed = none,
+      refused = none,
+      submissions = none,
+    }))
+    fd:close()
+    w:serve()
+    w:enter()
+    return w
+  end
+
+  ---How many reads of the draft's file at its commit failed since the read was held.
+  local function failed()
+    return #vim.tbl_filter(function(c)
+      return c.exit ~= 0
+    end, completed("show", older.sha .. ":" .. AUTH))
+  end
+
+  ---@param seen stale_work.Seen
+  local function said_outdated(seen)
+    return vim.iter(seen.messages):any(function(m)
+      return vim.startswith(m, ("lookout: 1 draft on %s written at %s is outdated"):format(AUTH, rw.short(older.sha)))
+    end)
+  end
+
+  ---The tab open, its draft outdated and said so, and its item drift being read again, that read held.
+  ---@return integer, fun(): boolean
+  local function read_again()
+    local tab = open_review()
+    settled()
+    truthy(said_outdated({ messages = driver.messages() }), "precondition: the line as the review opened")
+    local reading = hold_git("show", older.sha .. ":" .. AUTH)
+    driver.fire("FocusGained")
+    reading()
+    return tab, function()
+      return failed() > 0
+    end
+  end
+
+  local case = {
+    step = "AS-021: Placements: an item drift read again (FocusGained), failing",
+    shows = "the outdated line again",
+    world = lost_file_world,
+    begin = read_again,
+    reached = said_outdated,
+  }
+
+  rows({ case })
+
+  it("AS-021, FR-026: Placements: that read failing after R loaded another span gets no draw, no LookoutReviewChanged, no message, no tab", function()
+    local reloaded = vim.tbl_extend("force", case, {
+      stale = function(_, w)
+        restore()
+        local pushed = rw.lines("head", AUTH)
+        table.insert(pushed, 1, "-- pushed on top")
+        w:push({ [AUTH] = pushed }, "Push on top")
+        w:serve()
+        rw.focus_panel("^#142")
+        driver.press("R")
+        await(function()
+          local _, buf = rw.pane()
+          return rw.find(rw.panel_lines(), "^  src/auth%.lua:41 ↷  follow me$") ~= nil
+            and buf ~= nil
+            and vim.deep_equal({ 41 }, cw.sign_lines(buf, "LookoutThreadPending"))
+        end, 4 * world.WAIT_MS, "the draft placed on the pushed head")
+        driver.settle(200) -- the rest of R's work: the held read still runs, so `settled` cannot end here
+        eq(0, failed(), "precondition: the held read is still out")
+        lose() -- what the held read is about to find
+      end,
+    })
+    local seen = run_case(reloaded, true)
+    eq({ view = {}, events = {}, messages = {}, new_tabs = 0 }, seen)
+  end)
 end)
 
 -- The history row: History's blame dropped with its buffer; a catch-up's tab closed while it loads --------------------
@@ -1154,15 +1226,11 @@ end
 local function held_blame(w, rel, line)
   edit(w, rel)
   vim.api.nvim_win_set_cursor(0, { line, 0 })
-  delay("blame")
-  local before = #world.spawned("blame")
+  local blaming = hold_git("blame")
   driver.press("<leader>rb")
   -- the blame first resolves HEAD; until its git blame is running, a second press or a buffer change
   -- would make it stale before it ever spawned, and the row would test nothing
-  truthy(vim.wait(4 * world.WAIT_MS, function()
-    return #world.spawned("blame") > before
-  end, 10), "precondition: the held git blame started")
-  return vim.api.nvim_get_current_tabpage(), pending("blame")
+  return vim.api.nvim_get_current_tabpage(), blaming()
 end
 
 describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), through setup", function()
@@ -1183,11 +1251,16 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
       step = "Review of a catch-up (:Review since <rev>): its files read as the tab opens",
       shows = "the catch-up's panel",
       begin = function(w)
-        delay("diff") -- History's catch-up reads each commit's diff too: the tab opens after those
+        -- History's catch-up reads the commits' diffs first, and the tab opens after those: they are let go
+        -- once they run, and the files' diff, which may name the same commits, is held in its turn
+        local commits = hold_git("diff")
         driver.review("since", w.initial)
+        commits()
+        release_all()
+        local files = hold_git("diff")
         local tab = review_tab(4 * world.WAIT_MS)
         eq({ "" }, rw.panel_lines(tab), "precondition: the panel is not drawn yet")
-        return tab
+        return tab, files()
       end,
     },
   })
@@ -1200,15 +1273,21 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
       w0.repo:commit({ ["src/user.lua"] = rw.text(user) }, "Tune u3")
       return w0
     end)
-    local tab = held_blame(w, "src/user.lua", 3) -- line 3 last changed by "Tune u3"
-    local since = watch(tab, view)
-    vim.api.nvim_win_set_cursor(0, { 1, 0 }) -- line 1 last changed by the base commit
-    driver.press("<leader>rb")
+    local since = holding(function()
+      local tab = held_blame(w, "src/user.lua", 3) -- line 3 last changed by "Tune u3"
+      local since = watch(tab, view)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 }) -- line 1 last changed by the base commit
+      driver.press("<leader>rb")
+      await(function()
+        return #view.calls > 0
+      end, 4 * world.WAIT_MS, "the newer blame's float")
+      return since
+    end) -- the overtaken blame answers last
     local both = vim.wait(4 * world.WAIT_MS, function()
       return #completed("blame") >= 2
     end, 10)
     truthy(both, "timed out waiting for both blames to answer; git calls: " .. vim.inspect(world.git_calls()) .. "; messages: " .. vim.inspect(world.notifications()))
-    driver.settle(400)
+    settled()
     local seen = since()
     eq({ "peek.blame" }, seen.view, "one float: the newer blame's")
     eq({}, seen.messages)
@@ -1271,27 +1350,23 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
   ---An apply (its save held by the lock) and a reload queued behind it; `between()` runs while the
   ---store holds both; answers the two callers' Results once the lock is released.
   local function held(common, state, between)
-    local release = hold_lock(review_lock(common, GH_REPO, STATE_KEY))
     local answers = {}
-    local ok, err = xpcall(function()
+    holding(function()
+      hold_lock(review_lock(common, GH_REPO, STATE_KEY))
       state:apply({ VIEWED }, function(r)
         answers.apply = r
       end)
       state:reload(function(r)
         answers.reload = r
       end)
-      driver.settle(150)
+      save_waits()
       eq({}, answers, "precondition: the save waits for the lock")
       between()
-    end, debug.traceback)
-    release()
-    if not ok then
-      error(err, 0)
-    end
+    end)
     await(function()
       return answers.apply and answers.reload
     end, 4 * world.WAIT_MS, "both store answers")
-    driver.settle(100)
+    settled()
     return answers
   end
 
@@ -1318,156 +1393,494 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
   end)
 end)
 
--- The catch-all scanners, decided on sources written here, so a catch-all that finds nothing to scan
--- still proves it would catch a violation.
+-- The effect flows (INV-13): each over fakes, one port of it under test ----------------------------------------------
 
-describe("stale work catch-all scanners", function()
-  local NONE = {}
+describe("effect flow", function()
+  local fake_objects = require("orchestrator.support.object_store")
+  local results = require("support.results")
+  local review_doc = require("lookout.core.review_doc")
+  local ok, sha = results.ok, results.sha
 
-  it("catch-all 1 accepts a token bumped and called after each await", function()
-    eq({}, token_violations([[
-local async = require("lookout.async")
-local M = {}
-function M.enter(self, bufnr)
-  local token = self.gens:bump(bufnr)
-  async.run(function()
-    local snap = async.await(function(cb) self.ports.snapshot(bufnr, cb) end)
-    if not token() then return end
-    local hunks = async.all(starts)
-    if not token() then
-      return
+  local FACTS = fake_objects.facts("/repo")
+  local HEAD, BASE, OLDER = sha(1), sha(2), sha(3)
+  local REVIEW_KEY = { kind = "pr", n = 7 }
+  local TIMEOUTS = { fetch_ms = 1000, git_ms = 1000, gh_ms = 1000 }
+  local ORIGIN = { name = "origin", url = "https://github.com/o/r.git" }
+  local GIT_FACTS = { toplevel = "/repo", common_dir = "/repo/.git", head = { kind = "branch", name = "main", oid = HEAD }, remotes = { ORIGIN }, remote_heads = {} }
+  local NO_PRS = { prs = {}, total_open = 0, shown = 0 }
+
+  local function nothing() end
+
+  ---A port method: answers its callback, its last argument, with `r` at once.
+  ---@param r lookout.Result
+  local function answering(r)
+    return function(...)
+      select(select("#", ...), ...)(r)
     end
-    self.view.draw(snap, hunks)
-  end)
-end
-return M
-]], NONE))
-  end)
+  end
 
-  it("catch-all 1 flags an await with no token call after it", function()
-    eq({ "line 7: no token call right after this await" }, token_violations([[
-local async = require("lookout.async")
-local function go(gens, key)
-  local token = gens:bump(key)
-  async.run(function()
-    async.await(a)
-    if not token() then return end
-    local r = async.await(b)
-    draw(r)
-  end)
-end
-]], NONE))
-  end)
+  ---A Session built over fakes that work, `overrides` ({ facts?, open_prs? }) in the place of its ports.
+  local function for_dir(overrides, cb)
+    local config = results.value_of(require("lookout.core.config").parse({}), "config")
+    return require("lookout.orchestrator.session").for_dir("/repo", {
+      git = { facts = overrides.facts or answering(ok(GIT_FACTS)), list_refs = answering(ok({})) },
+      gh = { open_prs = overrides.open_prs or answering(ok(NO_PRS)) },
+      gh_for = function()
+        return { fork_parent = answering(ok(nil)) }
+      end,
+      now = os.time,
+      notify = nothing,
+      background = nothing,
+      log = setmetatable({}, { __call = nothing }), -- a callable table, as the LogPort is
+      config = config,
+      bind_dir = nothing,
+      bind_repo = nothing,
+    }, cb)
+  end
 
-  it("catch-all 1 flags an orchestrator that awaits without a token", function()
-    eq({ "awaits but obtains no lookout.Token (gens:bump, or a param or field typed lookout.Token)" }, token_violations([[
-local async = require("lookout.async")
-async.run(function()
-  local r = async.await(start)
-  draw(r)
-end)
-]], NONE))
-  end)
+  ---The ObjectStore over `git`.
+  local function objects_over(git)
+    return require("lookout.orchestrator.object_store").new(FACTS, { git = git, background = nothing, log = nothing })
+  end
 
-  it("catch-all 1 checks after a multi-line await call closes", function()
-    eq({}, token_violations([[
-local async = require("lookout.async")
----@param token lookout.Token
-local function go(token)
-  async.run(function()
-    local r = async.await(function(cb)
-      port(function(x)
-        cb(x)
+  ---An ObjectStore answering `reads` and holding no pin.
+  local function objects_with(reads)
+    return {
+      reads = function()
+        return reads
+      end,
+      pinned = function()
+        return false
+      end,
+    }
+  end
+
+  ---The chosen repository's Session over `objects`, its last index holding no PR open.
+  local function session_with(objects)
+    return {
+      facts = function()
+        return vim.tbl_extend("force", FACTS, { head = GIT_FACTS.head })
+      end,
+      objects = function()
+        return objects
+      end,
+      index_state = function()
+        return { kind = "fresh", index = NO_PRS, at = 1, tried_at = 1 }
+      end,
+    }
+  end
+
+  ---HunkCache's hunks of #7 in a.lua, which the PR's list does not name; `overrides` in the place of reads.
+  local function hunks(overrides, cb)
+    local reads = vim.tbl_extend("force", {
+      merge_base = answering(ok(BASE)),
+      diff_files = answering(ok({})),
+      diff = answering(ok({})),
+      show = answering(ok({ "a" })),
+    }, overrides)
+    require("lookout.orchestrator.hunk_cache").new(session_with(objects_with(reads))):hunks({ number = 7, head_oid = HEAD, files = {} }, "a.lua", cb)
+  end
+
+  local HUNKS = { merge_base = BASE, diff = { path = "a.lua", status = "M", binary = false, hunks = {} }, base_lines = { "a" } }
+
+  ---Checkouts whose worktree_list is `port`, for a repository without private checkouts.
+  local function checkouts(port)
+    return require("lookout.orchestrator.checkouts").new(session_with(objects_with({})), {
+      git = { worktree_list = port, worktree_add = answering(ok(nil)) },
+      notify = nothing,
+      background = nothing,
+      config = {},
+    })
+  end
+
+  ---Targets over `ports` ({ log?, catch_up? }).
+  local function targets(ports)
+    return require("lookout.orchestrator.targets").new(objects_with({ log = ports.log }), {
+      gh = {},
+      git = { facts = answering(ok(GIT_FACTS)) },
+      session = {},
+      catch_up = ports.catch_up,
+      config = {},
+    })
+  end
+
+  ---Reviewed over `git`, its object reads answering a PR two commits past OLDER.
+  local function reviewed(git, reads)
+    local objects = objects_with(vim.tbl_extend("force", { rev_list_count = answering(ok(2)), is_ancestor = answering(ok(true)) }, reads or {}))
+    return require("lookout.orchestrator.reviewed").new(objects, { git = git, background = nothing })
+  end
+
+  ---Runs `call` with every process lookout starts handed to `port`.
+  local function over_process(port, call)
+    patch.with_patched(patch.field(require("lookout.shell.process"), "run", port), call)
+  end
+
+  local DOC = review_doc.empty(REVIEW_KEY)
+  local LOADED = { kind = "writable", doc = DOC }
+
+  ---A live tab's ReviewState, loaded, whose store's `method` is `port`.
+  local function review_state(method, port)
+    local store = { load = answering(ok({ loaded = LOADED, lost = {} })) }
+    local state = require("lookout.orchestrator.review_state").new(REVIEW_KEY, { store = store, rev_id = nothing, now = os.time }, function()
+      return true
+    end)
+    state:load(nothing)
+    store[method] = port
+    return state
+  end
+
+  local COMMIT = { sha = HEAD, parents = { OLDER }, subject = "Split util", body = "", author = "Ada", at = 1 }
+
+  ---@class stale_work.EffectRow
+  ---@field flow string    the module and what is asked of it
+  ---@field port string    the port under test
+  ---@field op string      the op a defect is answered with
+  ---@field answers any    what that port answers in the control
+  ---@field value any      what the caller then gets (after `seen`)
+  ---@field seen (fun(value: any): any)?  the part of the caller's value compared (default: all of it)
+  ---@field start fun(port: function, cb: fun(r: lookout.Result))
+
+  ---@type stale_work.EffectRow[]
+  local ROWS = {
+    {
+      flow = "session.lua, for_dir",
+      port = "git.facts",
+      op = "for_dir",
+      answers = GIT_FACTS,
+      value = "chosen",
+      seen = function(session)
+        return session:choice().kind
+      end,
+      start = function(port, cb)
+        for_dir({ facts = port }, cb)
+      end,
+    },
+    {
+      flow = "session.lua, refresh",
+      port = "gh.open_prs",
+      op = "refresh",
+      answers = NO_PRS,
+      value = "fresh",
+      seen = function(state)
+        return state.kind
+      end,
+      start = function(port, cb)
+        for_dir({ open_prs = port }, function(session)
+          results.value_of(session, "for_dir"):refresh("manual", cb)
+        end)
+      end,
+    },
+    {
+      flow = "object_store.lua, fetch_pr",
+      port = "git.read_ref",
+      op = "objects.fetch_pr",
+      answers = HEAD, -- the ref is at the head already: nothing to fetch
+      start = function(port, cb)
+        objects_over({ read_ref = port }):fetch_pr(7, { head = HEAD }, cb)
+      end,
+    },
+    {
+      flow = "object_store.lua, the fetch queue",
+      port = "git.fetch",
+      op = "objects.fetch",
+      start = function(port, cb)
+        objects_over({ read_ref = answering(ok(nil)), fetch = port }):fetch_pr(7, { head = HEAD }, cb)
+      end,
+    },
+    {
+      flow = "object_store.lua, sync_heads",
+      port = "git.list_refs",
+      op = "objects.sync_heads",
+      answers = { { ref = "refs/lookout/pr/7", oid = HEAD } },
+      start = function(port, cb)
+        objects_over({ list_refs = port }):sync_heads({ { pr = 7, head = HEAD } }, cb)
+      end,
+    },
+    {
+      flow = "object_store.lua, a read",
+      port = "git.show",
+      op = "objects.read",
+      answers = { "a" },
+      value = { "a" },
+      start = function(port, cb)
+        objects_over({ show = port }):reads({ kind = "pr", pr = 7 }).show(HEAD, "a.lua", cb)
+      end,
+    },
+    {
+      flow = "object_store.lua, prune",
+      port = "git.list_refs",
+      op = "objects.prune",
+      answers = {},
+      start = function(port, cb)
+        objects_over({ list_refs = port }):prune(NO_PRS, cb)
+      end,
+    },
+    {
+      flow = "object_store.lua, drop_reviewed",
+      port = "git.read_ref",
+      op = "objects.drop_reviewed",
+      start = function(port, cb)
+        objects_over({ read_ref = port }):drop_reviewed(7, cb)
+      end,
+    },
+    {
+      flow = "hunk_cache.lua, hunks",
+      port = "reads.merge_base",
+      op = "hunks",
+      answers = BASE,
+      value = HUNKS,
+      start = function(port, cb)
+        hunks({ merge_base = port }, cb)
+      end,
+    },
+    {
+      flow = "hunk_cache.lua, the shared rename detection",
+      port = "reads.diff_files",
+      op = "hunks",
+      answers = {},
+      value = HUNKS,
+      start = function(port, cb)
+        hunks({ diff_files = port }, cb)
+      end,
+    },
+    {
+      flow = "hunk_cache.lua, the shared base lines",
+      port = "reads.show",
+      op = "hunks",
+      answers = { "a" },
+      value = HUNKS,
+      start = function(port, cb)
+        hunks({ show = port }, cb)
+      end,
+    },
+    {
+      flow = "checkouts.lua, create",
+      port = "git.worktree_list",
+      op = "checkouts.create",
+      answers = {},
+      value = { root = ("/repo/.git/lookout/worktrees/%s-7"):format(require("lookout.core.repo").repo_key(FACTS.github.repo)) },
+      start = function(port, cb)
+        checkouts(port):create(7, HEAD, cb)
+      end,
+    },
+    {
+      flow = "checkouts.lua, cleanup_closed",
+      port = "git.worktree_list",
+      op = "checkouts.cleanup_closed",
+      answers = {},
+      start = function(port, cb)
+        checkouts(port):cleanup_closed({}, cb)
+      end,
+    },
+    {
+      flow = "checkouts.lua, release",
+      port = "git.worktree_list",
+      op = "checkouts.release",
+      answers = {},
+      start = function(port, cb)
+        checkouts(port):release(7, cb)
+      end,
+    },
+    {
+      flow = "targets.lua, a commit",
+      port = "reads.log",
+      op = "targets.resolve",
+      answers = { COMMIT },
+      value = { kind = "commit", sha = HEAD, parent = OLDER, subject = "Split util", message = "Split util", author = "Ada" },
+      start = function(port, cb)
+        targets({ log = port }):resolve({ kind = "commit", rev = { kind = "full", sha = HEAD } }, cb)
+      end,
+    },
+    {
+      flow = "targets.lua, a catch-up",
+      port = "catch_up",
+      op = "targets.resolve",
+      answers = { kind = "since_last_look", branch = "main", from = OLDER, to = HEAD, groups = {} },
+      value = { kind = "since_last_look", branch = "main", from = OLDER, to = HEAD, groups = {} },
+      start = function(port, cb)
+        targets({ catch_up = port }):resolve({ kind = "since" }, cb)
+      end,
+    },
+    {
+      flow = "reviewed.lua, read",
+      port = "git.read_ref",
+      op = "reviewed.read",
+      answers = HEAD,
+      value = { kind = "at_head" },
+      start = function(port, cb)
+        reviewed({ read_ref = port }):read(7, HEAD, cb)
+      end,
+    },
+    {
+      flow = "reviewed.lua, read's baseline",
+      port = "reads.is_ancestor",
+      op = "reviewed.read",
+      answers = false,
+      value = { kind = "behind", baseline = { reviewed = OLDER, commits = 2, rebased = true } },
+      start = function(port, cb)
+        reviewed({ read_ref = answering(ok(OLDER)) }, { is_ancestor = port }):read(7, HEAD, cb)
+      end,
+    },
+    {
+      flow = "reviewed.lua, record",
+      port = "git.update_ref",
+      op = "reviewed.record",
+      answers = { moved = true },
+      value = { moved = true },
+      start = function(port, cb)
+        reviewed({ update_ref = port }):record(7, HEAD, nil, cb)
+      end,
+    },
+    {
+      flow = "shell/git.lua",
+      port = "process.run",
+      op = "resolve_rev",
+      answers = { stdout = HEAD .. "\n", stderr = "", code = 0, timed_out = false },
+      value = HEAD,
+      start = function(port, cb)
+        over_process(port, function()
+          require("lookout.shell.git").new("/repo", TIMEOUTS, nothing).resolve_rev("main", cb)
+        end)
+      end,
+    },
+    {
+      flow = "shell/gh.lua",
+      port = "process.run",
+      op = "version",
+      answers = { stdout = "gh version 2.63.0 (2024-11-27)\n", stderr = "", code = 0, timed_out = false },
+      value = "2.63.0",
+      seen = tostring,
+      start = function(port, cb)
+        over_process(port, function()
+          require("lookout.shell.gh").version("/repo", TIMEOUTS, cb)
+        end)
+      end,
+    },
+    {
+      flow = "review_state.lua's save queue, load",
+      port = "store.load",
+      op = "store.load",
+      answers = { loaded = LOADED, lost = {} },
+      value = LOADED,
+      start = function(port, cb)
+        review_state("load", port):load(cb)
+      end,
+    },
+    {
+      flow = "review_state.lua's save queue, apply",
+      port = "store.save",
+      op = "store.save",
+      answers = { doc = DOC, conflicts = {}, lost = {} },
+      value = DOC,
+      start = function(port, cb)
+        review_state("save", port):apply({}, cb)
+      end,
+    },
+    {
+      flow = "review_state.lua's save queue, claim_submission",
+      port = "store.claim_submission",
+      op = "store.claim",
+      answers = { kind = "claimed", doc = DOC },
+      value = { kind = "claimed", doc = DOC },
+      start = function(port, cb)
+        review_state("claim_submission", port):claim_submission({}, cb)
+      end,
+    },
+    {
+      flow = "review_state.lua's save queue, settle_submission",
+      port = "store.settle_submission",
+      op = "store.settle",
+      answers = { doc = DOC },
+      value = DOC,
+      start = function(port, cb)
+        review_state("settle_submission", port):settle_submission({}, cb)
+      end,
+    },
+  }
+
+  ---@class stale_work.Outcome
+  ---@field answers lookout.Result[]
+  ---@field surfaced string[]
+  ---@field order string[]   "answer" and "surface", as they came
+
+  ---Starts `row` with its port under test being `port`; answers all that came of it once the caller was
+  ---answered and what was scheduled by then ran.
+  ---@param row stale_work.EffectRow
+  ---@param port function
+  ---@param on_answer fun()?  what the caller does with an answer
+  ---@return stale_work.Outcome
+  local function outcome(row, port, on_answer)
+    local seen = { answers = {}, surfaced = {}, order = {} }
+    patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+      vim.schedule(function() -- on the next tick, as the real one raises it
+        seen.surfaced[#seen.surfaced + 1] = msg
+        seen.order[#seen.order + 1] = "surface"
       end)
+    end), function()
+      row.start(port, function(r)
+        seen.answers[#seen.answers + 1] = r
+        seen.order[#seen.order + 1] = "answer"
+        if on_answer then
+          on_answer()
+        end
+      end)
+      await(function()
+        return #seen.answers > 0
+      end, nil, row.flow .. " to answer")
+      local drained = false
+      vim.schedule(function()
+        vim.schedule(function() -- after what the first tick scheduled
+          drained = true
+        end)
+      end)
+      await(function()
+        return drained
+      end, nil, "what was scheduled to run")
+    end)
+    return seen
+  end
+
+  ---@param seen stale_work.Outcome
+  ---@param defect string
+  local function surfaced_after_the_answer(seen, defect)
+    eq({ "answer", "surface" }, seen.order, vim.inspect(seen))
+    truthy(seen.surfaced[1]:find(defect, 1, true), seen.surfaced[1])
+    truthy(seen.surfaced[1]:find("stack traceback", 1, true), seen.surfaced[1])
+  end
+
+  for _, row in ipairs(ROWS) do
+    it(("INV-13: %s: a defect in %s answers local_failed{%s} once, then surfaces once"):format(row.flow, row.port, row.op), function()
+      local seen = outcome(row, function()
+        error("port defect")
+      end)
+      surfaced_after_the_answer(seen, "port defect")
+      local e = results.error_of(seen.answers[1], row.flow, "local_failed")
+      eq(row.op, e.op)
+      truthy(e.detail:find("port defect", 1, true), e.detail)
     end)
 
-    -- the token, after a blank line and a comment
-    if not token() then return end
-  end)
-end
-]], NONE))
-  end)
+    it(("INV-13: %s, control: %s answers, and so does the flow, its result once"):format(row.flow, row.port), function()
+      local seen = outcome(row, answering(ok(row.answers)))
+      eq({ "answer" }, seen.order, vim.inspect(seen))
+      local value = results.value_of(seen.answers[1], row.flow)
+      eq(row.value, row.seen and row.seen(value) or value)
+    end)
 
-  it("catch-all 1 does not take a call inside the await for the check after it", function()
-    eq({ "line 4: no token call right after this await" }, token_violations([[
-local async = require("lookout.async")
----@param token lookout.Token
-local function go(token)
-  local r = async.await(function(cb) if token() then port(cb) end end)
-  draw(r)
-end
-]], NONE))
-  end)
+    it(("INV-13: %s: a caller that raises on its answer is told nothing more, and its defect surfaces once"):format(row.flow), function()
+      local seen = outcome(row, answering(ok(row.answers)), function()
+        error("caller defect")
+      end)
+      surfaced_after_the_answer(seen, "caller defect")
+      truthy(seen.answers[1].ok, vim.inspect(seen.answers[1]))
+    end)
+  end
+end)
 
-  it("catch-all 1 accepts a token field declared in types/, called through its holder", function()
-    eq({}, token_violations([[
-local async = require("lookout.async")
-local function reply(handle)
-  async.run(function()
-    local r = async.await(function(cb) gh.reply(cb) end)
-    if not handle.current() then return end
-  end)
-end
-]], { current = true }))
-  end)
+-- The catch-all's scanner, decided on sources written here, so a catch-all that finds nothing to flag
+-- still proves it would catch a violation.
 
-  it("catch-all 1 accepts a field typed lookout.Token and an annotated local", function()
-    eq({}, token_violations([[
-local async = require("lookout.async")
----@class lookout.Thing
----@field alive lookout.Token
-local function go(thing)
-  ---@type lookout.Token
-  local live = thing.alive
-  async.run(function()
-    async.await(a)
-    if not thing.alive() then return end
-    async.await(b)
-    if not live() then return end
-  end)
-end
-]], NONE))
-  end)
-
-  it("catch-all 1 flags an await taken without being called", function()
-    eq({ "line 2: takes async.await without calling it" }, token_violations([[
-local async = require("lookout.async")
-local await = async.await
-]], NONE))
-  end)
-
-  it("catch-all 1 flags lookout.async bound in a form it cannot follow", function()
-    eq({ "binds lookout.async other than `local x = require(\"lookout.async\")`" }, token_violations([[
-local m = { async = require("lookout.async") }
-]], NONE))
-  end)
-
-  it("catch-all 1 flags async passed around whole", function()
-    eq({ "line 2: uses async other than as async.<member>" }, token_violations([[
-local async = require("lookout.async")
-helper(async)
-]], NONE))
-  end)
-
-  it("catch-all 1 ignores awaits in comments and strings", function()
-    eq({}, token_violations([==[
-local async = require("lookout.async")
--- async.await(x) in a comment
-local s = "async.await(y)"
---[[ async.all(z) ]]
-local l = [[async.await(w)]]
-]==], NONE))
-  end)
-
-  it("catch-all 1 accepts a file that never awaits", function()
-    eq({}, token_violations([[
-local M = {}
-function M.f() return 1 end
-return M
-]], NONE))
-  end)
-
-  it("catch-all 2 flags each path to the screen", function()
+describe("stale work catch-all scanner", function()
+  it("catch-all flags each path to the screen", function()
     eq({
       "line 1: names a view",
       "line 4: names a View",
@@ -1486,7 +1899,7 @@ vim.api.nvim_exec_autocmds("User", {})
 ]]))
   end)
 
-  it("catch-all 2 accepts review, reviewed and viewed marks, and comments that mention a view", function()
+  it("catch-all accepts review, reviewed and viewed marks, and comments that mention a view", function()
     eq({}, screen_violations([[
 -- hands its answer to Review, whose view draws it
 local reviewed = require("lookout.orchestrator.reviewed")

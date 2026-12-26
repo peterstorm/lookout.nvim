@@ -14,6 +14,7 @@ require("support.world") -- the real git behind the shim, a hermetic HOME; fresh
 local MODULE = "lookout.orchestrator.checkouts"
 local GITHUB = { host = "github.com", owner = "lookout", name = "demo" }
 
+local patch = require("support.patch")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -456,6 +457,40 @@ describe("checkouts:release", function()
   end)
 end)
 
+---Runs `fn` and answers every defect it handed to async.surface.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local surfaced = {}
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    surfaced[#surfaced + 1] = msg
+  end), fn)
+  return surfaced
+end
+
+---Fails unless `surfaced` is one error naming `defect`, with a traceback.
+---@param surfaced string[]
+---@param defect string
+---@param what string
+local function surfaced_once(surfaced, defect, what)
+  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
+end
+
+---Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
+---@param got lookout.Result[]
+---@param op string
+---@param defect string
+---@param what string
+local function answered_defect(got, op, defect, what)
+  eq(1, #got, what .. ": answers " .. vim.inspect(got))
+  local e = results.error_of(got[1], what, "local_failed")
+  eq(op, e.op, what)
+  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
+  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
+end
+
 describe("checkouts serialize their work", function()
   it("runs one operation at a time, in call order, so a create never races a cleanup's removal", function()
     local git = fake_git()
@@ -478,49 +513,112 @@ describe("checkouts serialize their work", function()
     eq({ head = HEAD, clean = true }, git.trees[dir_of(142)], "the checkout, added again after the removal")
   end)
 
-  it("answers a raise in an operation as local_failed and goes on with the next", function()
-    local git = fake_git()
-    local list = git.worktree_list
-    git.worktree_list = function()
-      error("boom")
-    end
-    local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
-    local first = call(checkouts, "create", 142, HEAD)
-    eq(false, first.ok, "answered as a failure")
-    eq("local_failed", first.error.kind, "kind")
-    eq("checkouts.create", first.error.op, "op")
-    git.worktree_list = list
-    eq(ok({ root = dir_of(142) }), answer(function(cb)
-      checkouts:create(142, HEAD, cb)
-    end, "the next create"))
-  end)
+  ---Each operation, and every git method it calls for PR 142's clean checkout ("create": its missing one).
+  local OPERATIONS = {
+    create = {
+      ports = { "worktree_list", "worktree_add" },
+      start = function(checkouts, cb)
+        checkouts:create(142, HEAD, cb)
+      end,
+    },
+    cleanup_closed = {
+      ports = { "worktree_list", "is_clean", "worktree_remove" },
+      start = function(checkouts, cb)
+        checkouts:cleanup_closed({}, cb)
+      end,
+    },
+    release = {
+      ports = { "worktree_list", "is_clean", "worktree_remove" },
+      start = function(checkouts, cb)
+        checkouts:release(142, cb)
+      end,
+    },
+  }
 
-  it("rethrows a raise in the caller's callback as the caller's, answering it once, and runs the queued operation", function()
+  ---A fake git for `op`, answering when the test says so, and Checkouts over it with no PR open.
+  local function held_world(op)
     local git = fake_git()
     git.held = {}
-    local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
-    local first, second = {}, {}
-    checkouts:create(142, HEAD, function(r)
-      first[#first + 1] = r
-      error("the caller's own defect")
-    end)
-    checkouts:create(7, HEAD, function(r)
-      second[#second + 1] = r
-    end)
-    local raised = {}
+    if op ~= "create" then
+      git.trees[dir_of(142)] = { head = HEAD, clean = true }
+    end
+    return git, (checkouts_over(git, fake_session(fresh({}), {})))
+  end
+
+  ---Gives every held answer, in order, and those the operations it resumes wait for.
+  local function land(git)
     while #git.held > 0 do
-      local fine, msg = pcall(table.remove(git.held, 1))
-      if not fine then
-        raised[#raised + 1] = msg
+      table.remove(git.held, 1)()
+    end
+  end
+
+  it("a raise in any port answers local_failed{checkouts.<op>} once, surfaces once, and the queued operation still runs", function()
+    for op, operation in pairs(OPERATIONS) do
+      for _, port in ipairs(operation.ports) do
+        local what = op .. " / " .. port
+        local git, checkouts = held_world(op)
+        local working = git[port]
+        git[port] = function()
+          git[port] = working
+          error(port .. " exploded")
+        end
+        local got, collect = answers.collect()
+        local queued, collect_queued = answers.collect()
+        surfaced_once(surfaced_by(function()
+          operation.start(checkouts, collect)
+          checkouts:create(7, HEAD, collect_queued)
+          land(git)
+        end), port .. " exploded", what)
+        answered_defect(got, "checkouts." .. op, port .. " exploded", what)
+        eq({ ok({ root = dir_of(7) }) }, queued, what .. ": the queued create")
       end
     end
-    eq({ ok({ root = dir_of(142) }) }, first, "the raising callback, answered once and never with local_failed")
-    eq(1, #raised, "raises")
-    truthy(raised[1]:find("the caller's own defect", 1, true), "the caller's raise, rethrown: " .. raised[1])
-    eq({ ok({ root = dir_of(7) }) }, second, "the queued create ran and answered")
-    eq({ "worktree_list", "worktree_add", "worktree_list", "worktree_add" }, vim.tbl_map(function(c)
-      return c[1]
-    end, git.calls), "git calls")
+  end)
+
+  it("a raise in background answers local_failed once and surfaces once, and the queued operation still runs", function()
+    for _, op in ipairs({ "cleanup_closed", "release" }) do
+      local git = fake_git()
+      git.held = {}
+      git.fail.worktree_list = { kind = "local_failed", op = "worktree_list", detail = "git exited 128" }
+      local checkouts = require(MODULE).new(fake_session(fresh({}), {}), {
+        git = git,
+        notify = function() end,
+        background = function()
+          git.fail.worktree_list = nil
+          error("background exploded")
+        end,
+        config = {},
+      })
+      local got, collect = answers.collect()
+      local queued, collect_queued = answers.collect()
+      surfaced_once(surfaced_by(function()
+        OPERATIONS[op].start(checkouts, collect)
+        checkouts:create(7, HEAD, collect_queued)
+        land(git)
+      end), "background exploded", op)
+      answered_defect(got, "checkouts." .. op, "background exploded", op)
+      eq({ ok({ root = dir_of(7) }) }, queued, op .. ": the queued create")
+    end
+  end)
+
+  it("a raise in the caller's callback surfaces once, is answered nothing more, and the queued operation runs", function()
+    for op, operation in pairs(OPERATIONS) do
+      local git, checkouts = held_world(op)
+      local first = {}
+      local queued, collect_queued = answers.collect()
+      surfaced_once(surfaced_by(function()
+        operation.start(checkouts, function(r)
+          first[#first + 1] = r
+          error("the caller's own defect")
+        end)
+        checkouts:create(7, HEAD, collect_queued)
+        land(git)
+      end), "the caller's own defect", op)
+      eq({ ok(op == "create" and { root = dir_of(142) } or nil) }, first, op .. ": answered once, never with local_failed")
+      eq({ ok({ root = dir_of(7) }) }, queued, op .. ": the queued create")
+      local listed = #calls_of(git, "worktree_list")
+      eq(2, listed, op .. ": one list per operation")
+    end
   end)
 end)
 

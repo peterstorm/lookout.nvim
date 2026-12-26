@@ -1,13 +1,11 @@
 -- tests/core/support/contract: asserting a pure-core function refuses a caller defect by raising.
 --
 --   local contract = require("core.support.contract")
---   contract.raises_precondition("capture", anchor.capture, lines, R(0, 1))
+--   contract.raises_precondition("capture", placement.capture, lines, R(0, 1))
 --   local message = contract.raised(function() rk().resolve(bad) end)
 --
--- One copy replaces the per-spec ones the round-2 review found (s13 code-simplifier-1, s16
--- code-simplifier-2): raises_precondition in anchor_spec, drafts_spec, history_spec and mapping_spec
--- (mapping_spec's copy hard-coded "map_hunk": pass it as `name`), and raises(fn) in review_keys_spec
--- and review_keys_clash_spec (now raised(fn)).
+-- Specs use these rather than a pcall of their own: `not pcall(fn)` holds for any error, a Lua runtime
+-- error in the function under test included.
 
 local M = {}
 

@@ -14,8 +14,9 @@
 --                          notify it again.
 -- Whether a tab records at all, and once per head, is the caller's pure review_core.should_record.
 --
--- Stale-work exemption (tests/matrix/stale_work_spec.lua): it draws nothing and answers callers that
--- check their own lookout.Token after the await.
+-- Both are effect flows: no tab starts them, they draw nothing, and staleness is the awaiting view flow's
+-- (tests/matrix/stale_work_spec.lua). A defect in one answers its caller local_failed{op =
+-- "reviewed.<read|record>"} and surfaces (async.answering).
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -54,45 +55,64 @@ end
 ---@return lookout.Reviewed
 function M.new(objects, ports)
   local git, background = ports.git, ports.background
+
+  ---Runs `body` as an effect flow and answers `cb` with what it returns.
+  ---@generic T
+  ---@param op "read" | "record"
+  ---@param body fun(): lookout.Result<T>
+  ---@param cb lookout.Callback<T>
+  local function flow(op, body, cb)
+    local answer, on_error = async.answering(cb, "reviewed." .. op)
+    async.effect(function()
+      answer(body())
+    end, on_error)
+  end
+
   local reviewed = {}
 
   function reviewed:read(pr, head, cb)
-    git.read_ref(reviewed_ref(pr), function(current)
+    local ref = reviewed_ref(pr)
+    flow("read", function()
+      local current = async.await(function(answer)
+        git.read_ref(ref, answer)
+      end)
       if not current.ok then
-        return cb(current)
+        return current
       end
       local at = current.value
       if at == nil then
-        return cb(result.ok({ kind = "none" }))
+        return result.ok({ kind = "none" })
       elseif at == head then
-        return cb(result.ok({ kind = "at_head" }))
+        return result.ok({ kind = "at_head" })
       end
       local wanted = need.pr_oids(pr, { at })
       if not wanted.ok then
-        return cb(wanted)
+        return wanted
       end
       local reads = objects:reads(wanted.value)
-      async.run(function()
-        local answers = async.all({
-          function(answer)
-            reads.rev_list_count(at, head, answer)
-          end,
-          function(answer)
-            reads.is_ancestor(at, head, answer)
-          end,
-        })
-        cb(behind(at, answers[1], answers[2]))
-      end)
-    end)
+      local answers = async.all({
+        function(answer)
+          reads.rev_list_count(at, head, answer)
+        end,
+        function(answer)
+          reads.is_ancestor(at, head, answer)
+        end,
+      })
+      return behind(at, answers[1], answers[2])
+    end, cb)
   end
 
   function reviewed:record(pr, head, old, cb)
-    git.update_ref(reviewed_ref(pr), head, old, function(moved)
+    local ref = reviewed_ref(pr)
+    flow("record", function()
+      local moved = async.await(function(answer)
+        git.update_ref(ref, head, old, answer)
+      end)
       if not moved.ok then
         background(moved.error)
       end
-      cb(moved)
-    end)
+      return moved
+    end, cb)
   end
 
   return reviewed

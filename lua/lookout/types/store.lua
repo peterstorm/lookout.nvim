@@ -178,6 +178,11 @@
 ---@field id string
 ---@field item lookout.StoredItem
 
+---What a writer takes from the file as stored now, on every load and save (store_merge.adopt).
+---@class lookout.Adopted
+---@field lost lookout.LostEntry[]   what the stored file replaced blind, to announce once
+---@field saved lookout.SavedRevs    the writer's saved revs from now on: overlay(my_saved, winners(lost)), every section present
+
 -- Lost edits on screen (NFR-023) ----------------------------------------------------------------------------------
 --
 -- The store reports each lost entry once per writer through StoreOpts.on_lost, which setup binds to
@@ -224,9 +229,14 @@
 
 ---require("lookout.core.store_parse"): JSON decoded with luanil, parsed into typed values (AD-26). Never
 ---raises, whatever it is given.
+---parse_saved(ok, decoded): a writer's saved-revs file (`ok`: whether its bytes decoded; `decoded`: the
+---  value, or the decoder's error), never refused whole: each section's string id -> string rev entries,
+---  every section present, and everything else reported in the drops and left out.
 ---@class lookout.StoreParseModule
 ---@field parse_review_doc fun(decoded: any): lookout.Result<lookout.ParsedDoc>   err: local_failed{op = "store.load"} for no review document
 ---@field parse_commit_prs fun(decoded: any): lookout.Result<{ entries: table<lookout.Sha, lookout.PrRef[]>, dropped: lookout.Dropped[] }>
+---@field parse_saved fun(ok: boolean, decoded: any): lookout.SavedRevs, lookout.Dropped[]
+---@field describe_dropped fun(path: string, d: lookout.Dropped): string   the one log line for a drop
 
 ---require("lookout.core.review_doc"): the document's edits. Every function returns a new document and
 ---leaves its input as it was; an edit that changes nothing (the same value again, deleting what is gone)
@@ -250,9 +260,18 @@
 ---  Tombstones older than 30 days (now − at) are dropped.
 ---lost(my_saved, theirs): the items stored under a rev that is neither the one the writer saved nor one
 ---  naming it as prev_rev.
+---overlay(saved, more): `saved` with `more`'s entries laid over it (more wins an id both hold), every
+---  section present, keys that are no section left out, neither input changed.
+---winners(entries): the rev each lost entry's winner is stored under; only the entries' sections present.
+---adopt(my_saved, theirs): lost(my_saved, theirs), and overlay(my_saved, winners(lost)) as the writer's
+---  saved revs from now on, so each lost item is reported once.
 ---@class lookout.StoreMergeModule
+---@field SECTIONS lookout.StoreSection[]   the five sections, in the order conflicts and lost entries are listed; read only
 ---@field merge fun(base: lookout.ReviewDoc, mine: lookout.ReviewDoc, theirs: lookout.ReviewDoc, now: integer): lookout.MergeOutcome
 ---@field lost fun(my_saved: lookout.SavedRevs, theirs: lookout.ReviewDoc): lookout.LostEntry[]
+---@field overlay fun(saved: lookout.SavedRevs, more: lookout.SavedRevs): lookout.SavedRevs
+---@field winners fun(entries: lookout.LostEntry[]): lookout.SavedRevs
+---@field adopt fun(my_saved: lookout.SavedRevs, theirs: lookout.ReviewDoc): lookout.Adopted
 ---@field describe_lost fun(entry: lookout.LostEntry): string   one line, every interpolated field cleaned (AD-8)
 
 -- The store (shell/store.lua) -------------------------------------------------------------------------------------

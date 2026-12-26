@@ -275,3 +275,151 @@ describe("counts", function()
     eq({ open = 0, resolved = 0 }, threads().counts({}))
   end)
 end)
+
+-- shown_threads, thread_at, thread_selection ---------------------------------------------------------------
+
+---What the peek puts between two threads.
+local SEPARATOR = { "", "---", "" }
+
+---The lines a float shows for `ts`: each thread's markdown as put on screen (each line sanitized),
+---joined by the separator.
+local function float_lines(ts)
+  local text = require("lookout.core.text")
+  local out = {}
+  for i, t in ipairs(ts) do
+    if i > 1 then
+      vim.list_extend(out, SEPARATOR)
+    end
+    vim.list_extend(out, vim.tbl_map(text.sanitize, threads().markdown(t)))
+  end
+  return out
+end
+
+local function shown_ids(shown)
+  return vim.tbl_map(function(s)
+    return { s.thread.id, s.first, s.last }
+  end, shown)
+end
+
+describe("shown_threads", function()
+  local A = thread("a", on_lines(40), { comments = { comment("c1", "alice", "Should this be httpOnly?"), comment("c2", "bob", "Agreed") } })
+  local B = thread("b", on_lines(52))
+  local C = thread("c", { kind = "file" })
+
+  it("AS-072: a float showing one thread's conversation shows that thread, over all its lines", function()
+    local lines = float_lines({ A })
+    eq({ { "a", 1, #lines } }, shown_ids(threads().shown_threads(lines, { B, A, C })))
+  end)
+
+  it("AS-072: a peek of several threads shows each, in order, the separator between them in none", function()
+    local a, b = #float_lines({ A }), #float_lines({ B })
+    eq(
+      { { "b", 1, b }, { "a", b + 4, b + 3 + a } },
+      shown_ids(threads().shown_threads(float_lines({ B, A }), { A, B, C }))
+    )
+  end)
+
+  it("AS-072: a thread whose bodies hold control characters is found by its lines as the screen shows them", function()
+    local hostile = thread("h", on_lines(40), {
+      comments = { comment("c1", "carol", "Looks \27[31mfine\27[0m\r\nto me\7"), comment("c2", "bob", "Second \27]0;title\7look") },
+    })
+    local lines = float_lines({ hostile })
+    truthy(vim.list_contains(lines, "Second ]0;titlelook"), "precondition: the screen shows the body sanitized")
+    eq({ { "h", 1, #lines } }, shown_ids(threads().shown_threads(lines, { A, hostile })))
+  end)
+
+  it("AS-072: a float with a line no thread holds, or a wrong separator, shows no thread", function()
+    local lines = float_lines({ A, B })
+    eq({}, threads().shown_threads(vim.list_extend(vim.deepcopy(lines), { "mine" }), { A, B }), "a trailing foreign line")
+    eq({}, threads().shown_threads(vim.list_extend({ "mine" }, lines), { A, B }), "a leading foreign line")
+    local joined = vim.list_extend(vim.list_extend(float_lines({ A }), { "", "===", "" }), float_lines({ B }))
+    eq({}, threads().shown_threads(joined, { A, B }), "another separator")
+    eq({}, threads().shown_threads(float_lines({ C }), { A, B }), "a thread not among the candidates")
+    eq({}, threads().shown_threads({ "" }, { A, B }), "an empty float")
+  end)
+
+  it("AS-072: of two threads holding the same lines, the first given is the one shown", function()
+    local same = { comments = { comment("c", "alice", "nit") } }
+    local one, two = thread("one", on_lines(40), same), thread("two", on_lines(40), same)
+    local lines = float_lines({ one })
+    eq(lines, float_lines({ two }), "precondition: both threads read the same on screen")
+    eq({ { "one", 1, #lines } }, shown_ids(threads().shown_threads(lines, { one, two })), "one given first")
+    eq({ { "two", 1, #lines } }, shown_ids(threads().shown_threads(lines, { two, one })), "two given first")
+  end)
+
+  it("property: any run of the candidates, as a float shows it, reads back as that run and its lines", function()
+    local text = require("lookout.core.text")
+    local BODIES = { "ok", "a\r\nb", "x\27[1my", "```js\nz\n```", "\7bell" }
+    property(function(rand)
+      local candidates = {}
+      for i = 1, rand(1, 3) do
+        local comments = {}
+        for j = 1, rand(1, 3) do
+          comments[j] = comment(("c%d%d"):format(i, j), rand(1, 4) > 1 and "u" .. j or nil, BODIES[rand(1, #BODIES)])
+        end
+        -- each candidate on its own line: no thread's lines start another's
+        candidates[i] = thread("t" .. i, on_lines(i * 10), { comments = comments, resolved = rand(1, 2) == 1 })
+      end
+      local run = {}
+      for k = 1, rand(1, 4) do
+        run[k] = candidates[rand(1, #candidates)]
+      end
+      return { candidates = candidates, run = run }
+    end, function(c)
+      local lines = float_lines(c.run)
+      local shown = threads().shown_threads(lines, c.candidates)
+      eq(#c.run, #shown, "one shown thread per thread of the run")
+      for k, s in ipairs(shown) do
+        eq(c.run[k].id, s.thread.id, "the run's thread, in order")
+        eq(vim.tbl_map(text.sanitize, threads().markdown(s.thread)), vim.list_slice(lines, s.first, s.last), "its lines")
+      end
+    end)
+  end)
+end)
+
+describe("thread_at", function()
+  local A, B = thread("a", on_lines(40)), thread("b", on_lines(52))
+  local SHOWN = { { thread = A, first = 1, last = 6 }, { thread = B, first = 10, last = 15 } }
+
+  it("AS-072: a selection starting in a thread's lines is in that thread", function()
+    eq("a", threads().thread_at(SHOWN, 1).id)
+    eq("a", threads().thread_at(SHOWN, 6).id)
+    eq("b", threads().thread_at(SHOWN, 10).id)
+    eq("b", threads().thread_at(SHOWN, 15).id)
+  end)
+
+  it("a selection starting on the separator is in the thread above it", function()
+    eq("a", threads().thread_at(SHOWN, 7).id)
+    eq("a", threads().thread_at(SHOWN, 9).id)
+  end)
+
+  it("a float of one thread has that thread at every line", function()
+    eq("a", threads().thread_at({ SHOWN[1] }, 3).id)
+  end)
+end)
+
+describe("thread_selection", function()
+  it("AS-072: a thread's opener and every reply, author and body as GitHub returned them, under its anchor", function()
+    local t = thread("a", on_lines(40), {
+      comments = { comment("c1", "alice", "Should this be httpOnly?"), comment("c2", nil, "ghost here"), comment("c3", "bob", "Agreed") },
+    })
+    eq({
+      kind = "thread",
+      anchor = on_lines(40),
+      opener = { author = { kind = "user", login = "alice" }, body = "Should this be httpOnly?" },
+      replies = {
+        { author = { kind = "unknown" }, body = "ghost here" },
+        { author = { kind = "user", login = "bob" }, body = "Agreed" },
+      },
+    }, threads().thread_selection(t))
+  end)
+
+  it("a thread of its opener alone has no reply; a file and an outdated thread keep their anchors", function()
+    local file = threads().thread_selection(thread("f", { kind = "file" }))
+    eq({}, file.replies)
+    eq({ author = { kind = "user", login = "alice" }, body = "text of f" }, file.opener)
+    eq({ kind = "file" }, file.anchor)
+    local outdated = { kind = "outdated", original = R(3, 5) }
+    eq(outdated, threads().thread_selection(thread("o", outdated)).anchor)
+  end)
+end)

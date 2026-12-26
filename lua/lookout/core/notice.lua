@@ -1,7 +1,12 @@
--- Whether a background failure is shown: once per notice key per Neovim session (AD-13, FR-072). Pure
--- over a seen set; shell/notify.background is its only caller and holds the one process-wide set,
--- adopting the set a `show` answers. A quiet answer carries no set, so nothing is remembered without
--- being shown.
+-- Notice rules, pure: whether a background failure is shown, and the wording of the outdated-items warning.
+--
+--   family, key, empty, decide   whether a background failure is shown (below)
+--   unreadable_items             the one line for a file's drafts and notes whose item drift could not be
+--                                read (FR-021), said by orchestrator/placements
+--
+-- A background failure is shown once per notice key per Neovim session (AD-13, FR-072), decided over a
+-- seen set: shell/notify.background is the only caller and holds the one process-wide set, adopting the
+-- set a `show` answers. A quiet answer carries no set, so nothing is remembered without being shown.
 --
 -- The key is the error's kind, except for local_failed, whose key also names its op's family
 -- (ADR-0007): local_failed covers unrelated local work, and a background notice about a refused
@@ -23,6 +28,9 @@
 ---What a background notice is shown once per session for: a lookout.LoudError kind, or
 ---"local_failed:<lookout.NoticeFamily>". Built only by M.key.
 ---@alias lookout.NoticeKey string
+
+local result = require("lookout.core.result")
+local text = require("lookout.core.text")
 
 local M = {}
 
@@ -79,6 +87,39 @@ function M.decide(seen, key)
   local keys = vim.deepcopy(seen.keys)
   keys[key] = true
   return { show = true, seen = { keys = keys } }
+end
+
+---`n` of `noun` in words: "1 draft", "2 drafts".
+---@param n integer
+---@param noun string
+---@return string
+local function counted(n, noun)
+  return ("%d %s%s"):format(n, noun, n == 1 and "" or "s")
+end
+
+---FR-021's line for the drafts and notes of one (path, commit) that are outdated because an item drift of
+---theirs could not be read. A warning about no item is a defect, raised.
+---@param w lookout.placements.Warning
+---@return string
+function M.unreadable_items(w)
+  local total = w.drafts + w.notes
+  if total == 0 then
+    error("notice: a warning about no draft and no note", 2)
+  end
+  local items = {} ---@type string[]
+  if w.drafts > 0 then
+    items[#items + 1] = counted(w.drafts, "draft")
+  end
+  if w.notes > 0 then
+    items[#items + 1] = counted(w.notes, "note")
+  end
+  return ("lookout: %s on %s written at %s %s outdated, as how that file changed since could not be read (%s); R reads it again"):format(
+    table.concat(items, " and "),
+    text.single_line(text.sanitize(w.path)),
+    w.commit:sub(1, 7),
+    total == 1 and "is" or "are",
+    result.reason(w.error) -- one clean line already
+  )
 end
 
 return M
