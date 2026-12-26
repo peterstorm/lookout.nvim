@@ -180,7 +180,7 @@ local GOLDENS = {
   {
     op = "off_refs",
     args = pack(A),
-    argv = { "rev-list", "--max-count=1", A, "--not", "--branches", "--tags", "--remotes", "--glob=refs/lookout/*", "--" },
+    argv = { "rev-list", "--max-count=1", A, "--not", "--branches", "--tags", "--remotes", "--exclude=refs/lookout/rescued/*", "--glob=refs/lookout/*", "--" },
   },
   {
     op = "status_porcelain",
@@ -732,6 +732,7 @@ for _, o in ipairs({
   LOG_FORMAT, "--first-parent", "--porcelain", "-L", "--contents", "-", "--detach",
   "-C", "--porcelain=v1", "--untracked-files=all", "--stdin", "--verify", "--end-of-options",
   "--format=%(objectname) %(refname)", "--version", "--not", "--branches", "--tags", "--remotes", "--glob=refs/lookout/*",
+  "--exclude=refs/lookout/rescued/*",
 }) do
   OPTIONS[o] = true
 end

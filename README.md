@@ -290,6 +290,7 @@ draft or a note lookout says so once per file, naming the file, so you can copy 
 
 Refs, under `refs/lookout/`: `pr/<repo>/<n>`, `base/<repo>/<n>`, `reviewed/<repo>/<n>` (your last
 reviewed head, for `i`), `checkout/<repo>/<n>` (the PR head a private checkout was last seen at),
+`rescued/<repo>/<n>` (your commits of a private checkout that could not be made again),
 `commit/<oid>` and `last-look/<branch>` (for catch-ups). `<repo>` names the GitHub repository, so
 worktrees that review different ones never share a PR's. Private checkouts live under
 `<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has uncommitted

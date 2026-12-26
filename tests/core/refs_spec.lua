@@ -15,12 +15,14 @@ describe("refs.of", function()
     eq("refs/lookout/base/" .. KEY .. "/142", of.base(142))
     eq("refs/lookout/reviewed/" .. KEY .. "/142", of.reviewed(142))
     eq("refs/lookout/checkout/" .. KEY .. "/142", of.checkout(142))
+    eq("refs/lookout/rescued/" .. KEY .. "/142", of.rescued(142))
     eq("refs/lookout/pr/" .. KEY .. "/", of.pr_prefix)
+    eq(true, vim.startswith(of.rescued(142), refs.RESCUED), "every repository's rescued refs share a root")
   end)
 
   it("property: parse answers the family and number of its own refs, and nothing for another repository's", function()
     property(function(rand)
-      return { family = ({ "pr", "base", "reviewed", "checkout" })[rand(1, 4)], pr = rand(1, 99999) }
+      return { family = ({ "pr", "base", "reviewed", "checkout", "rescued" })[rand(1, 5)], pr = rand(1, 99999) }
     end, function(c)
       local ref = refs.of(DEMO)[c.family](c.pr)
       eq(c, refs.of(DEMO).parse(ref))

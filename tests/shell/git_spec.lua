@@ -818,6 +818,8 @@ describe("shell/git private worktrees", function()
       eq(true, on_a_ref(mine), ref)
       w.r:query({ "update-ref", "-d", ref })
     end
+    w.r:query({ "update-ref", "refs/lookout/rescued/k/1", mine })
+    eq(false, on_a_ref(mine), "a rescued ref is lookout's stopgap: the commit is still on none of the user's")
     eq({ kind = "object_missing", sha = w.pr }, failed_of(function(cb)
       git.on_a_ref(w.pr, cb)
     end, "object_missing", "on_a_ref of a commit the repository lacks"))

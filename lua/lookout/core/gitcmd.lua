@@ -34,6 +34,7 @@
 
 local generated = require("lookout.core.generated")
 local path = require("lookout.core.path")
+local refs = require("lookout.core.refs")
 local result = require("lookout.core.result")
 
 local M = {}
@@ -551,12 +552,12 @@ function M.worktree_list()
 end
 
 ---The first commit `oid` reaches that no branch, tag, remote-tracking or lookout ref does; empty output: none.
----`--all` would not do: it counts every worktree's HEAD as a ref.
+---A rescued ref does not count (core/refs). `--all` would not do: it counts every worktree's HEAD as a ref.
 ---@param oid lookout.Sha
 ---@return lookout.Result<lookout.GitCmd>
 function M.off_refs(oid)
   return command("off_refs", { { "oid", path.sha, oid } }, function(v)
-    return { "rev-list", "--max-count=1", v[1], "--not", "--branches", "--tags", "--remotes", "--glob=" .. REF_ROOT .. "*", "--" }
+    return { "rev-list", "--max-count=1", v[1], "--not", "--branches", "--tags", "--remotes", "--exclude=" .. refs.RESCUED .. "*", "--glob=" .. REF_ROOT .. "*", "--" }
   end)
 end
 

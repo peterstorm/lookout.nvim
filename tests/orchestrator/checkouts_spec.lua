@@ -2,7 +2,8 @@
 --   create(pr, head)      answers { root }: the PR's checkout, added detached at `head` when it has none;
 --                         an existing one is answered as it stands (its edits and commits kept), and one
 --                         whose directory is gone is removed and added again, at the user's own commits
---                         when it stood on some that no ref holds
+--                         when it stood on some that no ref holds: a ref of its own holds them meanwhile,
+--                         so an attempt that fails loses none and the next one stands there
 --   cleanup_closed(open)  on refreshed: clean checkouts of PRs not in `open` are removed, unless their
 --                         HEAD holds commits no ref does; those and dirty ones are kept
 --                         (kept lists them, and why), those of pinned PRs (an open review tab) skipped, those
@@ -140,6 +141,10 @@ local function fake_git()
 
   function g.read_ref(ref, cb)
     g.calls[#g.calls + 1] = { "read_ref", ref }
+    local f = failure("read_ref", ref)
+    if f then
+      return later(cb, err(f))
+    end
     later(cb, ok(g.refs[ref]))
   end
 
@@ -148,6 +153,9 @@ local function fake_git()
     if g.fail.update_ref then
       return later(cb, err(g.fail.update_ref))
     end
+    if g.lost_race then
+      return later(cb, ok({ moved = false, now = g.lost_race }))
+    end
     eq(g.refs[ref], old, "the ref's value as read")
     g.refs[ref] = new
     later(cb, ok({ moved = true }))
@@ -155,6 +163,9 @@ local function fake_git()
 
   function g.delete_ref(ref, old, cb)
     g.calls[#g.calls + 1] = { "delete_ref", ref }
+    if g.fail.delete_ref then
+      return later(cb, err(g.fail.delete_ref))
+    end
     eq(g.refs[ref], old, "the ref's value as read")
     g.refs[ref] = nil
     later(cb, ok(nil))
@@ -546,6 +557,7 @@ end)
 describe("a private checkout whose HEAD holds commits no ref does", function()
   local MINE = sha(0xccc)
   local CHECKOUT_REF = require("support.refs").of(GITHUB).checkout(142)
+  local RESCUED_REF = require("support.refs").of(GITHUB).rescued(142)
 
   ---#142's clean checkout standing on MINE, and Checkouts over it; `state` as fake_session takes it.
   local function world_at_mine(tree, state)
@@ -599,6 +611,73 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
     eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
     eq({ head = MINE, clean = true }, git.trees[dir_of(142)])
     eq(nil, git.refs[CHECKOUT_REF], "it does not stand at the PR's head")
+    eq(nil, git.refs[RESCUED_REF], "the new checkout holds them")
+    local order = vim.tbl_map(function(c)
+      return c[1]
+    end, git.calls)
+    eq({ "worktree_list", "on_a_ref", "read_ref", "update_ref", "worktree_remove", "worktree_add", "read_ref", "delete_ref" }, order, "held before git lets go")
+  end)
+
+  it("whose directory is gone keeps them when it cannot be made again: the answer names them, and the next create stands there", function()
+    for what, failure in pairs({
+      ["git refuses"] = { kind = "worktree_failed", detail = "fatal: No space left on device" },
+      ["git takes too long"] = { kind = "local_failed", op = "worktree_add", detail = "timed out after 10000 ms" },
+    }) do
+      local git, checkouts, notices, session = world_at_mine({ gone = true }, fresh({ 142 }))
+      git.fail.worktree_add = failure
+      for attempt = 1, 2 do
+        local e = results.error_of(call(checkouts, "create", 142, HEAD), what, "worktree_failed")
+        for _, part in ipairs({ failure.detail, MINE, RESCUED_REF, ":Review worktree" }) do
+          truthy(e.detail:find(part, 1, true), ("%s, attempt %d: %s in %s"):format(what, attempt, part, e.detail))
+        end
+        eq(nil, git.trees[dir_of(142)], what .. ": git lists no checkout any more")
+        eq(MINE, git.refs[RESCUED_REF], what)
+      end
+      session.state = fresh({})
+      eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+      eq(MINE, git.refs[RESCUED_REF], what .. ": a refresh leaves them, the PR closed too")
+      git.fail.worktree_add = nil
+      eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+      eq({ head = MINE, clean = true }, git.trees[dir_of(142)], what)
+      eq(nil, git.refs[RESCUED_REF], what .. ": let go once the checkout stands there")
+      eq({}, notices, what)
+    end
+  end)
+
+  it("whose directory is gone is not removed from git's list while no ref could be put on them", function()
+    local refused = { kind = "local_failed", op = "update_ref", detail = "cannot lock ref" }
+    for what, spoil in pairs({
+      ["the write fails"] = function(git)
+        git.fail.update_ref = refused
+      end,
+      ["another process moved the ref"] = function(git)
+        git.lost_race = OLDER
+      end,
+      ["the ref cannot be read"] = function(git)
+        git.fail.read_ref = { kind = "local_failed", op = "read_ref", detail = "git exited 128" }
+      end,
+    }) do
+      local git, checkouts = world_at_mine({ gone = true }, fresh({ 142 }))
+      spoil(git)
+      results.error_of(call(checkouts, "create", 142, HEAD), what, "local_failed")
+      eq({}, calls_of(git, "worktree_remove"), what)
+      eq(MINE, git.trees[dir_of(142)].head, what .. ": git still lists it")
+    end
+  end)
+
+  it("a rescued commit another ref holds by now is not gone back to; one that cannot be let go is a background notice", function()
+    local git = fake_git()
+    git.refs[RESCUED_REF] = MINE -- since then the user made a branch there
+    local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+    eq(HEAD, git.trees[dir_of(142)].head)
+    eq({}, notices)
+
+    git.trees[dir_of(142)], git.loose[MINE], git.refs[RESCUED_REF] = nil, true, MINE
+    git.fail.delete_ref = { kind = "local_failed", op = "delete_ref", detail = "cannot lock ref" }
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+    eq(MINE, git.trees[dir_of(142)].head)
+    eq({ git.fail.delete_ref }, notices)
   end)
 
   it("the PR's own head is remembered while the PR is open, so the checkout still goes once the PR closed and its refs are pruned", function()
@@ -626,6 +705,14 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
     local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
     eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
     eq({ git.fail.update_ref }, notices)
+  end)
+
+  it("a checkout ref another process moved meanwhile is no notice: it is only a memory", function()
+    local git = fake_git()
+    git.lost_race = OLDER
+    local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+    eq({}, notices)
   end)
 end)
 
@@ -681,7 +768,7 @@ describe("checkouts serialize their work", function()
     eq({ { "cleanup", ok(nil) }, { "create", ok({ root = dir_of(142) }) } }, order, "answers")
     eq({
       "worktree_list", "is_clean", "on_a_ref", "worktree_remove", "read_ref",
-      "worktree_list", "worktree_add", "read_ref", "update_ref",
+      "worktree_list", "read_ref", "worktree_add", "read_ref", "update_ref",
     }, vim.tbl_map(function(c)
       return c[1]
     end, git.calls), "git calls")
@@ -691,7 +778,7 @@ describe("checkouts serialize their work", function()
   ---Each operation, and every git method it calls for PR 142's clean checkout ("create": its missing one).
   local OPERATIONS = {
     create = {
-      ports = { "worktree_list", "worktree_add", "read_ref", "update_ref" },
+      ports = { "worktree_list", "read_ref", "worktree_add", "update_ref" },
       start = function(checkouts, cb)
         checkouts:create(142, HEAD, cb)
       end,
@@ -925,6 +1012,31 @@ describe("Checkouts over a temp repository", function()
     eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
     eq({}, private_trees(w), "git lists it no more")
     eq({}, w.notices, "background notices")
+  end)
+
+  it("keeps the user's commits when a checkout whose directory was deleted cannot be made again, and stands there at the next try", function()
+    local w = temp_world()
+    eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
+    write_file(w.root .. "/.gitattributes", "*.lua filter=strict\n")
+    w.r:query({ "-C", w.root, "add", ".gitattributes" })
+    w.r:query({ "-C", w.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "my fix" })
+    local mine = vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" })))
+    vim.fn.delete(w.root, "rf")
+    w.r:query({ "config", "filter.strict.required", "true" })
+    w.r:query({ "config", "filter.strict.smudge", "false" }) -- git cannot write the files out: the add fails
+    local e = results.error_of(call(w.checkouts, "create", 142, w.head), "create", "worktree_failed")
+    truthy(e.detail:find(mine, 1, true), e.detail)
+    eq({}, private_trees(w), "git lists it no more")
+    local held = "refs/lookout/rescued/" .. KEY .. "/142"
+    eq(mine, vim.trim((w.r:query({ "rev-parse", held }))), "a ref holds the commit")
+
+    w.r:query({ "config", "--remove-section", "filter.strict" })
+    eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
+    eq(mine, vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" }))), "at the user's commit")
+    eq("", vim.trim((w.r:query({ "for-each-ref", held }))), "the checkout holds it now")
+    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq({ { kind = "commits", dir = w.root, head = mine } }, w.checkouts:kept())
+    eq({}, w.notices)
   end)
 
   it("skips a pinned PR's checkout on refresh and removes it on release once the tab let go", function()

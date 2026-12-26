@@ -189,8 +189,9 @@ change against your lines. It takes the cursor. Its keys are
     a detached worktree at the PR head, under
     `<git common dir>/lookout/worktrees/`, with real, editable files. An
     existing checkout is reused as it stands, your edits and commits in it
-    untouched; one whose directory you deleted is made again. Says so when
-    the tab reviews no open PR.
+    untouched; one whose directory you deleted is made again, at your
+    commits if you had made any there. Says so when the tab reviews no open
+    PR.
 
 :Review refresh                                           *:Review-refresh*
     Refreshes the PR index now. Works while the repository's overlay is
@@ -779,6 +780,9 @@ worktrees that review different ones (|lookout-repos|) never share a PR's:
                                    (|lookout-interdiff|)
   `checkout/<repo>/<n>`              the PR's head its private checkout was
                                    last seen at, deleted with the checkout
+  `rescued/<repo>/<n>`               your commits of a private checkout whose
+                                   directory you deleted, until it is made
+                                   again
   `commit/<oid>`                     objects fetched by id
   `last-look/<branch>`               |lookout-catch-up|
 

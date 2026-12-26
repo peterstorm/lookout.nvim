@@ -7,7 +7,8 @@
 --                         though its directory is gone is removed and added again. Review runs it as the
 --                         read inside objects:read_objects(need.pr(n), ...), so a failure is answered as
 --                         is: object_missing reaches the refetch, worktree_failed the user. Commits of the
---                         user's that such a gone one stood on are not lost: the new one stands there.
+--                         user's that such a gone one stood on are not lost: the new one stands there
+--                         (see rescued, below).
 --   cleanup_closed(open)  on refreshed: each checkout of a PR not in `open` is removed when that loses
 --                         nothing, and kept when it has uncommitted changes or commits of the user's (below);
 --                         `kept` lists it, for the health check. One whose directory is gone holds no
@@ -29,13 +30,18 @@
 -- at (by create, and by each cleanup while the PR is open), and goes with the checkout. Without it (its
 -- write failed) the checkout stays: the safe side.
 --
+-- Git adds no worktree where it still lists a gone one, so create has it drop that entry first, and with it the
+-- only hold on such commits. The rescued ref (core/refs) holds them from before that until the new checkout
+-- stands on them: an add that fails, or a Neovim that dies, loses none, and the next create goes on from there.
+-- The failure's answer names the commit and the ref. While the ref cannot be written, nothing is dropped.
+--
 -- A capped index (max_prs) holds some open PRs out: their checkouts are removed the same way once no tab
 -- pins them, and :Review worktree adds them again.
 --
 -- Failures of cleanup_closed and release are work no user action waits on: each is passed to `background`
 -- here, every one of them, and the first is answered, so callers can sequence on it and never notify it
--- again. Those of the checkout ref, in any operation, are passed on and change no answer. create's other
--- failures are a user action's: answered, never passed to `background`.
+-- again. Those of the checkout ref, in any operation, and of letting the rescued ref go are passed on and change
+-- no answer. create's other failures are a user action's: answered, never passed to `background`.
 --
 -- One operation runs at a time, in call order, so a create never races a removal of the same
 -- directory. The repository's other worktrees have Checkouts over the same directories, and take turns with this
@@ -176,10 +182,46 @@ function M.new(session, ports)
     return r
   end
 
-  ---@param n integer
-  ---@return string
-  local function checkout_ref(n)
-    return refs_core.of(session:facts().github.repo).checkout(n)
+  ---The names of the chosen repository's refs.
+  ---@return lookout.PrRefs
+  local function refs()
+    return refs_core.of(session:facts().github.repo)
+  end
+
+  ---Inside a flow.
+  ---@param ref string
+  ---@return lookout.Result<lookout.Sha?>
+  local function read_ref(ref)
+    return async.await(function(answer)
+      git.read_ref(ref, answer)
+    end)
+  end
+
+  ---Inside a flow: `ref` moved to `to`, or deleted for nil. Answers whether it is there now: not when another
+  ---process moved it meanwhile.
+  ---@param ref string
+  ---@param to lookout.Sha?
+  ---@return lookout.Result<boolean>
+  local function move_ref(ref, to)
+    local current = read_ref(ref)
+    if not current.ok then
+      return current
+    elseif current.value == to then
+      return result.ok(true)
+    elseif not to then
+      local deleted = async.await(function(answer)
+        git.delete_ref(ref, current.value, answer)
+      end)
+      return deleted.ok and result.ok(true) or deleted
+    end
+    local done = async.await(function(answer)
+      git.update_ref(ref, to, current.value, answer)
+    end)
+    if not done.ok then
+      return done
+    end
+    local update = done.value ---@type lookout.RefUpdate
+    return result.ok(update.moved or update.now == to)
   end
 
   ---Inside a flow: PR `n`'s checkout ref moved to `head`, or deleted for nil. It is only the memory of what
@@ -187,23 +229,7 @@ function M.new(session, ports)
   ---@param n integer
   ---@param head lookout.Sha?
   local function remember(n, head)
-    local ref = checkout_ref(n)
-    local current = async.await(function(answer)
-      git.read_ref(ref, answer)
-    end)
-    if not current.ok then
-      noticed(current)
-      return
-    elseif current.value == head then
-      return
-    end
-    local done = async.await(function(answer)
-      if head then
-        git.update_ref(ref, head, current.value, answer)
-      else
-        git.delete_ref(ref, current.value, answer)
-      end
-    end)
+    local done = move_ref(refs().checkout(n), head)
     if not done.ok then
       noticed(done)
     end
@@ -219,15 +245,16 @@ function M.new(session, ports)
     end
   end
 
-  ---Inside a flow: whether `c` stands on commits that go with it. A HEAD git no longer has is none.
-  ---@param c lookout.checkouts.Checkout
+  ---Inside a flow: whether `oid`, a checkout's HEAD or a rescued commit, reaches commits no other ref holds. None,
+  ---or one git no longer has, does not.
+  ---@param oid lookout.Sha?
   ---@return lookout.Result<boolean>
-  local function holds_commits(c)
-    if not c.head then
+  local function holds_commits(oid)
+    if not oid then
       return result.ok(false)
     end
     local held = async.await(function(answer)
-      git.on_a_ref(c.head, answer)
+      git.on_a_ref(oid, answer)
     end)
     if not held.ok then
       return held.error.kind == "object_missing" and result.ok(false) or held
@@ -259,7 +286,7 @@ function M.new(session, ports)
         return result.ok({ kind = "uncommitted", dir = c.dir })
       end
     end
-    local commits = holds_commits(c)
+    local commits = holds_commits(c.head)
     if not commits.ok then
       return commits
     elseif commits.value then
@@ -272,6 +299,60 @@ function M.new(session, ports)
     return removed
   end
 
+  ---Inside a flow: the user's commits a new checkout of PR `n` must stand on, held by nothing but `gone`, git's
+  ---entry of the one before it, or by the rescued ref of an attempt that failed; nil: there are none.
+  ---@param n integer
+  ---@param gone lookout.checkouts.Checkout?
+  ---@return lookout.Result<lookout.Sha?>
+  local function commits_to_keep(n, gone)
+    local last = holds_commits(gone and gone.head)
+    if not last.ok then
+      return last
+    elseif gone and last.value then
+      return result.ok(gone.head)
+    end
+    local rescued = read_ref(refs().rescued(n))
+    if not rescued.ok then
+      return rescued
+    end
+    local alone = holds_commits(rescued.value)
+    if not alone.ok then
+      return alone
+    end
+    return result.ok(alone.value and rescued.value or nil)
+  end
+
+  ---Inside a flow: git's entry of the gone checkout `c` dropped, the user's commits `mine` held by the rescued ref
+  ---first.
+  ---@param c lookout.checkouts.Checkout
+  ---@param mine lookout.Sha?
+  ---@return lookout.Result<nil>
+  local function drop_gone(c, mine)
+    if mine then
+      local ref = refs().rescued(c.pr)
+      local held = move_ref(ref, mine)
+      if not held.ok then
+        return held
+      elseif not held.value then
+        return result.err({ kind = "local_failed", op = "checkouts.create", detail = "another process moved " .. ref })
+      end
+    end
+    return remove(c.dir)
+  end
+
+  ---Why PR `n`'s checkout could not be made, and where the user's commits `mine` are meanwhile.
+  ---@param n integer
+  ---@param failed lookout.Err
+  ---@param mine lookout.Sha
+  ---@return lookout.Err
+  local function failed_with(n, failed, mine)
+    local detail = failed.error.kind == "worktree_failed" and failed.error.detail or result.reason(failed.error)
+    return result.err({
+      kind = "worktree_failed",
+      detail = ("%s; your commits up to %s are safe on %s, and :Review worktree goes on from them"):format(detail, mine, refs().rescued(n)),
+    })
+  end
+
   local checkouts = {} ---@type lookout.Checkouts
 
   function checkouts:create(pr, head, cb)
@@ -281,29 +362,36 @@ function M.new(session, ports)
       if not found.ok then
         return found
       end
-      local existing, at = checkout_of(found.value, n), head
+      local existing = checkout_of(found.value, n)
       if existing and not existing.gone then
         remember_at(existing, head)
         return result.ok({ root = existing.dir })
-      elseif existing then
-        local commits = holds_commits(existing)
-        if not commits.ok then
-          return commits
-        end
-        at = commits.value and existing.head or head
-        local removed = remove(existing.dir) -- git adds none where it still lists one
-        if not removed.ok then
-          return removed
+      end
+      local kept_commits = commits_to_keep(n, existing)
+      if not kept_commits.ok then
+        return kept_commits
+      end
+      local mine = kept_commits.value
+      if existing then
+        local dropped = drop_gone(existing, mine)
+        if not dropped.ok then
+          return dropped
         end
       end
-      local made = { pr = n, dir = dir_prefix(session:facts()) .. n, head = at, gone = false }
+      local made = { pr = n, dir = dir_prefix(session:facts()) .. n, head = mine or head, gone = false }
       local added = async.await(function(answer)
-        git.worktree_add(made.dir, at, answer)
+        git.worktree_add(made.dir, made.head, answer)
       end)
       if not added.ok then
-        return added
+        return mine and failed_with(n, added, mine) or added
       end
       remember_at(made, head)
+      if mine then
+        local let_go = move_ref(refs().rescued(n), nil)
+        if not let_go.ok then
+          noticed(let_go)
+        end
+      end
       return result.ok({ root = made.dir })
     end, cb)
   end

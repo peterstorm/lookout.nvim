@@ -4,6 +4,7 @@
 --   refs/lookout/base/<repo>/<n>      the base fetched with it
 --   refs/lookout/reviewed/<repo>/<n>  its last-reviewed head (ADR-0020)
 --   refs/lookout/checkout/<repo>/<n>  the last head of the PR its private checkout was seen at (FR-106)
+--   refs/lookout/rescued/<repo>/<n>   the user's commits of a private checkout that is being made again (FR-106)
 --   refs/lookout/commit/<oid>         one object fetched by id
 --
 -- A PR number names a PR only within its GitHub repository, and the worktrees of one clone, which share its
@@ -17,10 +18,13 @@ local M = {}
 
 local ROOT = "refs/lookout/"
 
----@alias lookout.PrRefFamily "pr" | "base" | "reviewed" | "checkout"
+---What every rescued ref starts with. Such a ref is a stopgap: a commit only it holds is on no ref of the user's.
+M.RESCUED = ROOT .. "rescued/"
+
+---@alias lookout.PrRefFamily "pr" | "base" | "reviewed" | "checkout" | "rescued"
 
 ---@type table<lookout.PrRefFamily, true>
-local FAMILIES = { pr = true, base = true, reviewed = true, checkout = true }
+local FAMILIES = { pr = true, base = true, reviewed = true, checkout = true, rescued = true }
 
 ---The PR refs of one GitHub repository.
 ---@class lookout.PrRefs
@@ -28,6 +32,7 @@ local FAMILIES = { pr = true, base = true, reviewed = true, checkout = true }
 ---@field base fun(n: integer): string
 ---@field reviewed fun(n: integer): string
 ---@field checkout fun(n: integer): string
+---@field rescued fun(n: integer): string
 ---@field pr_prefix string   what every `pr` ref of the repository starts with
 ---@field parse fun(ref: string): { family: lookout.PrRefFamily, pr: integer }?   nil: no PR ref of this repository
 
@@ -61,6 +66,7 @@ function M.of(repo)
     base = family("base"),
     reviewed = family("reviewed"),
     checkout = family("checkout"),
+    rescued = family("rescued"),
     pr_prefix = ("%spr/%s/"):format(ROOT, key),
     parse = function(ref)
       local name, of, n = ref:match("^" .. ROOT .. "(%l+)/([^/]+)/([1-9]%d*)$")
