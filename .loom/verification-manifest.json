@@ -7,16 +7,55 @@
       "scope": "wave",
       "executable": "bun",
       "args": [
-        "scripts/loom-test.ts",
+        "scripts/loom-gate.ts",
+        "suite",
         "--junit",
         ".loom/completion-reports/suite.junit.xml",
         "--all"
       ],
       "cwd": ".",
-      "timeoutMs": 1800000,
+      "timeoutMs": 616848,
       "report": {
         "kind": "required-file",
         "path": ".loom/completion-reports/suite.junit.xml"
+      }
+    },
+    {
+      "id": "project:suite-seed2",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "scripts/loom-gate.ts",
+        "suite-seed2",
+        "--junit",
+        ".loom/completion-reports/suite-seed2.junit.xml",
+        "--all"
+      ],
+      "cwd": ".",
+      "timeoutMs": 624974,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/suite-seed2.junit.xml"
+      }
+    },
+    {
+      "id": "project:latency",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "scripts/loom-gate.ts",
+        "latency",
+        "--junit",
+        ".loom/completion-reports/latency.junit.xml",
+        "tests/acceptance/overlay_latency_spec.lua",
+        "tests/acceptance/review_latency_spec.lua",
+        "tests/acceptance/session_spec.lua"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/latency.junit.xml"
       }
     }
   ],
