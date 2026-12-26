@@ -193,3 +193,61 @@ describe("Review:pick", function()
     eq({ { msg = "lookout: no open PRs", level = vim.log.levels.INFO } }, w.notes)
   end)
 end)
+
+-- group.default-target-says --------------------------------------------------------------------------------
+
+describe("group.default-target-says: :Review alone without a good index", function()
+  local OFFLINE = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "dial tcp: no route to host" }
+
+  it("refreshes manually, opens the branch review all the same, and says in one WARN line that the PRs could not be read", function()
+    for _, e in ipairs({ OFFLINE, { kind = "rate_limited", reset_at = NOW + 60 } }) do
+      local w = W.branch_world()
+      w.index = { kind = "failing", tried_at = NOW, error = e }
+      w.refresh_answer = err(e)
+      w.new():open({ kind = "default" })
+      eq({ "manual" }, w.refreshes, e.kind)
+      eq(1, #w.view.tabs, e.kind .. ": it works offline")
+      eq({ { kind = "default" } }, w.targets.requests, e.kind)
+      eq(1, #w.notes, vim.inspect(w.notes))
+      eq(vim.log.levels.WARN, w.notes[1].level)
+      local msg = w.notes[1].msg
+      for _, part in ipairs({ "open PRs could not be read", result.reason(e), ":Review <number>" }) do
+        truthy(msg:find(part, 1, true), ("the line says %q: %s"):format(part, msg))
+      end
+      eq(nil, msg:find("\n", 1, true), "one line")
+    end
+  end)
+
+  it("says nothing when the Session has no GitHub index at all", function()
+    for _, reason in ipairs({ { kind = "gh_missing" }, { kind = "no_github_remote" } }) do
+      local w = W.branch_world()
+      w.index = { kind = "off", reason = reason }
+      w.refresh_answer = err(reason)
+      w.new():open({ kind = "default" })
+      eq(1, #w.view.tabs, reason.kind)
+      eq({}, w.notes, reason.kind)
+    end
+  end)
+
+  it("resolves the default target only once the refresh answered, and says nothing when it read the PRs", function()
+    local w = W.branch_world()
+    local answer
+    function w.session.refresh(_, reason, cb)
+      w.refreshes[#w.refreshes + 1] = reason
+      answer = cb
+    end
+    w.new():open({ kind = "default" })
+    eq({}, w.targets.requests, "the default target is chosen from the PRs")
+    assert(answer, "a refresh is asked")(ok({ kind = "fresh", index = { prs = {}, total_open = 0, shown = 0 }, at = NOW, tried_at = NOW }))
+    eq({ { kind = "default" } }, w.targets.requests)
+    eq({}, w.notes)
+  end)
+
+  it("a good index, or a request that names its target, asks the Session for no refresh", function()
+    local w = W.branch_world()
+    w.new():open({ kind = "pr", number = 142 })
+    w.index = { kind = "fresh", index = { prs = {}, total_open = 0, shown = 0 }, at = NOW, tried_at = NOW }
+    w.review:open({ kind = "default" })
+    eq({ 2, {}, {} }, { #w.view.tabs, w.refreshes, w.notes })
+  end)
+end)

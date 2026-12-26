@@ -20,10 +20,8 @@
 --               The parts hand on the same Store (History's commit-prs cache), the keys port, the pane
 --               (Comments' signs, ]t / [t and where a comment key acts) and `ranged`.
 --
---   :Review <request>  the current directory's Review opens it (deps.open_review reaches it too, with `at`);
---                      `:Review` alone first waits for the Session's index when it holds none, since
---                      the default target is the open PR of the checked-out branch
---   :Review pick       the open-PR picker, over the index (waited for the same way)
+--   :Review <request>  the current directory's Review opens it (deps.open_review reaches it too, with `at`)
+--   :Review pick       the open-PR picker, over the index
 --   :Review worktree   the review of the current tab reopened in a private checkout; Review says in one
 --                      line when the current tab reviews no open PR
 --   :Review close      the review of the current tab closed, whatever the current directory; one line
@@ -32,6 +30,8 @@
 --   FocusGained        every open review reloads its document (event_order's review_reload slot, AD-4)
 --   buf_changed        (init debounces it) every Review re-reads a branch review's edited file (FR-064)
 --   statusline         review_status(): the current tab's review summary, "" in a tab without one
+--
+-- `:Review` alone and `:Review pick` read the Session's index; Review refreshes one that holds no good index.
 --
 -- The view is shell/tab and the Session's shell/file_pane; where the panel cursor goes is Review's
 -- (draw_panel's cursor). gF opens the working tree's file in a new tab after the review tab, at the line
@@ -61,6 +61,7 @@ local store_parse = require("lookout.core.store_parse")
 local review_state = require("lookout.orchestrator.review_state")
 local buffers = require("lookout.shell.buffers")
 local file_pane = require("lookout.shell.file_pane")
+local files = require("lookout.shell.files")
 local picker = require("lookout.shell.picker")
 local ports_mod = require("lookout.shell.ports")
 local review_keys = require("lookout.shell.review_keys")
@@ -264,7 +265,7 @@ end
 ---What the pane of a review tab shows: the file and the buffers it is in (read by `place`).
 ---@class lookout.wiring.review.Shown
 ---@field file lookout.PaneFile
----@field bufs lookout.file_pane.Buffers
+---@field bufs lookout.PaneShown
 
 ---One open review tab: the Review that owns it and what its pane shows (nil until the pane first shows a
 ---file). Made when the Review opens the tab and dropped when it closes it, so the pane's record never
@@ -364,7 +365,7 @@ function M.attach(deps)
     if buf ~= s.bufs.head and buf ~= s.bufs.base then
       win = window_of(tab, s.bufs.head)
     end
-    return win and { path = s.file.path, side = side, win = win, line = vim.api.nvim_win_get_cursor(win)[1] }
+    return win and { path = s.file.path, base = s.file.base, side = side, win = win, line = vim.api.nvim_win_get_cursor(win)[1] }
   end
 
   ---One Session's parts (deps.reviews.provide's build): its repository is chosen by then.
@@ -445,6 +446,7 @@ function M.attach(deps)
       picker = picker.new(deps.notify),
       keys = keys,
       open_url = deps.ui.open,
+      read_file = files.read,
       notify = deps.notify,
       now = deps.now,
       config = cfg,
@@ -520,32 +522,12 @@ function M.attach(deps)
     end
   end)
 
-  ---Runs `fn` once the Session holds a good index: at once when it does, else after the refresh it
-  ---joins or starts ("enter": past the TTL only), whatever that refresh left.
-  ---@param session lookout.Session
-  ---@param fn fun()
-  local function with_index(session, fn)
-    if index_machine.good_index(session:index_state()) then
-      fn()
-    else
-      session:refresh("enter", fn)
-    end
-  end
-
   deps.review_command("open", function(command, session, ports, at)
-    local review = review_of(session, ports)
-    local function open()
-      review:open(command.request, at)
-    end
-    if command.request.kind == "default" then
-      with_index(session, open) -- the default target is the open PR of the branch, read from the index
-    else
-      open()
-    end
+    review_of(session, ports):open(command.request, at)
   end)
 
   deps.review_command("pick", function(_, session, ports)
-    review_of(session, ports):pick() -- Review refreshes a Session that holds no good index
+    review_of(session, ports):pick()
   end)
 
   deps.review_command("worktree", function(_, session, ports)

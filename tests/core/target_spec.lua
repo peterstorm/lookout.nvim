@@ -5,6 +5,9 @@
 --   of_detail       PrDetail -> the PR variant its state names; the only constructor of PR targets
 --   pick_list       review requested, then mine, then the rest, each most recently updated first
 --   hidden_line     `showing <shown> of <total_open> open PRs`, only when PRs are hidden
+--   is_pr           whether a target reviews a PR, by its kind
+--   side_commits    the commit each side of a target shows: both, a root commit's head, a branch's base
+--   diff_key        what a target's diff is kept under, nil without a commit on both sides
 
 local function target()
   return require("lookout.core.target")
@@ -344,6 +347,15 @@ describe("target.choose_default", function()
     eq({ kind = "branch", head = DETACHED, base_branch = "main" }, choose(DETACHED, prs))
   end)
 
+  it("a PR from another repository whose branch has the current branch's name counts only when HEAD is its head", function()
+    local fork = summary(7, "main", 50, { cross_repository = true, head_oid = SHA2 })
+    eq({ kind = "since_last_look", branch = "main" }, choose(on_branch("main"), { fork }), "my own main, not the fork's")
+    eq({ kind = "open_pr", number = 7 }, choose({ kind = "branch", name = "main", oid = SHA2 }, { fork }), "the fork's head checked out")
+    local own = summary(3, "topic", 10)
+    local newer_fork = summary(8, "topic", 90, { cross_repository = true })
+    eq({ kind = "open_pr", number = 3 }, choose(on_branch("topic"), { newer_fork, own }), "a later fork PR does not hide mine")
+  end)
+
   it("a branch with no commit yet has nothing to review: unborn, naming the branch", function()
     eq({ kind = "unborn", branch = "fresh" }, choose({ kind = "unborn", name = "fresh" }, { summary(1, "fresh", 1) }))
   end)
@@ -636,16 +648,16 @@ describe("target sides", function()
   end)
 
   it("FR-152: each side's commit: a PR's base and head, a commit's parent and itself, a catch-up's from and to", function()
-    eq({ base = BASE, head = HEAD }, target().side_commits(TARGETS.open_pr))
-    eq({ base = BASE, head = HEAD }, target().side_commits(TARGETS.merged_pr))
-    eq({ base = BASE, head = HEAD }, target().side_commits(TARGETS.closed_pr))
-    eq({ base = PARENT, head = HEAD }, target().side_commits(TARGETS.commit))
-    eq({ base = FROM, head = TO }, target().side_commits(TARGETS.since_last_look))
+    eq({ kind = "both", base = BASE, head = HEAD }, target().side_commits(TARGETS.open_pr))
+    eq({ kind = "both", base = BASE, head = HEAD }, target().side_commits(TARGETS.merged_pr))
+    eq({ kind = "both", base = BASE, head = HEAD }, target().side_commits(TARGETS.closed_pr))
+    eq({ kind = "both", base = PARENT, head = HEAD }, target().side_commits(TARGETS.commit))
+    eq({ kind = "both", base = FROM, head = TO }, target().side_commits(TARGETS.since_last_look))
   end)
 
-  it("FR-152: a root commit has no base commit, a branch's head is the working tree", function()
-    eq({ head = HEAD }, target().side_commits(TARGETS.root_commit))
-    eq({ base = MB }, target().side_commits(TARGETS.branch))
+  it("FR-152: a root commit has no base commit, a branch's head is the working tree: the kind says which", function()
+    eq({ kind = "root", head = HEAD }, target().side_commits(TARGETS.root_commit))
+    eq({ kind = "worktree", base = MB }, target().side_commits(TARGETS.branch))
   end)
 
   it("FR-152: a diff is kept under its span: a PR's three-dot range, a commit's and a catch-up's two-dot", function()

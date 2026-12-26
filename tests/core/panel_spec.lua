@@ -382,14 +382,14 @@ describe("panel.render: optional header lines", function()
   it("the interdiff view names its range, keeping the ↻ line; a rebase says it includes base-branch changes", function()
     local baseline = { reviewed = OLD, commits = 3, rebased = false }
     local r = review(open_pr(), { ref = { kind = "behind", baseline = baseline } })
-    r = review_core.decide(r, empty_doc(), "interdiff", { line = 1, now = NOW }).review
+    r = review_core.with_view(r, { kind = "interdiff", baseline = baseline }, r.files)
     local lines = render(r)
     eq({ "↻ 3 commits since your last look [i]", "Interdiff  ccccccc..aaaaaaa" }, vim.list_slice(texts(lines), 3, 4))
     eq({ kind = "interdiff" }, lines[4].action)
 
     local rebased = vim.tbl_extend("force", baseline, { rebased = true })
     local rr = review(open_pr(), { ref = { kind = "behind", baseline = rebased } })
-    rr = review_core.decide(rr, empty_doc(), "interdiff", { line = 1, now = NOW }).review
+    rr = review_core.with_view(rr, { kind = "interdiff", baseline = rebased }, rr.files)
     eq(
       "Interdiff  ccccccc..aaaaaaa · rebased since your last look: includes base-branch changes",
       render(rr)[4].text

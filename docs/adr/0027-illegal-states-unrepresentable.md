@@ -37,7 +37,7 @@ Lua has no static checker in this project's CI. The types are LuaLS `---@meta` d
 - **Review** (`types/review.lua`):
   - `ReviewedHead = tracked{ref: none | at_head | behind{baseline}, recorded} | untracked`. It is `tracked` iff the target is `open_pr`, and `core/review.lua`'s `new` is its only constructor.
   - `with_ref`, `recorded` and `cas_old` raise on an untracked review.
-  - `ReviewView = full | narrowed{sha} | interdiff{baseline}`. `decide` enters `interdiff` only from a `behind` ref.
+  - `ReviewView = full | narrowed{sha} | interdiff{baseline}`. `decide` asks for `interdiff` only from a `behind` ref, and no view is entered until its files are read: `with_view` then applies view and files together.
   - `Byline` has one variant per target kind (ADR-0019). Only `OpenPrByline` carries the checkout.
   - `ReviewEffect` is closed.
 - **Store** (`types/store.lua`, ADR-0004, ADR-0026):
@@ -75,7 +75,7 @@ Consumers dispatch on `kind` through tables keyed by the closed set. A kind outs
 - Nothing checks types statically. The CI workflow runs no LuaLS check, so the declarations document intent and enforcement comes from the sole constructors, the raising dispatch tables and the tests. A module that builds a variant literal by hand is caught only by review or by a test that happens to reach it.
 - `kind` literals are repeated by hand. `ReviewTargetKind` repeats `ReviewTarget`'s six kinds and `Byline`'s variants, and only the FR-020 kinds testcase in `tests/acceptance/target_spec.lua` stops them drifting apart. ADR-0007 notes the same cost for `QuietKind`/`LoudKind`.
 - Where the build departs from the plan:
-  - The plan had `interdiff` derive its range from the one `Baseline` in `Review.reviewed`. As built, `ReviewView.interdiff` carries a copy of that `Baseline`, taken from the `behind` ref when `decide` enters it. The view is self-contained, but the same baseline is held twice.
+  - The plan had `interdiff` derive its range from the one `Baseline` in `Review.reviewed`. As built, `ReviewView.interdiff` carries a copy of that `Baseline`, taken from the `behind` ref when `decide` asks for it. The view is self-contained, but the same baseline is held twice.
   - `OpenPrByline.reviewed` is an optional `Baseline?`. It is "set iff `ref` is `behind`" only by `review_core.header`'s construction, which is exactly the optional-field pattern this ADR rejects, kept small because only the header builds it.
   - `PermittedEvent` is checked by identity (a weak-keyed table of issued values), not only by its `permitted = true` field, which the plan did not specify. A copied event is refused even when its fields are equal.
 - More declarations and constructors to maintain. Adding a state means a contract revision of the types file plus a new ADR that amends this one, never an ad hoc optional field.

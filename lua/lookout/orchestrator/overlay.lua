@@ -49,6 +49,7 @@ local mapping = require("lookout.core.mapping")
 local overlay_core = require("lookout.core.overlay")
 local result = require("lookout.core.result")
 local target = require("lookout.core.target")
+local time = require("lookout.core.time")
 local urls = require("lookout.core.urls")
 
 local M = {}
@@ -284,22 +285,6 @@ local function pr_line(p, line)
   return h.new_start + math.min(line - m.range.first, h.new_count - 1)
 end
 
----How long ago `at` was: `just now` under a minute (or ahead of `now`), then minutes, hours, days.
----@param now integer
----@param at integer
----@return string
-local function age(now, at)
-  local s = now - at
-  if s < 60 then
-    return "just now"
-  elseif s < 3600 then
-    return ("%dm ago"):format(math.floor(s / 60))
-  elseif s < 86400 then
-    return ("%dh ago"):format(math.floor(s / 3600))
-  end
-  return ("%dd ago"):format(math.floor(s / 86400))
-end
-
 ---@param actor lookout.Actor
 ---@return string
 local function who(actor)
@@ -333,7 +318,7 @@ local function peek_of(l, line, i, repo, now)
     pr = pr,
     index = i,
     count = #on,
-    title = ("#%d %s · %s · %s"):format(pr.number, pr.title, who(pr.author), age(now, pr.updated_at)),
+    title = ("#%d %s · %s · %s"):format(pr.number, pr.title, who(pr.author), time.ago(now, pr.updated_at)),
     diff = diff,
     url = urls.pr(repo, pr.number),
     line = pr_line(here[1], line),
@@ -357,7 +342,7 @@ local function entry(s, now)
   local pr = c.pr
   return {
     pr = pr,
-    text = ("#%d %s · %s · %s · +%d −%d"):format(pr.number, pr.title, who(pr.author), age(now, pr.updated_at), additions, deletions),
+    text = ("#%d %s · %s · %s · +%d −%d"):format(pr.number, pr.title, who(pr.author), time.ago(now, pr.updated_at), additions, deletions),
     preview = unified(hunks, 0, 0), -- the PR's hunks in the file, merge base to head (AS-014)
   }
 end

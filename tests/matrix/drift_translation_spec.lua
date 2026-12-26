@@ -22,7 +22,8 @@
 -- orchestrator/review (gF, through setup in the CT-5 review world).
 -- Not covered: branch_review's viewed marks, which take no translation (a mark names a blob, and Review
 -- compares blobs). The catch-all holds each sibling to drift: no file but core/drift.lua reaches
--- vim.text.diff or vim.diff; drift.translate_line is called only by orchestrator/review.lua (gF);
+-- vim.text.diff or vim.diff; drift.translate_line is called only by core/inline.lua (what the
+-- pane draws and where it and gF put the cursor);
 -- relocate, relocation and place_* are defined only in core/placement.lua, and core/notes.lua requires no
 -- core/drafts; and no hunk-rebuilding loop remains: no file but core/drift.lua builds a change record, and
 -- no file but core/hunks.lua builds (or renumbers) a hunk record, except core/relay_item.lua, whose
@@ -901,13 +902,13 @@ describe("catch-all", function()
     eq({}, offenders)
   end)
 
-  it("drift.translate_line is called only by orchestrator/review.lua (gF)", function()
-    local owner, gf = "lua/lookout/core/drift.lua", "lua/lookout/orchestrator/review.lua"
+  it("drift.translate_line is called only by core/inline.lua (the pane's marks and line, and gF's)", function()
+    local owner, pane = "lua/lookout/core/drift.lua", "lua/lookout/core/inline.lua"
     local function calls(src)
       return scan.code_hits(src, { "%f[%w_]translate_line%f[^%w_]" })
     end
-    truthy(#calls(scan.read(gf)) > 0, gf .. " no longer translates gF's line through drift")
-    eq({}, scan.offenders(scan.shipped_lua(), { [owner] = true, [gf] = true }, calls))
+    truthy(#calls(scan.read(pane)) > 0, pane .. " no longer translates lines through drift")
+    eq({}, scan.offenders(scan.shipped_lua(), { [owner] = true, [pane] = true }, calls))
   end)
 
   ---Patterns for a definition of the function `name` (a Lua pattern): `function name(`,

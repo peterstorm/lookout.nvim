@@ -81,7 +81,7 @@ This refactor serves the maintainers and reviewers of lookout. Each rule gets ex
 
 **Acceptance Scenarios:**
 - AS-013: Given the codebase, tests and docs after W1, When they are searched for the old name DraftDrift, Then no occurrence is found outside historical ADR text, change logs and the _Avoid_ list of the Item drift entry in CONTEXT.md, which names it as the retired term
-- AS-014: Given the type checker run in the gate, When it checks the code after the rename, Then it reports no new diagnostics
+- AS-014: Given the type checker run in CI (`scripts/typecheck.lua`), When it checks the code after the rename, Then it reports no new diagnostics
 
 ### US5: [P1] A review tab reads each item drift once and warns once (W2)
 
@@ -97,7 +97,7 @@ This refactor serves the maintainers and reviewers of lookout. Each rule gets ex
 - AS-017: Given the item drift of `src/auth.lua` at commit `1a2b3c4…` cannot be read, and 2 drafts and 1 note were written there, When the tab places them, Then all 3 line items are outdated and exactly one warning appears: `lookout: 2 drafts and 1 note on src/auth.lua written at 1a2b3c4 are outdated, as how that file changed since could not be read (<why>); R reads it again`
 - AS-018: Given that warning has been shown, When the tab places items again within the same loaded span (another sign refresh or panel redraw), Then no second warning appears for that file and commit, and nothing is read again
 - AS-019: Given an unreadable item drift, When the user presses R or Neovim regains focus, Then that item drift is read again. If it reads, the items are placed by it. If it fails again, the one warning is shown again
-- AS-020: Given the tab loads the whole target's span again (R reloads the PR, or a FocusGained reload), When items are placed, Then every item drift for the new span is read afresh. Narrowing to a commit or widening back changes only the view: placement stays on the whole target's span and no item drift is read, as in v1
+- AS-020: Given the tab loads the whole target's span again (R reloads the PR), When items are placed, Then every item drift for the new span is read afresh. Narrowing to a commit or widening back changes only the view: placement stays on the whole target's span and no item drift is read, as in v1
 - AS-021: Given an item drift read that answers after its tab was closed or reloaded, When the answer arrives, Then nothing is drawn and no warning is shown (NFR-006 of the v1 spec, stale-work matrix)
 - AS-022: Given two different files at the same commit and one of them is unreadable, When the tab places items, Then only the unreadable file's items are outdated and exactly one warning names that file
 
@@ -200,7 +200,7 @@ This refactor serves the maintainers and reviewers of lookout. Each rule gets ex
 
 ### Integration Requirements
 
-- FR-050: The relay bridge MUST send the same items as v1 for the same input (FR-151, FR-152 of the v1 spec). Relay itself MUST NOT change
+- FR-050: The relay bridge MUST send the same items as v1 for the same input (FR-151, FR-152 of the v1 spec), except where v1 named the wrong file or commit (2026-12-26: a private checkout's file, an unsaved buffer, a base side's commit). Relay itself MUST NOT change
 - FR-051: The fugitive integration MUST behave as in v1 (FR-154 of the v1 spec), with and without fugitive loaded
 - FR-052: The plugin MUST still reach git and GitHub only through the same tools as v1. The only intended change in tool traffic is fewer item drift reads (FR-022)
 
@@ -302,7 +302,7 @@ None. The user answered all four questions on 2026-12-19, asked through the pare
 | Note | A local comment on a target that has no PR, never sent to GitHub |
 | Anchor | The lines a draft or note was written on, with a snapshot of their code |
 | Loaded content | The file contents a review tab shows: the head and base of the span it loaded, or the working tree for a branch review |
-| Span | The range of the target a review tab has loaded for placement: the whole target's base and head. Opening the tab and reloading (R, FocusGained) load a new span; narrowing to a commit or widening back changes only the view |
+| Span | The range of the target a review tab has loaded for placement: the whole target's base and head. Opening the tab and R load a new span; FocusGained reloads only the stored document; narrowing to a commit or widening back changes only the view |
 | Drift | How one version of a file's lines became another, as line changes. The single line-translation primitive |
 | Item drift | What placing a stored item needs to know: its content is the loaded content, reached the loaded content by a drift, or that drift could not be read. Formerly DraftDrift |
 | Placement | Where a stored draft or note stands on the loaded content: anchored, drifted or outdated. Computed, never stored |
@@ -329,3 +329,4 @@ None. The user answered all four questions on 2026-12-19, asked through the pare
 | 2026-12-19 | Architecture: AS-020 and the Span glossary entry follow the user's ruling at the architecture interview ("Whole-target span"). Placements places against the whole target's span, which only opening and reloading load; narrowing and widening read no item drift, as in v1 (FR-001, FR-052) | architecture-agent |
 | 2026-12-19 | Architecture (plan alignment): FR-032 and the Effect flow glossary entry follow the user's ruling at the architecture interview ("Effect flows" for the flows no tab starts). The save queue stays the only effect flow a tab or buffer starts. The flows no tab or buffer starts (`shell/git`, `shell/gh`, Session, ObjectStore, HunkCache, Checkouts, Targets, Reviewed) are effect flows that always answer their caller | architecture-agent |
 | 2026-12-20 | Architecture (plan alignment, fifth pass): AS-013 and SC-007 follow the user's ruling to keep DraftDrift in CONTEXT.md as the retired term on the Item drift entry's _Avoid_ list. That one mention is exempt, and the SC-007 scan excludes CONTEXT.md by design. The rename is otherwise unchanged | architecture-agent |
+| 2026-12-26 | PR #5 review and fixes: AS-014 names where the type check runs (CI, against a recorded baseline). AS-020 and the Span glossary entry no longer say FocusGained loads a span: it reloads the stored document. FR-050 excepts the inputs for which v1 named the wrong file or commit | PR #5 remediation |

@@ -169,3 +169,17 @@ describe("time: the round trip", function()
     end)
   end)
 end)
+
+describe("time.ago", function()
+  it("counts whole minutes, hours and days, and says just now under a minute or ahead of the clock", function()
+    local now = 1796916000
+    for _, case in ipairs({
+      { -30, "just now" }, { 0, "just now" }, { 59, "just now" },
+      { 60, "1m ago" }, { 3599, "59m ago" },
+      { 3600, "1h ago" }, { 86399, "23h ago" },
+      { 86400, "1d ago" }, { 3 * 86400 + 5, "3d ago" },
+    }) do
+      eq(case[2], time.ago(now, now - case[1]), ("%d s"):format(case[1]))
+    end
+  end)
+end)

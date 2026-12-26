@@ -6,7 +6,8 @@
 -- window: one stop per hunk, as inline, where Vim's linematch would stop on every changed line of one;
 -- base_hunks, the base window's stops, on plain renders (clamped to the base, one per base side).
 -- Thread and draft signs per (tab, path), drawn whenever the path is shown, and ]t / [t onto the signed
--- lines. Highlight groups for the three sign states.
+-- lines. Highlight groups for the three sign states. A worktree file that moved on from the version
+-- reviewed: the marks on the lines both have, the line asked for and the stops answered in its own lines.
 
 local file_pane = require("lookout.shell.file_pane")
 local inline = require("lookout.core.inline")
@@ -93,17 +94,18 @@ local function object(path, base, head)
   return { kind = "object", path = path, sha = SHA, lines = head, base_lines = base, render = inline.render(base, head) }
 end
 
----A worktree file on disk holding `head`.
+---A worktree file on disk holding `disk`, `head` by default: the version its render is of.
 ---@param path string
 ---@param base string[]?
 ---@param head string[]?
+---@param disk string[]?
 ---@return lookout.PaneFile
-local function worktree(path, base, head)
+local function worktree(path, base, head, disk)
   base, head = base or BASE, head or HEAD
   local abs = vim.fn.tempname() .. "_" .. vim.fs.basename(path)
-  vim.fn.writefile(head, abs)
+  vim.fn.writefile(disk or head, abs)
   temp_files[#temp_files + 1] = abs
-  return { kind = "worktree", path = path, abs = abs, base_lines = base, render = inline.render(base, head) }
+  return { kind = "worktree", path = path, abs = abs, lines = head, base_lines = base, render = inline.render(base, head) }
 end
 
 ---A review tab and a pane drawing into it.
@@ -349,6 +351,44 @@ describe("file_pane worktree files", function()
     eq(true, vim.bo[shown.head].modifiable)
     eq(HEAD, vim.api.nvim_buf_get_lines(shown.head, 0, -1, true))
     eq({ 2, 24, 25 }, line_hl(shown.head, "DiffAdd"))
+  end)
+
+  ---HEAD as the user's checkout has it: two lines of theirs on top, and HEAD's line 24 ("new a") rewritten.
+  local function moved_on()
+    local disk = vim.list_extend({ "-- mine", "-- mine too" }, HEAD)
+    disk[26] = "new a, rewritten here"
+    return disk
+  end
+
+  it("a real file that moved on from the version reviewed has the marks on the lines both share, and none on a line it changed", function()
+    local page, pane = fresh()
+    local shown = assert(pane:show_file(page, worktree("src/a.lua", BASE, HEAD, moved_on()), "inline"))
+    eq({ 4, 27 }, line_hl(shown.head, "DiffAdd"), "line TWO and new b; new a is not what the PR added any more")
+    eq({ "4:5-8" }, spans(shown.head, "DiffText"))
+    eq({ "3:above:line 2", "15:above:line 14|line 15", "30:below:line 30" }, virt_lines(shown.head))
+    local win = windows(page)[2]
+    eq({ "7:open", "8:folded", "12:folded", "13:open" }, fold_states(win, { 7, 8, 12, 13 }))
+    eq({ 4, 16, 27, 31 }, { pane:jump_hunk(page, 1), pane:jump_hunk(page, 1), pane:jump_hunk(page, 1), pane:jump_hunk(page, 1) })
+  end)
+
+  it("puts the cursor on the version's line asked for, wherever the real file has it, and answers that line and the stops", function()
+    local page, pane = fresh()
+    local file = worktree("src/a.lua", BASE, HEAD, moved_on())
+    local shown = assert(pane:show_file(page, file, "inline", 14))
+    eq(16, cursor(windows(page)[2]))
+    eq(16, shown.line)
+    eq({ { line = 4, version = 2 }, { line = 16, version = 14 }, { line = 27, version = 25 }, { line = 31, version = 29 } }, shown.stops)
+    vim.api.nvim_win_set_cursor(windows(page)[2], { 9, 0 })
+    eq(9, assert(pane:show_file(page, file, "inline")).line, "shown again, its cursor stays")
+  end)
+
+  it("draws unsaved edits' marks where they moved when the file is shown again", function()
+    local page, pane = fresh()
+    local file = worktree("src/a.lua")
+    local shown = assert(pane:show_file(page, file, "inline"))
+    vim.api.nvim_buf_set_lines(shown.head, 0, 0, true, { "-- edited" })
+    pane:show_file(page, file, "inline")
+    eq({ 3, 25, 26 }, line_hl(shown.head, "DiffAdd"))
   end)
 
   it("keeps a modified file's changes when another file replaces it, and clears its review marks", function()

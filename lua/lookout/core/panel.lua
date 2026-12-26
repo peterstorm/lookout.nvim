@@ -26,6 +26,7 @@
 local inline = require("lookout.core.inline")
 local review_core = require("lookout.core.review")
 local threads_core = require("lookout.core.threads")
+local time = require("lookout.core.time")
 
 local M = {}
 
@@ -66,22 +67,6 @@ end
 ---@return string
 local function who(actor)
   return actor.kind == "user" and actor.login or "unknown"
-end
-
----How long ago `at` was: `just now` under a minute (or ahead of `now`), then minutes, hours, days.
----@param now integer
----@param at integer
----@return string
-local function age(now, at)
-  local s = now - at
-  if s < 60 then
-    return "just now"
-  elseif s < 3600 then
-    return ("%dm ago"):format(math.floor(s / 60))
-  elseif s < 86400 then
-    return ("%dh ago"):format(math.floor(s / 3600))
-  end
-  return ("%dd ago"):format(math.floor(s / 86400))
 end
 
 -- Lines --------------------------------------------------------------------------------------------------------
@@ -161,10 +146,10 @@ local BYLINE = {
     return pr_parts(b, checkout_text(b.checkout))
   end,
   merged_pr = function(b, now)
-    return pr_parts(b, ("merged by %s · %s"):format(who(b.merged_by), age(now, b.merged_at)))
+    return pr_parts(b, ("merged by %s · %s"):format(who(b.merged_by), time.ago(now, b.merged_at)))
   end,
   closed_pr = function(b, now)
-    return pr_parts(b, ("closed without merging by %s · %s"):format(who(b.closed_by), age(now, b.closed_at)))
+    return pr_parts(b, ("closed without merging by %s · %s"):format(who(b.closed_by), time.ago(now, b.closed_at)))
   end,
   commit = function(b)
     return { ("commit %s · %s"):format(b.short_sha, b.author) }

@@ -50,9 +50,9 @@ Two smaller problems came with this. The input to placement was named `DraftDrif
 - **Callers.**
   - `core/placements_machine.lua` (`placed`) places a review tab's drafts and notes, for the tab's Placements ([ADR-0029](0029-placements-one-per-review-tab.md)). It leaves out a line item that has no place on the span, or whose item drift is not read yet.
   - `orchestrator/branch_review.lua` and `orchestrator/review.lua` call only `worktree_relocations`.
-  - `core/drafts.lua` and `orchestrator/comments.lua` call only `capture`.
-  - `core/notes.lua` requires neither `core/placement.lua` nor `core/drafts.lua`. It only renders the copy.
-- **Who reads the cause.** The note copy (`y`, in `orchestrator/comments.lua`) counts the notes whose cause is `unreadable` and says so. The combined warning does not read it, although the plan expected it to. `core/placements_machine.lua` takes the warning from its own unreadable reads, because it also needs the error, and it warns per path and commit rather than per item.
+  - `core/drafts.lua` and `core/notes.lua` call `capture`, and `stands_on` to resume an item by where it stands now, never by its stored lines. `orchestrator/comments.lua` does not require the module.
+  - `core/notes.lua` also starts, resumes and rebases notes, and renders the copy. It does not require `core/drafts.lua`.
+- **Who reads the cause.** The note copy (`y`; `core/notes.follow`) counts the notes whose cause is `unreadable`, and Comments says so. The combined warning does not read it, although the plan expected it to. `core/placements_machine.lua` takes the warning from its own unreadable reads, because it also needs the error, and it warns per path and commit rather than per item.
 - **Submission positions are not placements.** Where a LEFT draft is posted is counted on the PR's merge base, the base GitHub diffs against. `file_lines` and `placeable_of` in `orchestrator/comments.lua` read it there, whatever view the tab shows. Where the same draft is shown is a placement, on the base of the span the tab loaded. `core/placement.lua` never decides what is posted.
 - **Enforcement.**
   - `tests/core/placement_spec.lua` has the property that a line draft and a line note with the same anchor and item drift get the same placement, and that no item is placed on lines that do not hold its code.

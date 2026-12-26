@@ -39,17 +39,21 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | Core module | Rules it gained | Edge that calls it |
 |---|---|---|
 | `git_parse` (new) | the readers of git's output (diff sections are `hunks`') and of the exits that are themselves an answer, and the wording of every failing exit | `shell/git.lua` |
-| `gh_mutation` | how a mutation ended: `ending`, `rejection`, `refusal`, `posted_review`, `posted_comment` | `shell/gh.lua` |
-| `gh_parse` | `logged_in_as` and the readers `decode`, `at`, `is_name`, `is_integer`, `clean` | `shell/gh.lua` |
-| `time` | `parse_utc_lenient`, for a mutation's timestamps | through `gh_mutation` |
+| `gh_mutation` | how a mutation ended: `ending`, `rejection`, `refusal`, `posted_review`, `posted_comment`; what a thread mutation answers: `thread_outcome`, `unknown`, `THREAD` | `shell/gh.lua` |
+| `gh_parse` | `logged_in_as` and the readers `decode`, `at`, `is_name`, `is_integer`, `clean`, `thread_comment` | `shell/gh.lua` |
+| `time` | `parse_utc_lenient`, for a posted review's `submittedAt`; `ago` | through `gh_mutation`; `orchestrator/{overlay,review}.lua` and `core/panel.lua` |
 | `store_parse` | `parse_saved` | `shell/store.lua` |
 | `store_merge` | `overlay`, `winners`, `SECTIONS` | `shell/store.lua` |
-| `relay_item` | `relay_side`, `unified`, `relay_diff`, `all_added` | `wiring/integrations.lua` |
+| `relay_item` | `relay_side`, `unified`, `relay_diff`, `all_added`, `display_path` | `wiring/integrations.lua` |
 | `threads` | `shown_threads`, `thread_at`, `thread_selection` | `wiring/integrations.lua` |
 | `target` | `is_pr`, `side_commits`, `diff_key` | `wiring/integrations.lua`, `orchestrator/review.lua` |
-| `history` | `foreign_blame` | `wiring/history.lua` |
-| `review` | `worktree_candidates`, `worktree_file`, `worktree_merge` | `orchestrator/review.lua` |
-| `submit` | `record_of`, `replacement` (ADR-0005) | `orchestrator/comments.lua` |
+| `history` | `foreign_blame`, `join_prs` | `wiring/history.lua`, `shell/store.lua` |
+| `review` | `worktree_candidates`, `worktree_file`, `worktree_merge`, `with_view`, `at_head` | `orchestrator/review.lua` |
+| `inline` | `translate`, `line_in` | `shell/file_pane.lua`, `orchestrator/review.lua` |
+| `content` (new) | `of_buffer`, `text` | `orchestrator/review.lua` |
+| `compose` (new) | where a comment may be written: `origin`, `refusal`, `on_file`, `unanchored` | `orchestrator/comments.lua` |
+| `drafts`, `notes` | which item a key resumes, and a note's start, save and rebase (`resume`, `start`, `as_draft`, `follow`) | `orchestrator/comments.lua` |
+| `submit` | `record_of`, `replacement` (ADR-0005), `holds_body` | `orchestrator/comments.lua` |
 
 The same rule covers placement (`core/placement.lua`, ADR-0031, `0031-one-placement-rule-and-the-item-drift.md`) and hunk derivation (`drift.changes` and `hunks.from_lines`, ADR-0006).
 
@@ -61,12 +65,12 @@ The same rule covers placement (`core/placement.lua`, ADR-0031, `0031-one-placem
 - **Neovim helpers the purity scan refuses.** `git_parse.version` takes `vim.version.parse` as an argument.
 
 ### Two timestamp readers
-The plan expected `time.parse_utc` to replace the `epoch` function in `shell/gh.lua` if the two agreed on every input. They do not: `epoch` also read a fraction with no digits (`:00.Z`) or no point (`:00123Z`). `parse_utc_lenient` keeps those two spellings for mutations. It drops the fraction and calls `parse_utc`, which alone holds the date rule.
+The plan expected `time.parse_utc` to replace the `epoch` function in `shell/gh.lua` if the two agreed on every input. They do not: `epoch` also read a fraction with no digits (`:00.Z`) or no point (`:00123Z`). `parse_utc_lenient` keeps those two spellings for a posted review's `submittedAt` only; a reply's `createdAt` goes through `parse_utc`, as every other comment's does. It drops the fraction and calls `parse_utc`, which alone holds the date rule.
 
 ### How the tests moved
 
 - **Replace, don't layer (FR-009).** A moved rule's cases are plain-string or plain-table tests in `tests/core/`. The edge specs keep tests of effects: processes, timeouts, locks, files and refs.
-- **Oracles.** Where the spec asks for the same result as before the move, the former code is kept inside the test file only, and a property compares it with the core on generated input. `gh_mutation_spec`, `time_spec`, `store_merge_spec` and `hunks_spec` hold such oracles. `submit_spec` holds a reference model of `replacement` and `record_of`: the former steps restated to give the new answers, not copied.
+- **Oracles.** Where the spec asks for the same result as before the move, the former code is kept inside the test file only, and a property compares it with the core on generated input. `time_spec`, `store_merge_spec` and `hunks_spec` hold such oracles. `gh_mutation_spec` restates the rules of `ending` and `posted_review` since they were corrected. `submit_spec` holds a reference model of `replacement` and `record_of`: the former steps restated to give the new answers, not copied.
 - **The scan.** `tests/architecture/core_tests_spec.lua` reads the specs' tokens and enforces three things:
   - Each spec in `MOVED_RULE_SPECS` requires only `lookout.core.*`, `core.support.*` and a short list of pure helpers. It reaches no process, buffer or temporary file, directly or through a name that would hide one. A listed spec that is missing fails.
   - The helpers those specs may require meet the same rules, except that `support.display` may read a window's config.

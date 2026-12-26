@@ -39,7 +39,7 @@ The forces were these. The set must be closed, so that notification text, the on
   - `local_failed{op, detail}`
 
   `QuietError` is the first three kinds. `LoudError` is the other ten. `ErrorKind = QuietKind | LoudKind` is the key of the once-per-kind notice, except that `local_failed` is keyed by its op's family too (below).
-- **The notice key** (`lua/lookout/core/notice.lua`): `notice.key(e)` is `e.kind` for every loud kind but `local_failed`, whose key is `local_failed:<family>`. `notice.family(op)` sorts an op into a closed set of four: `input` (`config`, `repo.override`, `path.<parser>`, `object_need`), `store` (`store.<op>`), `lock`, and `other` for every other local operation. `notify.background` decides on that key.
+- **The notice key** (`lua/lookout/core/notice.lua`): `notice.key(e)` is `e.kind` for every loud kind but `local_failed`, whose key is `local_failed:<family>`. `notice.family(op)` sorts an op into a closed set of five: `input` (`config`, `repo.override`, `path.<parser>`, `object_need`), `store` (`store.<op>`), `lock`, `guess` (a default branch lookout had to guess), and `other` for every other local operation. `notify.background` decides on that key.
 - **One line per kind** (`lua/lookout/core/result.lua`): the `LINE` table has exactly the 13 keys. `describe(e)` prefixes `lookout: ` and sanitizes and single-lines every interpolated field (ADR-0008). `split(e)` answers `{kind = "quiet" | "loud", error}`. Both raise on a kind outside the set: that is a defect, never a new kind.
 - **Consumers take the narrow type.**
   - `notify.background` (`lua/lookout/shell/notify.lua`) accepts only a `LoudError` and raises on a quiet one.
@@ -50,9 +50,9 @@ The forces were these. The set must be closed, so that notification text, the on
   - a lock wait past 2 s, or no LuaJIT `ffi` (`op = "lock"`)
   - CAS moves under `refs/lookout/`
   - a local git command's unexpected exit, or a timeout past `git_ms` (`shell/git.lua`)
-  - a process that cannot start or passes the output cap (`shell/process.lua`)
+  - a process that cannot start or passes the output cap (`shell/process.lua`), except a reply or resolve whose gh ran: that is `fetch_failed` with the may-have-posted note
   - a `core/gitcmd.lua` refusal, returned as a `Result` and never raised (`op = "gitcmd.<op>"`)
-- **`fetch_failed`** covers every network read of GitHub or the remote, timeouts included: a `git fetch` past `fetch_ms` (`from = "remote"`), and a gh read, reply or resolve past `gh_ms` (`from = "github"`). An unknown submission outcome is `submit_unknown` (ADR-0005), never `fetch_failed`.
+- **`fetch_failed`** covers every network read of GitHub or the remote, timeouts included: a `git fetch` past `fetch_ms` (`from = "remote"`), and a gh read, reply or resolve past `gh_ms` (`from = "github"`). Comments shows an unknown submission outcome as `submit_unknown` (ADR-0005). The gh port answers `submit_unknown` itself for a timeout or an undecided error, and the classified cause (`fetch_failed`, `gh_unauthenticated`) for a run that failed another way; Comments then shows the `submit_unknown` line followed by that cause.
 - **Not an error kind:** an invalid `:Review` argument. `core/target.parse` returns `{kind = "invalid", usage}`, and its single usage line lists the accepted forms (FR-022).
 - **Guard:** `tests/acceptance/safety_spec.lua` triggers each kind through production. Its 13-kind testcase also checks that `QuietKind`/`LoudKind` list exactly their half's variant kinds and that `split` puts every kind in its declared half.
 
@@ -72,7 +72,7 @@ The forces were these. The set must be closed, so that notification text, the on
   - unparseable `check-attr` output (`core/generated.lua`, `op = "check_attr"`)
   - an empty `ObjectNeed` (`core/object_need.lua`)
 
-  One notice key for all of them would let a background config error hide a later background store or lock error for the rest of the session, and the user would keep writing drafts that are not being saved. The notice key therefore carries the op's family: a refused input, the review store, its lock, and everything else each notice once per session. Two failures of one family still share a notice; `op` and `detail` carry the only finer distinction, and a new op lands in `other` unless `notice.family` names it.
+  One notice key for all of them would let a background config error hide a later background store or lock error for the rest of the session, and the user would keep writing drafts that are not being saved. The notice key therefore carries the op's family: a refused input, the review store, its lock, a guessed default branch, and everything else each notice once per session. Two failures of one family still share a notice; `op` and `detail` carry the only finer distinction, and a new op lands in `other` unless `notice.family` names it.
 - LuaLS cannot derive a union of `kind` literals, so `QuietKind`/`LoudKind` repeat the variants' literals by hand. Only the safety_spec testcase stops them from drifting apart.
 - `index_machine` calls `result.split` through `pcall`, so an error outside the set becomes an illegal step there instead of a raised defect. That is a deliberate local departure from "raise on unknown kind", and the step does not vanish: the illegal answer carries the cause (`error kind outside the closed set: <kind>`), and the Session raises it with its event and state. The Session's flow handler writes that raise, traceback included, to the Session's ring log and answers the refresh `local_failed{op = "refresh"}`, which is shown like any other failure.
 - A reply or resolve that times out is `fetch_failed`, not `reply_refused`. `reply_refused` is reserved for GitHub's explicit refusal with a reason.

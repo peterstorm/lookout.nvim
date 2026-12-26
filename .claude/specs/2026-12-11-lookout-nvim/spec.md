@@ -237,7 +237,7 @@ questions, through relay.nvim, when relay is installed.
 **Why this priority:** Fifth delivery step. relay is optional, and the review is useful without an agent.
 
 **Acceptance Scenarios:**
-- AS-070: Given relay is installed and I am in a checked-out review file (or a catch-up or branch review on real files), When I send a selection of lines 40-62 with relay's keys, Then the agent receives a reference to `src/auth.ts:40-62` plus a context line naming the PR number, title, author, base commit and head commit, and how to see that diff
+- AS-070: Given relay is installed and I am in a checked-out review file (or a catch-up or branch review on real files), When I send a selection of lines 40-62 with relay's keys, Then the agent receives a reference to lines 40-62 of the file I am in (named relative to Neovim's directory when under it, else by its absolute path; its lines as text when it has unsaved edits) plus a context line naming the PR number, title, author, base commit and head commit, and how to see that diff
 - AS-071: Given relay is installed and I am in a read-only PR file, When I send a selection, Then the agent receives text whose origin is `#142:src/auth.ts:40-62 (head <sha>)`, the hunk as a diff, and the same context line
 - AS-072: Given I send a GitHub thread, When the agent receives it, Then every quoted comment is introduced as `Written by @<author> on GitHub, not by me:`
 - AS-073: Given relay is not installed, When I use lookout, Then every other feature works and no error about relay appears
@@ -346,7 +346,7 @@ questions, through relay.nvim, when relay is installed.
 - FR-101: Each persisted write MUST be all or nothing: an interrupted write leaves the previous state intact
 - FR-102: Before posting a review, System MUST record what it is about to submit, so an unknown outcome can be resolved on the next attempt. The record is cleared once the outcome is known
 - FR-103: Downloaded PR content for PRs that are no longer open MUST be removed on the next refresh. A refresh MUST download content only for PRs whose head changed since the previous refresh
-- FR-104: Commit → PR lookups MUST be remembered permanently by commit, because a commit's PR never changes
+- FR-104: Commit → PR lookups MUST be remembered permanently by commit: the PR that merged a commit never changes. A commit can enter further PRs, so a later answer is joined to the stored one
 - FR-105: A draft MUST keep, with it, enough of the code it was written against to quote that code when it becomes outdated
 - FR-106: Review state (drafts, viewed marks, local notes) of PRs that close or merge MUST be kept indefinitely, so merged-PR reviews keep their viewed marks and unsent drafts are never lost. On the first refresh after a PR closes or merges, System MUST remove that PR's private checkout automatically if it has no uncommitted changes. A private checkout with uncommitted changes MUST be kept and MUST be listed by the health check
 - FR-107: Local notes on targets with no PR MUST be copyable as markdown and MUST persist across sessions like drafts. They are found again by target: by commit SHA for a commit review; by branch for a branch review, where notes follow the code as the branch moves and notes whose lines are gone are listed as outdated (FR-053 rules); and by branch plus start point for a catch-up, until that catch-up is marked done

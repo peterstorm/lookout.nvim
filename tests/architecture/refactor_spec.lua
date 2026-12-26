@@ -350,9 +350,6 @@ describe("SC-007: the retired names", function()
   end)
 end)
 
----Annotated but declared nowhere before the refactor began (add7b10), so no new diagnostic.
-local UNDECLARED_BEFORE = { ["lookout.FileStatus"] = true }
-
 ---The `lookout.*` types a source's annotations (`---@`, `---|`) declare and use. A type's last segment
 ---starts with a capital, which tells it from a module's name in the prose beside it.
 ---@param src string
@@ -391,7 +388,7 @@ local function undeclared(srcs)
   end
   local out = {}
   for at, name in pairs(used) do
-    if not (declared[name] or UNDECLARED_BEFORE[name]) then
+    if not declared[name] then
       out[#out + 1] = at
     end
   end

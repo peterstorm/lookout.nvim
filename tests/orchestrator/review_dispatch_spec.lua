@@ -196,6 +196,7 @@ describe("Review:dispatch", function()
     eq({ 2, 5, 2 }, walked, "each <CR> goes to the next change, the last wrapping to the first")
 
     -- a key pressed in the pane tells Review where its cursor is; t keeps that line
+    w.view.pane_line = 3
     w.review:dispatch(tab, "toggle_layout", { tab = tab, buf_kind = "object", line = 3 })
     w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
     eq(5, last_shown(w).line, "the next change after the pane's line 3")
@@ -599,5 +600,374 @@ describe("Review:dispatch", function()
     truthy(w.notes[1].msg:find("is not a readable file", 1, true), w.notes[1].msg)
     eq({}, w.view.closed)
     truthy(w.review:handle(tab) ~= nil, "the review is still open")
+  end)
+end)
+
+-- group.view-after-load ----------------------------------------------------------------------------------
+
+describe("group.view-after-load: narrow, widen and interdiff change the view with the files read for it", function()
+  local failed = { kind = "local_failed", op = "diff_files", detail = "bad object" }
+  local said = { { msg = result.describe(failed), level = vim.log.levels.ERROR } }
+
+  local function commit_ctx(tab, commit)
+    return { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = commit } }
+  end
+
+  it("a commit whose files cannot be read leaves the whole review as it was, and the same key tries again", function()
+    local w = world()
+    local tab = open_pr(w)
+    local before, draws = texts(w.view.panels[tab]), w.view.draws
+    w.objects.diff_files_error = failed
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    eq(said, w.notes)
+    eq(before, texts(w.view.panels[tab]), "the panel still shows the whole PR")
+    eq(draws, w.view.draws, "nothing changed: nothing is redrawn")
+    w.review:reload_state(tab)
+    eq(before, texts(w.view.panels[tab]), "a later redraw names the view whose files it lists")
+    w.review:dispatch(tab, "open", file_ctx(tab, "src/b.lua"))
+    eq({ "src/b.lua", HEAD }, { last_shown(w).file.path, last_shown(w).file.sha }, "the files stay the whole PR's")
+
+    w.objects.diff_files_error = nil
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    truthy(has_line(w.view.panels[tab], "Narrowed to " .. short(C2)), vim.inspect(texts(w.view.panels[tab])))
+    eq(said, w.notes)
+  end)
+
+  it("a commit whose files cannot be read inside another commit's view keeps that commit's files", function()
+    local w = world()
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    local before = texts(w.view.panels[tab])
+    w.objects.diff_files_error = failed
+    w.review:dispatch(tab, "open", commit_ctx(tab, C1))
+    eq(before, texts(w.view.panels[tab]))
+    w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
+    eq(C2, last_shown(w).file.sha, "the file is C2's, as the panel says")
+    w.review:dispatch(tab, "widen", panel_ctx(tab))
+    truthy(has_line(w.view.panels[tab], "src/b.lua"), "<BS> still widens")
+  end)
+
+  it("while a commit's files are read, a redraw still shows the view it had", function()
+    local w = world()
+    local tab = open_pr(w)
+    local before = texts(w.view.panels[tab])
+    w.g.holding.diff_files = true
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    w.review:reload_state(tab)
+    eq(before, texts(w.view.panels[tab]))
+    w.g.release()
+    truthy(has_line(w.view.panels[tab], "Narrowed to " .. short(C2)), vim.inspect(texts(w.view.panels[tab])))
+    truthy(not has_line(w.view.panels[tab], "src/b.lua"), "the commit's files with its view")
+  end)
+
+  it("the same commit pressed twice while its files are read reads them once", function()
+    local w = world()
+    local tab = open_pr(w)
+    w.g.holding.diff_files = true
+    local reads = #w.objects.named("diff_files")
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    eq(reads + 1, #w.objects.named("diff_files"))
+    w.g.release()
+    truthy(has_line(w.view.panels[tab], "Narrowed to " .. short(C2)), vim.inspect(texts(w.view.panels[tab])))
+  end)
+
+  it("an interdiff that cannot be computed leaves the whole review as it was, and i tries again", function()
+    local w = world()
+    w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
+    w.interdiff_answer = err(failed)
+    local tab = open_pr(w)
+    local before = texts(w.view.panels[tab])
+    w.review:dispatch(tab, "interdiff", panel_ctx(tab))
+    eq(said, w.notes)
+    w.review:reload_state(tab)
+    eq(before, texts(w.view.panels[tab]), "no interdiff header over the whole PR's files")
+
+    w.interdiff_answer = ok({ diffs = { w.objects.diffs[key(MB, HEAD)][1] }, rebased = false })
+    w.review:dispatch(tab, "interdiff", panel_ctx(tab))
+    eq(2, #w.interdiff_calls, "i asks again")
+    truthy(has_line(w.view.panels[tab], "Interdiff  "), vim.inspect(texts(w.view.panels[tab])))
+  end)
+
+  it("a view key on a review whose files could not be read changes nothing", function()
+    local w = world()
+    w.objects.diff_files_error = failed
+    local tab = open_pr(w)
+    local before = texts(w.view.panels[tab])
+    w.objects.diff_files_error = nil
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    w.review:reload_state(tab)
+    eq(before, texts(w.view.panels[tab]))
+  end)
+
+  it("an interdiff that fails after a later view superseded it says nothing", function()
+    local w = world()
+    w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
+    local answer ---@type lookout.Callback<any>?
+    function w.interdiff.compute(_, _, _, _, _, cb)
+      answer = cb
+    end
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "interdiff", panel_ctx(tab))
+    w.review:dispatch(tab, "open", commit_ctx(tab, C2))
+    local before = texts(w.view.panels[tab])
+    assert(answer, "Interdiff is asked")(err(failed))
+    eq({}, w.notes)
+    eq(before, texts(w.view.panels[tab]))
+  end)
+end)
+
+-- <Space> ------------------------------------------------------------------------------------------------
+
+describe("Review:dispatch: <Space>", function()
+  it("in a narrowed view marks the file at its blob at the PR's head, so the whole PR shows it viewed too", function()
+    local w = world()
+    w.objects.changes[key(C1, C2)] = { { path = "src/a.lua", status = "M", blob = sha(0xa9) } } -- C2's own, later changed
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq(BLOB_A, w.store.saves[1].viewed["src/a.lua"].value.blob)
+    truthy(has_line(w.view.panels[tab], "✓ M src/a.lua"), vim.inspect(texts(w.view.panels[tab])))
+    w.review:dispatch(tab, "widen", panel_ctx(tab))
+    truthy(has_line(w.view.panels[tab], "✓ M src/a.lua"), vim.inspect(texts(w.view.panels[tab])))
+  end)
+
+  it("whose save fails records nothing and moves nowhere: the pane keeps its file and the panel cursor is back on it", function()
+    local w = world()
+    local tab = open_pr(w)
+    local failed = { kind = "local_failed", op = "store", detail = "the lock is held" }
+    local save = w.store.save
+    function w.store.save(_, _, _, cb)
+      cb(err(failed))
+    end
+    local shown = #w.view.shown
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    eq({}, w.reviewed.records, "a mark that is not stored is no review work")
+    eq(shown, #w.view.shown, "the next file does not open")
+    local last = w.view.log[#w.view.log]
+    local row = line_where(last.lines, function(a)
+      return a.kind == "file" and a.path == "src/a.lua"
+    end)
+    eq({ "panel", row }, { last.what, last.cursor })
+    -- the tab's document keeps the mark, as it keeps a draft whose save failed: the next save stores both
+    truthy(has_line(last.lines, "✓ M src/a.lua"), vim.inspect(texts(last.lines)))
+    eq({ { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes)
+
+    w.store.save = save
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/b.lua"))
+    eq({ { pr = 142, head = HEAD, old = nil } }, w.reviewed.records, "the next mark saved records the head")
+    truthy(w.store.saves[1].viewed["src/a.lua"], "and stores the first")
+  end)
+
+  it("whose save fails after a later key opened another file leaves that file and the panel cursor alone", function()
+    local w = world()
+    local tab = open_pr(w)
+    local answer
+    function w.store.save(_, _, _, cb)
+      answer = cb
+    end
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    w.review:dispatch(tab, "open", file_ctx(tab, "yarn.lock"))
+    local before = #w.view.log
+    assert(answer, "<Space> saves")(err({ kind = "local_failed", op = "store", detail = "the lock is held" }))
+    eq("yarn.lock", last_shown(w).file.path)
+    for i = before + 1, #w.view.log do
+      eq(nil, w.view.log[i].cursor)
+    end
+  end)
+end)
+
+-- gx with no opener --------------------------------------------------------------------------------------
+
+describe("Review:dispatch: gx where nothing opens a URL", function()
+  it("says so once at ERROR with the URL, so it can be copied", function()
+    local w = world()
+    w.no_opener = "vim.ui.open: no handler found (tried `wslview`,\n`explorer.exe`)"
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "browse", panel_ctx(tab))
+    eq({}, w.notes, "a line with no URL opens none")
+    w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "target" } })
+    eq(1, #w.notes)
+    eq(vim.log.levels.ERROR, w.notes[1].level)
+    local msg = w.notes[1].msg
+    truthy(msg:find("https://github.com/o/r/pull/142", 1, true) and msg:find("no handler found", 1, true), msg)
+    eq(nil, msg:find("\n", 1, true), "one line")
+  end)
+end)
+
+-- <CR> on a real file that moved on ------------------------------------------------------------------------
+
+describe("Review:dispatch: <CR> walking the changes of a real file that moved on from the PR's head", function()
+  it("goes on from the pane's line among the changes the pane drew, asking for the head's line of each", function()
+    local w = world()
+    w.objects.files[MB]["src/a.lua"] = { "one", "two", "three", "four", "five" }
+    w.objects.files[HEAD]["src/a.lua"] = { "one", "TWO", "three", "four", "FIVE" }
+    w.head = { kind = "branch", name = "feature/auth", oid = HEAD }
+    local show_file = w.view.show_file
+    function w.view.show_file(tab, file, layout, line)
+      local shown = show_file(tab, file, layout, line)
+      -- the user's file has ten lines more on top
+      shown.stops = { { line = 12, version = 2 }, { line = 15, version = 5 } }
+      shown.line = (line or 1) + 10
+      return shown
+    end
+    local tab = open_pr(w)
+    eq({ "worktree", w.objects.files[HEAD]["src/a.lua"] }, { last_shown(w).file.kind, last_shown(w).file.lines })
+    local walked = {}
+    for _ = 1, 3 do
+      w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
+      walked[#walked + 1] = last_shown(w).line
+    end
+    eq({ 2, 5, 2 }, walked)
+  end)
+end)
+
+-- R ------------------------------------------------------------------------------------------------------
+
+describe("Review:dispatch: R takes what changed and what was missing", function()
+  local NEW_BASE = sha(0xbb)
+  local failed = { kind = "local_failed", op = "diff_files", detail = "timed out" }
+
+  it("a PR whose base moved is loaded again, its diff from the new merge base", function()
+    local w = world()
+    local tab = open_pr(w)
+    w.objects.bases[key(NEW_BASE, HEAD)] = C1
+    w.objects.changes[key(C1, HEAD)] = { { path = "src/b.lua", status = "A", blob = sha(0xb1) } }
+    w.targets.answers[2] = ok(pr_target(OPEN, { base_oid = NEW_BASE }))
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    truthy(has_line(w.view.panels[tab], "src/b.lua"), vim.inspect(texts(w.view.panels[tab])))
+    truthy(not has_line(w.view.panels[tab], "src/a.lua"), "src/a.lua is no change from the new merge base")
+  end)
+
+  it("files that could not be read are read again at the same head", function()
+    local w = world()
+    w.objects.diff_files_error = failed
+    local tab = open_pr(w)
+    eq(1, #w.notes)
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    eq(2, #w.notes, "still failing: said again")
+    w.objects.diff_files_error = nil
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    truthy(has_line(w.view.panels[tab], "Files  0/3 viewed"), vim.inspect(texts(w.view.panels[tab])))
+    eq("src/a.lua", last_shown(w).file.path)
+    eq(2, #w.notes)
+  end)
+
+  it("files that could not be read are read again without GitHub too: rate limited, failing, or a branch with no PR", function()
+    for name, case in pairs({
+      ["rate limited"] = { notes = 1, break_it = function(w)
+        w.refresh_answer = err({ kind = "rate_limited", reset_at = NOW + 60 })
+      end },
+      failing = { notes = 2, break_it = function(w)
+        w.targets.answers[2] = err({ kind = "fetch_failed", from = "github", op = "pr", detail = "HTTP 502" })
+      end },
+      branch = { notes = 1, branch = true, break_it = function() end },
+    }) do
+      local w = case.branch and W.branch_world() or world()
+      w.index = { kind = "fresh", index = { prs = {}, total_open = 0, shown = 0 }, at = NOW, tried_at = NOW }
+      w.objects.diff_files_error = failed
+      w.new():open(case.branch and { kind = "default" } or { kind = "pr", number = 142 })
+      local tab = w.view.tabs[1]
+      truthy(not has_line(w.view.panels[tab], "Files"), name)
+      w.objects.diff_files_error = nil
+      case.break_it(w)
+      w.review:dispatch(tab, "refresh", panel_ctx(tab))
+      truthy(has_line(w.view.panels[tab], "M src/a.lua"), name .. ": " .. vim.inspect(texts(w.view.panels[tab])))
+      eq(case.notes, #w.notes, name .. ": " .. vim.inspect(w.notes))
+    end
+  end)
+
+  it("the description is the PR's as it is now, on the same head and on a new one", function()
+    local NEW = sha(0x77)
+    for name, over in pairs({ same = {}, pushed = { head_oid = NEW } }) do
+      local w = world()
+      w.objects.bases[key(BASE, NEW)] = MB
+      local tab = open_pr(w)
+      w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 3, action = { kind = "toggle", section = "description" } })
+      truthy(has_line(w.view.panels[tab], "Line two"), vim.inspect(texts(w.view.panels[tab])))
+      w.targets.answers[2] = ok(pr_target(OPEN, vim.tbl_extend("force", { body = "Rewritten" }, over)))
+      w.review:dispatch(tab, "refresh", panel_ctx(tab))
+      truthy(has_line(w.view.panels[tab], "Rewritten"), name .. ": " .. vim.inspect(texts(w.view.panels[tab])))
+      truthy(not has_line(w.view.panels[tab], "Line two"), name)
+    end
+  end)
+end)
+
+describe("Review:dispatch: R while the review is still loading", function()
+  local NEW = sha(0x77)
+
+  ---Holds each head's `diff_files` on its own; answers the function that lets one through.
+  local function held_by_head(w)
+    local out = {}
+    w.g.run = function(name, answer)
+      local calls = w.objects.named("diff_files")
+      if name == "diff_files" then
+        out[calls[#calls].args[2]] = answer
+      else
+        answer()
+      end
+    end
+    return function(head)
+      assert(out[head], "no diff_files of " .. head .. " is out")()
+    end
+  end
+
+  ---PR #142 pushed to NEW, which changes src/c.lua alone.
+  local function pushed(w)
+    w.objects.bases[key(BASE, NEW)] = MB
+    w.objects.changes[key(MB, NEW)] = { { path = "src/c.lua", status = "A", blob = sha(0xc2) } }
+    w.objects.files[NEW] = { ["src/c.lua"] = { "c" } }
+    w.targets.answers[2] = ok(pr_target(OPEN, { head_oid = NEW }))
+  end
+
+  it("an older head's load that ends last changes nothing, whether it answers or fails", function()
+    for _, fails in ipairs({ false, true }) do
+      local w = world()
+      pushed(w)
+      local let = held_by_head(w)
+      local tab = open_pr(w)
+      w.review:dispatch(tab, "refresh", panel_ctx(tab))
+      let(NEW)
+      local drawn = texts(w.view.panels[tab])
+      truthy(has_line(w.view.panels[tab], "A src/c.lua"), vim.inspect(drawn))
+      local log = #w.view.log
+      if fails then
+        w.objects.diff_files_error = { kind = "local_failed", op = "diff_files", detail = "timed out" }
+      end
+      let(HEAD)
+      eq({ log, {} }, { #w.view.log, w.notes })
+      w.review:reload_state(tab)
+      eq(drawn, texts(w.view.panels[tab]), "the later head's files stay")
+      w.review:dispatch(tab, "open", file_ctx(tab, "src/c.lua"))
+      eq({ "src/c.lua", NEW }, { last_shown(w).file.path, last_shown(w).file.sha })
+    end
+  end)
+
+  it("the same head lets the load that is out finish, and draws once with it", function()
+    local w = world()
+    local let = held_by_head(w)
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    eq(1, #w.objects.named("diff_files"), "the files are read once")
+    eq({}, w.view.log)
+    let(HEAD)
+    truthy(has_line(w.view.panels[tab], "Files  0/3 viewed"), vim.inspect(texts(w.view.panels[tab])))
+    eq({}, w.notes)
+  end)
+
+  it("of two R, the earlier one's older answer coming last is not taken", function()
+    local w = world()
+    pushed(w)
+    local tab = open_pr(w)
+    local waiting = {}
+    function w.targets.resolve(_, _, cb)
+      waiting[#waiting + 1] = cb
+    end
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    waiting[2](ok(pr_target(OPEN, { head_oid = NEW })))
+    waiting[1](ok(pr_target(OPEN)))
+    eq(NEW, w.review:handle(tab).target.pr.head_oid)
+    truthy(has_line(w.view.panels[tab], "A src/c.lua"), vim.inspect(texts(w.view.panels[tab])))
   end)
 end)

@@ -15,10 +15,14 @@
 --     ]t / [t visit the signed lines.
 -- The head is an object buffer (shell/object_buf) or a worktree's real file, loaded through
 -- safe_buf.load_file as the user's own buffer: its modelines follow the user's 'modeline' (AD-8 covers
--- buffers lookout creates, not real files in private worktrees). Hunk starts and signs are
--- extmarks, so on an editable worktree file the jumps follow the user's edits as the marks do. A buffer
+-- buffers lookout creates, not real files in private worktrees). A real file may have moved on from the
+-- version reviewed (local commits, unsaved edits): each time it is shown, the render is drawn translated to
+-- the lines it holds (core/inline.translate), and the line asked for goes with it. Hunk starts and signs
+-- are extmarks, so on an editable worktree file the jumps follow the user's edits as the marks do. A buffer
 -- the pane stops showing loses every mark the pane drew on it; its unsaved edits stay.
 
+local content = require("lookout.core.content")
+local inline = require("lookout.core.inline")
 local object_buf = require("lookout.shell.object_buf")
 local safe_buf = require("lookout.shell.safe_buf")
 local tab = require("lookout.shell.tab")
@@ -44,16 +48,11 @@ local SIGN = {
 ---stays open so signs coming and going do not shift the text.
 local PANE_OPTIONS = { foldmethod = "manual", foldenable = true, foldlevel = 0, signcolumn = "yes" }
 
----What a tab's pane shows: the file, the buffer holding its head and, in split mode only, the base's
----window and buffer.
+---What a tab's pane shows: the file, its render as drawn, the buffer holding its head and, in split mode
+---only, the base's window and buffer.
 ---@alias lookout.file_pane.Shown
----| { layout: "inline", file: lookout.PaneFile, head: integer }
----| { layout: "split", file: lookout.PaneFile, head: integer, base: { win: integer, buf: integer } }
-
----What show_file put on screen: the head's buffer and, in split mode, the base's.
----@class lookout.file_pane.Buffers
----@field head integer
----@field base integer?
+---| { layout: "inline", file: lookout.PaneFile, drawn: lookout.InlineRender, head: integer }
+---| { layout: "split", file: lookout.PaneFile, drawn: lookout.InlineRender, head: integer, base: { win: integer, buf: integer } }
 
 ---The cursor line and the render's open folds (by range) of a path shown before.
 ---@class lookout.file_pane.Carry
@@ -169,14 +168,12 @@ local function unsplit(page, shown)
   end
 end
 
----Anchors ]c / [c on `buf`: a mark on each of `lines`, a line past the buffer's end (an edited worktree
----file) on its last line.
+---Anchors ]c / [c on `buf`: a mark on each of `lines`.
 ---@param buf integer
 ---@param lines integer[]
 local function draw_hunks(buf, lines)
-  local count = vim.api.nvim_buf_line_count(buf)
   for _, line in ipairs(lines) do
-    vim.api.nvim_buf_set_extmark(buf, HUNKS, math.min(line, count) - 1, 0, {})
+    vim.api.nvim_buf_set_extmark(buf, HUNKS, line - 1, 0, {})
   end
 end
 
@@ -273,8 +270,18 @@ end
 
 -- Drawing ------------------------------------------------------------------------------------------------
 
----Draws `render` inline on `buf`: deleted lines, added lines and changed words. Marks past the buffer's
----end (an edited worktree file) are clamped or left out.
+---The lines `head` holds: a real file's as they are now, unsaved edits included, else the version's own.
+---@param file lookout.PaneFile
+---@param head integer
+---@return string[]
+local function lines_now(file, head)
+  if file.kind == "object" then
+    return file.lines
+  end
+  return content.of_buffer(vim.api.nvim_buf_get_lines(head, 0, -1, true), file.lines)
+end
+
+---Draws `render` inline on `buf`: deleted lines, added lines and changed words.
 ---@param buf integer
 ---@param render lookout.InlineRender
 local function draw_inline(buf, render)
@@ -288,9 +295,7 @@ local function draw_inline(buf, render)
     })
   end
   for _, line in ipairs(render.added) do
-    if line <= count then
-      vim.api.nvim_buf_set_extmark(buf, INLINE, line - 1, 0, { line_hl_group = ADDED_HL })
-    end
+    vim.api.nvim_buf_set_extmark(buf, INLINE, line - 1, 0, { line_hl_group = ADDED_HL })
   end
   for _, w in ipairs(render.words) do
     local len = #(lines[w.line] or "")
@@ -377,18 +382,19 @@ function FilePane:forget_closed()
   end
 end
 
----Shows `file` in `page`'s pane, inline or split (ReviewViewPort.show_file). The cursor goes to `line`
----(clamped to the file); without one, showing the path the pane already shows keeps its cursor line and
----the folds the user opened, in either layout, and another path starts at line 1 with every fold
----closed. The path's signs are drawn. The cursor stays in the pane when it was there (in either split
----window). Answers the buffers shown, or nil, doing nothing, for a tab that is gone or not a review tab.
+---Shows `file` in `page`'s pane, inline or split (ReviewViewPort.show_file). The cursor goes to `line` of
+---the version reviewed, wherever a real file has it now; without one, showing the path the pane already
+---shows keeps its cursor line and the folds the user opened, in either layout, and another path starts at
+---line 1 with every fold closed. The path's signs are drawn. The cursor stays in the pane when it was
+---there (in either split window). Answers what the pane shows now, its cursor line and stops in the
+---buffer's lines, or nil, doing nothing, for a tab that is gone or not a review tab.
 ---Raises when object_buf or Neovim refuses, before anything shown changes: the pane, its marks and what
 ---it keeps stay as they were, and no buffer or window this call made is left.
 ---@param page integer
 ---@param file lookout.PaneFile
 ---@param layout "inline"|"split"
 ---@param line integer?
----@return lookout.file_pane.Buffers?
+---@return lookout.PaneShown?
 function FilePane:show_file(page, file, layout, line)
   self:forget_closed()
   local current = vim.api.nvim_get_current_win()
@@ -401,7 +407,7 @@ function FilePane:show_file(page, file, layout, line)
     local prev_win = head_window(page, prev)
     in_pane = current == prev_win or (prev.layout == "split" and current == prev.base.win)
     if prev_win and prev.file.path == file.path then
-      carry = capture(prev_win, prev.file.render)
+      carry = capture(prev_win, prev.drawn)
     end
   end
 
@@ -424,12 +430,14 @@ function FilePane:show_file(page, file, layout, line)
     end
   end
   show(win, head)
-  self.shown[page] = base and { layout = "split", file = file, head = head, base = base }
-    or { layout = "inline", file = file, head = head }
+  local now = lines_now(file, head)
+  local drawn, stops = inline.translate(file.render, file.lines, now)
+  self.shown[page] = base and { layout = "split", file = file, drawn = drawn, head = head, base = base }
+    or { layout = "inline", file = file, drawn = drawn, head = head }
 
   vim.api.nvim_buf_clear_namespace(head, INLINE, 0, -1)
   vim.api.nvim_buf_clear_namespace(head, HUNKS, 0, -1)
-  draw_hunks(head, file.render.hunks)
+  draw_hunks(head, drawn.hunks)
   if base then
     for _, w in ipairs({ base.win, win }) do
       vim.api.nvim_win_call(w, function()
@@ -437,17 +445,19 @@ function FilePane:show_file(page, file, layout, line)
       end)
     end
   else
-    draw_inline(head, file.render)
+    draw_inline(head, drawn)
   end
   set_local(win, PANE_OPTIONS)
-  fold(win, file.render.folds, carry and carry.open or {})
+  fold(win, drawn.folds, carry and carry.open or {})
   local count = vim.api.nvim_buf_line_count(head)
-  vim.api.nvim_win_set_cursor(win, { math.max(1, math.min(line or (carry and carry.line) or 1, count)), 0 })
+  local at = line and inline.line_in(file.lines, now, line) or carry and carry.line or 1
+  at = math.max(1, math.min(at, count))
+  vim.api.nvim_win_set_cursor(win, { at, 0 })
   draw_signs(head, (self.signs[page] or {})[file.path] or {})
   if in_pane then
     vim.api.nvim_set_current_win(win)
   end
-  return { head = head, base = base and base.buf }
+  return { head = head, base = base and base.buf, line = at, stops = stops }
 end
 
 ---Keeps `signs` as `path`'s signs in `page` (SignsView.set), replacing earlier ones, and draws them now

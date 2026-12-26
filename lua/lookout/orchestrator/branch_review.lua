@@ -22,6 +22,7 @@
 -- Pure, for Review to call as a branch review opens (AS-069), with no buffer edited yet:
 --   diff(path, base, lines)        the diff on_change answers for those lines
 
+local content = require("lookout.core.content")
 local hunks = require("lookout.core.hunks")
 local need = require("lookout.core.object_need")
 local placement = require("lookout.core.placement")
@@ -31,19 +32,13 @@ local M = {}
 
 -- Pure: the diff ----------------------------------------------------------------------------------------
 
----Buffer lines as file content: a buffer always has a line, so an empty file is one empty line.
----@param lines string[]
----@return string[]
-local function content(lines)
-  return (#lines == 1 and lines[1] == "") and {} or lines
-end
 
 ---@param path lookout.RepoPath
 ---@param base string[]?  the file at the merge base; nil when the merge base lacks it
 ---@param lines string[]  the buffer's lines
 ---@return lookout.FileDiff
 function M.diff(path, base, lines)
-  return { path = path, status = base and "M" or "A", binary = false, hunks = hunks.from_lines(base or {}, content(lines)) }
+  return { path = path, status = base and "M" or "A", binary = false, hunks = hunks.from_lines(base or {}, content.of_buffer(lines, base)) }
 end
 
 -- Shell -------------------------------------------------------------------------------------------------------

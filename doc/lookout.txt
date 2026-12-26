@@ -145,8 +145,9 @@ change against your lines. It takes the cursor. Its keys are
 :Review [{target}]
     Opens a review tab (|lookout-review|) of {target} in the current
     directory's repository. Without {target}:
-    - on a branch with an open PR, that PR (lookout first waits for the PR
-      index when it has none yet);
+    - on a branch with an open PR, that PR. A PR from a fork counts only
+      when its head is checked out: a branch of the same name may be
+      something else;
     - on the default branch, what landed since your last look
       (|lookout-catch-up|);
     - on any other branch or a detached HEAD, the branch against its merge
@@ -158,6 +159,10 @@ change against your lines. It takes the cursor. Its keys are
     (`refs/remotes/origin/HEAD`). A remote added by hand records none:
     lookout then takes `main` and says so once per session.
     `git remote set-head origin --auto` records the real one.
+    When lookout holds no PR index (none was read yet, or every try failed)
+    it refreshes first. If the open PRs still cannot be read, the review of
+    the branch opens all the same (it needs no network) and one line says
+    that they could not be read and why; `:Review {number}` opens a PR.
 
 :Review {number}                                          *:Review-number*
 :Review #{number}
@@ -274,7 +279,10 @@ left; the cursor line and open folds carry across.
 The file is
 - your real file, when you review a PR whose branch you have checked out, a
   private checkout (|:Review-worktree|), a branch or a catch-up: LSP,
-  editing and `:w` work as usual;
+  editing and `:w` work as usual. The branch of a PR from a fork is that
+  PR's only when it holds all its commits. Where your file has moved on
+  from the PR's head, each mark follows its line, and a mark on a line you
+  changed is not drawn;
 - otherwise a read-only buffer of the git object (`lookout://…`, or a
   `fugitive://` buffer with vim-fugitive, |lookout-fugitive|).
 
@@ -322,7 +330,8 @@ In the panel only:
   `<Space>`  `toggle_viewed`   toggle viewed, then go to the next unviewed
   `s`        `submit`          submit the review (PRs, |lookout-submit|)
   `R`        `refresh`         refresh the index, the PR, its threads and
-                             the review state
+                             the review state; files that could not be
+                             read are read again
   `i`        `interdiff`       what changed since your last review (open
                              PRs, |lookout-interdiff|)
   `D`        `caught_up`       mark the catch-up done (catch-ups)

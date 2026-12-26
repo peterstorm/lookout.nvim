@@ -112,8 +112,10 @@ local NO_REPO = { host = "", owner = "", name = "" }
 
 ---Where a comment key pressed now acts in a review tab: the file the pane shows, the side and window it
 ---was pressed in (the pane's head window when pressed in the panel) and that window's cursor line.
+---`base` is the commit the pane's base side shows.
 ---@class lookout.PanePlace
 ---@field path lookout.RepoPath
+---@field base lookout.Sha
 ---@field side lookout.Side
 ---@field win integer
 ---@field line integer

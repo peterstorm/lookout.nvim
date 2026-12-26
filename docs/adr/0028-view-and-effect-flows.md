@@ -41,11 +41,11 @@ The flows also differ in what a closed tab means. Reading a file for the pane is
   - `async.surface(msg)` re-raises on the next tick. View flows use it, with two exceptions. Comments' submission first ends its run, then surfaces. ReviewState's fan-out raises a subscriber's defect again at once, into the save-queue flow that called it. That flow's handler answers `local_failed` if its caller has no answer yet, and surfaces the defect.
   - `async.answering(cb, op, log?)` returns `answer` and `on_error`, and every effect flow takes its handler from it. On a defect the handler logs it when it was given a `log`, answers `local_failed{op}` if the flow has not answered yet, and surfaces the defect. The caller is answered once; a second `answer` raises.
 - **Cleanup is declared.** `async.await(start, dispose)` and `async.all(starts, dispose)` hand the answer to `dispose` when the flow ends stale at that await. `async.on_stale(fn)` registers a cleanup for any later stale end and returns its unregister, called once the resource has an owner. Review's `open` holds its PR pin and its ReviewState this way until the tab exists.
-- **Ports are functions.** `await`, `all` and `answering` refuse anything that is not a function, callable tables included, at the call. The LogPort is a callable table, so it is passed wrapped in a function. `all` checks its whole list before it starts any port.
+- **Ports are functions.** `await`, `all` and `answering` refuse anything that is not a function, callable tables included, at the call. The LogPort is a callable table, so it is passed wrapped in a function. `all` checks its whole list before it starts any port, and `await` and `all` check `dispose` too. Lua cannot see a trailing nil in a list, so a caller whose port may be nil checks it where the list is built.
 
 **Token checks that stay by hand.** The runtime checks at awaits. These guard a synchronous step, where a subscriber or the user's `vim.notify` may close the tab with no await in between:
 - Comments' `tab_of`, at the start of its public methods, drops a closed tab's record.
-- Comments' `show_thread` runs right after a flow set the tab's threads or said a message.
+- Comments' `update_thread` runs right after a flow set the tab's threads or said a message. It only redraws an open view of that thread.
 - Placements' `take` checks as it starts, before each caller it answers and before each warning, because an answered caller may close the tab.
 - The state subscriber in `wiring/review.lua` checks before it fires the tab's change event.
 

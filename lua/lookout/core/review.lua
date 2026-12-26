@@ -1,26 +1,33 @@
 -- core/review: one tab's review and what each review key does to it (AD-19, AD-20, AD-24, AD-25, AD-27).
 -- Pure, and no function mutates its arguments: the transitions (`new`, `with_ref`, `recorded`,
--- `with_files`) return a new Review, `decide` returns a Decision, and every other function only reads.
+-- `with_files`, `with_view`) return a new Review, `decide` returns a Decision, and every other function
+-- only reads.
 --
 -- Invariants every Review holds, kept by `new` (the only constructor) and the transitions below:
 --   * `reviewed` is `tracked` iff the target is an open PR; `with_ref`, `recorded` and `cas_old` refuse
 --     an untracked review (a caller defect, raised);
 --   * an `interdiff` view exists only while the ref is `behind`, carrying that ref's Baseline: `decide`
---     enters it only from a behind ref, and `with_ref` moves it to the new ref's baseline or back to full;
---   * `files` are in path order.
+--     asks for it only on a behind ref, and `with_ref` moves it to the new ref's baseline or back to full;
+--   * `files` are in path order, and are the files of `view`: `decide` changes neither for a narrow, a
+--     widen or an interdiff. Its effect carries the view asked for, and `with_view` takes that view
+--     together with the files read for it, so a read that fails leaves the review as it was;
+--   * a file's `blob` is the one at the reviewed head in every view (`at_head`), so a mark means the same
+--     content in each.
 -- Viewed marks are not here: the ReviewDoc is their only copy (AD-24), read through `status_of`.
 --
 -- A working tree's span (AS-069, FR-008) is decided here too: `worktree_candidates` (which paths are
 -- read), `worktree_file` (each one's content and diff, or skipped) and `worktree_merge` (the span's files
 -- with them). The orchestrator supplies what they decide from: the loaded buffers' lines and, when asked,
 -- their diffs from the merge base (`buffer.diff`, computed by branch_review.diff); the merge base's lines,
--- where an unreported path's `local_failed` read means the merge base lacks it; each kept content's blob.
+-- none for a path it lacks; each kept file's blob, a binary one's from its bytes on disk.
 --
 -- `decide` is total over every ReviewActionId: an action another module handles (hunk motions in the
 -- file pane; thread, comment and submit keys in Comments; `D` in History; `g?` in the help view) or one
 -- that does not apply to the review's target, view or cursor answers the review unchanged and no
 -- effects. `browse` (gx) is among them: its URLs need the session's GitHubRepo and the threads' URLs,
 -- neither of which reaches decide (DecideCtx), so the orchestrator builds them through core/urls.lua.
+
+local content = require("lookout.core.content")
 
 local M = {}
 
@@ -240,8 +247,8 @@ function M.with_ref(r, ref)
   return with(r, { reviewed = { kind = "tracked", ref = ref, recorded = false }, view = view })
 end
 
----The tab recorded at its loaded head: decide's <Space> and Review:note_review_work both take this step
----when should_record holds, so the head is recorded once.
+---The tab recorded at its loaded head: <Space>'s record_reviewed effect, once its mark is saved, and
+---Review:note_review_work both take this step when should_record holds, so the head is recorded once.
 ---@param r lookout.Review
 ---@return lookout.Review
 function M.recorded(r)
@@ -270,12 +277,42 @@ function M.cas_old(r)
   return nil
 end
 
----The view's files, replaced (narrowing, widening, the interdiff, a reload), in path order.
+---The current view's files, replaced (a reload, an edit, new thread counts), in path order.
 ---@param r lookout.Review
 ---@param files lookout.FileEntry[]
 ---@return lookout.Review
 function M.with_files(r, files)
   return with(r, { files = in_path_order(files) })
+end
+
+---The review in `view`, the one a load_files or interdiff effect carried, with the files read for it: the
+---only way into another view, so no view is ever shown over another's files.
+---@param r lookout.Review
+---@param view lookout.ReviewView
+---@param files lookout.FileEntry[]
+---@return lookout.Review
+function M.with_view(r, view, files)
+  return with(r, { view = view, files = in_path_order(files) })
+end
+
+---A narrowed view's `files` with each file's blob at the reviewed head: `whole`'s entry of the path says it
+---(none for a file deleted since the commit). A path `whole` does not list keeps the commit's blob: the
+---whole target has no line for it, and that blob never marks content nobody saw.
+---@param files lookout.FileEntry[]
+---@param whole lookout.FileEntry[]   the whole target's
+---@return lookout.FileEntry[]
+function M.at_head(files, whole)
+  local listed = {}
+  for _, f in ipairs(whole) do
+    listed[f.path] = f
+  end
+  return vim.tbl_map(function(f)
+    local out, at_head = with(f, {}), listed[f.path]
+    if at_head then
+      out.blob = at_head.blob
+    end
+    return out
+  end, files)
 end
 
 -- A working tree's files as I have them now (AS-069, FR-008) -------------------------------------------------
@@ -336,7 +373,8 @@ end
 
 ---A loaded buffer: its lines, and their diff from the merge base. The diff is asked for at most once, and
 ---only when the lines are not the file on disk: for lines that are, git's diff of that file (or its
----reporting no change) already answers, and diffing the whole buffer again would be wasted work.
+---reporting no change) already answers, and diffing the whole buffer again would be wasted work. A binary
+---file's buffer is never read.
 ---@class lookout.review.WorktreeBuffer
 ---@field lines string[]
 ---@field diff fun(): lookout.FileDiff   pure: the lines' diff from the merge base
@@ -344,14 +382,15 @@ end
 ---@alias lookout.review.WorktreeFile
 ---| { kind: "skip" }   an unreported path that is no change: no file git tracks, or the merge base's lines
 ---| { kind: "file", candidate: lookout.review.WorktreeCandidate, content: string[], diff: lookout.FileDiff? }
+---| { kind: "binary", candidate: lookout.review.WorktreeCandidate, content: string[], diff: lookout.FileDiff }   no diff of lines: `content` is the merge base's, and only the bytes on disk say what the file is now
 
 local SKIP = { kind = "skip" }
 
 ---A candidate as I have it now: a loaded buffer whose lines are not the file on disk is its lines and their
 ---diff (asked for then, and only then); anything else is the file on disk (the base with git's diff laid
----over it) and git's diff. An unreported path the merge base lacks is no file git tracks (git would have
----reported it), and one whose content has no change from the merge base adds nothing: both are skipped.
----A reported path never is: git listed it.
+---over it) and git's diff. A file git diffs as binary has no lines to read either way. An unreported path
+---the merge base lacks is no file git tracks (git would have reported it), and one whose content has no
+---change from the merge base adds nothing: both are skipped. A reported path never is: git listed it.
 ---@param input lookout.review.WorktreeRead
 ---@return lookout.review.WorktreeFile
 function M.worktree_file(input)
@@ -360,23 +399,29 @@ function M.worktree_file(input)
     return SKIP
   end
   local disk, buffer = M.apply_diff(input.base or {}, input.disk_diff), input.buffer
-  -- the loaded buffer when its lines are not the file on disk
-  local edited = buffer and not vim.deep_equal(buffer.lines, disk) and buffer or nil
-  local diff = edited and edited.diff() or input.disk_diff
-  if unreported and #(diff and diff.hunks or {}) == 0 then
+  if input.disk_diff and input.disk_diff.binary then
+    return { kind = "binary", candidate = input.candidate, content = disk, diff = input.disk_diff }
+  end
+  local lines = buffer and content.of_buffer(buffer.lines, disk)
+  if not buffer or vim.deep_equal(lines, disk) then
+    return unreported and SKIP or { kind = "file", candidate = input.candidate, content = disk, diff = input.disk_diff }
+  end
+  local diff = buffer.diff()
+  if unreported and #diff.hunks == 0 then
     return SKIP
   end
-  return { kind = "file", candidate = input.candidate, content = edited and edited.lines or disk, diff = diff }
+  return { kind = "file", candidate = input.candidate, content = lines, diff = diff }
 end
 
----worktree_file's answer with a kept file's blob (its content hashed).
+---worktree_file's answer with a kept file's blob: its content hashed, a binary file's bytes on disk.
 ---@alias lookout.review.WorktreeBlob
 ---| { kind: "skip" }
----| { kind: "file", candidate: lookout.review.WorktreeCandidate, content: string[], diff: lookout.FileDiff?, blob: lookout.Sha }
+---| { kind: "file" | "binary", candidate: lookout.review.WorktreeCandidate, content: string[], diff: lookout.FileDiff?, blob: lookout.Sha }
 
 ---The span's files with the working tree's laid over git's: each kept file's content, blob and diff under
----its own candidate's path (so the answers' order does not matter), and each kept unreported file added
----to the changes as "M", in path order. New tables; nothing given is changed.
+---its own candidate's path (so the answers' order does not matter), and the kept unreported files appended
+---as "M" after git's changes, which keep their order; only the appended ones are sorted by path. New
+---tables; nothing given is changed.
 ---@param changes lookout.FileChange[]   git's
 ---@param diffs table<lookout.RepoPath, lookout.FileDiff>   git's, by path
 ---@param files lookout.review.WorktreeBlob[]   worktree_file's answers, each kept file with its blob
@@ -385,7 +430,7 @@ function M.worktree_merge(changes, diffs, files)
   local out = { changes = vim.list_slice(changes), blobs = {}, contents = {}, diffs = vim.tbl_extend("force", {}, diffs) }
   local added = {}
   for _, file in ipairs(files) do
-    if file.kind == "file" then
+    if file.kind ~= "skip" then
       local c = file.candidate.change
       if file.candidate.kind == "unreported" then
         added[#added + 1] = c
@@ -402,8 +447,8 @@ end
 
 -- Viewed status and navigation (AD-24, FR-035) ----------------------------------------------------------------
 
----The blob a viewed mark of `entry` names: its blob at the reviewed head, or for a deleted file the zero
----object id of the head's length (a deleted file has no blob, and a Viewed mark needs a Sha).
+---The blob a viewed mark of `entry` names: its blob at the reviewed head, or for a file the head does not
+---have the zero object id of the head's length (it has no blob, and a Viewed mark needs a Sha).
 ---@param r lookout.Review
 ---@param entry lookout.FileEntry
 ---@return lookout.Sha
@@ -581,29 +626,38 @@ local function cursor_at(ctx)
   return ctx.path, ctx.line
 end
 
+---The review unchanged, asking for `view`'s files (with_view takes both once they are read).
 ---@param r lookout.Review
 ---@param view lookout.ReviewView
 ---@return lookout.Decision
 local function load_view(r, view)
-  return decision(with(r, { view = view }), { { kind = "load_files" }, RENDER_PANEL })
+  return decision(r, { { kind = "load_files", view = view }, RENDER_PANEL })
+end
+
+---The view a key acts on: the one an earlier key asked for while its files are still read, else the
+---review's. The same key again changes nothing then, and `<BS>` takes the first one back.
+---@param r lookout.Review
+---@param ctx lookout.DecideCtx
+---@return lookout.ReviewView
+local function asked_view(r, ctx)
+  return ctx.loading or r.view
 end
 
 ---`i` and the ↻ line: from the full view of an open PR whose ref is behind, only what changed since that
 ---Baseline, over the PR's files (FR-063).
 ---@param r lookout.Review
+---@param ctx lookout.DecideCtx
 ---@return lookout.Decision
-local function enter_interdiff(r)
+local function enter_interdiff(r, ctx)
   local reviewed = r.reviewed
-  if r.view.kind ~= "full" or reviewed.kind ~= "tracked" or reviewed.ref.kind ~= "behind" then
+  if asked_view(r, ctx).kind ~= "full" or reviewed.kind ~= "tracked" or reviewed.ref.kind ~= "behind" then
     return decision(r)
   end
   local paths = vim.tbl_map(function(f)
     return f.path
   end, r.files)
-  return decision(
-    with(r, { view = { kind = "interdiff", baseline = reviewed.ref.baseline } }),
-    { { kind = "interdiff", paths = paths }, RENDER_PANEL }
-  )
+  local view = { kind = "interdiff", baseline = reviewed.ref.baseline }
+  return decision(r, { { kind = "interdiff", view = view, paths = paths }, RENDER_PANEL })
 end
 
 ---@param r lookout.Review
@@ -622,7 +676,7 @@ local function panel_item(r, p)
 end
 
 ---<CR> per panel line kind.
----@type table<string, fun(r: lookout.Review, p: lookout.PanelAction): lookout.Decision>
+---@type table<string, fun(r: lookout.Review, p: lookout.PanelAction, ctx: lookout.DecideCtx): lookout.Decision>
 local OPEN = {
   file = function(r, p)
     return decision(r, entry_of(r, p.path) and { open_file(p.path) } or nil)
@@ -632,8 +686,9 @@ local OPEN = {
   end,
   thread = panel_item,
   draft = panel_item,
-  commit = function(r, p)
-    if r.view.kind == "narrowed" and r.view.sha == p.sha then
+  commit = function(r, p, ctx)
+    local asked = asked_view(r, ctx)
+    if asked.kind == "narrowed" and asked.sha == p.sha then
       return decision(r)
     end
     return load_view(r, { kind = "narrowed", sha = p.sha })
@@ -647,14 +702,17 @@ local OPEN = {
   generated = function(r)
     return decision(with(r, { generated_expanded = not r.generated_expanded }), { RENDER_PANEL })
   end,
-  interdiff = enter_interdiff,
+  interdiff = function(r, _, ctx)
+    return enter_interdiff(r, ctx)
+  end,
 }
 
 ---The Review actions; every other action id decides nothing here.
 ---@type table<lookout.ReviewActionId, fun(r: lookout.Review, doc: lookout.ReviewDoc, ctx: lookout.DecideCtx): lookout.Decision>
 local ACTIONS = {
   -- <Space>: a viewed file back to unviewed; otherwise viewed at its blob, recorded when this is the
-  -- head's first review work (AD-20), then on to the next unviewed file.
+  -- head's first review work (AD-20), then on to the next unviewed file. The effects stop at a failed
+  -- save, so the head counts as recorded only when the record_reviewed effect runs, never here.
   toggle_viewed = function(r, doc, ctx)
     local f = entry_of(r, (cursor_at(ctx)))
     if not f then
@@ -665,9 +723,7 @@ local ACTIONS = {
     end
     local put = { kind = "put_viewed", viewed = { path = f.path, blob = mark_blob(r, f) } }
     local effects = { { kind = "apply", changes = { put } } }
-    local out = r
     if M.should_record(r) then
-      out = M.recorded(r)
       effects[#effects + 1] = { kind = "record_reviewed" }
     end
     effects[#effects + 1] = RENDER_PANEL
@@ -675,19 +731,21 @@ local ACTIONS = {
     if next_path then
       effects[#effects + 1] = open_file(next_path)
     end
-    return decision(out, effects)
+    return decision(r, effects)
   end,
 
   open = function(r, _, ctx)
     local handle = ctx.panel and OPEN[ctx.panel.kind]
-    return handle and handle(r, ctx.panel) or decision(r)
+    return handle and handle(r, ctx.panel, ctx) or decision(r)
   end,
 
-  widen = function(r)
-    return r.view.kind == "full" and decision(r) or load_view(r, { kind = "full" })
+  widen = function(r, _, ctx)
+    return asked_view(r, ctx).kind == "full" and decision(r) or load_view(r, { kind = "full" })
   end,
 
-  interdiff = enter_interdiff,
+  interdiff = function(r, _, ctx)
+    return enter_interdiff(r, ctx)
+  end,
 
   toggle_layout = function(r)
     return decision(with(r, { layout = r.layout == "inline" and "split" or "inline" }), { { kind = "render", what = "file" } })
@@ -734,7 +792,9 @@ local ACTIONS = {
   end,
 }
 
----What `action` does to the review: the new review and the effects Review:dispatch runs, in order.
+---What `action` does to the review: the new review and the effects Review:dispatch runs, in order. A view
+---key leaves the review as it is: its effect carries the view, and with_view takes it once its files are
+---read.
 ---@param r lookout.Review
 ---@param doc lookout.ReviewDoc
 ---@param action lookout.ReviewActionId

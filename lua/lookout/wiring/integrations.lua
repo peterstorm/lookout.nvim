@@ -14,7 +14,8 @@
 --     file sends relay's ref to the file the buffer holds, named as relay names files (real paths,
 --     relative under Neovim's cwd, absolute elsewhere, as in a private checkout), an unsaved one its
 --     lines as text; a read-only file its origin, naming the commit shown, and diff. Not in a
---     narrowed view, whose object buffers show another commit than the target's.
+--     narrowed view, whose object buffers show another commit than the target's. A view narrowed to the
+--     target's own head keeps them; its base side names that view's base and sends the plain lines.
 --   * a float of the review tab whose lines are the markdown of the tab's GitHub threads (the peek, K;
 --     the thread view): the thread the selection starts in, its comments attributed (NFR-012).
 --   * any other buffer that carried shadows loses them, so a real file that left its review is relay's
@@ -275,12 +276,15 @@ function M.attach(deps)
       -- read before the wait, which may let the pane draw its file again in new buffers
       local file = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
       local hunks, base = hunks_of(parts, h.target, place.path, file)
+      if side == "base" and place.base ~= base then
+        hunks = {} -- a narrowed view's own base: the target's hunks count another commit's lines
+      end
       return {
         context = context,
         selection = {
           kind = "object",
           side = side,
-          commit = object and object.sha or assert(base, "a base side has a commit"),
+          commit = object and object.sha or place.base,
           range = range,
           diff = relay_item.relay_diff(hunks, side, range, selected),
         },

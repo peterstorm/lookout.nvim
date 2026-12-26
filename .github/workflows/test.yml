@@ -64,3 +64,31 @@ jobs:
           export LOOKOUT_SEED=$(( RUN_ID * 100 + RUN_ATTEMPT ))
           echo "LOOKOUT_SEED=$LOOKOUT_SEED LOOKOUT_PROPERTY_RUNS=$LOOKOUT_PROPERTY_RUNS"
           nvim -l tests/run.lua --all
+
+  # LuaLS over lua/ against scripts/typecheck-baseline.txt (AS-014). The counts hold for this LuaLS version
+  # and this Neovim's runtime files, so both are pinned.
+  types:
+    name: types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LUA_LS_VERSION: "3.17.1"
+      LUA_LS_SHA256: 248b0858a0afc8233f2535e89b648398b2202cb96cf51ce187e3263923dd0223
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: v0.10.4
+
+      - name: Fetch LuaLS
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/luals.tar.gz" \
+            "https://github.com/LuaLS/lua-language-server/releases/download/$LUA_LS_VERSION/lua-language-server-$LUA_LS_VERSION-linux-x64.tar.gz"
+          echo "$LUA_LS_SHA256  $RUNNER_TEMP/luals.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/luals"
+          tar -xzf "$RUNNER_TEMP/luals.tar.gz" -C "$RUNNER_TEMP/luals"
+
+      - name: Types
+        run: LUA_LS="$RUNNER_TEMP/luals/bin/lua-language-server" nvim -l scripts/typecheck.lua

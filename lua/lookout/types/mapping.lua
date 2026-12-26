@@ -24,6 +24,9 @@
 ---@field old_lines string[]
 ---@field new_lines string[]
 
+---A changed file's status, as git's raw diff names it: added, modified, deleted, renamed or copied.
+---@alias lookout.FileStatus "A" | "M" | "D" | "R" | "C"
+
 ---One file of a PR's diff, keyed by status: a renamed or copied file names the path it came from, an
 ---added, modified or deleted one has no other path. A binary file has no hunks.
 ---@alias lookout.FileDiff lookout.FileDiffInPlace | lookout.FileDiffFromPath

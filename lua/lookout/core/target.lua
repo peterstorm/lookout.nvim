@@ -5,13 +5,14 @@
 --                   number or `#<number>` -> a PR; a PR URL of the chosen repository -> that PR; 7 or
 --                   more hex characters -> a commit; `since [<rev>]`; pick, worktree, refresh, close,
 --                   done. Anything else is `invalid`, carrying the one usage line (FR-022).
---   choose_default  the open PR whose head branch is the current branch (the most recently updated),
---                   else on the default branch its catch-up, else a branch review (FR-021)
+--   choose_default  the open PR whose head branch is the current branch (the most recently updated; a PR
+--                   from another repository only when HEAD is its head), else on the default branch its
+--                   catch-up, else a branch review (FR-021)
 --   of_detail       the only constructor of the PR targets: the variant follows the PR's state (AD-27)
 --   pick_list       review requested, then mine, then the rest, each most recently updated (FR-024)
 --   hidden_line     the one renderer of `showing <shown> of <total_open> open PRs` (FR-010)
 --   is_pr           whether a ReviewTarget reviews a PR, by its kind
---   side_commits    the commit each side of a ReviewTarget shows
+--   side_commits    the commit each side of a ReviewTarget shows, by which sides are commits
 --   diff_key        what a ReviewTarget's diff is kept under: its span, or nil without a commit on a side
 
 local path = require("lookout.core.path")
@@ -129,6 +130,15 @@ local function newer(a, b)
   return a.number > b.number
 end
 
+---Whether the branch `head` is on is `p`'s head branch. Another repository's branch may have the name of
+---mine and hold unrelated work, so for a PR from one the name counts only when HEAD is the PR's head.
+---@param p lookout.PrSummary
+---@param head { name: string, oid: lookout.Sha }
+---@return boolean
+local function on_head_branch(p, head)
+  return p.head_ref == head.name and (not p.cross_repository or p.head_oid == head.oid)
+end
+
 ---What `:Review` with no argument reviews (FR-021). A detached HEAD has no branch name, so no PR's
 ---head branch is its own and it is a branch review.
 ---@param head lookout.HeadState
@@ -142,7 +152,7 @@ function M.choose_default(head, default_branch, open_prs)
   if head.kind == "branch" then
     local own
     for _, p in ipairs(open_prs) do
-      if p.head_ref == head.name and (own == nil or newer(p, own)) then
+      if on_head_branch(p, head) and (own == nil or newer(p, own)) then
         own = p
       end
     end
@@ -246,20 +256,21 @@ function M.is_pr(t)
   error(("core/target: a ReviewTarget kind outside the closed set: %s"):format(tostring(kind)), 2)
 end
 
----The commit each side of a target shows (nil: that side is the working tree, or a root commit's missing
----base). Its diff runs from base to head, a PR's from their merge base. A narrowed view's object buffer
+---The commit each side of a target shows, by which sides are commits. A narrowed view's object buffer
 ---shows another commit than `head`.
 ---@param t lookout.ReviewTarget
----@return { head: lookout.Sha?, base: lookout.Sha? }
+---@return lookout.TargetSides
 function M.side_commits(t)
   if M.is_pr(t) then
-    return { head = t.pr.head_oid, base = t.pr.base_oid }
-  elseif t.kind == "commit" then
-    return { head = t.sha, base = t.parent }
+    return { kind = "both", head = t.pr.head_oid, base = t.pr.base_oid }
   elseif t.kind == "since_last_look" then
-    return { head = t.to, base = t.from }
+    return { kind = "both", head = t.to, base = t.from }
+  elseif t.kind == "branch" then
+    return { kind = "worktree", base = t.merge_base }
+  elseif t.parent then
+    return { kind = "both", head = t.sha, base = t.parent }
   end
-  return { base = t.merge_base } -- a branch, diffed against the working tree
+  return { kind = "root", head = t.sha }
 end
 
 ---What a target's diff is kept under: its span, `<base>...<head>` for a PR, `<base>..<head>` otherwise.
@@ -269,7 +280,7 @@ end
 ---@return string?
 function M.diff_key(t)
   local sides = M.side_commits(t)
-  if sides.head == nil or sides.base == nil then
+  if sides.kind ~= "both" then
     return nil
   end
   return (M.is_pr(t) and "%s...%s" or "%s..%s"):format(sides.base, sides.head)

@@ -312,3 +312,172 @@ describe("Review:open of a branch review over the working tree as it is now", fu
     truthy(has_line(w.view.panels[w.view.tabs[1]], "src/a.lua:3  on three"), vim.inspect(texts(w.view.panels[w.view.tabs[1]])))
   end)
 end)
+
+-- Checkouts that do not hold the PR (FR-039, FR-040) -----------------------------------------------------------
+
+describe("Review: the checkout an open PR is reviewed in", function()
+  it("a private checkout git does not list, or lists without a commit, is one worktree_failed naming it, and the snapshot stays", function()
+    local root = "/common/lookout/worktrees/r-142"
+    for name, listed in pairs({ ["not listed"] = { { dir = "/repo", head = HEAD } }, ["no commit"] = { { dir = root } } }) do
+      local w = world()
+      local tab = open_pr(w)
+      w.worktrees = listed
+      w.review:worktree(tab)
+      eq("alice → main · ✓ checks · snapshot", texts(w.view.panels[tab])[2], name)
+      eq(1, #w.notes, name .. ": " .. vim.inspect(w.notes))
+      eq(vim.log.levels.ERROR, w.notes[1].level)
+      truthy(w.notes[1].msg:find(root, 1, true), w.notes[1].msg)
+    end
+  end)
+
+  it("a PR from another repository is not in a branch that only shares its name: a snapshot unless the branch holds all of it", function()
+    local fork = { cross_repository = true, head_ref = "feature/auth" }
+    for _, case in ipairs({
+      { name = "unrelated work", over = fork, pr_only = 3, byline = "snapshot" },
+      { name = "the PR's head with my commits on top", over = fork, pr_only = 0, byline = "checked out" },
+      { name = "my own repository's branch, behind", over = { head_ref = "feature/auth" }, pr_only = 3, byline = "checked out" },
+    }) do
+      local w = world()
+      w.head = { kind = "branch", name = "feature/auth", oid = LOCAL }
+      w.targets.answers.default = ok(pr_target(nil, case.over))
+      w.objects.counts[W.key(LOCAL, HEAD)] = case.pr_only
+      w.objects.counts[W.key(HEAD, LOCAL)] = 2
+      local tab = open_pr(w)
+      eq("alice → main · ✓ checks · " .. case.byline, texts(w.view.panels[tab])[2], case.name)
+      eq(case.byline == "snapshot" and "object" or "worktree", last_shown(w).file.kind, case.name)
+    end
+  end)
+end)
+
+-- The files of a branch review --------------------------------------------------------------------------------
+
+describe("Review: a branch review's files as they are now", function()
+  ---Opens the branch review of `w` with `buffers` (path → lines) loaded; answers its tab.
+  local function open_with(w, buffers)
+    local bufs = {}
+    for path, lines in pairs(buffers) do
+      local bufnr = vim.api.nvim_create_buf(false, true)
+      bufs[#bufs + 1] = bufnr
+      w.view.snapshots[bufnr] = { bufnr = bufnr, path = path, lines = lines, changedtick = 3 }
+    end
+    w.new():open({ kind = "default" })
+    for _, bufnr in ipairs(bufs) do
+      vim.api.nvim_buf_delete(bufnr, { force = true })
+    end
+    return w.view.tabs[1]
+  end
+
+  ---The blob <Space> on `path` marks it viewed at.
+  local function marked(w, tab, path)
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, path))
+    return w.store.saves[#w.store.saves].viewed[path].value.blob
+  end
+
+  local SPAN = W.key(MB, nil)
+
+  it("a binary file is viewed at its bytes on disk, and shows changed once they are others", function()
+    local w = branch_world()
+    w.objects.files[MB]["img/a.png"] = { "old" }
+    table.insert(w.objects.changes[SPAN], 1, { path = "img/a.png", status = "M" })
+    table.insert(w.objects.diffs[SPAN], 1, { path = "img/a.png", status = "M", binary = true, hunks = {} })
+    w.disk["/repo/img/a.png"] = "\137PNG\1one"
+    local tab = open_with(w, {})
+    eq(vim.fn.sha256("\137PNG\1one"), marked(w, tab, "img/a.png"))
+    truthy(has_line(w.view.panels[tab], "✓ M img/a.png"), vim.inspect(texts(w.view.panels[tab])))
+
+    w.review:dispatch(tab, "open", file_ctx(tab, "img/a.png"))
+    w.disk["/repo/img/a.png"] = "\137PNG\1two"
+    local bufnr = worktree_buf(w)
+    w.view.snapshots[bufnr] = { bufnr = bufnr, path = "img/a.png", lines = { "\137PNG" }, changedtick = 7 }
+    w.review:buf_changed(bufnr)
+    truthy(has_line(w.view.panels[tab], "• M img/a.png"), vim.inspect(texts(w.view.panels[tab])))
+    eq({}, w.branch_calls, "its buffer's lines are not its content: no diff of them")
+    eq({}, w.notes)
+  end)
+
+  it("a binary file that cannot be read from disk fails the files with why", function()
+    local w = branch_world()
+    w.objects.changes[SPAN] = { { path = "img/a.png", status = "A" } }
+    w.objects.diffs[SPAN] = { { path = "img/a.png", status = "A", binary = true, hunks = {} } }
+    local tab = open_with(w, {})
+    eq(1, #w.notes)
+    truthy(w.notes[1].msg:find("/repo/img/a.png", 1, true), w.notes[1].msg)
+    truthy(not has_line(w.view.panels[tab], "Files"), vim.inspect(texts(w.view.panels[tab])))
+  end)
+
+  it("content that cannot be hashed as the review opens fails the files with why, once", function()
+    local w = branch_world()
+    local e = { kind = "local_failed", op = "hash_object", detail = "disk full" }
+    w.git.hash_object = function(_, cb)
+      cb(err(e))
+    end
+    local tab = open_with(w, {})
+    eq({ { msg = result.describe(e), level = vim.log.levels.ERROR } }, w.notes)
+    truthy(not has_line(w.view.panels[tab], "Files"), vim.inspect(texts(w.view.panels[tab])))
+    eq(0, #w.view.shown)
+  end)
+
+  it("an emptied file is the empty file: the same blob from disk, from its loaded buffer and after an edit", function()
+    local EMPTY = vim.fn.sha256("")
+    for name, buffers in pairs({ disk = {}, buffer = { ["src/a.lua"] = { "" } } }) do
+      local w = branch_world()
+      w.objects.diffs[SPAN] = {
+        { path = "src/a.lua", status = "M", binary = false, hunks = { { old_start = 1, old_count = 3, new_start = 0, new_count = 0, old_lines = { "one", "two", "three" }, new_lines = {} } } },
+      }
+      eq(EMPTY, marked(w, open_with(w, buffers), "src/a.lua"), name)
+    end
+    local w = branch_world()
+    local tab = open_with(w, {})
+    w.branch_answer = ok({ diff = { path = "src/a.lua", status = "M", binary = false, hunks = {} }, changes = {} })
+    local bufnr = worktree_buf(w)
+    w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/a.lua", lines = { "" }, changedtick = 7 }
+    w.review:buf_changed(bufnr)
+    eq(EMPTY, marked(w, tab, "src/a.lua"), "edited")
+    eq({}, last_shown(w).file.lines, "the pane's version is the empty file too")
+  end)
+
+  it("a tracked file changed only in a buffer whose merge-base read fails is not dropped: the failure is said", function()
+    local timeout = { kind = "local_failed", op = "show", detail = "timed out after 10 s" }
+    for name, answer in pairs({
+      ["the merge base has it"] = ok({ { path = "src/c.lua", status = "A", binary = false, hunks = {} } }),
+      ["git cannot say"] = err({ kind = "local_failed", op = "diff", detail = "timed out after 10 s" }),
+    }) do
+      local w = branch_world()
+      local show, diff = w.objects.answers.show, w.objects.answers.diff
+      w.objects.answers.show = function(rev, path)
+        return path == "src/c.lua" and err(timeout) or show(rev, path)
+      end
+      w.objects.answers.diff = function(base, head, paths)
+        if head == MB then
+          eq({ "src/c.lua" }, paths)
+          return answer
+        end
+        return diff(base, head, paths)
+      end
+      local tab = open_with(w, { ["src/c.lua"] = { "edited" } })
+      eq({ { msg = result.describe(timeout), level = vim.log.levels.ERROR } }, w.notes, name)
+      truthy(not has_line(w.view.panels[tab], "Files"), name)
+    end
+  end)
+
+  it("asks git what the merge base has only when a read of it failed", function()
+    local w = branch_world()
+    w.objects.files[MB]["src/c.lua"] = { "c1" }
+    open_with(w, { ["src/c.lua"] = { "C1" } })
+    eq(1, #w.objects.named("diff"), "the ordinary open reads the span's diff alone")
+  end)
+
+  it("in a commit's view a mark is at the content I have now, edits made there included", function()
+    local w = branch_world()
+    w.objects.logs[MB .. ".." .. LOCAL] = w.objects.logs[MB .. ".." .. HEAD]
+    local tab = open_with(w, {})
+    local bufnr = worktree_buf(w)
+    w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+    eq(vim.fn.sha256("one\nTWO\nthree\n"), marked(w, tab, "src/a.lua"))
+    w.branch_answer = ok({ diff = { path = "src/a.lua", status = "M", binary = false, hunks = {} }, changes = {} })
+    w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/a.lua", lines = { "one", "more" }, changedtick = 7 }
+    w.review:buf_changed(bufnr)
+    truthy(has_line(w.view.panels[tab], "• M src/a.lua"), vim.inspect(texts(w.view.panels[tab])))
+    eq(vim.fn.sha256("one\nmore\n"), marked(w, tab, "src/a.lua"))
+  end)
+end)

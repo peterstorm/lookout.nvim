@@ -7,6 +7,7 @@
 --                      two spellings parse_utc refuses; gh_mutation reads a posted review's submittedAt
 --                      with it. It drops the fraction and delegates, so parse_utc alone holds the date rule
 --   format_utc         epoch seconds → `YYYY-MM-DD HH:MM:SS UTC` (result.describe's reset and retry times)
+--   ago                two instants → `just now`, `5m ago`, `3h ago`, `2d ago` (the picker, the peek, the panel)
 --
 -- parse_utc and format_utc are inverse over years 0000-9999: parse_utc reads back the instant
 -- format_utc shows (with its ` ` and ` UTC` written as `T` and `Z`). They follow Howard Hinnant's
@@ -119,6 +120,23 @@ function M.format_utc(epoch)
     math.floor(secs % 3600 / 60),
     secs % 60
   )
+end
+
+---How long before `now` the instant `at` was: `just now` under a minute (or ahead of `now`), then whole
+---minutes, hours, days.
+---@param now integer
+---@param at integer
+---@return string
+function M.ago(now, at)
+  local s = now - at
+  if s < 60 then
+    return "just now"
+  elseif s < 3600 then
+    return ("%dm ago"):format(math.floor(s / 60))
+  elseif s < DAY then
+    return ("%dh ago"):format(math.floor(s / 3600))
+  end
+  return ("%dd ago"):format(math.floor(s / DAY))
 end
 
 return M

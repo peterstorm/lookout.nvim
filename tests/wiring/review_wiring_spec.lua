@@ -5,7 +5,8 @@
 -- the tab-scoped :Review commands (worktree, close) acting on the review that owns the current tab (and
 -- answering one line in a tab that holds none), a review tab closed with :tabclose ending its review, gF
 -- opening a new tab, FocusGained reloading the review document, the buf_changed slot reaching a branch
--- review, :Review pick and the default target waiting for the index, private checkouts cleaned up on the
+-- review, :Review pick and the default target waiting for the index (and what the latter opens when it cannot
+-- be read), the marks on a real file that moved on from the PR's head, private checkouts cleaned up on the
 -- Session's refresh (whatever first met the Session) and the ones kept dirty listed through health_deps,
 -- and init's answer to a :Review in a directory whose repository is not chosen.
 --
@@ -525,6 +526,46 @@ describe("review wiring: the catch-up", function()
     eq(1, #messages(), vim.inspect(messages()))
     truthy(messages()[1]:find("catch-up", 1, true), messages()[1])
     eq(before, rw.layout(), "no tab")
+  end)
+end)
+
+describe("group.default-target-says: :Review alone when gh cannot read the open PRs", function()
+  case("opens the branch review from git alone and says in one line that the PRs could not be read, and why", function()
+    start({
+      checkout = {},
+      serve = { responses = { [rw.OPS.index] = { { stderr = "error connecting to api.github.com\n", exit = 1, repeats = true } } } },
+    })
+    review()
+    wait_for("the branch's review", function()
+      return rw.panel() ~= nil and rw.find(rw.panel_lines(), "^feature/auth") ~= nil and files_header() ~= nil
+    end, WAIT * 2, messages)
+    local said = vim.tbl_filter(function(m)
+      return m:find("the open PRs could not be read", 1, true) ~= nil
+    end, messages())
+    eq(1, #said, vim.inspect(messages()))
+    truthy(said[1]:find("api.github.com", 1, true) and said[1]:find(":Review <number>", 1, true), said[1])
+  end)
+end)
+
+-- A checked-out PR's real files -------------------------------------------------------------------------------------
+
+describe("review wiring: a real file that moved on from the PR's head", function()
+  case("the PR's added lines are marked where they are now, one a local commit changed is not, and the commit's own lines are not", function()
+    local mine = { "-- mine 1", "-- mine 2", "-- mine 3" }
+    local now = vim.list_extend(vim.list_slice(mine), HEAD)
+    local samesite
+    for i, line in ipairs(now) do
+      if line == 'local samesite = "strict"' then
+        samesite, now[i] = i, 'local samesite = "lax"'
+      end
+    end
+    start({ checkout = { local_commits = { { files = { [AUTH] = now } } } } })
+    rd.open_review("142")
+    local _, buf = shown(AUTH, now)
+    local marked = vim.tbl_filter(function(line)
+      return rw.line_highlighted(buf, line, "DiffAdd")
+    end, { 1, 2, 3, 4, 5, samesite })
+    eq({ 4, 5 }, marked, "the PR's first two lines, below the three of mine")
   end)
 end)
 

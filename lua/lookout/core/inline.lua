@@ -14,6 +14,12 @@
 --     line its deletion shows on (the line after it, or the last line when it ends the file; line 1 of
 --     an empty head). A deletion ending the file can show on the line a deletion above it starts on;
 --     the two then share that one hunk.
+--
+-- `translate` draws such a render on another version of the head: a checked-out PR's real file, which local
+-- commits and unsaved edits may have moved on from the PR's head. Every mark goes with its line through
+-- drift; one on a line that version changed or deleted is dropped, since it no longer says anything true
+-- about the text there. `line_in` is where one line of that version is on the other: where the pane puts its
+-- cursor, and where gF opens the working tree's file.
 
 local drift = require("lookout.core.drift")
 
@@ -56,6 +62,98 @@ function M.render(base, head)
     r.folds[#r.folds + 1] = { first = open_until + 1, last = #head }
   end
   return r
+end
+
+---`render`, made over `from`, as it is drawn on `to`, and the changes it still shows: where each starts now
+---and the line of `from` that is.
+---  * added lines and words go with their line, or are dropped with it;
+---  * deleted lines go with the line they show above (a deletion ending the file: with the last line, below
+---    it), or are dropped with it;
+---  * a change starts at the first of its added lines `to` still has, or where its deletion shows; one with
+---    neither is no stop;
+---  * a fold keeps the lines `to` still has, broken where `to` changed or inserted some, so what `to` did
+---    there stays open.
+---@param render lookout.InlineRender
+---@param from string[]
+---@param to string[]
+---@return lookout.InlineRender
+---@return lookout.PaneStop[]   ascending
+function M.translate(render, from, to)
+  if vim.deep_equal(from, to) then
+    return render, vim.tbl_map(function(line)
+      return { line = line, version = line }
+    end, render.hunks)
+  end
+  local d = drift.compute(from, to)
+  ---@param line integer
+  ---@return integer?   nil: `to` changed or deleted the line
+  local function kept(line)
+    if #from == 0 then
+      return 1 -- no line to go with: a deletion of the whole file shows at the top
+    end
+    local t = drift.translate_line(d, line)
+    return (t.kind == "same" or t.kind == "moved") and t.line or nil
+  end
+
+  local out = { virt_lines = {}, added = {}, words = {}, folds = {}, hunks = {} }
+  for _, v in ipairs(render.virt_lines) do
+    local below = #from > 0 and v.above > #from
+    local line = kept(below and #from or v.above)
+    if line then
+      out.virt_lines[#out.virt_lines + 1] = { above = below and line + 1 or line, lines = v.lines }
+    end
+  end
+  local added = {}
+  for _, line in ipairs(render.added) do
+    added[line] = true
+    out.added[#out.added + 1] = kept(line)
+  end
+  for _, w in ipairs(render.words) do
+    local line = kept(w.line)
+    if line then
+      out.words[#out.words + 1] = { line = line, col = w.col, end_col = w.end_col }
+    end
+  end
+  for _, f in ipairs(render.folds) do
+    local run ---@type lookout.LineRange?
+    for l = f.first, f.last do
+      local line = kept(l)
+      if line and run and line == run.last + 1 then
+        run.last = line
+      elseif line then
+        run = { first = line, last = line }
+        out.folds[#out.folds + 1] = run
+      end
+    end
+  end
+  local stops = {}
+  for _, hunk in ipairs(render.hunks) do
+    local version = hunk
+    local line = kept(version)
+    while not line and added[version] and added[version + 1] do
+      version = version + 1
+      line = kept(version)
+    end
+    if line then
+      out.hunks[#out.hunks + 1] = line
+      stops[#stops + 1] = { line = line, version = version }
+    end
+  end
+  return out, stops
+end
+
+---Where `line` of `from` is in `to`, or was when `to` no longer has it; a line past the end of `from` is
+---its last. The first line when `from` is the empty file.
+---@param from string[]
+---@param to string[]
+---@param line integer
+---@return integer
+function M.line_in(from, to, line)
+  if #from == 0 then
+    return 1
+  end
+  local known = math.max(1, math.min(line, #from))
+  return math.max(1, drift.translate_line(drift.compute(from, to), known).line)
 end
 
 return M

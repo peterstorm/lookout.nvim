@@ -125,3 +125,7 @@ One deepen pass: `async.answering` that answers from the flow's return value (s0
 Per package its own specs, on the installed Neovim and on 0.10.4; then the whole suite twice (default seed; second seed with 300 cases), the latency check, the type check against the recorded baseline, `helper change-check --base HEAD --fix`, and CI.
 
 The first stage 1 gate failed 84 cases for one reason: it tests in a fresh worktree, which has no `tests/deps`. `scripts/loom-test.ts` now fetches the pinned plugins there before a run.
+
+The gate's fix proof does not take Lua for implementation source, so it was "not owed" for the Lua changes. In its place every `group.*` case was run by hand against `lua/` at `e1351df`: at least one case of each of the five groups fails there, and all pass on the fixed code.
+
+Added while merging: relay's origin for a view narrowed to the PR's own head names that view's base (`PaneFile.base`), and `core/time.ago` replaces three copies of the age wording.
