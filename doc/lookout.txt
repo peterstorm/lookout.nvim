@@ -766,9 +766,10 @@ repository shares it:
 
                                                           *lookout-checkouts*
 A private checkout is removed when its PR is closed, after any review tab
-of it closed, unless that would lose work: one with uncommitted changes, or
-standing on commits of yours that no branch, tag or remote branch holds, is
-kept, and |:checkhealth| lookout lists it and says how to keep the work.
+of it closed, unless that would lose work: one with uncommitted changes, with
+a file you edited in this Neovim and did not write, or standing on commits of
+yours that no branch, tag or remote branch holds, is kept, and
+|:checkhealth| lookout lists it and says how to keep the work.
 
                                                                *lookout-refs*
 Refs, under `refs/lookout/`; `<repo>` names the GitHub repository, so

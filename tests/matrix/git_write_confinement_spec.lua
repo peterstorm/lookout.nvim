@@ -740,6 +740,7 @@ describe("sibling: orchestrator/checkouts.lua", function()
         error("checkouts notified: " .. msg)
       end,
       background = w.background,
+      unsaved_under = require("lookout.shell.buffers").unsaved_under,
       config = {},
     })
     local function step(what, start)

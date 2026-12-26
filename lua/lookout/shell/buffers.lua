@@ -1,6 +1,7 @@
 -- Buffers as data: a BufferSnapshot of a loaded buffer (its lines with unsaved edits, its changedtick,
 -- its repository-relative path) and the per-buffer edit debounce (config.debounce_ms, 150 ms by
--- default) behind the debounced TextChanged/TextChangedI slot. Draws nothing.
+-- default) behind the debounced TextChanged/TextChangedI slot; and whether a directory has unsaved edits. Draws
+-- nothing.
 -- Types: lookout.BufferSnapshot (types/overlay.lua, CT-2).
 
 local text = require("lookout.core.text")
@@ -62,17 +63,40 @@ local function resolve(p)
   return (base == "/" and "" or base) .. "/" .. vim.fs.basename(p)
 end
 
----The repository-relative path of a buffer's file, or nil for a buffer that is not a file on disk
----(unnamed, special `buftype`, a `scheme://` name such as fugitive's) or not in the repository.
----@param root string
+---The absolute path of a buffer's file, symlinks resolved, or nil for a buffer that is not a file on disk
+---(unnamed, special `buftype`, a `scheme://` name such as fugitive's).
 ---@param bufnr integer
----@return lookout.RepoPath?
-local function buf_path(root, bufnr)
+---@return string?
+local function file_of(bufnr)
   local name = vim.api.nvim_buf_get_name(bufnr)
   if name == "" or vim.bo[bufnr].buftype ~= "" or name:match("^%a[%w+.-]*://") then
     return nil
   end
-  return repo_relative(resolve(vim.fs.normalize(root)), resolve(vim.fs.normalize(name)))
+  return resolve(vim.fs.normalize(name))
+end
+
+---The repository-relative path of a buffer's file, or nil for a buffer that is not a file on disk or not in the
+---repository.
+---@param root string
+---@param bufnr integer
+---@return lookout.RepoPath?
+local function buf_path(root, bufnr)
+  local file = file_of(bufnr)
+  return file and repo_relative(resolve(vim.fs.normalize(root)), file)
+end
+
+---Whether a loaded buffer holds unsaved edits of a file under `dir`, one not on disk yet included.
+---@param dir string absolute; a trailing slash or symlink is fine
+---@return boolean
+function M.unsaved_under(dir)
+  local prefix = resolve(vim.fs.normalize(dir)) .. "/"
+  return vim.iter(vim.api.nvim_list_bufs()):any(function(bufnr)
+    if not (vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].modified) then
+      return false
+    end
+    local file = file_of(bufnr)
+    return file ~= nil and vim.startswith(file, prefix)
+  end)
 end
 
 ---A snapshot of a loaded buffer; nil when the buffer is wiped or not loaded.

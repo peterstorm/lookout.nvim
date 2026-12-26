@@ -294,10 +294,9 @@ reviewed head, for `i`), `checkout/<repo>/<n>` (the PR head a private checkout w
 `commit/<oid>` and `last-look/<branch>` (for catch-ups). `<repo>` names the GitHub repository, so
 worktrees that review different ones never share a PR's. Private checkouts live under
 `<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has uncommitted
-changes or commits that no branch, tag or remote branch holds (`:checkhealth lookout` lists those).
-Real files in private checkouts
-follow your `'modeline'` setting like any file you open; every buffer lookout makes itself has
-modelines off.
+or unsaved changes, or commits that no branch, tag or remote branch holds (`:checkhealth lookout`
+lists those). Real files in private checkouts follow your `'modeline'` setting like any file you open;
+every buffer lookout makes itself has modelines off.
 
 ## Development
 

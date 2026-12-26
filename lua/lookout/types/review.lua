@@ -381,12 +381,14 @@
 ---@field turns lookout.Lane        RepoShare.checkouts: shared by every worktree's Checkouts of the repository
 ---@field notify lookout.NotifyFn
 ---@field background lookout.BackgroundFn
+---@field unsaved_under fun(dir: string): boolean   whether this Neovim has unsaved edits of a file under `dir`
 ---@field config lookout.Config
 
 ---A closed PR's private checkout that was not removed, and what removing it would lose: uncommitted changes,
----or commits up to `head` that no branch, tag or other ref holds.
+---the place to write a file with unsaved edits, or commits up to `head` that no branch, tag or other ref holds.
 ---@alias lookout.KeptCheckout
 ---| { kind: "uncommitted", dir: string }
+---| { kind: "unsaved", dir: string }
 ---| { kind: "commits", dir: string, head: lookout.Sha }
 
 ---Private detached worktrees under <common>/lookout/worktrees/ (AD-14). No view port.

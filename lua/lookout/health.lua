@@ -272,6 +272,9 @@ local KEPT_FOR = {
   uncommitted = function()
     return "it has uncommitted changes", "commit them on a branch or discard them there"
   end,
+  unsaved = function()
+    return "a file in it has unsaved edits in Neovim", "write them (`:wall`) and commit them on a branch, or discard them"
+  end,
   commits = function(k)
     return ("its commits up to %s are on no branch"):format(k.head:sub(1, 7)),
       ("keep them: `git branch <name> %s`, in the repository"):format(k.head)

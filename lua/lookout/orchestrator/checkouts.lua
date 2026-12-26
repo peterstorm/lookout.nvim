@@ -10,7 +10,8 @@
 --                         user's that such a gone one stood on are not lost: the new one stands there
 --                         (see rescued, below).
 --   cleanup_closed(open)  on refreshed: each checkout of a PR not in `open` is removed when that loses
---                         nothing, and kept when it has uncommitted changes or commits of the user's (below);
+--                         nothing, and kept when it has uncommitted changes, a file with unsaved edits in this
+--                         Neovim (`:w` could not write it any more) or commits of the user's (below);
 --                         `kept` lists it, for the health check. One whose directory is gone holds no
 --                         change, so only its commits are asked for. One whose PR an open review tab pins
 --                         (objects:pinned) is skipped: the tab's buffers live there. The caller passes the
@@ -291,6 +292,9 @@ function M.new(session, ports)
       return commits
     elseif commits.value then
       return result.ok({ kind = "commits", dir = c.dir, head = c.head })
+    end
+    if not c.gone and ports.unsaved_under(c.dir) then -- last: the user may have typed while git was looking
+      return result.ok({ kind = "unsaved", dir = c.dir })
     end
     local removed = remove(c.dir)
     if removed.ok then

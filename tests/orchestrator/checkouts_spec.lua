@@ -195,8 +195,9 @@ local function fake_session(state, pins, common)
 end
 
 ---Checkouts over the fakes, and the background notices it made. It never notifies directly.
----`turns`: the lane another worktree's Checkouts share with it (default: its own).
-local function checkouts_over(git, session, turns)
+---`turns`: the lane another worktree's Checkouts share with it (default: its own). `unsaved[dir]`: a file under it has
+---unsaved edits in Neovim.
+local function checkouts_over(git, session, turns, unsaved)
   local notices = {}
   local c = require(MODULE).new(session, {
     git = git,
@@ -206,6 +207,9 @@ local function checkouts_over(git, session, turns)
     end,
     background = function(e)
       notices[#notices + 1] = e
+    end,
+    unsaved_under = function(dir)
+      return unsaved ~= nil and unsaved[dir] == true
     end,
     config = {},
   })
@@ -551,6 +555,50 @@ describe("checkouts:release", function()
     eq({ probe }, notices, "background notices")
     eq({}, calls_of(git, "worktree_remove"), "worktree_remove")
     eq({ uncommitted(dir_of(142)) }, checkouts:kept(), "still listed")
+  end)
+end)
+
+describe("a private checkout with unsaved edits in Neovim", function()
+  it("is kept and listed when its PR closed, by a cleanup and by a release; removed once they are written off", function()
+    for op, args in pairs({ cleanup_closed = { {} }, release = { 142 } }) do
+      local git = fake_git()
+      git.trees[dir_of(142)] = { head = HEAD, clean = true }
+      git.trees[dir_of(151)] = { head = HEAD, clean = true }
+      local unsaved = { [dir_of(142)] = true }
+      local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}), nil, unsaved)
+      eq(ok(nil), call(checkouts, op, unpack(args)), op)
+      truthy(git.trees[dir_of(142)] ~= nil, op .. ": the file can still be written")
+      eq({ { kind = "unsaved", dir = dir_of(142) } }, checkouts:kept(), op)
+      unsaved[dir_of(142)] = nil
+      eq(ok(nil), call(checkouts, op, unpack(args)), op)
+      eq(nil, git.trees[dir_of(142)], op .. ": removed")
+      eq({}, checkouts:kept(), op)
+      eq({}, notices, op)
+    end
+  end)
+
+  it("is asked last, right before the removal: an edit made while git was looking counts", function()
+    local git = fake_git()
+    git.trees[dir_of(142)] = { head = HEAD, clean = true }
+    local unsaved = {}
+    local on_a_ref = git.on_a_ref
+    function git.on_a_ref(oid, cb)
+      on_a_ref(oid, function(r)
+        unsaved[dir_of(142)] = true
+        cb(r)
+      end)
+    end
+    local checkouts = checkouts_over(git, fake_session(fresh({}), {}), nil, unsaved)
+    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq({}, calls_of(git, "worktree_remove"))
+  end)
+
+  it("whose directory is gone is let go: there is nowhere to write them", function()
+    local git = fake_git()
+    git.trees[dir_of(142)] = { head = HEAD, gone = true }
+    local checkouts = checkouts_over(git, fake_session(fresh({}), {}), nil, { [dir_of(142)] = true })
+    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq({}, git.trees)
   end)
 end)
 

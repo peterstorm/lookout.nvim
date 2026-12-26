@@ -557,7 +557,10 @@ describe("row: orchestrator/checkouts.lua", function()
     fresh_lookout()
     local session, ports, r = open_session()
     gh.scenario({ responses = { [INDEX_OP] = { stdout = EMPTY_INDEX, repeats = true } } })
-    local checkouts = require("lookout.orchestrator.checkouts").new(session, vim.tbl_extend("error", local_ports(ports), { turns = ports.shared.checkouts }))
+    local checkouts = require("lookout.orchestrator.checkouts").new(session, vim.tbl_extend("error", local_ports(ports), {
+      turns = ports.shared.checkouts,
+      unsaved_under = require("lookout.shell.buffers").unsaved_under,
+    }))
     local created = fixtures.answer_of(function(cb)
       checkouts:create(1, r:rev("HEAD"), cb)
     end, "checkouts:create(1)")

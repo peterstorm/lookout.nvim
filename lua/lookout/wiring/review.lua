@@ -143,6 +143,7 @@ function M.attach(deps)
       turns = ports.shared.checkouts,
       notify = deps.notify,
       background = deps.background,
+      unsaved_under = buffers.unsaved_under,
       config = cfg,
     })
     checkouts_of[session] = checkouts

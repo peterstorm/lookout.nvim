@@ -265,12 +265,17 @@ describe("health.report: private checkouts kept (FR-106)", function()
   local OID = ("ab"):rep(20)
 
   it("FR-106: each private checkout kept is one warning naming its directory and what it holds, advising how to keep that and let it go", function()
-    local r = report(facts(ready(chosen(nil, nil, { { kind = "uncommitted", dir = DIR .. "142" }, { kind = "commits", dir = DIR .. "151", head = OID } }))))
+    local r = report(facts(ready(chosen(nil, nil, {
+      { kind = "uncommitted", dir = DIR .. "142" },
+      { kind = "commits", dir = DIR .. "151", head = OID },
+      { kind = "unsaved", dir = DIR .. "160" },
+    }))))
     local warnings = at(r, { "warn" })
-    eq(2, #warnings, vim.inspect(warnings))
+    eq(3, #warnings, vim.inspect(warnings))
     for i, want in ipairs({
       { dir = DIR .. "142", why = "uncommitted changes", cure = "commit them on a branch" },
       { dir = DIR .. "151", why = "its commits up to abababa are on no branch", cure = "git branch <name> " .. OID },
+      { dir = DIR .. "160", why = "unsaved edits in Neovim", cure = "`:wall`" },
     }) do
       local e = warnings[i]
       truthy(has(e.text, want.dir) and has(e.text, want.why), e.text)
