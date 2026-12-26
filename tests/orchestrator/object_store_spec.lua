@@ -846,24 +846,26 @@ describe("sync_heads", function()
     eq({ sha(4) .. ":" .. pr_ref(4) }, specs_of(git.fetches[1]))
   end)
 
-  it("passes a failed batch to background and answers it; the other batches still run", function()
+  it("logs a failed batch and answers it, its caller's to show; the other batches still run", function()
     local git = fake_git({ auto = true })
     local changed = {}
     for i = 1, 60 do
       git.origin[sha(i)] = i > 50 or nil -- the first batch fails, the second lands
       changed[i] = { pr = i, head = sha(i) }
     end
-    local objects, backgrounds = store(git)
+    local objects, backgrounds, logged = store(git)
     local got, cb = answers()
     objects:sync_heads(changed, cb)
     eq(2, #git.fetches)
     eq(1, #got)
-    eq({ "fetch_failed", true }, { got[1].error.kind, got[1].shown }, "answered as already shown")
-    eq({ got[1].error }, backgrounds)
+    eq("fetch_failed", got[1].error.kind)
+    eq(nil, got[1].shown, "the refresh it is part of shows it")
+    eq({}, backgrounds)
+    eq({ describe_error(got[1].error) }, logged)
     eq(sha(60), git.refs[pr_ref(60)])
   end)
 
-  it("logs and passes every failed batch to background, not only the first, and answers the first", function()
+  it("logs every failed batch, not only the first, and answers the first", function()
     local git = fake_git({ auto = true })
     local changed = {}
     for i = 1, 120 do
@@ -875,24 +877,47 @@ describe("sync_heads", function()
     objects:sync_heads(changed, cb)
     eq(3, #git.fetches)
     eq(1, #got)
-    eq(2, #backgrounds)
-    eq(got[1].error, backgrounds[1])
-    truthy(backgrounds[1].detail ~= backgrounds[2].detail, "the second batch's failure is its own")
-    eq(vim.tbl_map(describe_error, backgrounds), logged)
+    eq({}, backgrounds)
+    eq(2, #logged)
+    eq(describe_error(got[1].error), logged[1])
+    truthy(logged[1] ~= logged[2], "the second batch's failure is its own")
     eq(sha(120), git.refs[pr_ref(120)])
   end)
 
-  it("passes a failed ref listing to background and answers it, with no fetch", function()
+  it("a batch whose git fetch raised, already surfaced, does not hide another batch's failure", function()
+    local git = fake_git({ auto = true })
+    local changed = {}
+    for i = 1, 60 do
+      changed[i] = { pr = i, head = sha(i) } -- origin has none of them
+    end
+    local fetch = git.fetch
+    git.fetch = function()
+      git.fetch = fetch
+      error("fetch exploded")
+    end
+    local objects, backgrounds, logged = store(git)
+    local got, cb = answers()
+    surfaced_once(surfaced_by(function()
+      objects:sync_heads(changed, cb)
+    end), "fetch exploded")
+    eq({ "fetch_failed" }, { got[1].error.kind })
+    eq(nil, got[1].shown, "still to be shown")
+    eq({}, backgrounds)
+    eq(2, #logged, "the defect and the failure")
+  end)
+
+  it("logs a failed ref listing and answers it, with no fetch", function()
     local git = fake_git({ auto = true })
     local failure = { kind = "local_failed", op = "list_refs", detail = "timed out" }
     git.list_refs = function(_, cb)
       cb(err(failure))
     end
-    local objects, backgrounds = store(git)
+    local objects, backgrounds, logged = store(git)
     local got, cb = answers()
     objects:sync_heads({ { pr = 1, head = sha(1) } }, cb)
-    eq({ shown_err(failure) }, got)
-    eq({ failure }, backgrounds)
+    eq({ err(failure) }, got)
+    eq({}, backgrounds)
+    eq({ describe_error(failure) }, logged)
     eq(0, #git.fetches)
   end)
 end)

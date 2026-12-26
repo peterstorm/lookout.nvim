@@ -31,6 +31,7 @@ Three things do belong to the common directory, and were correct only because on
 **The registry in `lua/lookout/init.lua` keeps one Session per worktree, keyed by the worktree's git directory. The Sessions of one repository share a `lookout.RepoShare`, kept per common directory.**
 
 - **The key.** `git_dirs(dir)` finds both directories on disk. In the main worktree they are the same; a linked one names the common directory in its `commondir` file. Subdirectories and symlinks lead to the same Session.
+- **Where git runs.** `Session.for_dir` gets the worktree's top directory, the one holding `.git`, whichever directory asked first. That one may be inside `.git`, where git knows no worktree, or be removed later, and the Session is bound to its directory once.
 - **`lookout.RepoShare`** (`types/overlay.lua`, made by `shell/ports.repo_share`) has three fields:
   - `retained`: the holds on PRs and OIDs. `pin`, `unpin`, `pinned` and `prune` of every ObjectStore of the repository read and write it, and `Checkouts` asks `pinned`.
   - `fetches`: a lane. Each ObjectStore keeps its own queue, with its own joins and priorities, and takes a turn for each fetch. The job is picked when the turn comes, so a user fetch still goes before its own Session's background batches.

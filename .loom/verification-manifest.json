@@ -85,7 +85,9 @@
         "tests/init_spec.lua",
         "tests/orchestrator/object_store_spec.lua",
         "tests/orchestrator/checkouts_spec.lua",
-        "tests/acceptance/overlay_spec.lua"
+        "tests/acceptance/overlay_spec.lua",
+        "tests/orchestrator/session_spec.lua",
+        "tests/matrix/background_notice_spec.lua"
       ],
       "cwd": ".",
       "timeoutMs": 400000,

@@ -28,10 +28,10 @@
 --
 -- Who shows a failure (AD-13), so callers never show a refresh's answer again: a quiet error nothing
 -- (FR-073); a loud one of a manual refresh (or one a manual trigger joined) `notify` at ERROR, every
--- time; of an automatic one `background`, once per kind. The failures sync_heads and prune meet are the
--- ObjectStore's to log and pass to `background`, answered as a lookout.ShownErr; a defect in the sync_heads
--- flow itself, which it only logs, comes as a plain Err and is shown here like any other failure. A failed
--- prune leaves the index fresh, and a defect in it is only logged and surfaced.
+-- time; of an automatic one `background`, once per kind. A failed sync_heads is such a failure, logged by the
+-- ObjectStore and shown here; only a git fetch that raised comes as a lookout.ShownErr, already surfaced. The
+-- failures prune meets are the ObjectStore's to log and pass to `background`: a failed prune leaves the index
+-- fresh, and a defect in it is only logged and surfaced.
 --
 -- The choice and a refresh are effect flows: no tab starts them, and they run to their end. A defect in one
 -- is logged with its traceback, answered as local_failed{op} and surfaced (async.answering), so no waiter is
@@ -279,7 +279,7 @@ function M.for_dir(cwd, ports, cb)
     end)
     if not synced.ok then
       failed(synced.error)
-      return synced -- a ShownErr as it is
+      return synced -- with its `shown` mark, if it has one
     end
     step({ kind = "succeed", index = index, at = ports.now() })
     async.await(function(answer)

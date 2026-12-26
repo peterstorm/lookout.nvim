@@ -347,7 +347,7 @@
 
 ---@class lookout.ObjectStore
 ---@field fetch_pr fun(self: lookout.ObjectStore, pr: integer, oids: { head: lookout.Sha, base: lookout.Sha? }, cb: lookout.Callback<nil>)
----@field sync_heads fun(self: lookout.ObjectStore, changed: { pr: integer, head: lookout.Sha }[], cb: fun(r: lookout.Result<nil> | lookout.ShownErr))  a plain Err is a defect in the sync itself, the caller's to show
+---@field sync_heads fun(self: lookout.ObjectStore, changed: { pr: integer, head: lookout.Sha }[], cb: fun(r: lookout.Result<nil> | lookout.ShownErr))  a plain Err is logged and the caller's to show; a ShownErr is a git fetch that raised
 ---@field read_objects fun(self: lookout.ObjectStore, need: lookout.ObjectNeed, read: fun(cb: lookout.Callback<any>), cb: lookout.Callback<any>)  answers what `read` answers; a failure is only logged: the caller shows it
 ---@field reads fun(self: lookout.ObjectStore, need: lookout.ObjectNeed): lookout.ObjectReads
 ---@field pin fun(self: lookout.ObjectStore, need: lookout.ObjectNeed)

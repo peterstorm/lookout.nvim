@@ -329,6 +329,26 @@ describe("the Session registry", function()
     wait_off(s2)
   end)
 
+  for _, case in ipairs({
+    { name = "inside .git", dir = ".git/hooks" },
+    { name = "that is removed later", dir = "src/gone", removed = "src" },
+  }) do
+    it("binds the Session to the worktree's top directory when the first to ask is a directory " .. case.name, function()
+      stand_in_wiring()
+      local r, opts = github_repo()
+      vim.fn.mkdir(r.dir .. "/" .. case.dir, "p")
+      lookout().setup(opts)
+      local session_for = lookout().health_deps().session_for
+      local s = truthy(session_for(r.dir .. "/" .. case.dir))
+      if case.removed then
+        vim.fn.delete(r.dir .. "/" .. case.removed, "rf")
+      end
+      eq(true, s == session_for(r.dir), "one Session")
+      eq(SLUG, chosen(s))
+      eq(vim.uv.fs_realpath(r.dir), s:facts().toplevel)
+    end)
+  end
+
   it("answers a Session for a directory outside any repository that switches off quietly, and nil for none", function()
     stand_in_wiring()
     lookout().setup({})

@@ -37,12 +37,13 @@
 -- reviewed refs of PRs a complete index proves closed, and forgets the recorded OIDs of PRs neither in the
 -- index nor held. Each ref is judged just before its delete, so a pin taken while a prune runs counts.
 --
--- Every failure that the work no user action waits on (sync_heads, prune, drop_reviewed) gets back from git
--- or the fetch queue is logged and passed to `background` here, and the first is answered as a
--- lookout.ShownErr, so callers can sequence on it and never notify it again. A git fetch that raised is
--- answered them as one too, already logged and surfaced, so it is not passed to `background`. A defect
--- raised in one of those flows itself is answered as a plain lookout.Err: only logged and surfaced, it is
--- its caller's to show. fetch_pr's failures are a user action's: answered, never passed to `background`.
+-- Every failure that the work no user action waits on (prune, drop_reviewed) gets back from git is logged and
+-- passed to `background` here, and the first is answered as a lookout.ShownErr, so callers can sequence on it
+-- and never notify it again. sync_heads is part of a refresh, which the user may have asked for: its failures
+-- are only logged, and the first is answered as a plain lookout.Err, the Session's to show. A git fetch that
+-- raised is already logged and surfaced: sync_heads answers it as a ShownErr, unless another batch failed
+-- too. A defect raised in one of these flows itself is answered as a plain Err: only logged and surfaced, it
+-- is its caller's to show. fetch_pr's failures are a user action's: answered, never passed to `background`.
 --
 -- `ports.log` gets one line per failure passed to `background`, one per object_missing answered, one per
 -- failed refetch, its cause, ahead of the object_missing it ends in, and each defect once, with its
@@ -425,19 +426,32 @@ function M.new(facts, ports)
   local retained = ports.shared.retained
   local objects = {}
 
-  ---For work no user action waits on: logs every failure of `results` not shown yet and passes it to
-  ---background, then answers the first as shown, or ok when none failed.
+  ---For work no user action waits on: logs every failure of `results` and passes it to background, then
+  ---answers the first as shown, or ok when none failed.
   ---@param cb fun(r: lookout.Result<nil> | lookout.ShownErr)
-  ---@param results (lookout.Result | lookout.ShownErr)[]
+  ---@param results lookout.Result[]
   local function answer_noticed(cb, results)
     local failed = failures(results)
     for _, r in ipairs(failed) do
-      if not r.shown then
-        log(result.describe(r.error))
-        background(r.error)
-      end
+      log(result.describe(r.error))
+      background(r.error)
     end
     cb(failed[1] and shown(failed[1].error) or result.ok(nil))
+  end
+
+  ---For work whose caller shows what failed: logs every failure of `results` not shown yet, then answers the
+  ---first of those, else the first one shown, or ok when none failed.
+  ---@param cb fun(r: lookout.Result<nil> | lookout.ShownErr)
+  ---@param results (lookout.Result | lookout.ShownErr)[]
+  local function answer_logged(cb, results)
+    local failed = failures(results)
+    local unshown = vim.tbl_filter(function(r)
+      return not r.shown
+    end, failed)
+    for _, r in ipairs(unshown) do
+      log(result.describe(r.error))
+    end
+    cb(unshown[1] or failed[1] or result.ok(nil))
   end
 
   function objects:fetch_pr(pr, oids, cb)
@@ -485,7 +499,7 @@ function M.new(facts, ports)
         git.list_refs("refs/lookout/pr/", done)
       end)
       if not listed.ok then
-        return answer_noticed(answer, { listed })
+        return answer_logged(answer, { listed })
       end
       local current = {}
       for _, e in ipairs(listed.value) do
@@ -495,7 +509,7 @@ function M.new(facts, ports)
         return { oid = c.head, ref = pr_ref(c.pr) }
       end, changed)
       local batches = slices(not_at_oid(heads, current), BATCH)
-      answer_noticed(answer, async.all(vim.tbl_map(function(batch)
+      answer_logged(answer, async.all(vim.tbl_map(function(batch)
         return function(done)
           queue.fetch(batch, "background", done)
         end

@@ -14,10 +14,12 @@
 --                Session built as setup builds it, Session.for_dir over session_ports(config); Reviewed and
 --                Checkouts over that Session and its ports, git narrowed by ports.local_git:
 --                Session: an automatic refresh failing twice gives one line; a manual refresh while
---                rate limited shows its line every time, after an automatic one noticed the kind.
---                ObjectStore: a failed sync_heads raised twice gives one line, and an object_missing (its
---                refetch failed) none, however often: it is answered to a read, whose asker shows it.
---                Session's then ObjectStore's fetch_failed give one line in all.
+--                rate limited shows its line every time, after an automatic one noticed the kind. So does
+--                one whose changed heads cannot be fetched (sync_heads fails), while automatic ones,
+--                failing at the index and at the heads alike (fetch_failed), give one line in all.
+--                ObjectStore: a prune failing twice (a ref's lock held) gives one line; a failed sync_heads
+--                and an object_missing (its refetch failed) none, however often: they are answered to a
+--                refresh and to a read, whose asker shows them.
 --                Reviewed: a failed record (update-ref to a commit the repository lacks), raised twice,
 --                gives one line.
 --                Checkouts: cleanup_closed failing twice, then release failing (git refuses to remove a
@@ -452,11 +454,41 @@ describe("row: orchestrator/session.lua", function()
   end)
 end)
 
-describe("row: orchestrator/object_store.lua", function()
-  it("a failed sync_heads raised twice shows one line, and an object_missing none: its asker shows it", function()
+describe("row: orchestrator/session.lua, changed heads", function()
+  it("automatic refreshes failing at the index, then at a changed head, show one line in all; a manual one its line every time", function()
     fresh_lookout()
-    local objects = open_session():objects()
+    local session = open_session()
+    serve_failing_index()
+    local want = {} -- each line from its own failure: git's two stderr lines come in either order
+    local msgs = shown(function()
+      local first = results.error_of(refresh(session, "focus"), "the automatic refresh", "fetch_failed")
+      eq("github", first.from)
+      want[1] = result.describe(first)
+      local pr = {
+        number = 1, title = "Gone", state = "OPEN", author = "alice", viewer_did_author = false, is_draft = false,
+        head = absent(1), head_ref = "gone", base = absent(2), base_ref = "main", updated_at = T0, files = {},
+      }
+      gh.scenario({ responses = { [INDEX_OP] = { stdout = rw.index_page({ rw.index_node(pr) }), repeats = true } } })
+      for _, reason in ipairs({ "focus", "manual", "manual" }) do
+        local failed = results.error_of(refresh(session, reason), "a refresh whose changed head origin lacks", "fetch_failed")
+        eq("remote", failed.from)
+        want[#want + 1] = reason == "manual" and result.describe(failed) or nil
+      end
+    end)
+    eq(want, msgs)
+  end)
+end)
+
+describe("row: orchestrator/object_store.lua", function()
+  it("a prune failing twice shows one line; a failed sync_heads and an object_missing none: their askers show them", function()
+    fresh_lookout()
+    local session, _, r = open_session()
+    local objects = session:objects()
     local need = require("lookout.core.object_need")
+    local ref = "refs/lookout/pr/9"
+    r:query({ "update-ref", ref, "HEAD" })
+    local lock = ("%s/.git/%s.lock"):format(r.dir, ref)
+    vim.fn.writefile({}, lock)
     local failed
     local msgs = shown(function()
       local miss = results.error_of(fixtures.answer_of(function(cb)
@@ -468,27 +500,18 @@ describe("row: orchestrator/object_store.lua", function()
           objects:sync_heads({ { pr = n, head = absent(n) } }, cb)
         end, "sync_heads of a head origin lacks"), "sync_heads", "fetch_failed")
         eq("remote", sync.from)
-        failed = failed or sync
+      end
+      for _ = 1, 2 do
+        local pruned = results.error_of(fixtures.answer_of(function(cb)
+          objects:prune({ prs = {}, total_open = 0, shown = 0 }, cb)
+        end, "prune of a locked ref"), "prune", "local_failed")
+        failed = failed or pruned
       end
     end)
     eq({ result.describe(failed) }, msgs)
     eq({}, world.notifications(), "no line outside the watched calls")
-  end)
-
-  it("Session's then ObjectStore's fetch_failed show one line in all", function()
-    fresh_lookout()
-    local session = open_session()
-    serve_failing_index()
-    local first
-    local msgs = shown(function()
-      first = results.error_of(refresh(session, "focus"), "the automatic refresh", "fetch_failed")
-      eq("github", first.from)
-      local sync = results.error_of(fixtures.answer_of(function(cb)
-        session:objects():sync_heads({ { pr = 1, head = absent(1) } }, cb)
-      end, "sync_heads"), "sync_heads", "fetch_failed")
-      eq("remote", sync.from)
-    end)
-    eq({ result.describe(first) }, msgs)
+    vim.fn.delete(lock)
+    r:query({ "update-ref", "-d", ref })
   end)
 end)
 

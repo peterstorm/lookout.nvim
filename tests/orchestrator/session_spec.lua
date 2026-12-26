@@ -752,7 +752,7 @@ describe("session:refresh", function()
     eq({}, w.notified)
   end)
 
-  it("whose changed-head fetch fails keeps the last good index as stale, shows nothing itself and retries that head on the next refresh", function()
+  it("whose changed-head fetch fails keeps the last good index as stale, says so on every manual refresh and retries that head on the next one", function()
     local w = fake_world()
     local session = open(w)
     w.index = ok(index_of({ { 1, sha(11) } }))
@@ -765,8 +765,15 @@ describe("session:refresh", function()
     eq("stale", state.kind)
     eq(down, state.error)
     eq({ [1] = sha(11) }, heads_of(state), "the last good index")
-    eq({}, w.notified, "the ObjectStore noticed it")
-    eq({ down }, w.backgrounds, "once, by the ObjectStore")
+    local line = { msg = require("lookout.core.result").describe(down), level = vim.log.levels.ERROR }
+    eq({ line }, w.notified)
+    eq(err(down), refresh(session, "manual"))
+    eq({ line, line }, w.notified, "each manual refresh says it, not the first alone")
+    eq({}, w.backgrounds, "a user action's failure is not a background notice")
+    eq(err(down), refresh(session, "focus"))
+    eq({ down }, w.backgrounds, "an automatic one's is")
+    eq({ line, line }, w.notified)
+    eq({ line.msg, line.msg, line.msg }, w.logged, "logged once each")
 
     w.fail.fetch = nil
     w.fetches = {}

@@ -462,7 +462,8 @@ local function gen_any(rand, depth)
   elseif pick == 2 then
     return rand(2) == 1
   elseif pick == 3 then
-    return ({ 0, -1, 1.5, 2 ^ 53, 0 / 0, math.huge, rand(100) })[rand(7)]
+    -- the large one has 14 digits: all that Neovim 0.10's vim.json.encode writes
+    return ({ 0, -1, 1.5, 99999999999999, 0 / 0, math.huge, rand(100) })[rand(7)]
   elseif pick == 4 then
     return ({ "", "x", "a\0b", "../x", "RIGHT", "COMMENT", SHA, "r-1", "\27[2J" })[rand(9)]
   elseif pick == 5 then
