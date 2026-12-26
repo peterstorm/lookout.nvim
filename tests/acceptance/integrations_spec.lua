@@ -773,6 +773,9 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     setup(w)
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
+    wait_for("the panel's count of the file's threads", function() -- they load after the file list
+      return rw.panel_lines()[panel_row(FILE)]:find("💬2", 1, true)
+    end)
     local panel_before = rw.panel_lines()
 
     send_lines(win, 40, 62)
