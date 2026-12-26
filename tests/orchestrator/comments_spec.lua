@@ -1091,6 +1091,18 @@ describe("threads", function()
     eq({ 1, 1 }, { #n.peeks, n.hovers })
   end)
 
+  it("group.moved-signs: K in a real file that moved on finds a thread where its lines are now, and opens there", function()
+    local n = session(shared())
+    local tab = open_tab(n, pr_target())
+    local function one_down(line)
+      return line + 1
+    end
+    n.c:peek(tab.tab, PATH, { win = 0, line = 5 }, one_down)
+    eq({ "PRRT_open", 5 }, { n.peeks[1].threads[1].id, n.peeks[1].at.line })
+    n.c:peek(tab.tab, PATH, { win = 0, line = 4 }, one_down)
+    eq({ 1, 1 }, { #n.peeks, n.hovers })
+  end)
+
   it("AS-040: open_thread shows the conversation as markdown and leaves the reply area as typed", function()
     local s = shared()
     local n = session(s)

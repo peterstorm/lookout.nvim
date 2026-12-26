@@ -127,7 +127,8 @@ function M.attach(deps)
       if not place then
         return deps.ui.hover()
       end
-      comments:peek(ctx.tab, place.path, { win = place.win, line = place.line })
+      local in_buffer = place.side == "RIGHT" and parts.pane.line_map(ctx.tab) or nil
+      comments:peek(ctx.tab, place.path, { win = place.win, line = place.line }, in_buffer)
     end)
     keys.register("submit", function(ctx)
       comments:submit(ctx.tab)

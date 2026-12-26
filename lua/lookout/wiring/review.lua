@@ -478,6 +478,9 @@ function M.attach(deps)
           pane:jump_sign(tab, dir, count)
         end,
         place = place,
+        line_map = function(tab)
+          return pane:line_map(tab)
+        end,
       },
     }
   end

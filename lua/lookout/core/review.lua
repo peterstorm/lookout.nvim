@@ -653,9 +653,12 @@ local function enter_interdiff(r, ctx)
   if asked_view(r, ctx).kind ~= "full" or reviewed.kind ~= "tracked" or reviewed.ref.kind ~= "behind" then
     return decision(r)
   end
-  local paths = vim.tbl_map(function(f)
-    return f.path
-  end, r.files)
+  -- a renamed file's old path too: without it git shows a rename since the reviewed head as a new file
+  local paths = {}
+  for _, f in ipairs(r.files) do
+    paths[#paths + 1] = f.path
+    paths[#paths + 1] = f.old_path
+  end
   local view = { kind = "interdiff", baseline = reviewed.ref.baseline }
   return decision(r, { { kind = "interdiff", view = view, paths = paths }, RENDER_PANEL })
 end

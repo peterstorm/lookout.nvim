@@ -323,6 +323,30 @@ describe("Review:dispatch", function()
     }, w.urls)
   end)
 
+  it("group.gx-line: gx in a real file that moved on names the line of the PR's head the cursor's line is", function()
+    local w = world()
+    w.head = { kind = "branch", name = "feature/auth", oid = HEAD }
+    local tab = open_pr(w)
+    eq("/repo/src/a.lua", last_shown(w).file.abs, "precondition: the pane shows the real file")
+    local bufnr = W.worktree_buf(w)
+    w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/a.lua", lines = { "x", "y", "one", "TWO", "three" }, changedtick = 1 }
+    w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "worktree", line = 4 })
+    eq({ "https://github.com/o/r/blob/" .. HEAD .. "/src/a.lua#L2" }, w.urls)
+  end)
+
+  it("group.gx-line: gx after narrowing names the commit the pane's file was read at, and the panel's file the view's", function()
+    local w = world()
+    local tab = open_pr(w, { path = "src/b.lua", line = 1 })
+    w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+    eq(HEAD, last_shown(w).file.sha, "precondition: the pane still shows the PR head's file")
+    w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "object", line = 2 })
+    w.review:dispatch(tab, "browse", file_ctx(tab, "src/a.lua"))
+    eq({
+      "https://github.com/o/r/blob/" .. HEAD .. "/src/b.lua#L2",
+      "https://github.com/o/r/blob/" .. C2 .. "/src/a.lua",
+    }, w.urls)
+  end)
+
   it("AS-024: <CR> on the target's identity or byline line opens the target as gx does; elsewhere it opens no URL", function()
     local w = world()
     local tab = open_pr(w)
@@ -513,6 +537,57 @@ describe("Review:dispatch", function()
     w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
     eq({ "one", "two", "three" }, last_shown(w).file.base_lines, "the file at the reviewed head")
     eq(need.pr_oids(142, { C1 }).value, w.objects.needs[#w.objects.needs])
+  end)
+
+  ---Opens PR #142 with C1 as the last-reviewed head and `diffs` changed since, and `i`s it.
+  local function since_last_look(w, diffs)
+    w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
+    w.interdiff_answer = ok({ diffs = diffs, rebased = false })
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "interdiff", panel_ctx(tab))
+    return tab
+  end
+
+  local ONE_LINE = { { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "b0" }, new_lines = { "b1" } } }
+
+  it("group.interdiff-entry: i on a file the PR adds, already there at the reviewed head, shows only its change since", function()
+    local w = world()
+    w.objects.files[C1]["src/b.lua"] = { "b0", "b2" }
+    local tab = since_last_look(w, { { path = "src/b.lua", status = "M", binary = false, hunks = ONE_LINE } })
+    local rows = vim.tbl_filter(function(text)
+      return text:find("src/b.lua", 1, true) ~= nil
+    end, texts(w.view.panels[tab]))
+    eq(1, #rows, vim.inspect(rows))
+    truthy(rows[1]:find("M src/b.lua", 1, true), rows[1])
+    w.review:dispatch(tab, "open", file_ctx(tab, "src/b.lua"))
+    eq({ "b0", "b2" }, last_shown(w).file.base_lines, "the file at the reviewed head")
+    eq({ "b1", "b2" }, last_shown(w).file.lines)
+    eq({}, w.notes)
+  end)
+
+  for _, case in ipairs({
+    { name = "before the reviewed head is read there under its new path", at = "src/b.lua", status = "M" },
+    { name = "since is read there under its old one", at = "src/was.lua", status = "R", old_path = "src/was.lua" },
+  }) do
+    it("group.interdiff-entry: i on a file renamed " .. case.name, function()
+      local w = world()
+      w.objects.changes[key(MB, HEAD)][2] = { path = "src/b.lua", status = "R", previous_path = "src/was.lua", blob = W.BLOB_B }
+      w.objects.files[MB]["src/was.lua"] = { "b00", "b2" }
+      w.objects.files[C1][case.at] = { "b0", "b2" }
+      local tab = since_last_look(w, { { path = "src/b.lua", old_path = case.old_path, status = case.status, binary = false, hunks = ONE_LINE } })
+      w.review:dispatch(tab, "open", file_ctx(tab, "src/b.lua"))
+      eq({}, w.notes)
+      eq({ C1, { "b0", "b2" } }, { last_shown(w).file.base, last_shown(w).file.base_lines })
+    end)
+  end
+
+  it("group.interdiff-entry: i on a file deleted at the reviewed head and back since shows it as new", function()
+    local w = world()
+    local tab = since_last_look(w, { { path = "src/a.lua", status = "A", binary = false, hunks = { { old_start = 0, old_count = 0, new_start = 1, new_count = 3, old_lines = {}, new_lines = { "one", "TWO", "three" } } } } })
+    w.objects.files[C1]["src/a.lua"] = nil
+    w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
+    eq({}, w.notes)
+    eq({}, last_shown(w).file.base_lines)
   end)
 
   it("AS-024: an interdiff still out when a commit is narrowed to never draws; not superseded, it does", function()

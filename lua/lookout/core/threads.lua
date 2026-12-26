@@ -3,7 +3,9 @@
 -- gutter signs of a file (open, resolved, pending) that ]t / [t visit; K finds the threads on a line.
 --
 -- Signs and K live in the buffer that shows a path's head file, so only RIGHT-side lines count there:
--- a LEFT thread's or draft's numbers are the base file's, and signing them would mark different code.
+-- a LEFT thread's or draft's numbers are the base file's, and signing them would mark different code. That
+-- buffer may be a real file that moved on from the head: the pane draws each sign where its line is there now,
+-- and at_line takes the same map, so K finds a thread where its sign is.
 --
 -- For relay (FR-152): shown_threads finds the threads a float shows from its lines, thread_at the one a
 -- selection starts in, and thread_selection what is sent of it.
@@ -131,11 +133,15 @@ end
 ---@param threads lookout.Thread[]
 ---@param path lookout.RepoPath
 ---@param line integer
+---@param in_buffer (fun(line: integer): integer)?   where a head line is in the buffer `line` counts; nil: that buffer is the head
 ---@return lookout.Thread[]
-function M.at_line(threads, path, line)
+function M.at_line(threads, path, line, in_buffer)
   local found = {}
   for _, t in ipairs(threads) do
     local r = head_lines(t, path)
+    if r and in_buffer then
+      r = { first = in_buffer(r.first), last = in_buffer(r.last) }
+    end
     if r and r.first <= line and line <= r.last then
       found[#found + 1] = t
     end

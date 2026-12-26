@@ -442,7 +442,8 @@
 ---@class lookout.InlineModule
 ---@field render fun(base: string[], head: string[]): lookout.InlineRender
 ---@field translate fun(render: lookout.InlineRender, from: string[], to: string[]): lookout.InlineRender, lookout.PaneStop[]   -- a render over `from` drawn on `to`: marks on lines `to` changed are dropped
----@field line_in fun(from: string[], to: string[], line: integer): integer   -- where `from`'s line is in `to`
+---@field line_map fun(from: string[], to: string[]): fun(line: integer): integer   -- where a line of `from` is in `to`
+---@field line_in fun(from: string[], to: string[], line: integer): integer         -- line_map for one line
 
 ---core/content.lua
 ---@class lookout.ContentModule

@@ -284,7 +284,8 @@ The file is
   editing and `:w` work as usual. The branch of a PR from a fork is that
   PR's only when it holds all its commits. Where your file has moved on
   from the PR's head, each mark follows its line, and a mark on a line you
-  changed is not drawn;
+  changed is not drawn. A thread's or draft's sign always is: on a line you
+  changed or deleted, where that line was;
 - otherwise a read-only buffer of the git object (`lookout://…`, or a
   `fugitive://` buffer with vim-fugitive, |lookout-fugitive|).
 

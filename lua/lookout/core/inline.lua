@@ -18,8 +18,9 @@
 -- `translate` draws such a render on another version of the head: a checked-out PR's real file, which local
 -- commits and unsaved edits may have moved on from the PR's head. Every mark goes with its line through
 -- drift; one on a line that version changed or deleted is dropped, since it no longer says anything true
--- about the text there. `line_in` is where one line of that version is on the other: where the pane puts its
--- cursor, and where gF opens the working tree's file.
+-- about the text there. `line_map` is where the lines of one version are in the other, wherever its text went:
+-- where the pane puts its cursor (`line_in`, for one line) and a thread's or draft's sign, which K finds again,
+-- where gF opens the working tree's file, and which line of the version gx names.
 
 local drift = require("lookout.core.drift")
 
@@ -142,18 +143,30 @@ function M.translate(render, from, to)
   return out, stops
 end
 
----Where `line` of `from` is in `to`, or was when `to` no longer has it; a line past the end of `from` is
----its last. The first line when `from` is the empty file.
+---Where a line of `from` is in `to`, or was when `to` no longer has it; a line past the end of `from` is its
+---last. The first line when `from` is the empty file. Never takes a later line to an earlier place.
+---@param from string[]
+---@param to string[]
+---@return fun(line: integer): integer
+function M.line_map(from, to)
+  if #from == 0 then
+    return function()
+      return 1
+    end
+  end
+  local d = vim.deep_equal(from, to) and drift.identity(#from) or drift.compute(from, to)
+  return function(line)
+    return math.max(1, drift.translate_line(d, math.max(1, math.min(line, #from))).line)
+  end
+end
+
+---line_map for one line.
 ---@param from string[]
 ---@param to string[]
 ---@param line integer
 ---@return integer
 function M.line_in(from, to, line)
-  if #from == 0 then
-    return 1
-  end
-  local known = math.max(1, math.min(line, #from))
-  return math.max(1, drift.translate_line(drift.compute(from, to), known).line)
+  return M.line_map(from, to)(line)
 end
 
 return M

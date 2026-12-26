@@ -260,6 +260,15 @@ describe("at_line", function()
     eq({}, threads().at_line(ALL, PATH, 1))
     eq({}, threads().at_line(ALL, "missing.lua", 40))
   end)
+
+  it("group.moved-signs: with where the buffer has each head line, a thread is on the lines its own are at now", function()
+    local function two_down(line)
+      return line + 2
+    end
+    eq({ "one", "range" }, ids(threads().at_line(ALL, PATH, 42, two_down)))
+    eq({ "range" }, ids(threads().at_line(ALL, PATH, 40, two_down)))
+    eq({}, threads().at_line(ALL, PATH, 38, two_down))
+  end)
 end)
 
 -- counts --------------------------------------------------------------------------------------------------

@@ -11,14 +11,15 @@
 --   * ]c / [c: the render's hunks, one stop per hunk in either layout; in the split's base window, each
 --     hunk's base side (its first deleted line, or the line after an insertion). Vim's own diff motions
 --     would stop on every changed line of one hunk wherever linematch splits it.
---   * signs: one per thread or draft, kept per (tab, path) and drawn whenever that path is shown;
---     ]t / [t visit the signed lines.
+--   * signs: one per thread or draft, kept per (tab, path) by the version's lines and drawn whenever that
+--     path is shown; ]t / [t visit the signed lines.
 -- The head is an object buffer (shell/object_buf) or a worktree's real file, loaded through
 -- safe_buf.load_file as the user's own buffer: its modelines follow the user's 'modeline' (AD-8 covers
 -- buffers lookout creates, not real files in private worktrees). A real file may have moved on from the
 -- version reviewed (local commits, unsaved edits): each time it is shown, the render is drawn translated to
--- the lines it holds (core/inline.translate), and the line asked for goes with it. Hunk starts and signs
--- are extmarks, so on an editable worktree file the jumps follow the user's edits as the marks do. A buffer
+-- the lines it holds (core/inline.translate), and the signs and the line asked for go with it (line_map). A
+-- sign whose line it changed or deleted is drawn where that line was: no thread goes unseen. Hunk starts and
+-- signs are extmarks, so on an editable worktree file the jumps follow the user's edits as the marks do. A buffer
 -- the pane stops showing loses every mark the pane drew on it; its unsaved edits stay.
 
 local content = require("lookout.core.content")
@@ -282,6 +283,14 @@ local function lines_now(file, head)
   return content.of_buffer(vim.api.nvim_buf_get_lines(head, 0, -1, true), file.lines)
 end
 
+---Where a line of `file`'s version is in `head` now.
+---@param file lookout.PaneFile
+---@param head integer
+---@return fun(line: integer): integer
+local function in_buffer(file, head)
+  return inline.line_map(file.lines, lines_now(file, head))
+end
+
 ---Draws `render` inline on `buf`: deleted lines, added lines and changed words.
 ---@param buf integer
 ---@param render lookout.InlineRender
@@ -307,17 +316,16 @@ local function draw_inline(buf, render)
   end
 end
 
----Replaces `buf`'s signs with `signs`. A sign past the buffer's last line (a worktree file edited shorter
----than its thread's line) is drawn on the last line, so no thread or draft goes unseen and ]t reaches it.
+---Replaces `buf`'s signs with `signs`, each on the line `place` answers for its own. The buffer has that line
+---(line_map keeps inside it), so no thread or draft goes unseen and ]t reaches it.
 ---@param buf integer
 ---@param signs lookout.ThreadSign[]
-local function draw_signs(buf, signs)
+---@param place fun(line: integer): integer
+local function draw_signs(buf, signs, place)
   vim.api.nvim_buf_clear_namespace(buf, SIGNS, 0, -1)
-  local count = vim.api.nvim_buf_line_count(buf)
   for _, s in ipairs(signs) do
     local look = SIGN[s.state]
-    local row = math.max(1, math.min(s.line, count)) - 1
-    vim.api.nvim_buf_set_extmark(buf, SIGNS, row, 0, { sign_text = look.text, sign_hl_group = look.hl })
+    vim.api.nvim_buf_set_extmark(buf, SIGNS, place(s.line) - 1, 0, { sign_text = look.text, sign_hl_group = look.hl })
   end
 end
 
@@ -431,8 +439,8 @@ function FilePane:show_file(page, file, layout, line)
     end
   end
   show(win, head)
-  local now = lines_now(file, head)
-  local drawn, stops = inline.translate(file.render, file.lines, now)
+  local drawn, stops = inline.translate(file.render, file.lines, lines_now(file, head))
+  local place = in_buffer(file, head)
   self.shown[page] = base and { layout = "split", file = file, drawn = drawn, head = head, base = base }
     or { layout = "inline", file = file, drawn = drawn, head = head }
 
@@ -451,10 +459,10 @@ function FilePane:show_file(page, file, layout, line)
   set_local(win, PANE_OPTIONS)
   fold(win, drawn.folds, carry and carry.open or {})
   local count = vim.api.nvim_buf_line_count(head)
-  local at = line and inline.line_in(file.lines, now, line) or carry and carry.line or 1
+  local at = line and place(line) or carry and carry.line or 1
   at = math.max(1, math.min(at, count))
   vim.api.nvim_win_set_cursor(win, { at, 0 })
-  draw_signs(head, (self.signs[page] or {})[file.path] or {})
+  draw_signs(head, (self.signs[page] or {})[file.path] or {}, place)
   if in_pane then
     vim.api.nvim_set_current_win(win)
   end
@@ -462,7 +470,7 @@ function FilePane:show_file(page, file, layout, line)
 end
 
 ---Keeps `signs` as `path`'s signs in `page` (SignsView.set), replacing earlier ones, and draws them now
----when the pane shows `path`. A tab that is gone keeps nothing.
+---when the pane shows `path`, each where the buffer has its line now. A tab that is gone keeps nothing.
 ---@param page integer
 ---@param path lookout.RepoPath
 ---@param signs lookout.ThreadSign[]
@@ -475,8 +483,20 @@ function FilePane:set_signs(page, path, signs)
   self.signs[page][path] = signs
   local shown = self.shown[page]
   if shown and shown.file.path == path and vim.api.nvim_buf_is_valid(shown.head) then
-    draw_signs(shown.head, signs)
+    draw_signs(shown.head, signs, in_buffer(shown.file, shown.head))
   end
+end
+
+---Where a line of the version `page`'s pane shows is in its head buffer now, as its signs are placed; nil when
+---the pane shows no file.
+---@param page integer
+---@return (fun(line: integer): integer)?
+function FilePane:line_map(page)
+  local shown = self.shown[page]
+  if not (shown and vim.api.nvim_buf_is_valid(shown.head)) then
+    return nil
+  end
+  return in_buffer(shown.file, shown.head)
 end
 
 ---]c (dir 1) / [c (dir -1), `count` times (default 1): moves the cursor to the next or previous hunk, in

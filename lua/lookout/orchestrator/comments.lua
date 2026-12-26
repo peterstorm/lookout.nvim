@@ -1013,13 +1013,13 @@ function M.new(objects, ports)
     apply(t, { note and { kind = "delete_note", id = draft_id } or { kind = "delete_draft", id = draft_id } })
   end
 
-  function self:threads_at(tab, path, line)
+  function self:threads_at(tab, path, line, in_buffer)
     local t = tab_of(tab)
-    return t and threads.at_line(t.h.state:threads(), path, line) or {}
+    return t and threads.at_line(t.h.state:threads(), path, line, in_buffer) or {}
   end
 
-  function self:peek(tab, path, at)
-    local found = self:threads_at(tab, path, at.line)
+  function self:peek(tab, path, at, in_buffer)
+    local found = self:threads_at(tab, path, at.line, in_buffer)
     if #found == 0 then
       return ports.hover()
     end

@@ -204,7 +204,8 @@
 ---| "LookoutThreadResolved"
 ---| "LookoutThreadPending"
 
----One sign: its line in the file shown and what it marks.
+---One sign: its line in the version of the file shown (the pane draws it where a real file has that line now)
+---and what it marks.
 ---@class lookout.ThreadSign
 ---@field line integer
 ---@field state lookout.ThreadSignState
@@ -409,8 +410,8 @@
 ---@field to_file fun(self: lookout.CommentsOrchestrator, tab: integer, draft_id: string)           C on an Outdated entry
 ---@field save fun(self: lookout.CommentsOrchestrator, tab: integer, draft: lookout.Draft)
 ---@field discard fun(self: lookout.CommentsOrchestrator, tab: integer, draft_id: string)
----@field threads_at fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, line: integer): lookout.Thread[]
----@field peek fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, at: lookout.ComposerAnchor)   K; hover when no thread is on the line
+---@field threads_at fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, line: integer, in_buffer: (fun(line: integer): integer)?): lookout.Thread[]
+---@field peek fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, at: lookout.ComposerAnchor, in_buffer: (fun(line: integer): integer)?)   K; hover when no thread is on the line. `in_buffer`: see threads.at_line
 ---@field open_thread fun(self: lookout.CommentsOrchestrator, tab: integer, thread_id: string)
 ---@field reply fun(self: lookout.CommentsOrchestrator, tab: integer, thread_id: string, text: string): boolean   false: not sent, as the tab has one in flight for the thread (said) or is closed
 ---@field toggle_resolved fun(self: lookout.CommentsOrchestrator, tab: integer, thread_id: string)
@@ -460,7 +461,7 @@
 ---@field markdown fun(t: lookout.Thread): string[]
 ---@field signs fun(threads: lookout.Thread[], drafts: lookout.PlacedDraft[], path: lookout.RepoPath): lookout.ThreadSign[]
 ---@field next_sign fun(signs: lookout.ThreadSign[], from: integer, dir: 1|-1): integer?
----@field at_line fun(threads: lookout.Thread[], path: lookout.RepoPath, line: integer): lookout.Thread[]
+---@field at_line fun(threads: lookout.Thread[], path: lookout.RepoPath, line: integer, in_buffer: (fun(line: integer): integer)?): lookout.Thread[]
 ---@field counts fun(threads: lookout.Thread[]): { open: integer, resolved: integer }
 
 ---require("lookout.core.notes") (Phase 7)

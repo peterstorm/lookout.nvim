@@ -125,6 +125,7 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field signs lookout.SignsView
 ---@field jump_sign fun(tab: integer, dir: 1|-1, count: integer)   ]t / [t
 ---@field place fun(tab: integer): lookout.PanePlace?               nil: the tab's pane shows no file
+---@field line_map fun(tab: integer): (fun(line: integer): integer)?   where a line of the version shown is in the head window's buffer now; nil as for `place`
 
 ---What a ranged key's handler gets besides the press: the Visual selection's lines, first <= last.
 ---@alias lookout.RangedKeyHandler fun(ctx: lookout.ReviewKeyCtx, range: lookout.LineRange)

@@ -690,6 +690,12 @@ describe("review_core.decide: i (interdiff)", function()
     }, d.effects)
   end)
 
+  it("FR-063: a renamed file is asked for under both its paths, so a rename since the last review is read as one", function()
+    local moved = vim.tbl_extend("force", entry("src/new.lua", "R", BLOB.auth), { old_path = "src/was.lua" })
+    local r = core().with_ref(core().new(TARGETS.open_pr, { entry("src/auth.lua", "M", BLOB.auth), moved }), BEHIND)
+    eq({ "src/auth.lua", "src/new.lua", "src/was.lua" }, decide(r, EMPTY, "interdiff").effects[1].paths)
+  end)
+
   it("does nothing unless the ref is behind, or while narrowed or already in the interdiff", function()
     eq({}, decide(open_review({ kind = "none" }), EMPTY, "interdiff").effects)
     eq({}, decide(open_review({ kind = "at_head" }), EMPTY, "interdiff").effects)

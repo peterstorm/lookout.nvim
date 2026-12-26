@@ -263,6 +263,33 @@ local function by_path(diffs)
   return out
 end
 
+---The files an interdiff lists: each of the target's `files` it changed, with what the interdiff did to it
+---(status, the path it came from, counts). The target says how the file differs from the merge base, which is
+---not where the interdiff starts: a file the PR adds may have been there at the reviewed head.
+---@param files lookout.FileEntry[]
+---@param diffs table<lookout.RepoPath, lookout.FileDiff>
+---@return lookout.FileEntry[]
+local function changed_since(files, diffs)
+  local out = {}
+  for _, f in ipairs(files) do
+    local diff = diffs[f.path]
+    if diff then
+      local additions, deletions = counted(diff)
+      out[#out + 1] = {
+        path = f.path,
+        status = diff.status,
+        old_path = diff.old_path,
+        blob = f.blob,
+        additions = additions,
+        deletions = deletions,
+        generated = f.generated,
+        threads = f.threads,
+      }
+    end
+  end
+  return out
+end
+
 ---The FileEntry of each change: its counts from the diff, generated from check-attr's marks (else the
 ---lockfile names), its blob from the change (else, for a working-tree file, from `blobs`).
 ---@param changes lookout.FileChange[]
@@ -1247,6 +1274,15 @@ function M.new(deps, ports)
     end)
   end
 
+  ---The line of the version the pane shows that `line` of its real file is, which may have moved on from it.
+  ---@param shown lookout.review.Shown
+  ---@param line integer
+  ---@return integer
+  local function version_line(shown, line)
+    local snap, version = view.snapshot(session:facts().toplevel, shown.head), shown.file.lines
+    return snap and inline.line_in(content.of_buffer(snap.lines, version), version, line) or line
+  end
+
   ---gF: the cursor's line in the user's working tree, translated through drift from the head the file's
   ---lines were read at: the shown file's own span (a narrowed view keeps the file it had), else the view's.
   ---Pressed in a real file, `line` is that file's own, which may have moved on from the head: it is the answer
@@ -1270,9 +1306,7 @@ function M.new(deps, ports)
       if shown.file.abs == abs then
         own = line
       else
-        local snap = view.snapshot(root, shown.head)
-        local version = shown.file.lines
-        line = snap and inline.line_in(content.of_buffer(snap.lines, version), version, line) or line
+        line = version_line(shown, line)
       end
     end
     if not lines then
@@ -1295,7 +1329,7 @@ function M.new(deps, ports)
     view.goto_worktree(abs, own or inline.line_in(lines, review_core.apply_diff(lines, changed), line))
   end
 
-  ---What an interdiff view shows: Interdiff's diffs, over the whole target's entries of those files.
+  ---What an interdiff view shows: Interdiff's diffs, and the target's files they change (changed_since).
   ---@param t lookout.review.Tab
   ---@param baseline lookout.Baseline
   ---@param paths lookout.RepoPath[]
@@ -1313,15 +1347,8 @@ function M.new(deps, ports)
       return got
     end
     local diffs = by_path(got.value.diffs)
-    local files = {}
-    for _, f in ipairs(t.full_files.files) do
-      if diffs[f.path] then
-        local additions, deletions = counted(diffs[f.path])
-        files[#files + 1] = vim.tbl_extend("force", f, { additions = additions, deletions = deletions })
-      end
-    end
     local span = { need = wanted.value, base = baseline.reviewed, head = pr.head_oid }
-    return result.ok({ span = span, files = files, diffs = diffs })
+    return result.ok({ span = span, files = changed_since(t.full_files.files, diffs), diffs = diffs })
   end
 
   ---The PR of the tab as GitHub has it now, in the checkout it is reviewed in; a failure is said once.
@@ -1413,15 +1440,23 @@ function M.new(deps, ports)
     end,
   }
 
-  ---gx: the URL of the panel line, or of the file line under the cursor.
+  ---gx: the URL of the panel line, at the view's head, or of the file line under the cursor, at the commit the
+  ---pane's file was read at (a narrowed view keeps the file it had). In a real file that is the line of that
+  ---commit the cursor's line is, wherever local commits and unsaved edits moved it.
   ---@param t lookout.review.Tab
   ---@param ctx lookout.ReviewKeyCtx
   local function browse(t, ctx)
     local r, target = session:facts().github.repo, t.review.target
     local at = t.span and t.span.head or tip_of(target)
-    local url
+    local shown, url = t.shown, nil
     if ctx.buf_kind ~= "panel" then
-      url = t.shown and urls.blob(r, at, t.shown.file.path, ctx.line)
+      if shown then
+        local head, line = shown.span.head, ctx.line
+        if head and ctx.buf_kind == "worktree" then
+          line = version_line(shown, line)
+        end
+        url = urls.blob(r, head or tip_of(target), shown.file.path, line)
+      end
     else
       local a = ctx.action
       if a == nil then

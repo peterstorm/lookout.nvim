@@ -512,4 +512,20 @@ describe("inline.line_in: where a line of one version is in another", function()
     truthy(2 <= gone and gone <= 3, "between its neighbours: " .. gone)
     eq({ 1, 1 }, { line_in({}, to, 7), line_in(from, {}, 2) })
   end)
+
+  it("line_map answers each line as line_in does, inside the other version, never a later line earlier", function()
+    local m = require("lookout.core.inline")
+    property(function(rand)
+      local from = gen.random_lines(rand, { max = 20, alphabet = ASSIGNMENTS })
+      return { from = from, to = gen.random_edit(rand, from) }
+    end, function(case)
+      local at, last = m.line_map(case.from, case.to), 1
+      for line = 1, #case.from + 1 do
+        local now = at(line)
+        eq(m.line_in(case.from, case.to, line), now)
+        truthy(last <= now and now <= math.max(1, #case.to), ("line %d is at %d, after %d"):format(line, now, last))
+        last = now
+      end
+    end)
+  end)
 end)
