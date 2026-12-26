@@ -485,7 +485,7 @@ describe("row: orchestrator/object_store.lua", function()
     local session, _, r = open_session()
     local objects = session:objects()
     local need = require("lookout.core.object_need")
-    local ref = "refs/lookout/pr/9"
+    local ref = require("support.refs").of(SLUG).pr(9)
     r:query({ "update-ref", ref, "HEAD" })
     local lock = ("%s/.git/%s.lock"):format(r.dir, ref)
     vim.fn.writefile({}, lock)
@@ -532,7 +532,7 @@ describe("row: orchestrator/reviewed.lua", function()
   it("a failed record, raised twice, shows one line", function()
     fresh_lookout()
     local session, ports = open_session()
-    local reviewed = require("lookout.orchestrator.reviewed").new(session:objects(), local_ports(ports))
+    local reviewed = require("lookout.orchestrator.reviewed").new(session:objects(), vim.tbl_extend("error", local_ports(ports), { repo = session:facts().github.repo }))
     local first
     local msgs = shown(function()
       for n = 1, 2 do

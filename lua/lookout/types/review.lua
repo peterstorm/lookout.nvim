@@ -57,7 +57,7 @@
 -- The reviewed head (AD-20) ----------------------------------------------------------------------------
 
 ---@class lookout.Baseline
----@field reviewed lookout.Sha   the head recorded in refs/lookout/reviewed/<n>
+---@field reviewed lookout.Sha   the head recorded in the PR's reviewed ref (core/refs)
 ---@field commits integer        rev_list_count(reviewed, head)
 ---@field rebased boolean        not is_ancestor(reviewed, head)
 
@@ -270,10 +270,14 @@
 ---@field line integer
 ---@field action lookout.PanelAction?
 
+---What a ranged key's handler gets besides the press: the Visual selection's lines, first <= last.
+---@alias lookout.RangedKeyHandler fun(ctx: lookout.ReviewKeyCtx, range: lookout.LineRange)
+
 ---Binds buffer-local maps (desc "lookout: <desc>") on every tab buffer and dispatches to the one handler
 ---registered per action; an action without a handler is neither mapped nor listed by g?.
 ---@class lookout.ReviewKeysPort
 ---@field register fun(id: lookout.ReviewActionId, handler: fun(ctx: lookout.ReviewKeyCtx))
+---@field ranged fun(id: lookout.ReviewActionId, handler: lookout.RangedKeyHandler)   the action's Visual-mode twin, in the file buffers its normal-mode key is mapped in
 ---@field attach fun(tab: integer, bufnr: integer, buf_kind: lookout.ReviewBufKind)
 ---@field detach fun(tab: integer, bufnr: integer)   drops the tab's claim; the maps go with the last claim. Review:close detaches every buffer it attached
 ---@field help fun(tab: integer)
@@ -358,6 +362,7 @@
 
 ---@class lookout.ReviewedPorts
 ---@field git lookout.LocalGitPort
+---@field repo lookout.GitHubRepo    whose PRs the refs are of
 ---@field background lookout.BackgroundFn
 
 ---reviewed:record's answer: the ref moved to the head, or another writer moved it first (`now` is where
@@ -366,7 +371,7 @@
 ---| { moved: true }
 ---| { moved: false, now: lookout.Sha? }
 
----The last-reviewed head of open PRs: refs/lookout/reviewed/<n>, moved by compare-and-swap. Draws nothing.
+---The last-reviewed head of open PRs: their reviewed refs (core/refs), moved by compare-and-swap. Draws nothing.
 ---@class lookout.Reviewed
 ---@field read fun(self: lookout.Reviewed, pr: integer, head: lookout.Sha, cb: lookout.Callback<lookout.ReviewedRef>)
 ---@field record fun(self: lookout.Reviewed, pr: integer, head: lookout.Sha, old: lookout.Sha?, cb: lookout.Callback<lookout.ReviewedMove>)
@@ -378,10 +383,16 @@
 ---@field background lookout.BackgroundFn
 ---@field config lookout.Config
 
+---A closed PR's private checkout that was not removed, and what removing it would lose: uncommitted changes,
+---or commits up to `head` that no branch, tag or other ref holds.
+---@alias lookout.KeptCheckout
+---| { kind: "uncommitted", dir: string }
+---| { kind: "commits", dir: string, head: lookout.Sha }
+
 ---Private detached worktrees under <common>/lookout/worktrees/ (AD-14). No view port.
 ---@class lookout.Checkouts
 ---@field create fun(self: lookout.Checkouts, pr: integer, head: lookout.Sha, cb: lookout.Callback<{ root: string }>)   -- worktree_failed on failure
----@field kept_dirty fun(self: lookout.Checkouts): string[]
+---@field kept fun(self: lookout.Checkouts): lookout.KeptCheckout[]   by directory
 ---@field cleanup_closed fun(self: lookout.Checkouts, open: table<integer, true>, cb: lookout.Callback<nil>)
 ---@field release fun(self: lookout.Checkouts, pr: integer, cb: lookout.Callback<nil>)
 

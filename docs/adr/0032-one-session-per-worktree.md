@@ -39,7 +39,9 @@ Three things do belong to the common directory, and were correct only because on
 - **A lane** (`async.lane`) gives one turn at a time, first come first served. A turn ends when its holder calls `done`.
 - **How it travels.** `session_ports(config, share)` carries it as `ports.shared`. The Session hands it to the ObjectStore it builds, and `wiring/review` hands `checkouts` to `Checkouts`.
 - **When the disk cannot say.** A `.git` or `commondir` file that cannot be read gives the directory a Session with a share of its own, and that Session's log says that it does not know what the other worktrees have open.
-- **What stays per Session:** the PR index and its freshness, the recorded OIDs, the HunkCache, the review tabs and the list of checkouts kept dirty.
+- **What stays per Session:** the PR index and its freshness, the recorded OIDs, the HunkCache, the review tabs and the list of checkouts kept.
+- **What Neovim shares:** an object buffer is named by repository, commit and path, so tabs of two Sessions can show the same one. Its key maps are the buffer's: `shell/review_keys.lua` keeps what each tab claims once for all Sessions, by tabpage.
+- **Two repositories in one clone:** `repos` may name another GitHub repository for each worktree. A PR's refs and holds carry the repository (ADR-0014), so the Sessions never take one's PR for the other's.
 - **What was already shared through the disk:** review documents (ADR-0004), the refs and the private checkouts.
 
 **Tests.** `tests/init_spec.lua` pins the key and the share. `tests/orchestrator/object_store_spec.lua` and `tests/orchestrator/checkouts_spec.lua` cover two worktrees' pins, prunes, fetches and cleanups. `tests/acceptance/overlay_spec.lua` enters two worktrees in one Neovim, through setup. `tests/async_spec.lua` covers the lane.
@@ -54,5 +56,5 @@ Three things do belong to the common directory, and were correct only because on
 - Working in two worktrees reads the open-PR index once for each, within each one's TTL.
 - One PR can be open in two review tabs, one per worktree. Their edits meet in the stored document, as two Neovims' do (ADR-0004).
 - A user fetch may wait for one fetch of each other worktree's Session.
-- The checkouts kept dirty are listed by the Session that last looked, so `:checkhealth` in one worktree may name one that another has since removed, until its next refresh.
+- The checkouts kept are listed by the Session that last looked, so `:checkhealth` in one worktree may name one that another has since removed, until its next refresh.
 - Another Neovim still shares nothing but the disk. The ref-lock rule of ADR-0023 and the CAS deletes cover it as before.

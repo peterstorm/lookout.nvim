@@ -26,9 +26,11 @@ local TIMEOUTS = { gh_ms = 1111, fetch_ms = 2222, git_ms = 3333, submit_ms = 444
 local ORIGIN = { host = "github.com", owner = "lookout", name = "fork" }
 local PARENT = { host = "github.com", owner = "upstream", name = "ports" }
 local LOCAL_METHODS = {
+  "delete_ref",
   "facts",
   "hash_object",
   "is_clean",
+  "on_a_ref",
   "read_ref",
   "resolve_rev",
   "update_ref",
@@ -38,7 +40,7 @@ local LOCAL_METHODS = {
 }
 local GIT_METHODS = {
   "blame_line", "check_attr", "delete_ref", "diff", "diff_files", "facts", "fetch", "hash_object", "is_ancestor",
-  "is_clean", "list_refs", "log", "merge_base", "read_ref", "resolve_rev", "rev_list_count", "show",
+  "is_clean", "list_refs", "log", "merge_base", "on_a_ref", "read_ref", "resolve_rev", "rev_list_count", "show",
   "update_ref", "worktree_add", "worktree_list", "worktree_remove",
 }
 local GH_METHODS = {

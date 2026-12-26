@@ -1,12 +1,14 @@
 -- Checkouts (AD-14, FR-106): private detached worktrees at <common>/lookout/worktrees/<repo-key>-<n>.
 --   create(pr, head)      answers { root }: the PR's checkout, added detached at `head` when it has none;
 --                         an existing one is answered as it stands (its edits and commits kept), and one
---                         whose directory is gone is removed and added again
---   cleanup_closed(open)  on refreshed: clean checkouts of PRs not in `open` are removed, dirty ones kept
---                         (kept_dirty lists them), those of pinned PRs (an open review tab) skipped, those
---                         whose directory is gone removed unasked
---   release(n)            Review:close: removed if the last index shows n closed, it is clean and no tab
---                         pins it
+--                         whose directory is gone is removed and added again, at the user's own commits
+--                         when it stood on some that no ref holds
+--   cleanup_closed(open)  on refreshed: clean checkouts of PRs not in `open` are removed, unless their
+--                         HEAD holds commits no ref does; those and dirty ones are kept
+--                         (kept lists them, and why), those of pinned PRs (an open review tab) skipped, those
+--                         whose directory is gone removed without asking whether they are clean
+--   release(n)            Review:close: removed if the last index shows n closed, nothing in it would be
+--                         lost and no tab pins it
 -- First over in-memory ports, then over the real adapter in a temp repository (git's own worktrees, and
 -- the user's checkout unchanged: support.repo's after-each snapshot check).
 
@@ -45,13 +47,18 @@ local function dir_of(n)
   return ("%s%s-%d"):format(ROOT, KEY, n)
 end
 
----A LocalGitPort over a table of worktrees (dir -> { head, clean, gone }), answering on the next loop turn
+---What `kept` lists for a checkout with uncommitted changes.
+local function uncommitted(dir)
+  return { kind = "uncommitted", dir = dir }
+end
+
+---A LocalGitPort over a table of worktrees (dir -> { head, clean, gone }) and one of refs, answering on the next loop turn
 ---and recording every call. As git does, it lists a `gone` one (its directory deleted) prunable, cannot tell
----whether it is clean, removes it all the same and adds none where one is listed. `fail[op]` makes that op
+---whether it is clean, removes it all the same and adds none where one is listed. `loose[oid]`: a commit no ref holds. `fail[op]` makes that op
 ---answer an error (a table without `kind`: per directory). With `held` a list, answers wait there instead,
 ---in order, for the test to give them.
 local function fake_git()
-  local g = { trees = {}, calls = {}, fail = {} }
+  local g = { trees = {}, refs = {}, loose = {}, calls = {}, fail = {} }
 
   local function failure(op, dir)
     local f = g.fail[op]
@@ -121,6 +128,36 @@ local function fake_git()
       return later(cb, err({ kind = "local_failed", op = "is_clean", detail = "cannot change to " .. dir }))
     end
     later(cb, ok(g.trees[dir].clean))
+  end
+
+  function g.on_a_ref(oid, cb)
+    g.calls[#g.calls + 1] = { "on_a_ref", oid }
+    if g.fail.on_a_ref then
+      return later(cb, err(g.fail.on_a_ref))
+    end
+    later(cb, ok(not g.loose[oid]))
+  end
+
+  function g.read_ref(ref, cb)
+    g.calls[#g.calls + 1] = { "read_ref", ref }
+    later(cb, ok(g.refs[ref]))
+  end
+
+  function g.update_ref(ref, new, old, cb)
+    g.calls[#g.calls + 1] = { "update_ref", ref, new }
+    if g.fail.update_ref then
+      return later(cb, err(g.fail.update_ref))
+    end
+    eq(g.refs[ref], old, "the ref's value as read")
+    g.refs[ref] = new
+    later(cb, ok({ moved = true }))
+  end
+
+  function g.delete_ref(ref, old, cb)
+    g.calls[#g.calls + 1] = { "delete_ref", ref }
+    eq(g.refs[ref], old, "the ref's value as read")
+    g.refs[ref] = nil
+    later(cb, ok(nil))
   end
 
   return g
@@ -232,7 +269,7 @@ describe("checkouts:create", function()
       local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
       eq(err(failure), call(checkouts, "create", 142, HEAD))
       eq({}, notices, "background notices")
-      eq({}, checkouts:kept_dirty(), "kept dirty")
+      eq({}, checkouts:kept(), "kept dirty")
     end
   end)
 
@@ -272,7 +309,7 @@ describe("checkouts:cleanup_closed", function()
     end, calls_of(git, "is_clean"))
     table.sort(probed)
     eq({ dir_of(1), dir_of(2) }, probed, "is_clean probes only unpinned checkouts of closed PRs")
-    eq({ dir_of(2) }, checkouts:kept_dirty(), "kept dirty")
+    eq({ uncommitted(dir_of(2)) }, checkouts:kept(), "kept dirty")
     eq(nil, git.trees[dir_of(1)], "the clean closed checkout is gone")
     for _, n in ipairs({ 2, 3, 4, 5 }) do
       truthy(git.trees[dir_of(n)] ~= nil, "checkout " .. n .. " stays")
@@ -302,12 +339,14 @@ describe("checkouts:cleanup_closed", function()
         local removed = closed_unpinned and p.clean
         removals = removals + (removed and 1 or 0)
         if closed_unpinned and not p.clean then
-          dirty[#dirty + 1] = dir_of(n)
+          dirty[#dirty + 1] = uncommitted(dir_of(n))
         end
         eq(not removed, git.trees[dir_of(n)] ~= nil, "#" .. n .. " present")
       end
-      table.sort(dirty)
-      eq(dirty, checkouts:kept_dirty(), "kept dirty")
+      table.sort(dirty, function(a, b)
+        return a.dir < b.dir
+      end)
+      eq(dirty, checkouts:kept(), "kept dirty")
       eq(removals, #calls_of(git, "worktree_remove"), "removals")
       eq({}, notices, "background notices")
     end)
@@ -328,7 +367,7 @@ describe("checkouts:cleanup_closed", function()
       eq(ok(nil), run(checkouts))
       eq({}, calls_of(git, "is_clean"), "is_clean")
       eq(nil, git.trees[dir_of(1)], "the entry is removed")
-      eq({}, checkouts:kept_dirty(), "kept dirty")
+      eq({}, checkouts:kept(), "kept dirty")
       eq({}, notices, "background notices")
     end
   end)
@@ -342,12 +381,12 @@ describe("checkouts:cleanup_closed", function()
       return call(checkouts, "cleanup_closed", open)
     end
     eq(ok(nil), cleanup({}))
-    eq({ dir_of(1), dir_of(2) }, checkouts:kept_dirty(), "both kept dirty")
+    eq({ uncommitted(dir_of(1)), uncommitted(dir_of(2)) }, checkouts:kept(), "both kept")
 
     git.trees[dir_of(1)].clean = true -- the user committed or discarded the edits
     eq(ok(nil), cleanup({ [2] = true })) -- #2 reopened
     eq(nil, git.trees[dir_of(1)], "#1 removed once clean")
-    eq({}, checkouts:kept_dirty(), "nothing kept dirty: #1 removed, #2 open")
+    eq({}, checkouts:kept(), "nothing kept dirty: #1 removed, #2 open")
   end)
 
   it("keeps listing a dirty checkout while a tab pins its PR", function()
@@ -362,7 +401,7 @@ describe("checkouts:cleanup_closed", function()
     eq(ok(nil), answer(function(cb)
       checkouts:cleanup_closed({}, cb)
     end, "cleanup while pinned"))
-    eq({ dir_of(1) }, checkouts:kept_dirty(), "still kept dirty")
+    eq({ uncommitted(dir_of(1)) }, checkouts:kept(), "still kept dirty")
   end)
 
   it("passes every failure to background, carries on with the other checkouts, and answers the first", function()
@@ -378,7 +417,7 @@ describe("checkouts:cleanup_closed", function()
     eq(err(probe), call(checkouts, "cleanup_closed", {}))
     eq({ probe, remove }, notices, "background notices, in checkout order")
     eq(nil, git.trees[dir_of(3)], "#3 removed all the same")
-    eq({}, checkouts:kept_dirty(), "nothing known dirty")
+    eq({}, checkouts:kept(), "nothing known dirty")
   end)
 
   it("keeps listing a kept-dirty checkout whose later probe or removal fails", function()
@@ -390,7 +429,7 @@ describe("checkouts:cleanup_closed", function()
       return call(checkouts, "cleanup_closed", {})
     end
     eq(ok(nil), cleanup())
-    eq({ dir_of(1), dir_of(2) }, checkouts:kept_dirty(), "both kept dirty")
+    eq({ uncommitted(dir_of(1)), uncommitted(dir_of(2)) }, checkouts:kept(), "both kept")
 
     local probe = { kind = "local_failed", op = "is_clean", detail = "git exited 128" }
     local remove = { kind = "worktree_failed", detail = "fatal: cannot remove" }
@@ -400,7 +439,7 @@ describe("checkouts:cleanup_closed", function()
     eq(err(probe), cleanup())
     eq({ probe, remove }, notices, "background notices, in checkout order")
     truthy(git.trees[dir_of(2)] ~= nil, "#2 stays: its removal failed")
-    eq({ dir_of(1), dir_of(2) }, checkouts:kept_dirty(), "both still listed: neither was removed")
+    eq({ uncommitted(dir_of(1)), uncommitted(dir_of(2)) }, checkouts:kept(), "both still listed: neither was removed")
   end)
 
   it("passes a failed worktree list to background and answers it, removing nothing", function()
@@ -452,7 +491,7 @@ describe("checkouts:release", function()
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
     eq(ok(nil), call(checkouts, "release", 142))
     eq({}, calls_of(git, "worktree_remove"), "worktree_remove")
-    eq({ dir_of(142) }, checkouts:kept_dirty(), "kept dirty")
+    eq({ uncommitted(dir_of(142)) }, checkouts:kept(), "kept dirty")
   end)
 
   it("answers ok when the PR has no checkout, probing nothing", function()
@@ -480,11 +519,11 @@ describe("checkouts:release", function()
       return call(checkouts, "release", 142)
     end
     eq(ok(nil), release())
-    eq({ dir_of(142) }, checkouts:kept_dirty(), "kept dirty")
+    eq({ uncommitted(dir_of(142)) }, checkouts:kept(), "kept dirty")
     git.trees[dir_of(142)].clean = true -- the user committed or discarded the edits
     eq(ok(nil), release())
     eq(nil, git.trees[dir_of(142)], "removed once clean")
-    eq({}, checkouts:kept_dirty(), "no longer listed")
+    eq({}, checkouts:kept(), "no longer listed")
     eq({}, notices, "background notices")
   end)
 
@@ -500,7 +539,93 @@ describe("checkouts:release", function()
     end, "release, probe failing"))
     eq({ probe }, notices, "background notices")
     eq({}, calls_of(git, "worktree_remove"), "worktree_remove")
-    eq({ dir_of(142) }, checkouts:kept_dirty(), "still listed")
+    eq({ uncommitted(dir_of(142)) }, checkouts:kept(), "still listed")
+  end)
+end)
+
+describe("a private checkout whose HEAD holds commits no ref does", function()
+  local MINE = sha(0xccc)
+  local CHECKOUT_REF = require("support.refs").of(GITHUB).checkout(142)
+
+  ---#142's clean checkout standing on MINE, and Checkouts over it; `state` as fake_session takes it.
+  local function world_at_mine(tree, state)
+    local git = fake_git()
+    git.trees[dir_of(142)] = vim.tbl_extend("force", { head = MINE, clean = true }, tree or {})
+    git.loose[MINE] = true
+    local session = fake_session(state or fresh({}), {})
+    local checkouts, notices = checkouts_over(git, session)
+    return git, checkouts, notices, session
+  end
+
+  local KEPT = { { kind = "commits", dir = dir_of(142), head = MINE } }
+
+  it("is kept and listed when its PR closed, by a cleanup and by a release, its directory gone or not; removed once a ref holds them", function()
+    for _, gone in ipairs({ false, true }) do
+      for op, run in pairs({
+        cleanup_closed = function(checkouts)
+          return call(checkouts, "cleanup_closed", {})
+        end,
+        release = function(checkouts)
+          return call(checkouts, "release", 142)
+        end,
+      }) do
+        local what = op .. (gone and ", directory gone" or "")
+        local git, checkouts, notices = world_at_mine({ gone = gone })
+        eq(ok(nil), run(checkouts), what)
+        eq({}, calls_of(git, "worktree_remove"), what .. ": worktree_remove")
+        eq(KEPT, checkouts:kept(), what)
+        git.loose[MINE] = nil -- the user made a branch there
+        eq(ok(nil), run(checkouts), what)
+        eq(nil, git.trees[dir_of(142)], what .. ": removed")
+        eq({}, checkouts:kept(), what .. ": no longer listed")
+        eq({}, notices, what)
+      end
+    end
+  end)
+
+  it("is kept when git cannot tell, the failure answered; a HEAD git no longer has holds none", function()
+    local git, checkouts, notices = world_at_mine()
+    git.fail.on_a_ref = { kind = "local_failed", op = "on_a_ref", detail = "git exited 128" }
+    eq(err(git.fail.on_a_ref), call(checkouts, "cleanup_closed", {}))
+    eq({ git.fail.on_a_ref }, notices)
+    truthy(git.trees[dir_of(142)] ~= nil, "not removed on a guess")
+    git.fail.on_a_ref = { kind = "object_missing", sha = MINE }
+    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq(nil, git.trees[dir_of(142)], "nothing left to keep")
+  end)
+
+  it("whose directory is gone is made again at those commits, not at the PR's head", function()
+    local git, checkouts = world_at_mine({ gone = true }, fresh({ 142 }))
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+    eq({ head = MINE, clean = true }, git.trees[dir_of(142)])
+    eq(nil, git.refs[CHECKOUT_REF], "it does not stand at the PR's head")
+  end)
+
+  it("the PR's own head is remembered while the PR is open, so the checkout still goes once the PR closed and its refs are pruned", function()
+    local git = fake_git()
+    local session = fake_session(fresh({ 142 }), {})
+    local checkouts, notices = checkouts_over(git, session)
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+    eq(HEAD, git.refs[CHECKOUT_REF], "at create")
+    git.trees[dir_of(142)].head = MINE -- the user committed, then pushed to the PR
+    session.state.index.prs[1].head_oid = MINE
+    eq(ok(nil), call(checkouts, "cleanup_closed", { [142] = true }))
+    eq(MINE, git.refs[CHECKOUT_REF], "moved with the PR on a refresh")
+    git.trees[dir_of(142)].head = OLDER -- and work of their own is not the PR's
+    eq(ok(nil), call(checkouts, "cleanup_closed", { [142] = true }))
+    eq(MINE, git.refs[CHECKOUT_REF], "left where the PR was")
+    session.state = fresh({})
+    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq({ nil, nil }, { git.trees[dir_of(142)], git.refs[CHECKOUT_REF] }, "the ref goes with the checkout")
+    eq({}, notices)
+  end)
+
+  it("a ref that cannot be written is a background notice, and the checkout is answered all the same", function()
+    local git = fake_git()
+    git.fail.update_ref = { kind = "local_failed", op = "update_ref", detail = "cannot lock ref" }
+    local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
+    eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+    eq({ git.fail.update_ref }, notices)
   end)
 end)
 
@@ -554,7 +679,10 @@ describe("checkouts serialize their work", function()
       return #order == 2
     end, nil, "both answered")
     eq({ { "cleanup", ok(nil) }, { "create", ok({ root = dir_of(142) }) } }, order, "answers")
-    eq({ "worktree_list", "is_clean", "worktree_remove", "worktree_list", "worktree_add" }, vim.tbl_map(function(c)
+    eq({
+      "worktree_list", "is_clean", "on_a_ref", "worktree_remove", "read_ref",
+      "worktree_list", "worktree_add", "read_ref", "update_ref",
+    }, vim.tbl_map(function(c)
       return c[1]
     end, git.calls), "git calls")
     eq({ head = HEAD, clean = true }, git.trees[dir_of(142)], "the checkout, added again after the removal")
@@ -563,19 +691,19 @@ describe("checkouts serialize their work", function()
   ---Each operation, and every git method it calls for PR 142's clean checkout ("create": its missing one).
   local OPERATIONS = {
     create = {
-      ports = { "worktree_list", "worktree_add" },
+      ports = { "worktree_list", "worktree_add", "read_ref", "update_ref" },
       start = function(checkouts, cb)
         checkouts:create(142, HEAD, cb)
       end,
     },
     cleanup_closed = {
-      ports = { "worktree_list", "is_clean", "worktree_remove" },
+      ports = { "worktree_list", "is_clean", "on_a_ref", "worktree_remove", "read_ref" },
       start = function(checkouts, cb)
         checkouts:cleanup_closed({}, cb)
       end,
     },
     release = {
-      ports = { "worktree_list", "is_clean", "worktree_remove" },
+      ports = { "worktree_list", "is_clean", "on_a_ref", "worktree_remove", "read_ref" },
       start = function(checkouts, cb)
         checkouts:release(142, cb)
       end,
@@ -751,14 +879,37 @@ describe("Checkouts over a temp repository", function()
     write_file(w.root .. "/src/auth.lua", "return 1\n-- my unfinished fix\n")
     eq(ok(nil), cleanup({}))
     eq({ w.root }, private_trees(w), "kept while dirty")
-    eq({ w.root }, w.checkouts:kept_dirty(), "listed as kept dirty")
+    eq({ uncommitted(w.root) }, w.checkouts:kept(), "listed as kept dirty")
 
     write_file(w.root .. "/src/auth.lua", "return 1\n")
     eq(ok(nil), cleanup({}))
     eq({}, private_trees(w), "removed once clean")
     eq(nil, vim.uv.fs_stat(w.root), "its directory is gone")
-    eq({}, w.checkouts:kept_dirty(), "nothing kept dirty")
+    eq({}, w.checkouts:kept(), "nothing kept dirty")
     eq({}, w.notices, "background notices")
+  end)
+
+  it("keeps commits made on the detached HEAD once the PR closed, until a branch holds them; a checkout at the PR's head goes though no other ref holds that head", function()
+    local w = temp_world()
+    w.r:query({ "update-ref", "-d", "refs/lookout/pr/142" }, { allow_failure = true })
+    eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
+    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq({}, private_trees(w), "at the PR's head: removed")
+
+    eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
+    write_file(w.root .. "/src/auth.lua", "return 2\n")
+    w.r:query({ "-C", w.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "my fix" })
+    local mine = vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" })))
+    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq({ w.root }, private_trees(w), "kept: only its HEAD holds the commit")
+    eq({ { kind = "commits", dir = w.root, head = mine } }, w.checkouts:kept())
+
+    w.r:query({ "tag", "saved", mine })
+    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq({}, private_trees(w), "removed once a tag holds it")
+    eq({}, w.checkouts:kept())
+    w.r:query({ "tag", "-d", "saved" })
+    eq({}, w.notices)
   end)
 
   it("a checkout whose directory the user deleted is made again by create, and cleaned up with no notice", function()

@@ -105,6 +105,7 @@ local NOTIFY = "lookout.shell.notify"
 
 local OBJECT_READS = { "show", "diff", "diff_files", "log", "merge_base", "rev_list_count", "is_ancestor", "check_attr", "blame_line" }
 
+local FAKE_REFS = require("support.refs").of("o/r")
 local FACTS = {
   toplevel = "/repo",
   common_dir = "/repo/.git",
@@ -206,11 +207,11 @@ local KINDS = {
     setup = function(repo, objects, served)
       repo.origin[sha(1)], repo.origin[sha(2)] = served or nil, served or nil
       repo.objects[sha(1)], repo.objects[sha(2)] = true, true
-      repo.refs["refs/lookout/pr/7"], repo.refs["refs/lookout/base/7"] = sha(1), sha(2)
+      repo.refs[FAKE_REFS.pr(7)], repo.refs[FAKE_REFS.base(7)] = sha(1), sha(2)
       fixtures.answer_of(function(cb)
         objects:fetch_pr(7, { head = sha(1), base = sha(2) }, cb)
       end, "fetch_pr")
-      repo.lose("refs/lookout/pr/7", sha(1))
+      repo.lose(FAKE_REFS.pr(7), sha(1))
       return need().pr(7)
     end,
     read = function(reads, cb)
@@ -237,7 +238,7 @@ local KINDS = {
     setup = function(repo, objects, served)
       repo.origin[sha(1)], repo.origin[sha(3)] = true, served or nil
       repo.objects[sha(1)] = true
-      repo.refs["refs/lookout/pr/7"] = sha(1)
+      repo.refs[FAKE_REFS.pr(7)] = sha(1)
       fixtures.answer_of(function(cb)
         objects:fetch_pr(7, { head = sha(1) }, cb)
       end, "fetch_pr")
@@ -346,6 +347,7 @@ end)
 -- The hunks row: HunkCache over a Session built as setup builds it ---------------------------------------------
 
 local SLUG = "lookout/refetch"
+local REFS = require("support.refs").of(SLUG)
 local FILE = "a.lua"
 
 ---Every lookout module unloaded, so what the row requires next loads as a new Neovim session would:
@@ -363,7 +365,7 @@ end
 ---@param w table  a hunks_world
 ---@param origin_too boolean
 local function lose_head(w, origin_too)
-  fixtures.lose_locally(w.r, { "refs/lookout/pr/1" }, w.head)
+  fixtures.lose_locally(w.r, { REFS.pr(1) }, w.head)
   if origin_too then
     w.r:origin_git({ "update-ref", "-d", "refs/pull/1/head" })
     w.r:origin_git({ "gc", "--prune=now", "--quiet" })
@@ -372,7 +374,7 @@ end
 
 ---A temp repository (main adds FILE, pushed; PR #1 changes one line, in the origin only) whose origin
 ---reads as github.com/<SLUG> while fetches reach its bare origin; the Session built as setup builds it
----over `ports`, PR #1's head synced to refs/lookout/pr/1; and a HunkCache over the Session.
+---over `ports`, PR #1's head synced to its pr ref; and a HunkCache over the Session.
 ---@return { r: lookout.test.Repo, base: string, head: string, session: lookout.Session, ports: lookout.LateSessionPorts, cache: lookout.HunkCache }
 local function hunks_world()
   fresh_lookout()
@@ -442,14 +444,14 @@ end)
 -- The reviewed row: Reviewed over the same Session -------------------------------------------------------------
 
 ---Reviewed over the hunks world's Session, built as wiring/review builds it (its ObjectStore, the Session
----ports' git narrowed by ports.local_git, their background), with refs/lookout/reviewed/1 at main's
+---ports' git narrowed by ports.local_git, their background), with PR #1's reviewed ref at main's
 ---commit: a reviewed head behind PR #1's loaded head.
 ---@param w table  a hunks_world
 ---@return lookout.Reviewed
 local function reviewed_over(w)
-  w.r:query({ "update-ref", "refs/lookout/reviewed/1", w.base })
+  w.r:query({ "update-ref", REFS.reviewed(1), w.base })
   local ports = require("lookout.shell.ports")
-  return require("lookout.orchestrator.reviewed").new(w.session:objects(), { git = ports.local_git(w.ports.git), background = w.ports.background })
+  return require("lookout.orchestrator.reviewed").new(w.session:objects(), { git = ports.local_git(w.ports.git), repo = w.session:facts().github.repo, background = w.ports.background })
 end
 
 ---reviewed:read of PR #1 at its loaded head, answered, with its git fetches.
@@ -561,7 +563,7 @@ end
 ---@param w review_world.World
 ---@param origin_too boolean
 local function lose_review_head(w, origin_too)
-  fixtures.lose_locally(w.repo, { "refs/lookout/pr/" .. rw.PR, "refs/lookout/reviewed/" .. rw.PR }, w:pr().head)
+  fixtures.lose_locally(w.repo, { rw.REFS.pr(rw.PR), rw.REFS.reviewed(rw.PR) }, w:pr().head)
   if origin_too then
     w.repo:origin_git({ "update-ref", "-d", ("refs/pull/%d/head"):format(rw.PR) })
     w.repo:origin_git({ "update-ref", "-d", "refs/heads/" .. rw.HEAD_REF })
@@ -939,7 +941,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     w:push({ ["src/auth.lua"] = lines }, "Rewrite auth") -- one commit on the base: a force push
     w.repo:origin_git({ "gc", "--prune=now", "--quiet" })
     w:serve()
-    fixtures.lose_locally(w.repo, { "refs/lookout/pr/" .. rw.PR, "refs/lookout/reviewed/" .. rw.PR }, old)
+    fixtures.lose_locally(w.repo, { rw.REFS.pr(rw.PR), rw.REFS.reviewed(rw.PR) }, old)
     return w, old
   end
 
@@ -1135,7 +1137,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
         return type(m.desc) == "string" and vim.startswith(m.desc:lower(), "lookout")
       end, REVIEW_WAIT_MS, "lookout's <leader>rb in this buffer")
       -- The Session's first index syncs #142's head (the ObjectStore's background fetch into
-      -- refs/lookout/pr/142, not the blame's): settled before the log starts, so it holds only the blame's
+      -- its pr ref, not the blame's): settled before the log starts, so it holds only the blame's
       -- own reads.
       await(function()
         local session = require("lookout").health_deps().session_for(w.root)

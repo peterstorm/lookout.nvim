@@ -1,16 +1,21 @@
--- The review tab's keys on its buffers (AD-17, FR-037, FR-075). A port made by `new` binds buffer-local
--- normal-mode maps (desc "lookout: <desc>", nowait) on each buffer `attach` hands it: every action with a
--- handler that binds in that buffer kind and applies to the tab's target kind, under the lhs
--- core/review_keys.resolve gives for the user's keys. A press runs the action's one handler with the
--- tab, the buffer kind, the cursor line and, in the panel, the PanelAction of that line. The port owns
--- `help` (g?): the registered keys that apply to the tab's target, listed in shell/help_view; for a tab
+-- The review tabs' keys on their buffers (AD-17, FR-037, FR-075). A port made by `new`, one per Session,
+-- binds buffer-local normal-mode maps (desc "lookout: <desc>", nowait) on each buffer `attach` hands it:
+-- every action with a handler that binds in that buffer kind and applies to the tab's target kind, under
+-- the lhs core/review_keys.resolve gives for the user's keys. A press runs the action's one handler with
+-- the tab, the buffer kind, the cursor line and, in the panel, the PanelAction of that line. `ranged` gives
+-- an action a Visual-mode twin under the same lhs in the buffers showing a file's lines (object and
+-- worktree): it leaves Visual mode and hands its handler the selection's lines.
+--
+-- The port owns `help` (g?): the registered keys that apply to the tab's target, listed in shell/help_view; for a tab
 -- that reviews nothing it opens nothing and says so through `notify` at WARN. Which keys bind and how
 -- help words them is core/review_keys'; this module only maps, dispatches and opens.
 --
--- A buffer belongs to every review tab that attached it (a real worktree file can show in two); its
--- maps follow the latest attach, and a press runs for the tab it is pressed in. `detach` removes a
--- tab's claim, and the maps go with the last claim. Closing the tabpage drops that tab's claims here
--- (TabClosed); a review that ends while its tabpage stays open detaches each buffer it attached itself
+-- A buffer belongs to every review tab that attached it: a real worktree file can show in two, and so can an
+-- object buffer, also in tabs of two Sessions (two worktrees of one repository, ADR-0032). Its maps are the
+-- buffer's, whoever set them, so what each buffer carries is kept once for all ports (`attached`), and each
+-- claim names the port that made it. The maps follow the latest attach, and a press runs for the tab it is
+-- pressed in, through that tab's port. `detach` removes a tab's claim, and the maps go with the last claim.
+-- Closing the tabpage drops that tab's claims here (TabClosed); a review that ends while its tabpage stays open detaches each buffer it attached itself
 -- (Review:close does), or the maps on a real worktree file outlive it. A wiped buffer is forgotten. A
 -- buffer-local map the user set over one of lookout's lhs is left alone: detach does not delete it, and
 -- no later map pass (a register, a re-attach) replaces it while it holds the lhs. Once the user removes
@@ -25,6 +30,9 @@ local M = {}
 ---@type lookout.ReviewBufKind[]
 local BUF_KINDS = { "panel", "object", "worktree", "thread" }
 
+---The buffer kinds a ranged action's twin is mapped in: the ones showing a file's lines.
+local FILE_KINDS = { object = true, worktree = true }
+
 ---What the port reads from the review tab it serves.
 ---@class lookout.ReviewKeysDeps
 ---@field config lookout.Config
@@ -32,14 +40,23 @@ local BUF_KINDS = { "panel", "object", "worktree", "thread" }
 ---@field panel_action fun(tab: integer, line: integer): lookout.PanelAction?   -- the panel line's action
 ---@field notify lookout.NotifyFn   -- says g? found no review in its tab
 
----One review tab's claim on a buffer: the kind the tab shows it as and the tab's target kind.
+---What a port binds: its keys as the user's config resolves them, and the handlers registered so far.
+---@class lookout.review_keys.Bound
+---@field deps lookout.ReviewKeysDeps
+---@field resolved lookout.ResolvedReviewKey[]
+---@field handlers table<lookout.ReviewActionId, fun(ctx: lookout.ReviewKeyCtx)>
+---@field ranged table<lookout.ReviewActionId, lookout.RangedKeyHandler>
+
+---One review tab's claim on a buffer: the kind the tab shows it as, the tab's target kind and its port.
 ---@class lookout.review_keys.Claim
 ---@field tab integer
+---@field port lookout.review_keys.Bound
 ---@field buf_kind lookout.ReviewBufKind
 ---@field target lookout.ReviewTargetKind
 
----A map this port set: its lhs and callback, so only that map is ever deleted.
+---A map set here: its mode, lhs and callback, so only that map is ever deleted.
 ---@class lookout.review_keys.Map
+---@field mode "n"|"x"
 ---@field lhs string
 ---@field fn fun()
 
@@ -48,10 +65,11 @@ local BUF_KINDS = { "panel", "object", "worktree", "thread" }
 ---@class lookout.review_keys.Attached
 ---@field claims lookout.review_keys.Claim[]
 ---@field maps lookout.review_keys.Map[]
----@field taken table<string, true>   lhs where the user set a buffer-local map over lookout's
+---@field taken table<string, true>   mode and lhs where the user set a buffer-local map over lookout's
 ---@field on_wipe integer
 
-local ports = 0 -- ports made so far: each gets its own autocmd group
+local attached = {} ---@type table<integer, lookout.review_keys.Attached>  every port's, by buffer
+local group = vim.api.nvim_create_augroup("lookout.review_keys", { clear = true })
 
 ---True when `map` is still the buffer-local map of its lhs in `bufnr`, not one the user set over it.
 ---@param bufnr integer
@@ -59,47 +77,49 @@ local ports = 0 -- ports made so far: each gets its own autocmd group
 ---@return boolean
 local function still_ours(bufnr, map)
   return vim.api.nvim_buf_call(bufnr, function()
-    local m = vim.fn.maparg(map.lhs, "n", false, true)
+    local m = vim.fn.maparg(map.lhs, map.mode, false, true)
     return m.buffer == 1 and m.callback == map.fn
   end)
 end
 
----True when a buffer-local normal-mode map holds `lhs` in `bufnr`.
+---True when a buffer-local map of `mode` holds `lhs` in `bufnr`.
 ---@param bufnr integer
+---@param mode "n"|"x"
 ---@param lhs string
 ---@return boolean
-local function held(bufnr, lhs)
+local function held(bufnr, mode, lhs)
   return vim.api.nvim_buf_call(bufnr, function()
-    return vim.fn.maparg(lhs, "n", false, true).buffer == 1
+    return vim.fn.maparg(lhs, mode, false, true).buffer == 1
   end)
 end
 
----Deletes the maps this port set that are still its own; an lhs the user set a map over since is left
+---Deletes the maps set here that are still lookout's own; an lhs the user set a map over since is left
 ---alone and remembered as taken.
 ---@param bufnr integer
 ---@param entry lookout.review_keys.Attached
 local function unmap(bufnr, entry)
   for _, map in ipairs(entry.maps) do
     if still_ours(bufnr, map) then
-      vim.keymap.del("n", map.lhs, { buffer = bufnr })
+      vim.keymap.del(map.mode, map.lhs, { buffer = bufnr })
     else
-      entry.taken[map.lhs] = true
+      entry.taken[map.mode .. map.lhs] = true
     end
   end
   entry.maps = {}
 end
 
----True when `lhs` is the user's in `bufnr`: they set a map over lookout's there and it still holds it.
+---True when `lhs` is the user's in `mode` in `bufnr`: they set a map over lookout's there and it still holds it.
 ---An lhs whose map the user removed since is lookout's again.
 ---@param bufnr integer
 ---@param entry lookout.review_keys.Attached
+---@param mode "n"|"x"
 ---@param lhs string
 ---@return boolean
-local function users(bufnr, entry, lhs)
-  if entry.taken[lhs] and held(bufnr, lhs) then
+local function users(bufnr, entry, mode, lhs)
+  if entry.taken[mode .. lhs] and held(bufnr, mode, lhs) then
     return true
   end
-  entry.taken[lhs] = nil
+  entry.taken[mode .. lhs] = nil
   return false
 end
 
@@ -113,74 +133,135 @@ local function without(claims, tab)
   end, claims)
 end
 
+---The claim a press in `entry`'s buffer runs for: the current tab's, else the latest.
+---@param entry lookout.review_keys.Attached
+---@return lookout.review_keys.Claim
+local function claim_pressed(entry)
+  local here = vim.api.nvim_get_current_tabpage()
+  for _, c in ipairs(entry.claims) do
+    if c.tab == here then
+      return c
+    end
+  end
+  return entry.claims[#entry.claims]
+end
+
+---Runs a press in `bufnr` for the tab it is made in. That tab's port may have no handler for `id` when the
+---maps are another port's.
+---@param bufnr integer
+---@param id lookout.ReviewActionId
+local function press(bufnr, id)
+  local c = claim_pressed(attached[bufnr])
+  local handler = c.port.handlers[id]
+  if handler then
+    local line = vim.api.nvim_win_get_cursor(0)[1]
+    handler({
+      tab = c.tab,
+      buf_kind = c.buf_kind,
+      line = line,
+      action = c.buf_kind == "panel" and c.port.deps.panel_action(c.tab, line) or nil,
+    })
+  end
+end
+
+---As `press`, for a twin: leaves Visual mode and hands on the selection's lines.
+---@param bufnr integer
+---@param id lookout.ReviewActionId
+local function press_ranged(bufnr, id)
+  local c = claim_pressed(attached[bufnr])
+  local a, b = vim.fn.line("v"), vim.fn.line(".") -- read while Visual mode still marks the selection
+  vim.cmd("normal! \27")
+  local handler = c.port.ranged[id]
+  if handler then
+    local range = { first = math.min(a, b), last = math.max(a, b) }
+    handler({ tab = c.tab, buf_kind = c.buf_kind, line = range.first }, range)
+  end
+end
+
+---Maps, in place of the buffer's earlier maps, every handled action of the latest claim's port and buffer
+---kind that applies to its target, except at an lhs the user took over.
+---@param bufnr integer
+---@param entry lookout.review_keys.Attached
+local function map(bufnr, entry)
+  unmap(bufnr, entry)
+  local c = entry.claims[#entry.claims]
+  local function bind(mode, r, run)
+    if users(bufnr, entry, mode, r.lhs) then
+      return
+    end
+    local function fn()
+      run(bufnr, r.spec.id)
+    end
+    vim.keymap.set(mode, r.lhs, fn, { buffer = bufnr, nowait = true, desc = "lookout: " .. r.spec.desc })
+    entry.maps[#entry.maps + 1] = { mode = mode, lhs = r.lhs, fn = fn }
+  end
+  for _, r in ipairs(c.port.resolved) do
+    if r.buf_kind == c.buf_kind and core.applies(r.spec, c.target) then
+      if c.port.handlers[r.spec.id] then
+        bind("n", r, press)
+      end
+      if FILE_KINDS[c.buf_kind] and c.port.ranged[r.spec.id] then
+        bind("x", r, press_ranged)
+      end
+    end
+  end
+end
+
+---After the buffer's claims changed: maps for the latest claim, or, with none left, no maps and the
+---buffer forgotten.
+---@param bufnr integer
+---@param entry lookout.review_keys.Attached
+local function settle(bufnr, entry)
+  if #entry.claims > 0 then
+    map(bufnr, entry)
+    return
+  end
+  unmap(bufnr, entry)
+  vim.api.nvim_del_autocmd(entry.on_wipe)
+  attached[bufnr] = nil
+end
+
+vim.api.nvim_create_autocmd("TabClosed", {
+  group = group,
+  callback = function()
+    for bufnr, entry in pairs(attached) do
+      local open = vim.tbl_filter(function(c)
+        return tab_view.is_open(c.tab)
+      end, entry.claims)
+      if #open < #entry.claims then
+        entry.claims = open
+        settle(bufnr, entry)
+      end
+    end
+  end,
+})
+
 ---A new key port over `deps`. Resolves `deps.config.keys` once; raises on a clash config.parse and
 ---core/review_keys.conflicts refuse (a caller defect).
 ---@param deps lookout.ReviewKeysDeps
 ---@return lookout.ReviewKeysPort
 function M.new(deps)
-  local resolved = core.resolve(core.SPECS, deps.config.keys)
-  local handlers = {} ---@type table<lookout.ReviewActionId, fun(ctx: lookout.ReviewKeyCtx)>
-  local attached = {} ---@type table<integer, lookout.review_keys.Attached>
-  ports = ports + 1
-  local group = vim.api.nvim_create_augroup("lookout.review_keys." .. ports, { clear = true })
+  ---@type lookout.review_keys.Bound
+  local self = { deps = deps, resolved = core.resolve(core.SPECS, deps.config.keys), handlers = {}, ranged = {} }
 
-  ---The claim a press in `bufnr` runs for: the current tab's, else the latest.
-  ---@param entry lookout.review_keys.Attached
-  ---@return lookout.review_keys.Claim
-  local function claim_pressed(entry)
-    local here = vim.api.nvim_get_current_tabpage()
-    for _, c in ipairs(entry.claims) do
-      if c.tab == here then
-        return c
-      end
-    end
-    return entry.claims[#entry.claims]
-  end
-
-  ---@param bufnr integer
+  ---Keeps `handler` as `kept`'s one for `id`, mapped at once in every buffer whose maps are this port's. Raises
+  ---on an id outside the registry or one that already has a handler (help is the port's own).
+  ---@param op "register"|"ranged"
+  ---@param kept table<lookout.ReviewActionId, function>
   ---@param id lookout.ReviewActionId
-  local function press(bufnr, id)
-    local c = claim_pressed(attached[bufnr])
-    local line = vim.api.nvim_win_get_cursor(0)[1]
-    handlers[id]({
-      tab = c.tab,
-      buf_kind = c.buf_kind,
-      line = line,
-      action = c.buf_kind == "panel" and deps.panel_action(c.tab, line) or nil,
-    })
-  end
-
-  ---Maps, in place of the buffer's earlier maps, every handled action of the latest claim's buffer
-  ---kind that applies to its target, except at an lhs the user took over.
-  ---@param bufnr integer
-  ---@param entry lookout.review_keys.Attached
-  local function map(bufnr, entry)
-    unmap(bufnr, entry)
-    local c = entry.claims[#entry.claims]
-    for _, r in ipairs(resolved) do
-      local id = r.spec.id
-      if r.buf_kind == c.buf_kind and handlers[id] and core.applies(r.spec, c.target) and not users(bufnr, entry, r.lhs) then
-        local fn = function()
-          press(bufnr, id)
-        end
-        vim.keymap.set("n", r.lhs, fn, { buffer = bufnr, nowait = true, desc = "lookout: " .. r.spec.desc })
-        entry.maps[#entry.maps + 1] = { lhs = r.lhs, fn = fn }
+  ---@param handler function
+  local function keep(op, kept, id, handler)
+    if not vim.list_contains(core.ACTIONS, id) then
+      error(("review_keys.%s: %s is no review action"):format(op, tostring(id)), 3)
+    elseif kept[id] then
+      error(("review_keys.%s: %s already has a handler"):format(op, id), 3)
+    end
+    kept[id] = handler
+    for bufnr, entry in pairs(attached) do
+      if entry.claims[#entry.claims].port == self then
+        map(bufnr, entry)
       end
     end
-  end
-
-  ---After the buffer's claims changed: maps for the latest claim, or, with none left, no maps and the
-  ---buffer forgotten.
-  ---@param bufnr integer
-  ---@param entry lookout.review_keys.Attached
-  local function settle(bufnr, entry)
-    if #entry.claims > 0 then
-      map(bufnr, entry)
-      return
-    end
-    unmap(bufnr, entry)
-    vim.api.nvim_del_autocmd(entry.on_wipe)
-    attached[bufnr] = nil
   end
 
   ---Opens the keys that apply to `tab`'s target; a tab that reviews nothing gets a WARN notice instead.
@@ -192,13 +273,13 @@ function M.new(deps)
       return
     end
     local registered = {}
-    for id in pairs(handlers) do
+    for id in pairs(self.handlers) do
       registered[id] = true
     end
-    help_view.open(core.help_lines(resolved, registered, target), deps.config)
+    help_view.open(core.help_lines(self.resolved, registered, target), deps.config)
   end
 
-  handlers.help = function(ctx)
+  self.handlers.help = function(ctx)
     help(ctx.tab)
   end
 
@@ -207,19 +288,14 @@ function M.new(deps)
     help = help,
   }
 
-  ---The one handler of `id`, mapped at once in every attached buffer where `id` acts. Raises on an id
-  ---outside the registry or one that already has a handler (help is the port's own).
+  ---The one handler of `id` in Normal mode.
   function port.register(id, handler)
-    if not vim.list_contains(core.ACTIONS, id) then
-      error(("review_keys.register: %s is no review action"):format(tostring(id)), 2)
-    end
-    if handlers[id] then
-      error(("review_keys.register: %s already has a handler"):format(id), 2)
-    end
-    handlers[id] = handler
-    for bufnr, entry in pairs(attached) do
-      map(bufnr, entry)
-    end
+    keep("register", self.handlers, id, handler)
+  end
+
+  ---The one handler of `id`'s Visual-mode twin.
+  function port.ranged(id, handler)
+    keep("ranged", self.ranged, id, handler)
   end
 
   ---Binds `bufnr` as `buf_kind` of review tab `tab`, replacing that tab's earlier claim on it. Raises on
@@ -251,7 +327,7 @@ function M.new(deps)
       attached[bufnr] = entry
     end
     entry.claims = without(entry.claims, tab)
-    entry.claims[#entry.claims + 1] = { tab = tab, buf_kind = buf_kind, target = target }
+    entry.claims[#entry.claims + 1] = { tab = tab, port = self, buf_kind = buf_kind, target = target }
     map(bufnr, entry)
   end
 
@@ -265,21 +341,6 @@ function M.new(deps)
       settle(bufnr, entry)
     end
   end
-
-  vim.api.nvim_create_autocmd("TabClosed", {
-    group = group,
-    callback = function()
-      for bufnr, entry in pairs(attached) do
-        local open = vim.tbl_filter(function(c)
-          return tab_view.is_open(c.tab)
-        end, entry.claims)
-        if #open < #entry.claims then
-          entry.claims = open
-          settle(bufnr, entry)
-        end
-      end
-    end,
-  })
 
   return port
 end

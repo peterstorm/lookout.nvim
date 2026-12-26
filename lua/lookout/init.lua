@@ -127,16 +127,12 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field place fun(tab: integer): lookout.PanePlace?               nil: the tab's pane shows no file
 ---@field line_map fun(tab: integer): (fun(line: integer): integer)?   where a line of the version shown is in the head window's buffer now; nil as for `place`
 
----What a ranged key's handler gets besides the press: the Visual selection's lines, first <= last.
----@alias lookout.RangedKeyHandler fun(ctx: lookout.ReviewKeyCtx, range: lookout.LineRange)
-
 ---One Session's review machinery, as the module that provides it builds it (deps.reviews).
 ---@class lookout.ReviewParts
 ---@field session lookout.Session
 ---@field ports lookout.LateSessionPorts
 ---@field review lookout.ReviewOrchestrator
----@field keys lookout.ReviewKeysPort                 the review tab's keys: an action's one handler
----@field ranged fun(id: lookout.ReviewActionId, handler: lookout.RangedKeyHandler)   the action's Visual-mode twin, in the file buffers its normal-mode key is mapped in
+---@field keys lookout.ReviewKeysPort                 the review tab's keys: an action's one handler, and its Visual-mode twin's
 ---@field store lookout.HistoryStorePort              the Session's one Store, as History reads its commit-prs cache
 ---@field pane lookout.ReviewPane
 
@@ -167,7 +163,7 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field review_command fun(kind: lookout.ReviewCommandKind, handler: lookout.ReviewHandler)
 ---@field lookout_command fun(name: string, handler: fun())
 ---@field status fun(kind: lookout.StatusKind, fn: fun(): string)
----@field kept_checkouts fun(fn: fun(session: lookout.Session): string[])   what health_deps().kept_checkouts answers (FR-106)
+---@field kept_checkouts fun(fn: fun(session: lookout.Session): lookout.KeptCheckout[])   what health_deps().kept_checkouts answers (FR-106)
 ---@field chosen fun(fn: fun(session: lookout.Session, ports: lookout.LateSessionPorts))   fn once the current directory's repository is chosen; a failed choice is shown instead
 ---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   a review tab's (see the header)
 ---@field reviews lookout.ReviewSeam
@@ -183,7 +179,7 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@class lookout.init.State
 ---@field config lookout.Config
 ---@field session_for fun(dir: string): lookout.Session?, lookout.LateSessionPorts?
----@field kept_checkouts fun(session: lookout.Session): string[]
+---@field kept_checkouts fun(session: lookout.Session): lookout.KeptCheckout[]
 ---@field statuses table<lookout.StatusKind, fun(): string>
 ---@field debounce lookout.Debounce
 
@@ -703,7 +699,7 @@ function M.setup(opts)
   state = build(cfg)
 end
 
----The configuration, the Session registry and the private checkouts kept dirty, for health.lua; nil
+---The configuration, the Session registry and the private checkouts kept, for health.lua; nil
 ---before setup.
 ---@return lookout.HealthDeps?
 function M.health_deps()

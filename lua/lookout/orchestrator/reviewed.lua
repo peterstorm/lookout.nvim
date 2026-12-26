@@ -1,4 +1,4 @@
--- orchestrator/reviewed: the last-reviewed head of an open PR, refs/lookout/reviewed/<n> (AD-20, AD-25).
+-- orchestrator/reviewed: the last-reviewed head of an open PR, its `reviewed` ref (core/refs; AD-20, AD-25).
 -- Types: lookout.Reviewed, lookout.ReviewedPorts, lookout.ReviewedRef, lookout.ReviewedMove
 -- (types/review.lua, CT-5).
 --
@@ -21,19 +21,21 @@
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
 local path = require("lookout.core.path")
+local refs_core = require("lookout.core.refs")
 local result = require("lookout.core.result")
 
 local M = {}
 
----refs/lookout/reviewed/<n>, or a raise naming the caller's defect when `pr` is no PR number.
+---PR `pr`'s reviewed ref, or a raise naming the caller's defect when `pr` is no PR number.
+---@param refs lookout.PrRefs
 ---@param pr integer
 ---@return string
-local function reviewed_ref(pr)
+local function reviewed_ref(refs, pr)
   local n = type(pr) == "number" and path.pr_number(pr) or nil
   if not (n and n.ok) then
     error("reviewed: not a PR number: " .. vim.inspect(pr), 3)
   end
-  return "refs/lookout/reviewed/" .. n.value
+  return refs.reviewed(n.value)
 end
 
 ---The Baseline of a reviewed head behind the loaded one, from its two object reads.
@@ -55,6 +57,7 @@ end
 ---@return lookout.Reviewed
 function M.new(objects, ports)
   local git, background = ports.git, ports.background
+  local refs = refs_core.of(ports.repo)
 
   ---Runs `body` as an effect flow and answers `cb` with what it returns.
   ---@generic T
@@ -71,7 +74,7 @@ function M.new(objects, ports)
   local reviewed = {}
 
   function reviewed:read(pr, head, cb)
-    local ref = reviewed_ref(pr)
+    local ref = reviewed_ref(refs, pr)
     flow("read", function()
       local current = async.await(function(answer)
         git.read_ref(ref, answer)
@@ -103,7 +106,7 @@ function M.new(objects, ports)
   end
 
   function reviewed:record(pr, head, old, cb)
-    local ref = reviewed_ref(pr)
+    local ref = reviewed_ref(refs, pr)
     flow("record", function()
       local moved = async.await(function(answer)
         git.update_ref(ref, head, old, answer)

@@ -3,7 +3,8 @@
 -- by buffer kind and the tab's target kind, under the lhs core/review_keys.resolve gives; dispatches a
 -- press to the one handler `register` took, with the tab, buffer kind, cursor line and (panel) the line's
 -- PanelAction; owns `help` (g?), listing the registered keys in shell/help_view or, for a tab that reviews
--- nothing, telling so at WARN; and `detach` removes its maps from a buffer that outlives the tab (a real
+-- nothing, telling so at WARN; gives an action a Visual-mode twin (`ranged`) in the file buffers; shares each
+-- buffer with the ports of other Sessions; and `detach` removes its maps from a buffer that outlives the tab (a real
 -- worktree file), as closing the tab does.
 -- world's after-each cleanup unloads lookout and closes every tab, window and buffer.
 
@@ -289,6 +290,142 @@ describe("a key press", function()
     vim.api.nvim_win_set_buf(0, buf)
     press("]f")
     eq(first, calls[2].ctx.tab)
+  end)
+end)
+
+describe("ranged", function()
+  ---The buffer-local lookout Visual-mode map for `lhs` in `buf`, or nil.
+  local function twin(buf, lhs)
+    return require("support.keymap").lookout_map(buf, "x", lhs)
+  end
+
+  it("gives the action a Visual-mode twin under its lhs in object and worktree buffers, before or after attach, none in the panel", function()
+    local keys = port()
+    local tab = vim.api.nvim_get_current_tabpage()
+    keys.ranged("comment", function() end)
+    local bufs = {}
+    for _, kind in ipairs({ "panel", "object", "worktree" }) do
+      bufs[kind] = shown_buf()
+      keys.attach(tab, bufs[kind], kind)
+    end
+    keys.ranged("suggest", function() end)
+    eq({}, { twin(bufs.panel, "c"), twin(bufs.panel, "S") })
+    truthy(twin(bufs.object, "c") and twin(bufs.object, "S"), "in the object buffer")
+    truthy(twin(bufs.worktree, "<leader>rc") and twin(bufs.worktree, "<leader>rS"), "in the worktree buffer")
+    eq(nil, twin(bufs.worktree, "c"), "Visual c left to Vim")
+    eq(nil, lookout_map(bufs.object, "c"), "a twin maps nothing in Normal mode")
+  end)
+
+  it("a press leaves Visual mode and hands on the selection's lines, first before last, whichever way it was made", function()
+    local keys = port()
+    local tab, got = vim.api.nvim_get_current_tabpage(), {}
+    keys.ranged("comment", function(ctx, range)
+      got[#got + 1] = { ctx = ctx, range = range, mode = vim.api.nvim_get_mode().mode }
+    end)
+    keys.attach(tab, shown_buf(), "object")
+    for _, how in ipairs({ { 3, "Vjjc" }, { 5, "Vkkc" } }) do
+      vim.api.nvim_win_set_cursor(0, { how[1], 0 })
+      press(how[2])
+    end
+    local want = { ctx = { tab = tab, buf_kind = "object", line = 3 }, range = { first = 3, last = 5 }, mode = "n" }
+    eq({ want, want }, got)
+  end)
+
+  it("raises on an id outside the registry and on a second handler for one action", function()
+    local keys = port()
+    keys.ranged("comment", function() end)
+    for _, id in ipairs({ "jump", "comment" }) do
+      local ok, e = pcall(keys.ranged, id, function() end)
+      eq(false, ok, id)
+      truthy(tostring(e):find(id, 1, true), tostring(e))
+    end
+  end)
+
+  it("leaves a Visual map the user set over the twin, and its Normal-mode key lookout's", function()
+    local keys, _, record = port()
+    local tab, buf = vim.api.nvim_get_current_tabpage(), shown_buf()
+    keys.ranged("comment", function() end)
+    record("comment")
+    keys.attach(tab, buf, "object")
+    vim.keymap.set("x", "c", "<Nop>", { buffer = buf, desc = "mine" })
+    record("next_hunk") -- maps every attached buffer again
+    eq(nil, twin(buf, "c"))
+    truthy(lookout_map(buf, "c") ~= nil)
+    keys.detach(tab, buf)
+    eq({ "mine", nil }, { vim.fn.maparg("c", "x", false, true).desc, lookout_map(buf, "c") })
+  end)
+end)
+
+describe("a buffer the tabs of two ports show (two worktrees of one repository)", function()
+  ---Two tabs, a port each, both showing one buffer; each records its presses. The second tab is current.
+  local function two()
+    local w = { calls = {}, tabs = { vim.api.nvim_get_current_tabpage() }, keys = {} }
+    vim.cmd("tabnew")
+    w.tabs[2] = vim.api.nvim_get_current_tabpage()
+    w.buf = shown_buf()
+    for i, tab in ipairs(w.tabs) do
+      local keys, calls, record = port({ kinds = { [tab] = "open_pr" } })
+      record("next_file")
+      keys.ranged("comment", function(ctx)
+        calls[#calls + 1] = { id = "ranged comment", ctx = ctx }
+      end)
+      keys.attach(tab, w.buf, "object")
+      w.keys[i], w.calls[i] = keys, calls
+    end
+    ---What tab `i`'s port was handed for `lhs` pressed there: { of the first port, of the second }.
+    function w.press_in(i, lhs)
+      vim.api.nvim_set_current_tabpage(w.tabs[i])
+      vim.api.nvim_win_set_buf(0, w.buf)
+      press(lhs)
+      return vim.tbl_map(function(calls)
+        return vim.tbl_map(function(c)
+          return c.ctx.tab
+        end, calls)
+      end, w.calls)
+    end
+    return w
+  end
+
+  it("each tab's press runs its own port's handler, in Normal and in Visual mode", function()
+    local w = two()
+    eq({ { w.tabs[1] }, {} }, w.press_in(1, "]f"))
+    eq({ { w.tabs[1] }, { w.tabs[2] } }, w.press_in(2, "]f"))
+    eq({ { w.tabs[1], w.tabs[1] }, { w.tabs[2] } }, w.press_in(1, "Vc"))
+    eq({ { w.tabs[1], w.tabs[1] }, { w.tabs[2], w.tabs[2] } }, w.press_in(2, "Vc"))
+  end)
+
+  it("one tab letting go of it, or closing, leaves the other's keys, whichever came first", function()
+    for gone = 1, 2 do
+      for _, how in ipairs({ "detach", "close" }) do
+        local w, stays = two(), 3 - gone
+        if how == "detach" then
+          w.keys[gone].detach(w.tabs[gone], w.buf)
+        else
+          vim.api.nvim_set_current_tabpage(w.tabs[gone])
+          vim.cmd("tabclose")
+        end
+        local want = { {}, {} }
+        want[stays] = { w.tabs[stays], w.tabs[stays] }
+        w.press_in(stays, "]f")
+        eq(want, w.press_in(stays, "Vc"), ("%s of tab %d"):format(how, gone))
+        w.keys[stays].detach(w.tabs[stays], w.buf)
+        eq(nil, lookout_map(w.buf, "]f"), "the last claim's maps go")
+      end
+    end
+  end)
+
+  it("a handler one port registers later is not mapped over the other's keys, and an action only one handles does nothing in the other's tab", function()
+    local w = two()
+    w.keys[1].register("next_hunk", function() end)
+    eq(nil, lookout_map(w.buf, "]c"), "the maps are the latest claim's port's")
+    local ran = 0
+    w.keys[2].register("prev_hunk", function()
+      ran = ran + 1
+    end)
+    w.press_in(1, "[c")
+    eq(0, ran, "not run for the other port's tab")
+    w.press_in(2, "[c")
+    eq(1, ran)
   end)
 end)
 

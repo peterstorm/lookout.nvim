@@ -33,8 +33,8 @@ Colours tell open, draft and your own PRs apart. The PR of the branch you have c
 left out: the overlay shows the *other* PRs touching your code. Unsaved edits are followed as
 you type.
 
-The PR index is one GraphQL query; only PR heads that moved are fetched (into
-`refs/lookout/pr/<n>`). It refreshes when Neovim gains focus, when you enter a buffer once
+The PR index is one GraphQL query; only PR heads that moved are fetched (under
+`refs/lookout/pr/`). It refreshes when Neovim gains focus, when you enter a buffer once
 `ttl_s` has passed, and on `:Review refresh`. A failed refresh keeps the last good data and the
 statusline says `· stale 9m`; each kind of background failure is announced once per session.
 No GitHub remote, or no `gh`, switches the overlay off quietly; `:checkhealth lookout` says why.
@@ -168,8 +168,8 @@ nothing. An invalid option is named in one message and lookout runs with the def
 
 `:checkhealth lookout` shows what is reachable, each problem with how to fix it: setup, `gh` and
 the account logged in to the repository's host, the GitHub repository in use and how it was
-chosen, its open-PR index (and how many PRs `max_prs` leaves out), private checkouts kept for
-uncommitted changes, Neovim, git and LuaJIT `ffi`, the last failed run of each kind, and the
+chosen, its open-PR index (and how many PRs `max_prs` leaves out), private checkouts kept because
+removing them would lose work, Neovim, git and LuaJIT `ffi`, the last failed run of each kind, and the
 optional integrations:
 
 - **relay.nvim**: active, not active, or failed to load (a warning). When active, the relay keys
@@ -288,10 +288,13 @@ parsed, so the item is erased from disk for good, and the session that wrote it 
 draft or a note lookout says so once per file, naming the file, so you can copy it before that write
 ([ADR-0026](docs/adr/0026-stored-files-parsed-at-boundary.md)).
 
-Refs: `refs/lookout/pr/<n>`, `base/<n>`, `commit/<oid>`, `reviewed/<n>` (your last reviewed head,
-for `i`) and `last-look/<branch>` (for catch-ups). Private checkouts live under
-`<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has
-uncommitted changes (`:checkhealth lookout` lists those). Real files in private checkouts
+Refs, under `refs/lookout/`: `pr/<repo>/<n>`, `base/<repo>/<n>`, `reviewed/<repo>/<n>` (your last
+reviewed head, for `i`), `checkout/<repo>/<n>` (the PR head a private checkout was last seen at),
+`commit/<oid>` and `last-look/<branch>` (for catch-ups). `<repo>` names the GitHub repository, so
+worktrees that review different ones never share a PR's. Private checkouts live under
+`<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has uncommitted
+changes or commits that no branch, tag or remote branch holds (`:checkhealth lookout` lists those).
+Real files in private checkouts
 follow your `'modeline'` setting like any file you open; every buffer lookout makes itself has
 modelines off.
 

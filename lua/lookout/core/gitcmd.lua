@@ -7,7 +7,7 @@
 --             before the paths: diff, blame_line, check_attr
 --             before the remote and refspecs: fetch
 --             before the directory and oid: worktree_add, worktree_remove
---             last, ending the revisions with no path after it: diff_files, rev_list_count, log
+--             last, ending the revisions with no path after it: diff_files, rev_list_count, log, off_refs
 --             nowhere, its path folded into <sha>:<path>: show
 --             nowhere, its directory the value of the global -C: status_porcelain
 --             nowhere, its revision after --end-of-options: rev_parse
@@ -48,9 +48,27 @@ local M = {}
 ---@alias lookout.GitFactsPart "paths" | "head" | "remotes" | "remote_heads"
 
 ---@alias lookout.GitOp
----| "facts" | "fetch" | "delete_ref" | "update_ref" | "merge_base" | "diff" | "diff_files" | "show"
----| "rev_list_count" | "is_ancestor" | "log" | "blame_line" | "check_attr" | "worktree_add"
----| "worktree_remove" | "worktree_list" | "status_porcelain" | "hash_object_stdin" | "rev_parse" | "list_refs"
+---| "facts"
+---| "fetch"
+---| "delete_ref"
+---| "update_ref"
+---| "merge_base"
+---| "diff"
+---| "diff_files"
+---| "show"
+---| "rev_list_count"
+---| "is_ancestor"
+---| "log"
+---| "blame_line"
+---| "check_attr"
+---| "worktree_add"
+---| "worktree_remove"
+---| "worktree_list"
+---| "off_refs"
+---| "status_porcelain"
+---| "hash_object_stdin"
+---| "rev_parse"
+---| "list_refs"
 ---| "version"
 
 local GLOBAL = { "--literal-pathspecs", "--no-optional-locks" }
@@ -532,6 +550,16 @@ function M.worktree_list()
   end)
 end
 
+---The first commit `oid` reaches that no branch, tag, remote-tracking or lookout ref does; empty output: none.
+---`--all` would not do: it counts every worktree's HEAD as a ref.
+---@param oid lookout.Sha
+---@return lookout.Result<lookout.GitCmd>
+function M.off_refs(oid)
+  return command("off_refs", { { "oid", path.sha, oid } }, function(v)
+    return { "rev-list", "--max-count=1", v[1], "--not", "--branches", "--tags", "--remotes", "--glob=" .. REF_ROOT .. "*", "--" }
+  end)
+end
+
 ---The status of the private worktree at `dir`, NUL-separated: empty output means clean.
 ---@param common string
 ---@param dir string
@@ -691,6 +719,9 @@ local DECODERS = {
   end },
   { "worktree_list", function()
     return pack()
+  end },
+  { "off_refs", function(r)
+    return pack(r[3])
   end },
   { "status_porcelain", function(r)
     return pack(common_of(r[2]), r[2])

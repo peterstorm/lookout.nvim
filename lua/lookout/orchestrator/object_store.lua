@@ -4,8 +4,8 @@
 --
 -- Owner of the object-refetch rule (FR-074, tests/matrix/object_refetch_spec.lua): a read through
 -- `read_objects` (every method of `reads(need)`) that answers object_missing refetches once, in one
--- git fetch of the need's set (the PR's recorded head and base to refs/lookout/pr|base/<n>, each OID to
--- refs/lookout/commit/<oid>), then re-runs the read once. A second miss, a failed refetch, or a need with
+-- git fetch of the need's set (the PR's recorded head and base to its pr and base refs, each OID to its commit
+-- ref; core/refs), then re-runs the read once. A second miss, a failed refetch, or a need with
 -- nothing to fetch (it names a PR with nothing recorded and no OID) answers object_missing{sha, pr?}. A
 -- timeout or any other read failure is answered as is and starts no refetch. A refetch that failed only
 -- because another process (another Neovim) held one of its ref locks still re-runs the read once: that
@@ -35,7 +35,9 @@
 -- opened from another worktree holds the same refs; `prune(index)` CAS-deletes
 -- the pr and base refs of PRs neither in the index nor held, the commit refs of OIDs not held, and the
 -- reviewed refs of PRs a complete index proves closed, and forgets the recorded OIDs of PRs neither in the
--- index nor held. Each ref is judged just before its delete, so a pin taken while a prune runs counts.
+-- index nor held. Each ref is judged just before its delete, so a pin taken while a prune runs counts. The
+-- index speaks for one GitHub repository, and a hold on a PR is on that repository's PR: another one's refs,
+-- which another worktree's Session may have fetched (`repos`), stay for that Session to judge.
 --
 -- Every failure that the work no user action waits on (prune, drop_reviewed) gets back from git is logged and
 -- passed to `background` here, and the first is answered as a lookout.ShownErr, so callers can sequence on it
@@ -56,6 +58,7 @@
 -- answers every request that joined it, and a request's callback that raises keeps no other from its answer.
 
 local async = require("lookout.async")
+local refs_core = require("lookout.core.refs")
 local result = require("lookout.core.result")
 
 local M = {}
@@ -77,22 +80,6 @@ local OBJECT_READS = {
 }
 
 -- Pure: refs, sets and decisions ---------------------------------------------------------------------
-
-local function pr_ref(n)
-  return "refs/lookout/pr/" .. n
-end
-
-local function base_ref(n)
-  return "refs/lookout/base/" .. n
-end
-
-local function commit_ref(oid)
-  return "refs/lookout/commit/" .. oid
-end
-
-local function reviewed_ref(n)
-  return "refs/lookout/reviewed/" .. n
-end
 
 ---The PR a need names, if any, and the OIDs it names (AD-27's closed set; any other value is a defect).
 ---@type table<string, fun(need: lookout.ObjectNeed): integer?, lookout.Sha[]>
@@ -162,19 +149,20 @@ end
 ---FR-074's refetch set for a need: the PR's recorded head and base, and each OID to its commit ref.
 ---@param need lookout.ObjectNeed
 ---@param recorded lookout.RecordedOids
+---@param refs lookout.PrRefs
 ---@return lookout.FetchSpec[]
-local function refetch_specs(need, recorded)
+local function refetch_specs(need, recorded, refs)
   local pr, oids = need_parts(need)
   local specs = {}
   local at = pr and recorded[pr]
-  if at then
-    specs[#specs + 1] = { oid = at.head, ref = pr_ref(pr) }
+  if pr and at then
+    specs[#specs + 1] = { oid = at.head, ref = refs.pr(pr) }
     if at.base then
-      specs[#specs + 1] = { oid = at.base, ref = base_ref(pr) }
+      specs[#specs + 1] = { oid = at.base, ref = refs.base(pr) }
     end
   end
   for _, oid in ipairs(oids) do
-    specs[#specs + 1] = { oid = oid, ref = commit_ref(oid) }
+    specs[#specs + 1] = { oid = oid, ref = refs_core.commit(oid) }
   end
   return specs
 end
@@ -216,10 +204,11 @@ end
 ---Whether PR n's pr and base refs and recorded OIDs stay: it is in the index or held.
 ---@param open table<integer, true>
 ---@param retained lookout.Retained
+---@param refs lookout.PrRefs
 ---@param n integer
 ---@return boolean
-local function kept(open, retained, n)
-  return open[n] == true or retained.prs[n] ~= nil
+local function kept(open, retained, refs, n)
+  return open[n] == true or retained.prs[refs.pr(n)] ~= nil
 end
 
 ---The open PRs of an index, as a set.
@@ -234,23 +223,26 @@ local function open_prs(index)
 end
 
 ---Whether prune deletes `ref` (AD-14): a pr or base ref of a PR not kept, a commit ref of an OID not held,
----a reviewed ref of a PR a complete index proves closed. Every other ref under refs/lookout/ stays.
+---a reviewed ref of a PR a complete index proves closed. Every other ref under refs/lookout/ stays, another
+---repository's PR refs included.
 ---@param ref string
+---@param refs lookout.PrRefs                the index's repository's
 ---@param open table<integer, true>  the index's PRs
 ---@param complete boolean           the index lists every open PR
 ---@param retained lookout.Retained
 ---@return boolean
-local function prunable(ref, open, complete, retained)
-  local family, id = ref:match("^refs/lookout/([%a]+)/([^/]+)$")
-  local n = tonumber(id)
-  if family == "pr" or family == "base" then
-    return n ~= nil and not kept(open, retained, n)
-  elseif family == "commit" then
-    return retained.oids[id] == nil
-  elseif family == "reviewed" then
-    return n ~= nil and complete and not open[n]
+local function prunable(ref, refs, open, complete, retained)
+  local oid = refs_core.commit_oid(ref)
+  if oid then
+    return retained.oids[oid] == nil
   end
-  return false
+  local of = refs.parse(ref)
+  if not of then
+    return false
+  elseif of.family == "pr" or of.family == "base" then
+    return not kept(open, retained, refs, of.pr)
+  end
+  return of.family == "reviewed" and complete and not open[of.pr]
 end
 
 ---@param r lookout.Result
@@ -424,6 +416,7 @@ function M.new(facts, ports)
   local queue = fetch_queue(git, ports.shared.fetches, fetch_source(facts), log)
   local recorded = {} ---@type lookout.RecordedOids
   local retained = ports.shared.retained
+  local refs = refs_core.of(facts.github.repo)
   local objects = {}
 
   ---For work no user action waits on: logs every failure of `results` and passes it to background, then
@@ -456,9 +449,9 @@ function M.new(facts, ports)
 
   function objects:fetch_pr(pr, oids, cb)
     recorded[pr] = { head = oids.head, base = oids.base }
-    local wanted = { { oid = oids.head, ref = pr_ref(pr) } }
+    local wanted = { { oid = oids.head, ref = refs.pr(pr) } }
     if oids.base then
-      wanted[2] = { oid = oids.base, ref = base_ref(pr) }
+      wanted[2] = { oid = oids.base, ref = refs.base(pr) }
     end
     local answer, on_error = async.answering(cb, "objects.fetch_pr", log)
     async.effect(function()
@@ -496,7 +489,7 @@ function M.new(facts, ports)
     local answer, on_error = async.answering(cb, "objects.sync_heads", log)
     async.effect(function()
       local listed = async.await(function(done)
-        git.list_refs("refs/lookout/pr/", done)
+        git.list_refs(refs.pr_prefix, done)
       end)
       if not listed.ok then
         return answer_logged(answer, { listed })
@@ -506,7 +499,7 @@ function M.new(facts, ports)
         current[e.ref] = e.oid
       end
       local heads = vim.tbl_map(function(c)
-        return { oid = c.head, ref = pr_ref(c.pr) }
+        return { oid = c.head, ref = refs.pr(c.pr) }
       end, changed)
       local batches = slices(not_at_oid(heads, current), BATCH)
       answer_logged(answer, async.all(vim.tbl_map(function(batch)
@@ -532,7 +525,7 @@ function M.new(facts, ports)
       if not is_miss(first) then
         return answer(first)
       end
-      local specs = refetch_specs(need, recorded)
+      local specs = refetch_specs(need, recorded, refs)
       if #specs == 0 then
         return missing(first.error)
       end
@@ -577,7 +570,8 @@ function M.new(facts, ports)
   function objects:pin(need)
     local pr, oids = need_parts(need)
     if pr then
-      retained.prs[pr] = (retained.prs[pr] or 0) + 1
+      local held = refs.pr(pr)
+      retained.prs[held] = (retained.prs[held] or 0) + 1
     end
     for _, oid in ipairs(oids) do
       retained.oids[oid] = (retained.oids[oid] or 0) + 1
@@ -588,7 +582,7 @@ function M.new(facts, ports)
   ---without its pin is the caller's defect.
   function objects:unpin(need)
     local pr, oids = need_parts(need)
-    if pr and not retained.prs[pr] then
+    if pr and not objects:pinned(pr) then
       error(("object_store: unpin of PR #%d, which is not pinned"):format(pr), 2)
     end
     for _, oid in ipairs(oids) do
@@ -600,7 +594,7 @@ function M.new(facts, ports)
       holds[key] = holds[key] > 1 and holds[key] - 1 or nil
     end
     if pr then
-      release(retained.prs, pr)
+      release(retained.prs, refs.pr(pr))
     end
     for _, oid in ipairs(oids) do
       release(retained.oids, oid)
@@ -608,13 +602,13 @@ function M.new(facts, ports)
   end
 
   function objects:pinned(n)
-    return retained.prs[n] ~= nil
+    return retained.prs[refs.pr(n)] ~= nil
   end
 
   function objects:prune(index, cb)
     local open, complete = open_prs(index), index.total_open == index.shown
     for n in pairs(recorded) do
-      if not kept(open, retained, n) then
+      if not kept(open, retained, refs, n) then
         recorded[n] = nil
       end
     end
@@ -628,7 +622,7 @@ function M.new(facts, ports)
       end
       local deleted = {}
       for _, e in ipairs(listed.value) do
-        if prunable(e.ref, open, complete, retained) then -- asked here: a need may be pinned during the deletes before
+        if prunable(e.ref, refs, open, complete, retained) then -- asked here: a need may be pinned during the deletes before
           deleted[#deleted + 1] = async.await(function(done) -- one at a time: parallel deletes contend for packed-refs.lock
             git.delete_ref(e.ref, e.oid, done)
           end)
@@ -639,7 +633,7 @@ function M.new(facts, ports)
   end
 
   function objects:drop_reviewed(n, cb)
-    local ref = reviewed_ref(n)
+    local ref = refs.reviewed(n)
     local answer, on_error = async.answering(cb, "objects.drop_reviewed", log)
     async.effect(function()
       local current = async.await(function(done)

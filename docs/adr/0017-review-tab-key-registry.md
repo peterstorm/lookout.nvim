@@ -60,6 +60,6 @@ The floats and views (peek, thread, composer, submit, help, log) have keys of th
   - `conflicts`, `applies`, `key_sequence` and `ACTIONS` are additions the plan did not name.
   - `]c`/`[c` are registered by `wiring/review.lua` against the file pane, not by Review's `:dispatch`.
 - **The `thread` buffer kind is declared but no spec binds in it.** The thread view's keys live in `keys.views.thread`.
-- **The port maps Normal mode only.** Visual-mode twins for ranged `c`/`S` are a second binding layer in `wiring/review.lua` (`with_twins`/`ranged`). That layer follows the port's claims, but it lives outside the registry.
+- **Buffer maps are shared, so the claims are too.** Each Session has a port, and tabs of two Sessions can show one buffer (two worktrees of one clone, ADR-0032). `shell/review_keys.lua` therefore keeps one table of claims for all ports. Each claim names its port, and a press runs the handler of the port whose tab it is pressed in. The Visual-mode twins of ranged `c`/`S` (`port.ranged`) are maps of the same table.
 - **`core/config.lua` depends on `core/review_keys.lua`** for its action lists and for the review-tab clash check. The config parser is tied to the review tab's registry, and clash rules are split: `config.parse` checks clashes inside one scope, and `conflicts` checks clashes against the registry's defaults.
 - A handler is registered far from its declaration, so a misspelled id fails at load (`register` raises), not when the code is written.

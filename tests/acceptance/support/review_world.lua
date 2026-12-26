@@ -43,6 +43,7 @@ local M = {}
 
 M.SLUG = "lookout/demo"
 M.URL = "https://github.com/" .. M.SLUG
+M.REFS = require("support.refs").of(M.SLUG)
 M.REMOTE_URL = M.URL .. ".git"
 M.VIEWER = "octocat" -- the stand-in's `auth status` account
 M.PR = 142

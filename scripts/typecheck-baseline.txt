@@ -1,9 +1,8 @@
 1 assign-type-mismatch lookout/core/gh_mutation.lua
 2 assign-type-mismatch lookout/core/gh_query.lua
-17 assign-type-mismatch lookout/core/gitcmd.lua
 1 assign-type-mismatch lookout/core/relay_item.lua
 1 assign-type-mismatch lookout/health.lua
-4 assign-type-mismatch lookout/orchestrator/object_store.lua
+1 assign-type-mismatch lookout/orchestrator/object_store.lua
 1 cast-local-type lookout/shell/process.lua
 1 cast-local-type lookout/wiring/review.lua
 1 inject-field lookout/shell/review_keys.lua
@@ -31,7 +30,6 @@
 1 param-type-mismatch lookout/core/drift.lua
 1 param-type-mismatch lookout/core/gh_mutation.lua
 4 param-type-mismatch lookout/core/gh_parse.lua
-17 param-type-mismatch lookout/core/gitcmd.lua
 2 param-type-mismatch lookout/core/mapping.lua
 1 param-type-mismatch lookout/core/panel.lua
 1 param-type-mismatch lookout/core/placement.lua

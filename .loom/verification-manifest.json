@@ -94,7 +94,13 @@
         "tests/shell/file_pane_spec.lua",
         "tests/acceptance/comments_spec.lua",
         "tests/acceptance/review_keys_spec.lua",
-        "tests/acceptance/history_spec.lua"
+        "tests/acceptance/history_spec.lua",
+        "tests/core/refs_spec.lua",
+        "tests/core/gitcmd_spec.lua",
+        "tests/shell/review_keys_spec.lua",
+        "tests/shell/git_spec.lua",
+        "tests/orchestrator/reviewed_spec.lua",
+        "tests/health_spec.lua"
       ],
       "cwd": ".",
       "timeoutMs": 400000,

@@ -21,21 +21,14 @@ local FACTS = {
   default_branch = "main",
 }
 
-local function pr_ref(n)
-  return "refs/lookout/pr/" .. n
-end
-
-local function base_ref(n)
-  return "refs/lookout/base/" .. n
-end
+local REFS = require("support.refs").of("o/r")
+local pr_ref, base_ref = REFS.pr, REFS.base
 
 local function commit_ref(oid)
   return "refs/lookout/commit/" .. oid
 end
 
-local function reviewed_ref(n)
-  return "refs/lookout/reviewed/" .. n
-end
+local reviewed_ref = REFS.reviewed
 
 ---A fake GitPort over an in-memory repository: local refs, objects and commits, the objects origin
 ---serves, and the revisions resolve_rev knows. `fail[method]` makes that method answer its error.
@@ -283,8 +276,8 @@ describe("resolve a PR", function()
     local r = w.resolve({ kind = "pr", number = 142 })
     eq(ok({ kind = "open_pr", pr = d.core, mode = { kind = "snapshot" } }), r)
     eq({ 142 }, w.asked, "one PR-detail read")
-    eq(sha(342), w.git.refs[pr_ref(142)], "the head fetched to refs/lookout/pr/142")
-    eq(sha(242), w.git.refs[base_ref(142)], "the base fetched to refs/lookout/base/142")
+    eq(sha(342), w.git.refs[pr_ref(142)], "the head fetched to its pr ref")
+    eq(sha(242), w.git.refs[base_ref(142)], "the base fetched to its base ref")
     eq(true, w.objects:pinned(142), "pinned for the review")
     eq(sha(7), w.git.refs[reviewed_ref(142)], "an open PR keeps its reviewed ref")
   end)
@@ -295,7 +288,7 @@ describe("resolve a PR", function()
     w.git.refs[reviewed_ref(7)] = sha(5)
     local r = w.resolve({ kind = "pr", number = 7 })
     eq(ok({ kind = "merged_pr", pr = d.core, merged_by = MERGED.merged_by, merged_at = MERGED.merged_at }), r)
-    eq(nil, w.git.refs[reviewed_ref(7)], "refs/lookout/reviewed/7 dropped")
+    eq(nil, w.git.refs[reviewed_ref(7)], "#7's reviewed ref dropped")
     eq(sha(207), w.git.refs[pr_ref(7)], "the head fetched")
     eq(true, w.objects:pinned(7))
   end)
@@ -306,7 +299,7 @@ describe("resolve a PR", function()
     w.git.refs[reviewed_ref(9)] = sha(5)
     local r = w.resolve({ kind = "pr", number = 9 })
     eq(ok({ kind = "closed_pr", pr = d.core, closed_by = CLOSED.closed_by, closed_at = CLOSED.closed_at }), r)
-    eq(nil, w.git.refs[reviewed_ref(9)], "refs/lookout/reviewed/9 dropped")
+    eq(nil, w.git.refs[reviewed_ref(9)], "#9's reviewed ref dropped")
     eq(true, w.objects:pinned(9))
   end)
 

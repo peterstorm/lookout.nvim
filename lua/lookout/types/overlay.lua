@@ -250,11 +250,13 @@
 ---@field worktree_remove fun(dir: string, cb: lookout.Callback<nil>)
 ---@field worktree_list fun(cb: lookout.Callback<lookout.WorktreeEntry[]>)
 ---@field is_clean fun(dir: string, cb: lookout.Callback<boolean>)
+---@field on_a_ref fun(oid: lookout.Sha, cb: lookout.Callback<boolean>)   whether a branch, a tag, a remote-tracking or a lookout ref holds the commit
 ---@field hash_object fun(text: string, cb: lookout.Callback<lookout.Sha>)
 
 ---Every module but the ObjectStore: no commit, tree or blob content and no fetch (AD-22).
 ---@class lookout.LocalGitPort
 ---@field facts fun(cb: lookout.Callback<lookout.GitFacts>)  what git alone reports; Session.for_dir adds the repository choice
+---@field delete_ref fun(ref: string, old: lookout.Sha, cb: lookout.Callback<nil>)
 ---@field read_ref fun(ref: string, cb: lookout.Callback<lookout.Sha?>)
 ---@field resolve_rev fun(rev: string, cb: lookout.Callback<lookout.Sha>)
 ---@field update_ref fun(ref: string, new: lookout.Sha, old: lookout.Sha?, cb: lookout.Callback<lookout.RefUpdate>)
@@ -262,6 +264,7 @@
 ---@field worktree_remove fun(dir: string, cb: lookout.Callback<nil>)
 ---@field worktree_list fun(cb: lookout.Callback<lookout.WorktreeEntry[]>)
 ---@field is_clean fun(dir: string, cb: lookout.Callback<boolean>)
+---@field on_a_ref fun(oid: lookout.Sha, cb: lookout.Callback<boolean>)   whether a branch, a tag, a remote-tracking or a lookout ref holds the commit
 ---@field hash_object fun(text: string, cb: lookout.Callback<lookout.Sha>)
 
 -- gh ---------------------------------------------------------------------------------------------------------------
@@ -319,9 +322,10 @@
 ---@field blame_line fun(rev: lookout.Sha?, path: lookout.RepoPath, line: integer, with_contents: string[]?, cb: lookout.Callback<lookout.BlamePorcelain>)
 
 ---What open review tabs hold: PRs, whose refs, recorded OIDs and private checkout then stay, and OIDs, whose
----refs do. A count of holds each; absent: none.
+---refs do. A count of holds each; absent: none. A PR is named by its pr ref (core/refs), which says of which
+---GitHub repository: the worktrees of one clone may each have chosen another.
 ---@class lookout.Retained
----@field prs table<integer, integer>
+---@field prs table<string, integer>
 ---@field oids table<lookout.Sha, integer>
 
 ---Turns taken one at a time (async.lane): `start` runs when its turn comes and calls `done` once when it is over.

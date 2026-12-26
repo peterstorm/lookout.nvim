@@ -98,8 +98,8 @@
 ---One review's durable state (FR-100): drafts, viewed marks, local notes, refused thread replies and
 ---submission records. Invariants held by every document a consumer receives (core/store_parse.lua drops
 ---what breaks them, AD-26): every live item's key is review_doc.key_of(section, value); at most one
----submission item is live. The last-reviewed head is no item but the ref refs/lookout/reviewed/<n>, and
----the last-look point the ref refs/lookout/last-look/<branch> (AD-4, AD-20; both in the common directory).
+---submission item is live. The last-reviewed head is no item but the PR's reviewed ref (core/refs), and the
+---last-look point the ref refs/lookout/last-look/<branch> (AD-4, AD-20; both in the common directory).
 ---@class lookout.ReviewDoc
 ---@field schema 1
 ---@field key lookout.ReviewKey

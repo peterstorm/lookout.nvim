@@ -7,7 +7,7 @@
 -- opening a new tab, FocusGained reloading the review document, the buf_changed slot reaching a branch
 -- review, :Review pick and the default target waiting for the index (and what the latter opens when it cannot
 -- be read), the marks on a real file that moved on from the PR's head, private checkouts cleaned up on the
--- Session's refresh (whatever first met the Session) and the ones kept dirty listed through health_deps,
+-- Session's refresh (whatever first met the Session) and the ones kept listed through health_deps,
 -- and init's answer to a :Review in a directory whose repository is not chosen.
 --
 -- Triggers are Neovim's own dispatchers (nvim_cmd, nvim_feedkeys "mx", nvim_exec_autocmds), through
@@ -351,10 +351,10 @@ describe("review wiring: private checkouts kept dirty (FR-106)", function()
     close_pr(w)
     refresh(seen)
     local kept = wait_for("the dirty checkout listed", function()
-      local dirs = deps.kept_checkouts(session)
-      return #dirs > 0 and dirs
+      local list = deps.kept_checkouts(session)
+      return #list > 0 and list
     end, WAIT * 2)
-    eq({ vim.uv.fs_realpath(wt.path) }, vim.tbl_map(vim.uv.fs_realpath, kept))
+    eq({ { kind = "uncommitted", dir = vim.uv.fs_realpath(wt.path) } }, kept)
     truthy(private_worktree(w) ~= nil, "kept on disk")
   end)
 
@@ -372,10 +372,10 @@ describe("review wiring: private checkouts kept dirty (FR-106)", function()
     local deps = assert(require("lookout").health_deps())
     local session = assert(deps.session_for(vim.fn.getcwd()))
     local kept = wait_for("the dirty checkout listed", function()
-      local dirs = deps.kept_checkouts(session)
-      return #dirs > 0 and dirs
+      local list = deps.kept_checkouts(session)
+      return #list > 0 and list
     end, WAIT * 2)
-    eq({ vim.uv.fs_realpath(wt.path) }, vim.tbl_map(vim.uv.fs_realpath, kept))
+    eq({ { kind = "uncommitted", dir = vim.uv.fs_realpath(wt.path) } }, kept)
   end)
 end)
 
@@ -609,6 +609,48 @@ describe("review wiring: the comment keys on a visual range", function()
     end)
     eq(nil, visual_map(buf, "<leader>rc"), "<leader>rc unmapped with the review")
     eq(nil, visual_map(buf, "<leader>rS"), "<leader>rS unmapped with the review")
+  end)
+end)
+
+-- What a review leaves in the user's Neovim -----------------------------------------------------------------------
+
+describe("review wiring: the buffers a review shares", function()
+  case("AS-033: two worktrees' reviews of one PR share its buffers, and each tab's keys stay its own when the other closes", function()
+    local w = start()
+    local wt = assert(vim.uv.fs_realpath(w.repo:add_worktree("second", "main").dir))
+    require("lookout").setup(w:setup_opts({ repos = { [wt] = rw.SLUG } }))
+    local first = open_review("142")
+    local _, buf = shown(AUTH, HEAD)
+    vim.cmd("$tabnew")
+    vim.cmd.tcd(vim.fn.fnameescape(wt))
+    local second = open_review("142")
+    truthy(second ~= first, "a second review tab")
+    local _, again = shown(AUTH, HEAD)
+    eq(buf, again, "one buffer for both tabs")
+
+    local function next_file_moves(tab, other)
+      vim.api.nvim_set_current_tabpage(tab)
+      local win = shown(AUTH, HEAD)
+      vim.api.nvim_set_current_win(win)
+      press("]f")
+      wait_for("the pane of the pressed tab to move on", function()
+        local _, now = rw.pane()
+        return now ~= nil and now ~= buf
+      end)
+      if other then
+        vim.api.nvim_set_current_tabpage(other)
+        shown(AUTH, HEAD) -- the other tab's pane did not move
+      end
+    end
+    next_file_moves(first, second)
+    vim.api.nvim_set_current_tabpage(first)
+    open_file(AUTH, HEAD)
+    vim.api.nvim_set_current_tabpage(second)
+    review("close")
+    wait_for("the second review closed", function()
+      return not vim.api.nvim_tabpage_is_valid(second)
+    end)
+    next_file_moves(first)
   end)
 end)
 

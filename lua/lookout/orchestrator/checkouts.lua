@@ -6,25 +6,36 @@
 --                         commits are never touched (Review shows the divergence). One git still lists
 --                         though its directory is gone is removed and added again. Review runs it as the
 --                         read inside objects:read_objects(need.pr(n), ...), so a failure is answered as
---                         is: object_missing reaches the refetch, worktree_failed the user.
---   cleanup_closed(open)  on refreshed: each checkout of a PR not in `open` is removed when clean and kept
---                         when it has uncommitted changes (kept_dirty lists it, for the health check).
---                         One whose directory is gone holds no change, so it is removed unasked. One
---                         whose PR an open review tab pins (objects:pinned) is skipped: the tab's
---                         buffers live there. The caller passes the PRs its index holds open.
+--                         is: object_missing reaches the refetch, worktree_failed the user. Commits of the
+--                         user's that such a gone one stood on are not lost: the new one stands there.
+--   cleanup_closed(open)  on refreshed: each checkout of a PR not in `open` is removed when that loses
+--                         nothing, and kept when it has uncommitted changes or commits of the user's (below);
+--                         `kept` lists it, for the health check. One whose directory is gone holds no
+--                         change, so only its commits are asked for. One whose PR an open review tab pins
+--                         (objects:pinned) is skipped: the tab's buffers live there. The caller passes the
+--                         PRs its index holds open.
 --   release(n)            Review:close, after unpin: the same removal for one PR, when the Session's last
 --                         good index does not hold n open and no other tab pins it. Before any index
 --                         (or while none is good) nothing is known closed and nothing is removed.
---   kept_dirty()          the checkouts of closed PRs the last cleanup or release kept, sorted. One
---                         leaves the list when it is removed or its PR is open again; a failed probe
---                         or removal leaves its entry as it was.
--- A checkout is removed only through git worktree remove, which refuses one that is not clean. A
--- capped index (max_prs) holds some open PRs out: their clean checkouts are removed once no tab pins
--- them, losing nothing, and :Review worktree adds them again.
+--   kept()                the checkouts of closed PRs the last cleanup or release kept, by directory,
+--                         each with what removing it would lose. One leaves the list when it is removed
+--                         or its PR is open again; a failed probe or removal leaves its entry as it was.
 --
--- Failures of cleanup_closed and release are work no user action waits on: each is passed to
--- `background` here, every one of them, and the first is answered, so callers can sequence on it and
--- never notify it again. create's failures are a user action's: answered, never passed to `background`.
+-- A checkout is removed only through git worktree remove, which refuses one that is not clean, but not one
+-- whose detached HEAD is all that holds its commits: git would drop them. So a checkout stays while its HEAD
+-- reaches a commit that no branch, tag, remote-tracking or lookout ref does (git.on_a_ref). The PR's own
+-- commits must not count as the user's, though prune deletes the PR's refs once it closes and a squash merge
+-- leaves them on no branch: the checkout ref (core/refs) holds the last head of the PR its checkout was seen
+-- at (by create, and by each cleanup while the PR is open), and goes with the checkout. Without it (its
+-- write failed) the checkout stays: the safe side.
+--
+-- A capped index (max_prs) holds some open PRs out: their checkouts are removed the same way once no tab
+-- pins them, and :Review worktree adds them again.
+--
+-- Failures of cleanup_closed and release are work no user action waits on: each is passed to `background`
+-- here, every one of them, and the first is answered, so callers can sequence on it and never notify it
+-- again. Those of the checkout ref, in any operation, are passed on and change no answer. create's other
+-- failures are a user action's: answered, never passed to `background`.
 --
 -- One operation runs at a time, in call order, so a create never races a removal of the same
 -- directory. The repository's other worktrees have Checkouts over the same directories, and take turns with this
@@ -36,6 +47,7 @@
 local async = require("lookout.async")
 local index_machine = require("lookout.core.index_machine")
 local path = require("lookout.core.path")
+local refs_core = require("lookout.core.refs")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 
@@ -45,6 +57,7 @@ local M = {}
 ---@class lookout.checkouts.Checkout
 ---@field pr integer
 ---@field dir string
+---@field head lookout.Sha?  nil: no commit checked out
 ---@field gone boolean  git lists it, but its directory is gone from the disk
 
 -- Pure ----------------------------------------------------------------------------------------------
@@ -76,7 +89,7 @@ local function private_checkouts(prefix, entries)
   for _, e in ipairs(entries) do
     local n = vim.startswith(e.dir, prefix) and e.dir:sub(#prefix + 1):match("^[1-9]%d*$")
     if n then
-      found[#found + 1] = { pr = tonumber(n), dir = e.dir, gone = e.prunable }
+      found[#found + 1] = { pr = tonumber(n), dir = e.dir, head = e.head, gone = e.prunable }
     end
   end
   table.sort(found, function(a, b)
@@ -95,29 +108,29 @@ local function checkout_of(checkouts, n)
   end)
 end
 
----A closed PR's checkout's kept-dirty entry after an attempt to remove it: listed when found dirty,
----delisted when removed, and as it was (`prior`) when the probe or the removal failed.
----@param done lookout.Result<"removed"|"dirty">
----@param prior true?
----@return true?
+---A closed PR's checkout's kept entry after an attempt to remove it: what the attempt found it would lose,
+---none when removed, and as it was (`prior`) when a probe or the removal failed.
+---@param done lookout.Result<lookout.KeptCheckout?>
+---@param prior lookout.KeptCheckout?
+---@return lookout.KeptCheckout?
 local function kept_after(done, prior)
   if not done.ok then
     return prior
   end
-  return done.value == "dirty" or nil
+  return done.value
 end
 
----The PRs the last good index holds open; nil while there is none (nothing is known closed).
+---The heads of the PRs the last good index holds open; nil while there is none (nothing is known closed).
 ---@param state lookout.IndexState
----@return table<integer, true>?
-local function index_open(state)
+---@return table<integer, lookout.Sha>?
+local function open_heads(state)
   local index = index_machine.good_index(state)
   if not index then
     return nil
   end
   local open = {}
   for _, pr in ipairs(index.prs) do
-    open[pr.number] = true
+    open[pr.number] = pr.head_oid
   end
   return open
 end
@@ -129,7 +142,7 @@ end
 ---@return lookout.Checkouts
 function M.new(session, ports)
   local git, background = ports.git, ports.background
-  local kept = {} ---@type table<string, true>  directories of closed PRs' checkouts kept dirty
+  local kept = {} ---@type table<string, lookout.KeptCheckout>  closed PRs' checkouts not removed, by directory
 
   ---Runs `body` as a flow once every earlier operation answered, and answers what it returns.
   ---@generic T
@@ -155,39 +168,108 @@ function M.new(session, ports)
     return entries.ok and result.ok(private_checkouts(dir_prefix(session:facts()), entries.value)) or entries
   end
 
-  ---Inside a flow: the checkout at `dir` removed; git refuses one that is not clean.
-  ---@param dir string
-  ---@return lookout.Result<"removed">
-  local function remove(dir)
-    local removed = async.await(function(answer)
-      git.worktree_remove(dir, answer)
-    end)
-    return removed.ok and result.ok("removed") or removed
-  end
-
-  ---Inside a flow: `c` removed when clean; "dirty" when it has uncommitted changes. A gone one is not asked:
-  ---git status fails in a missing directory.
-  ---@param c lookout.checkouts.Checkout
-  ---@return lookout.Result<"removed"|"dirty">
-  local function remove_if_clean(c)
-    if c.gone then
-      return remove(c.dir)
-    end
-    local clean = async.await(function(answer)
-      git.is_clean(c.dir, answer)
-    end)
-    if not clean.ok then
-      return clean
-    end
-    return clean.value and remove(c.dir) or result.ok("dirty")
-  end
-
   ---A background failure: passed on, then answered.
   ---@param r lookout.Err
   ---@return lookout.Err
   local function noticed(r)
     background(r.error)
     return r
+  end
+
+  ---@param n integer
+  ---@return string
+  local function checkout_ref(n)
+    return refs_core.of(session:facts().github.repo).checkout(n)
+  end
+
+  ---Inside a flow: PR `n`'s checkout ref moved to `head`, or deleted for nil. It is only the memory of what
+  ---the checkout stood at, so a failure is passed on and changes no answer.
+  ---@param n integer
+  ---@param head lookout.Sha?
+  local function remember(n, head)
+    local ref = checkout_ref(n)
+    local current = async.await(function(answer)
+      git.read_ref(ref, answer)
+    end)
+    if not current.ok then
+      noticed(current)
+      return
+    elseif current.value == head then
+      return
+    end
+    local done = async.await(function(answer)
+      if head then
+        git.update_ref(ref, head, current.value, answer)
+      else
+        git.delete_ref(ref, current.value, answer)
+      end
+    end)
+    if not done.ok then
+      noticed(done)
+    end
+  end
+
+  ---Inside a flow: `c`'s checkout ref moved to the PR's `head` when `c` stands there: whatever led to it, its
+  ---commits are the PR's now (the user pushed theirs, or reset to a newer head).
+  ---@param c lookout.checkouts.Checkout
+  ---@param head lookout.Sha?
+  local function remember_at(c, head)
+    if head and c.head == head then
+      remember(c.pr, head)
+    end
+  end
+
+  ---Inside a flow: whether `c` stands on commits that go with it. A HEAD git no longer has is none.
+  ---@param c lookout.checkouts.Checkout
+  ---@return lookout.Result<boolean>
+  local function holds_commits(c)
+    if not c.head then
+      return result.ok(false)
+    end
+    local held = async.await(function(answer)
+      git.on_a_ref(c.head, answer)
+    end)
+    if not held.ok then
+      return held.error.kind == "object_missing" and result.ok(false) or held
+    end
+    return result.ok(not held.value)
+  end
+
+  ---Inside a flow: the checkout at `dir` removed; git refuses one that is not clean.
+  ---@param dir string
+  ---@return lookout.Result<nil>
+  local function remove(dir)
+    return async.await(function(answer)
+      git.worktree_remove(dir, answer)
+    end)
+  end
+
+  ---Inside a flow: `c` removed, unless that would lose something: then what. A gone one is not asked for
+  ---changes: git status fails in a missing directory.
+  ---@param c lookout.checkouts.Checkout
+  ---@return lookout.Result<lookout.KeptCheckout?>
+  local function remove_unless_lossy(c)
+    if not c.gone then
+      local clean = async.await(function(answer)
+        git.is_clean(c.dir, answer)
+      end)
+      if not clean.ok then
+        return clean
+      elseif not clean.value then
+        return result.ok({ kind = "uncommitted", dir = c.dir })
+      end
+    end
+    local commits = holds_commits(c)
+    if not commits.ok then
+      return commits
+    elseif commits.value then
+      return result.ok({ kind = "commits", dir = c.dir, head = c.head })
+    end
+    local removed = remove(c.dir)
+    if removed.ok then
+      remember(c.pr, nil)
+    end
+    return removed
   end
 
   local checkouts = {} ---@type lookout.Checkouts
@@ -199,20 +281,30 @@ function M.new(session, ports)
       if not found.ok then
         return found
       end
-      local existing = checkout_of(found.value, n)
+      local existing, at = checkout_of(found.value, n), head
       if existing and not existing.gone then
+        remember_at(existing, head)
         return result.ok({ root = existing.dir })
       elseif existing then
+        local commits = holds_commits(existing)
+        if not commits.ok then
+          return commits
+        end
+        at = commits.value and existing.head or head
         local removed = remove(existing.dir) -- git adds none where it still lists one
         if not removed.ok then
           return removed
         end
       end
-      local dir = dir_prefix(session:facts()) .. n
+      local made = { pr = n, dir = dir_prefix(session:facts()) .. n, head = at, gone = false }
       local added = async.await(function(answer)
-        git.worktree_add(dir, head, answer)
+        git.worktree_add(made.dir, at, answer)
       end)
-      return added.ok and result.ok({ root = dir }) or added
+      if not added.ok then
+        return added
+      end
+      remember_at(made, head)
+      return result.ok({ root = made.dir })
     end, cb)
   end
 
@@ -222,16 +314,15 @@ function M.new(session, ports)
       if not found.ok then
         return noticed(found)
       end
-      local closed = vim.tbl_filter(function(c)
-        return not open[c.pr]
-      end, found.value)
-      local objects = session:objects()
-      local now_kept, first = {}, nil ---@type table<string, true>, lookout.Err?
-      for _, c in ipairs(closed) do
-        if objects:pinned(c.pr) then
+      local objects, heads = session:objects(), open_heads(session:index_state()) or {}
+      local now_kept, first = {}, nil ---@type table<string, lookout.KeptCheckout>, lookout.Err?
+      for _, c in ipairs(found.value) do
+        if open[c.pr] then
+          remember_at(c, heads[c.pr])
+        elseif objects:pinned(c.pr) then
           now_kept[c.dir] = kept[c.dir]
         else
-          local done = remove_if_clean(c)
+          local done = remove_unless_lossy(c)
           now_kept[c.dir] = kept_after(done, kept[c.dir])
           if not done.ok then
             first = first or done
@@ -247,7 +338,7 @@ function M.new(session, ports)
   function checkouts:release(pr, cb)
     local n = pr_number(pr)
     serially("release", function()
-      local open = index_open(session:index_state())
+      local open = open_heads(session:index_state())
       if not open or open[n] or session:objects():pinned(n) then
         return result.ok(nil)
       end
@@ -259,16 +350,18 @@ function M.new(session, ports)
       if not c then
         return result.ok(nil)
       end
-      local done = remove_if_clean(c)
+      local done = remove_unless_lossy(c)
       kept[c.dir] = kept_after(done, kept[c.dir])
       return done.ok and result.ok(nil) or noticed(done)
     end, cb)
   end
 
-  function checkouts:kept_dirty()
-    local dirs = vim.tbl_keys(kept)
-    table.sort(dirs)
-    return dirs
+  function checkouts:kept()
+    local listed = vim.tbl_values(kept)
+    table.sort(listed, function(a, b)
+      return a.dir < b.dir
+    end)
+    return listed
   end
 
   return checkouts

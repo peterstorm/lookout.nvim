@@ -558,7 +558,7 @@ local cw = require("acceptance.support.comments_world")
 
 local DEMO = { host = "github.com", owner = "lookout", name = "demo" }
 local KEY = { kind = "pr", n = rw.PR }
-local REVIEWED_REF = "refs/lookout/reviewed/" .. rw.PR
+local REVIEWED_REF = rw.REFS.reviewed(rw.PR)
 local SUBMIT_OP = "LookoutAddPullRequestReview"
 
 ---@class stale_work.ViewRecord
@@ -1480,7 +1480,12 @@ describe("effect flow", function()
   ---Checkouts whose worktree_list is `port`, for a repository without private checkouts.
   local function checkouts(port)
     return require("lookout.orchestrator.checkouts").new(session_with(objects_with({})), {
-      git = { worktree_list = port, worktree_add = answering(ok(nil)) },
+      git = {
+        worktree_list = port,
+        worktree_add = answering(ok(nil)),
+        read_ref = answering(ok(nil)),
+        update_ref = answering(ok({ moved = true })),
+      },
       turns = require("lookout.async").lane(),
       notify = nothing,
       background = nothing,
@@ -1502,7 +1507,7 @@ describe("effect flow", function()
   ---Reviewed over `git`, its object reads answering a PR two commits past OLDER.
   local function reviewed(git, reads)
     local objects = objects_with(vim.tbl_extend("force", { rev_list_count = answering(ok(2)), is_ancestor = answering(ok(true)) }, reads or {}))
-    return require("lookout.orchestrator.reviewed").new(objects, { git = git, background = nothing })
+    return require("lookout.orchestrator.reviewed").new(objects, { git = git, repo = FACTS.github.repo, background = nothing })
   end
 
   ---Runs `call` with every process lookout starts handed to `port`.
@@ -1586,7 +1591,7 @@ describe("effect flow", function()
       flow = "object_store.lua, sync_heads",
       port = "git.list_refs",
       op = "objects.sync_heads",
-      answers = { { ref = "refs/lookout/pr/7", oid = HEAD } },
+      answers = { { ref = require("support.refs").of("o/r").pr(7), oid = HEAD } },
       start = function(port, cb)
         objects_over({ list_refs = port }):sync_heads({ { pr = 7, head = HEAD } }, cb)
       end,

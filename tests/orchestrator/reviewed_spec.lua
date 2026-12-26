@@ -1,4 +1,4 @@
--- Reviewed (AD-20, AD-25): the last-reviewed head of an open PR, refs/lookout/reviewed/<n>.
+-- Reviewed (AD-20, AD-25): the last-reviewed head of an open PR, its `reviewed` ref (core/refs).
 --   read(pr, head)          none | at_head | behind{baseline{reviewed, commits, rebased}}, the two object
 --                           reads through objects:reads(need.pr_oids(pr, { reviewed })) (FR-074's owner)
 --   record(pr, head, old)   CAS update-ref (no old: the zero OID); a lost CAS answers { moved = false,
@@ -10,7 +10,8 @@ local repo = require("support.repo")
 require("support.world") -- the real git behind the shim, a hermetic HOME; fresh lookout modules per case
 
 local MODULE = "lookout.orchestrator.reviewed"
-local REF = "refs/lookout/reviewed/142"
+local REPO = { host = "github.com", owner = "lookout", name = "demo" }
+local REF = require("support.refs").of(REPO).reviewed(142)
 
 local patch = require("support.patch")
 local results = require("support.results")
@@ -75,6 +76,7 @@ local function reviewed_over(git, objects)
   local notices = {}
   local r = require(MODULE).new(objects, {
     git = git,
+    repo = REPO,
     background = function(e)
       notices[#notices + 1] = e
     end,
@@ -300,6 +302,7 @@ describe("a defect in Reviewed", function()
     git.fail.update_ref = { kind = "local_failed", op = "update_ref", detail = "cannot lock ref" }
     local reviewed = require(MODULE).new(objects_behind(), {
       git = git,
+      repo = REPO,
       background = function()
         error("background exploded")
       end,
@@ -349,7 +352,7 @@ local function temp_world()
     notices[#notices + 1] = e
   end
   local objects = require("lookout.orchestrator.object_store").new(facts, { git = git, shared = require("lookout.shell.ports").repo_share(), background = background, log = function() end })
-  local reviewed = require(MODULE).new(objects, { git = git, background = background })
+  local reviewed = require(MODULE).new(objects, { git = git, repo = REPO, background = background })
   return { r = r, c1 = c1, c2 = c2, c3 = c3, side = side, reviewed = reviewed, notices = notices }
 end
 

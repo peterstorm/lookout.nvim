@@ -798,6 +798,34 @@ describe("shell/git private worktrees", function()
     eq(0, vim.fn.isdirectory(dir), "removed")
   end)
 
+  it("on_a_ref: a commit only a worktree's HEAD holds is on none; a branch, a tag, a remote-tracking or a lookout ref counts, and so does being an ancestor", function()
+    local w = new_world()
+    local git = port(w.r.dir)
+    local dir = w.common .. "/lookout/worktrees/github.com_o_n-1"
+    local function on_a_ref(oid)
+      return ok_of(function(cb)
+        git.on_a_ref(oid, cb)
+      end, "on_a_ref " .. oid)
+    end
+    eq({ true, true }, { on_a_ref(w.tip), on_a_ref(w.base) }, "main and its parent")
+    local mine = w.r:commit_on(w.base, { ["mine.lua"] = "x\n" }, "mine", { where = "work" })
+    ok_of(function(cb)
+      git.worktree_add(dir, mine, cb)
+    end, "worktree_add")
+    eq(false, on_a_ref(mine), "held by the detached HEAD alone")
+    for _, ref in ipairs({ "refs/heads/topic", "refs/tags/v1", "refs/remotes/origin/topic", "refs/lookout/checkout/k/1" }) do
+      w.r:query({ "update-ref", ref, mine })
+      eq(true, on_a_ref(mine), ref)
+      w.r:query({ "update-ref", "-d", ref })
+    end
+    eq({ kind = "object_missing", sha = w.pr }, failed_of(function(cb)
+      git.on_a_ref(w.pr, cb)
+    end, "object_missing", "on_a_ref of a commit the repository lacks"))
+    ok_of(function(cb)
+      git.worktree_remove(dir, cb)
+    end, "worktree_remove")
+  end)
+
   it("lists a worktree whose directory was deleted as prunable, refuses to add there, and removes the entry", function()
     local w = new_world()
     local git = port(w.r.dir)
@@ -970,6 +998,7 @@ describe("shell/git contract", function()
       function(cb) git.check_attr(w.pr, { "gen.lua" }, cb) end,
       function(cb) git.worktree_add(dir, w.pr, cb) end,
       function(cb) git.is_clean(dir, cb) end,
+      function(cb) git.on_a_ref(w.pr, cb) end,
       function(cb) git.worktree_list(cb) end,
       function(cb) git.worktree_remove(dir, cb) end,
       function(cb) git.hash_object("x\n", cb) end,
@@ -1058,6 +1087,7 @@ local CALLS = {
   worktree_remove = function(git, cb) git.worktree_remove(SOME_WORKTREE, cb) end,
   worktree_list = function(git, cb) git.worktree_list(cb) end,
   is_clean = function(git, cb) git.is_clean(SOME_WORKTREE, cb) end,
+  on_a_ref = function(git, cb) git.on_a_ref(SOME_SHA, cb) end,
   hash_object = function(git, cb) git.hash_object("x\n", cb) end,
 }
 

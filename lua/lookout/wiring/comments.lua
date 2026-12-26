@@ -12,7 +12,7 @@
 --
 -- Keys, each acting on the tab it is pressed in:
 --   c (comment), S (suggest)   the cursor line of the file shown where it was pressed, or a Visual range
---                              (ReviewParts.ranged); in the panel, the pane's file at the pane's cursor
+--                              (ReviewKeysPort.ranged); in the panel, the pane's file at the pane's cursor
 --                              line. A suggestion changes the head: S on the base's side says so in one
 --                              line and opens nothing (so does c there in a branch review: Comments' to say)
 --   C (file_comment)           the whole file shown; on a draft's panel entry, that draft as a file-level
@@ -106,7 +106,7 @@ function M.attach(deps)
       keys.register(id, function(ctx)
         compose(id, ctx.tab)
       end)
-      parts.ranged(id, function(ctx, range)
+      parts.keys.ranged(id, function(ctx, range)
         compose(id, ctx.tab, range)
       end)
     end

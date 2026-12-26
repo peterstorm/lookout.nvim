@@ -94,7 +94,7 @@ the buffer, unsaved edits included, and follow your edits
 
 Refresh ~
 The open-PR index is one paged GraphQL query; only PR heads that moved since
-the last refresh are fetched, into `refs/lookout/pr/<n>`. It refreshes:
+the last refresh are fetched, under `refs/lookout/pr/`. It refreshes:
 - when Neovim gains focus,
 - when you enter a buffer, once `ttl_s` seconds passed since the last try,
 - on |:Review-refresh| (and `R` in a review panel).
@@ -462,7 +462,7 @@ lookout says so.
                                                           *lookout-interdiff*
 lookout remembers, per open PR, the head you last did review work at: the
 first time you mark a file viewed, save a draft, post a reply or submit at
-a head, `refs/lookout/reviewed/<n>` moves to it. Opening or reading records
+a head, its reviewed ref (|lookout-refs|) moves to it. Opening or reading records
 nothing. When the PR has moved on since, the panel shows
 `↻ N commits since your last look [i]`, and `i` shows only what changed
 between the two heads, over the PR's files. When the PR was rebased the
@@ -763,17 +763,26 @@ repository shares it:
   `lookout/worktrees/<repo>-<n>`           private checkouts
 
                                                           *lookout-checkouts*
-A private checkout is removed when its PR is closed and it is clean, after
-any review tab of it closed. One with uncommitted changes is kept and
-listed by |:checkhealth| lookout.
+A private checkout is removed when its PR is closed, after any review tab
+of it closed, unless that would lose work: one with uncommitted changes, or
+standing on commits of yours that no branch, tag or remote branch holds, is
+kept, and |:checkhealth| lookout lists it and says how to keep the work.
 
                                                                *lookout-refs*
-Refs: `refs/lookout/pr/<n>` and `refs/lookout/base/<n>` (PR heads and
-bases, deleted once the PR leaves the index), `refs/lookout/commit/<oid>`
-(objects fetched by id), `refs/lookout/reviewed/<n>` (|lookout-interdiff|)
-and `refs/lookout/last-look/<branch>` (|lookout-catch-up|). The reviewed
-and last-look refs move by compare-and-swap, so two Neovims never undo each
-other's move.
+Refs, under `refs/lookout/`; `<repo>` names the GitHub repository, so
+worktrees that review different ones (|lookout-repos|) never share a PR's:
+
+  `pr/<repo>/<n>`, `base/<repo>/<n>`   PR heads and bases, deleted once the
+                                   PR leaves the index
+  `reviewed/<repo>/<n>`              your last reviewed head
+                                   (|lookout-interdiff|)
+  `checkout/<repo>/<n>`              the PR's head its private checkout was
+                                   last seen at, deleted with the checkout
+  `commit/<oid>`                     objects fetched by id
+  `last-look/<branch>`               |lookout-catch-up|
+
+The reviewed and last-look refs move by compare-and-swap, so two Neovims
+never undo each other's move.
 
 Saving reads the file again under its lock and merges item by item, so two
 Neovims on one review keep each other's items as long as both can parse
@@ -827,7 +836,7 @@ any file you open.
 - the GitHub repository in use and how it was chosen (`origin`'s
   repository, the one `origin` was forked from, or |lookout-repos|), the
   state of its open-PR index, how many open PRs `max_prs` leaves out, and
-  the private checkouts kept because they have uncommitted changes;
+  the private checkouts kept because removing them would lose work;
 - Neovim (0.10 or later), git (2.40 or later for generated files) and
   LuaJIT `ffi`;
 - the integrations (|lookout-integrations|). Each is optional: one not

@@ -187,13 +187,8 @@ local function specs_of(fetch)
   end, fetch.specs)
 end
 
-local function pr_ref(n)
-  return "refs/lookout/pr/" .. n
-end
-
-local function base_ref(n)
-  return "refs/lookout/base/" .. n
-end
+local REFS = require("support.refs").of("o/r")
+local pr_ref, base_ref, reviewed_ref = REFS.pr, REFS.base, REFS.reviewed
 
 local function commit_ref(oid)
   return "refs/lookout/commit/" .. oid
@@ -991,7 +986,7 @@ describe("prune", function()
     for _, n in ipairs({ 1, 2, 3 }) do
       git.refs[pr_ref(n)] = sha(100 + n)
       git.refs[base_ref(n)] = sha(200 + n)
-      git.refs["refs/lookout/reviewed/" .. n] = sha(300 + n)
+      git.refs[reviewed_ref(n)] = sha(300 + n)
     end
     git.refs[commit_ref(sha(401))] = sha(401)
     git.refs[commit_ref(sha(402))] = sha(402)
@@ -1035,10 +1030,10 @@ describe("prune", function()
     objects:pin(need().pr(2))
     objects:prune(index_of({ 1 }), function() end)
     eq(
-      sorted({ pr_ref(3), base_ref(3), commit_ref(sha(401)), commit_ref(sha(402)), "refs/lookout/reviewed/2", "refs/lookout/reviewed/3" }),
+      sorted({ pr_ref(3), base_ref(3), commit_ref(sha(401)), commit_ref(sha(402)), reviewed_ref(2), reviewed_ref(3) }),
       deleted(git)
     )
-    eq(sha(301), git.refs["refs/lookout/reviewed/1"])
+    eq(sha(301), git.refs[reviewed_ref(1)])
   end)
 
   it("forgets the recorded OIDs of pruned PRs, so a later miss has nothing to refetch", function()
@@ -1124,13 +1119,13 @@ end)
 -- drop_reviewed --------------------------------------------------------------------------------------------------
 
 describe("drop_reviewed", function()
-  it("CAS-deletes refs/lookout/reviewed/<n> at its current value", function()
+  it("CAS-deletes the PR's reviewed ref at its current value", function()
     local git = fake_git({ auto = true })
-    git.refs["refs/lookout/reviewed/7"] = sha(1)
+    git.refs[reviewed_ref(7)] = sha(1)
     local got, cb = answers()
     store(git):drop_reviewed(7, cb)
     eq({ ok(nil) }, got)
-    eq({ { ref = "refs/lookout/reviewed/7", old = sha(1) } }, git.deletes)
+    eq({ { ref = reviewed_ref(7), old = sha(1) } }, git.deletes)
   end)
 
   it("answers at once with no delete when there is no ref", function()
@@ -1143,8 +1138,8 @@ describe("drop_reviewed", function()
 
   it("passes a failed delete to background and answers it", function()
     local git = fake_git({ auto = true })
-    git.refs["refs/lookout/reviewed/7"] = sha(1)
-    git.fail_delete["refs/lookout/reviewed/7"] = true
+    git.refs[reviewed_ref(7)] = sha(1)
+    git.fail_delete[reviewed_ref(7)] = true
     local objects, backgrounds, logged = store(git)
     local got, cb = answers()
     objects:drop_reviewed(7, cb)
@@ -1204,7 +1199,7 @@ describe("a defect", function()
   local function world()
     local git = fake_git({ auto = true })
     git.origin[sha(1)] = true
-    git.refs[pr_ref(9)], git.refs["refs/lookout/reviewed/9"] = sha(9), sha(9)
+    git.refs[pr_ref(9)], git.refs[reviewed_ref(9)] = sha(9), sha(9)
     return git
   end
 
@@ -1454,6 +1449,35 @@ describe("the ObjectStores of two worktrees of one repository", function()
     b:prune(index_of({}), cb)
     eq({}, git.refs)
     eq({ ok(nil), ok(nil) }, got)
+  end)
+
+  it("that chose two GitHub repositories keep each PR of the same number apart: refs, pins, prunes and dropped heads", function()
+    local git = fake_git({ auto = true })
+    local shared = require("lookout.shell.ports").repo_share()
+    local fork = { host = "github.com", owner = "fork", name = "r" }
+    local theirs = require("support.refs").of(fork)
+    local a = store(git, nil, shared)
+    local b = store(git, vim.tbl_deep_extend("force", FACTS, { github = { repo = fork } }), shared)
+    for i = 1, 4 do
+      git.origin[sha(i)] = true
+    end
+    local got, cb = answers()
+    a:fetch_pr(7, { head = sha(1), base = sha(2) }, cb)
+    b:fetch_pr(7, { head = sha(3), base = sha(4) }, cb)
+    git.refs[reviewed_ref(7)], git.refs[theirs.reviewed(7)] = sha(1), sha(3)
+    a:pin(need().pr(7))
+    eq({ true, false }, { a:pinned(7), b:pinned(7) }, "a hold is on one repository's #7")
+
+    a:prune(index_of({}), cb) -- a's index says nothing of the fork's PRs
+    eq({ sha(3), sha(4), sha(3) }, { git.refs[theirs.pr(7)], git.refs[theirs.base(7)], git.refs[theirs.reviewed(7)] }, "the fork's refs stay")
+    b:prune(index_of({}), cb)
+    eq({}, { git.refs[theirs.pr(7)], git.refs[theirs.base(7)], git.refs[theirs.reviewed(7)] }, "its own store prunes them")
+    eq({ sha(1), sha(2) }, { git.refs[pr_ref(7)], git.refs[base_ref(7)] }, "a's pinned #7 stays")
+
+    git.refs[reviewed_ref(7)] = sha(1)
+    b:drop_reviewed(7, cb)
+    eq(sha(1), git.refs[reviewed_ref(7)], "another repository's last-reviewed head is not dropped")
+    eq({ ok(nil), ok(nil), ok(nil), ok(nil), ok(nil) }, got)
   end)
 
   it("fetch one at a time between them, and a user's fetch goes before its own store's batches when the turn comes", function()

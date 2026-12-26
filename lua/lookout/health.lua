@@ -1,7 +1,7 @@
 -- health: `:checkhealth lookout` (FR-155; FR-076, FR-010, FR-106, AD-12). Names each problem and how to
 -- fix it: setup, the GitHub CLI and its account, the GitHub repository in use, its open-PR index (the PRs
--- max_prs hides, through core/target's sentence) and the private checkouts lookout keeps because they
--- have uncommitted changes, Neovim, git and LuaJIT ffi, the optional integrations (relay.nvim with the
+-- max_prs hides, through core/target's sentence) and the private checkouts lookout keeps because
+-- removing them would lose work, Neovim, git and LuaJIT ffi, the optional integrations (relay.nvim with the
 -- relay keys that send review context, vim-fugitive, telescope.nvim), and the last failed run of each
 -- kind in the ring log.
 --
@@ -34,7 +34,7 @@ local M = {}
 
 ---The GitHub repository of the current directory's Session (FR-076).
 ---@alias lookout.health.Repository
----| { kind: "chosen", choice: lookout.RepoChoice, state: lookout.IndexState, kept: string[] }   -- kept: the private checkouts kept dirty (FR-106)
+---| { kind: "chosen", choice: lookout.RepoChoice, state: lookout.IndexState, kept: lookout.KeptCheckout[] }   -- kept: the closed PRs' private checkouts not removed (FR-106)
 ---| { kind: "unchosen", error: lookout.Error }      -- the Session's choice() failed
 ---| { kind: "pending", waited_ms: integer }         -- the choice had not finished when the check gave up
 ---| { kind: "no_session", dir: string }             -- health_deps' session_for answered none for dir
@@ -81,7 +81,7 @@ local M = {}
 ---@class lookout.HealthDeps
 ---@field config lookout.Config
 ---@field session_for fun(dir: string): lookout.Session?
----@field kept_checkouts fun(session: lookout.Session): string[]   the Session's private checkouts of closed PRs kept because they have uncommitted changes (Checkouts:kept_dirty)
+---@field kept_checkouts fun(session: lookout.Session): lookout.KeptCheckout[]   the Session's private checkouts of closed PRs kept because removing them would lose work (Checkouts:kept)
 
 -- Pure ------------------------------------------------------------------------------------------------
 
@@ -265,16 +265,29 @@ local function index_entries(state)
   return { fail("the overlay is off for this repository: " .. line(state.reason), advice_for(state.reason)) }
 end
 
----One warning per private checkout kept because it has uncommitted changes (FR-106): its PR closed, so
----lookout would have removed it, and removes it on a refresh once it is clean.
----@param kept string[]
+---Why a closed PR's private checkout is kept, and how to let it go: lookout removes it on a refresh once
+---nothing would be lost.
+---@type table<string, fun(k: lookout.KeptCheckout): string, string>
+local KEPT_FOR = {
+  uncommitted = function()
+    return "it has uncommitted changes", "commit them on a branch or discard them there"
+  end,
+  commits = function(k)
+    return ("its commits up to %s are on no branch"):format(k.head:sub(1, 7)),
+      ("keep them: `git branch <name> %s`, in the repository"):format(k.head)
+  end,
+}
+
+---One warning per private checkout kept because removing it would lose work (FR-106).
+---@param kept lookout.KeptCheckout[]
 ---@return lookout.health.Entry[]
 local function kept_entries(kept)
-  return vim.tbl_map(function(dir)
-    local d = clean(dir)
-    return warn(("private checkout %s is kept: its PR is closed and it has uncommitted changes"):format(d), {
-      "commit or discard its changes there: lookout removes it on the next refresh once it is clean",
-      ("or remove it yourself: `git worktree remove %s`"):format(d),
+  return vim.tbl_map(function(k)
+    local d = clean(k.dir)
+    local why, cure = KEPT_FOR[k.kind](k)
+    return warn(("private checkout %s is kept: its PR is closed and %s"):format(d, why), {
+      cure .. "; lookout removes the checkout on the next refresh",
+      ("or remove it yourself, with what it holds: `git worktree remove --force %s`"):format(d),
     })
   end, kept)
 end

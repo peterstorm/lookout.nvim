@@ -261,23 +261,27 @@ describe("health.report: the repository in use (FR-076)", function()
 end)
 
 describe("health.report: private checkouts kept (FR-106)", function()
-  local KEPT = { "/repo/.git/lookout/worktrees/github.com_lookout_demo-142", "/repo/.git/lookout/worktrees/github.com_lookout_demo-151" }
+  local DIR = "/repo/.git/lookout/worktrees/github.com_lookout_demo-"
+  local OID = ("ab"):rep(20)
 
-  it("FR-106: each private checkout kept for its uncommitted changes is one warning naming its directory, advising how it goes", function()
-    local r = report(facts(ready(chosen(nil, nil, KEPT))))
+  it("FR-106: each private checkout kept is one warning naming its directory and what it holds, advising how to keep that and let it go", function()
+    local r = report(facts(ready(chosen(nil, nil, { { kind = "uncommitted", dir = DIR .. "142" }, { kind = "commits", dir = DIR .. "151", head = OID } }))))
     local warnings = at(r, { "warn" })
     eq(2, #warnings, vim.inspect(warnings))
-    for i, dir in ipairs(KEPT) do
+    for i, want in ipairs({
+      { dir = DIR .. "142", why = "uncommitted changes", cure = "commit them on a branch" },
+      { dir = DIR .. "151", why = "its commits up to abababa are on no branch", cure = "git branch <name> " .. OID },
+    }) do
       local e = warnings[i]
-      truthy(has(e.text, vim.fs.basename(dir)) and has(e.text, "uncommitted"), e.text)
+      truthy(has(e.text, want.dir) and has(e.text, want.why), e.text)
       eq("lookout: repository", e.section, "listed with the repository in use")
-      truthy(advises(e, "commit") and advises(e, "git worktree remove"), vim.inspect(e))
+      truthy(advises(e, want.cure) and advises(e, "git worktree remove --force " .. want.dir), vim.inspect(e))
     end
   end)
 
   it("FR-106: no kept checkout adds no entry, and a kept directory is cleaned to one line", function()
     eq({}, problems(report(facts(ready(chosen(nil, nil, {}))))))
-    local e = expect(report(facts(ready(chosen(nil, nil, { "/x/wt-142\n\27[31m" })))), { "warn" }, "wt-142")
+    local e = expect(report(facts(ready(chosen(nil, nil, { { kind = "uncommitted", dir = "/x/wt-142\n\27[31m" } })))), { "warn" }, "wt-142")
     truthy(not e.text:find("%c"), e.text)
   end)
 end)
@@ -655,7 +659,7 @@ describe(":checkhealth lookout", function()
     eq(nil, line_with(lines, "ERROR", ""), "no error:\n" .. table.concat(lines, "\n"))
   end)
 
-  it("FR-106: lists the private checkouts the current directory's Session keeps for their uncommitted changes", function()
+  it("FR-106: lists the private checkouts the current directory's Session keeps", function()
     gh.scenario({ responses = { [""] = GH_VERSION } })
     local s = session({ kind = "fresh", index = index(2, 2), at = NOW, tried_at = NOW })
     local asked = {}
@@ -666,7 +670,7 @@ describe(":checkhealth lookout", function()
       end,
       kept_checkouts = function(of)
         asked[#asked + 1] = of
-        return { "/x/.git/lookout/worktrees/github.com_lookout_demo-142" }
+        return { { kind = "uncommitted", dir = "/x/.git/lookout/worktrees/github.com_lookout_demo-142" } }
       end,
     })
     local lines = checkhealth()

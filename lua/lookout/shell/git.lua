@@ -579,6 +579,16 @@ function M.new(cwd, timeouts, on_dropped)
     end)
   end
 
+  ---Whether a branch, a tag, a remote-tracking or a lookout ref holds the commit, so that it outlives a
+  ---worktree standing on it.
+  function port.on_a_ref(oid, cb)
+    flow(cb, "on_a_ref", function()
+      return read("on_a_ref", { oid }, gitcmd.off_refs(oid), on_success(function(stdout)
+        return result.ok(stdout == "")
+      end))
+    end)
+  end
+
   ---The blob id of `body`; writes no object.
   function port.hash_object(body, cb)
     flow(cb, "hash_object", function()

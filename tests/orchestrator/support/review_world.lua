@@ -402,7 +402,7 @@ local function world()
     w.released[#w.released + 1] = pr
     cb(ok(nil))
   end
-  function w.checkouts:kept_dirty()
+  function w.checkouts:kept()
     return {}
   end
 

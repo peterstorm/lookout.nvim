@@ -13,13 +13,8 @@ local ok, err, sha = results.ok, results.err, results.sha
 local ORIGIN = { name = "origin", url = "https://github.com/o/r.git" }
 local ORIGIN_REPO = { host = "github.com", owner = "o", name = "r" }
 
-local function pr_ref(n)
-  return "refs/lookout/pr/" .. n
-end
-
-local function base_ref(n)
-  return "refs/lookout/base/" .. n
-end
+local REFS = require("support.refs").of("o/r")
+local pr_ref, base_ref = REFS.pr, REFS.base
 
 ---A PrSummary of PR n at `head`.
 local function summary(n, head)
