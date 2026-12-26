@@ -17,3 +17,5 @@
 ## Validation
 
 The whole suite on the installed Neovim, on 0.10.4 and with a second seed, the type check, `helper change-check`, and CI.
+
+The first CI run failed one new case on all three Linux jobs. CI runs every spec in one Neovim; the local runs gave each spec file its own. `history_wiring_spec` replaced fugitive's `FugitiveGitDir` and then deleted it, while the autocommands of the fugitive an earlier spec had loaded still called it, so the new case's `:write` raised. The stand-in now lives in `vim.fn` alone. Users could not meet this: fugitive never deletes that function.

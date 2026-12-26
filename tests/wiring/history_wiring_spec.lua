@@ -282,14 +282,22 @@ local function blame_line(abbrev)
 end
 
 ---Runs `fn` with fugitive's FugitiveGitDir standing in, answering `git_dir`: the repository fugitive
----blamed in. Without it fugitive cannot say, as when fugitive is not loaded.
+---blamed in. Without it fugitive cannot say, as when fugitive is not loaded. It stands in vim.fn alone: an
+---earlier spec in the same Neovim may have loaded the real fugitive, whose autocommands go on calling its own.
 ---@param git_dir string
 ---@param fn fun()
 local function fugitive_blamed_in(git_dir, fn)
   patch.with_patched(function()
-    vim.cmd(("function! FugitiveGitDir(...)\n  return %s\nendfunction"):format(vim.fn.string(git_dir)))
+    local exists, git_dir_of = vim.fn.exists, rawget(vim.fn, "FugitiveGitDir")
+    vim.fn.exists = function(expr)
+      return expr == "*FugitiveGitDir" and 1 or exists(expr)
+    end
+    rawset(vim.fn, "FugitiveGitDir", function()
+      return git_dir
+    end)
     return function()
-      vim.cmd("delfunction FugitiveGitDir")
+      vim.fn.exists = exists
+      rawset(vim.fn, "FugitiveGitDir", git_dir_of)
     end
   end, fn)
 end
