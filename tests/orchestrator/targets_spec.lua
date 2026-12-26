@@ -206,6 +206,7 @@ local function world()
   }
   w.objects = require("lookout.orchestrator.object_store").new(FACTS, {
     git = w.git,
+    shared = require("lookout.shell.ports").repo_share(),
     background = function(e)
       w.backgrounds[#w.backgrounds + 1] = e
     end,

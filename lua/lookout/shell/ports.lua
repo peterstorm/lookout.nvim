@@ -2,7 +2,10 @@
 -- ObjectStore holds (AD-22). Types: lookout.SessionPorts, lookout.SetupPorts, lookout.GitPort,
 -- lookout.LocalGitPort, lookout.GhPort (types/overlay.lua, CT-2).
 --
--- `session_ports(config)` answers the SessionPorts one Session is built over:
+-- `repo_share()` makes what the Sessions of one repository's worktrees share (lookout.RepoShare, ADR-0032).
+--
+-- `session_ports(config, share)` answers the SessionPorts one Session is built over; `share` is its repository's,
+-- a fresh one when it is left out (no other Session of the repository):
 --   * `notify` is notify.line and `background` is notify.background (the owned notification rules,
 --     tests/matrix/notify_text_spec.lua and background_notice_spec.lua); `now` reads os.time at each call;
 --   * `git` and `gh` are the real adapters, armed with config.timeouts (NFR-022). session_ports has no
@@ -22,6 +25,7 @@
 --     drops, and every `diff --git` section core/hunks drops from git's diff, reaches it as one note
 --     naming the op and the record or section, never a body (AD-8).
 
+local async = require("lookout.async")
 local gh = require("lookout.shell.gh")
 local git = require("lookout.shell.git")
 local log = require("lookout.core.log")
@@ -173,10 +177,16 @@ local function log_port()
   })
 end
 
+---@return lookout.RepoShare
+function M.repo_share()
+  return { retained = { prs = {}, oids = {} }, fetches = async.lane(), checkouts = async.lane() }
+end
+
 ---The SessionPorts one Session is built over, its adapters armed with config.timeouts.
 ---@param config lookout.Config
+---@param share lookout.RepoShare?
 ---@return lookout.LateSessionPorts
-function M.session_ports(config)
+function M.session_ports(config, share)
   local dir = binding("bind_dir", dir_key) --[[@as lookout.ports.Binding<string, lookout.GitPort>]]
   local repo = binding("bind_repo", repo_key) --[[@as lookout.ports.Binding<lookout.GitHubRepo, lookout.GhPort>]]
   local logged = log_port()
@@ -212,6 +222,7 @@ function M.session_ports(config)
   return {
     git = late(GIT_METHODS, dir, "git used"),
     gh = late(GH_METHODS, repo, "gh used"),
+    shared = share or M.repo_share(),
     now = function()
       return os.time()
     end,

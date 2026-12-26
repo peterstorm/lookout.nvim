@@ -147,10 +147,12 @@ local function fake_git(opts)
 end
 
 ---A store over `git`, with the background and log ports recording what they are handed.
-local function store(git, facts)
+---`shared`: what another worktree's store of the repository shares with it (default: its own).
+local function store(git, facts, shared)
   local backgrounds, logged = {}, {}
   local objects = require(MODULE).new(facts or FACTS, {
     git = git,
+    shared = shared or require("lookout.shell.ports").repo_share(),
     background = function(e)
       backgrounds[#backgrounds + 1] = e
     end,
@@ -1401,5 +1403,49 @@ describe("random interleavings", function()
         eq(1, counts[id], "call " .. id .. " answered")
       end
     end)
+  end)
+end)
+
+describe("the ObjectStores of two worktrees of one repository", function()
+  ---Two stores over `git`, sharing what their Sessions share.
+  local function two(git)
+    local shared = require("lookout.shell.ports").repo_share()
+    return store(git, nil, shared), (store(git, nil, shared))
+  end
+
+  it("a PR and an OID either one's tab holds are pinned for both, and neither's prune deletes their refs", function()
+    local git = fake_git()
+    git.refs = { [pr_ref(1)] = sha(1), [commit_ref(sha(2))] = sha(2), [pr_ref(3)] = sha(3) }
+    local a, b = two(git)
+    a:pin(need().pr(1))
+    a:pin(need().oids({ sha(2) }).value)
+    eq({ true, true }, { a:pinned(1), b:pinned(1) })
+    local got, cb = answers()
+    b:prune(index_of({}), cb)
+    eq({ [pr_ref(1)] = sha(1), [commit_ref(sha(2))] = sha(2) }, git.refs)
+    a:unpin(need().pr(1))
+    a:unpin(need().oids({ sha(2) }).value)
+    eq(false, b:pinned(1))
+    b:prune(index_of({}), cb)
+    eq({}, git.refs)
+    eq({ ok(nil), ok(nil) }, got)
+  end)
+
+  it("fetch one at a time between them, and a user's fetch goes before its own store's batches when the turn comes", function()
+    local git = fake_git()
+    for i = 1, 60 do
+      git.origin[sha(i)] = true
+    end
+    local a, b = two(git)
+    local got, cb = answers()
+    a:sync_heads({ { pr = 1, head = sha(1) } }, cb)
+    b:sync_heads({ { pr = 2, head = sha(2) } }, cb)
+    b:fetch_pr(3, { head = sha(3) }, cb)
+    eq(1, #git.fetches)
+    git.land()
+    eq({ sha(3) .. ":" .. pr_ref(3) }, specs_of(git.fetches[2]))
+    git.drain()
+    eq({ 3, 1 }, { #git.fetches, git.most_in_flight })
+    eq({ ok(nil), ok(nil), ok(nil) }, got)
   end)
 end)

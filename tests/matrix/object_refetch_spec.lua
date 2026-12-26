@@ -189,7 +189,7 @@ end
 
 ---The owner over `repo`, its background port the real shell/notify.background.
 local function owner(repo, notify)
-  return require("lookout.orchestrator.object_store").new(FACTS, { git = repo, background = notify.background, log = function() end })
+  return require("lookout.orchestrator.object_store").new(FACTS, { git = repo, shared = require("lookout.shell.ports").repo_share(), background = notify.background, log = function() end })
 end
 
 local function need()

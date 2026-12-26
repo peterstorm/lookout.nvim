@@ -300,7 +300,7 @@ describe("the Session registry", function()
     truthy(vim.is_callable(deps.session_for))
   end)
 
-  it("keeps one Session per git common directory: subdirectories, other spellings and worktrees share it", function()
+  it("keeps one Session per worktree: subdirectories and other spellings share it, a linked worktree has its own", function()
     stand_in_wiring()
     local r, opts = github_repo()
     vim.fn.mkdir(r.dir .. "/src/deep", "p")
@@ -313,12 +313,19 @@ describe("the Session registry", function()
     eq(true, s == session_for(r.dir .. "/src/deep"), "a subdirectory")
     eq(true, s == session_for(r.dir .. "/"), "a trailing slash")
     eq(true, s == session_for(link), "a symlink")
-    eq(true, s == session_for(wt.dir), "a linked worktree")
     eq(SLUG, chosen(s), "the Session chose with the configured ports")
+
+    local in_wt, wt_ports = session_for(wt.dir)
+    eq(false, s == in_wt, "a linked worktree")
+    eq(true, in_wt == session_for(wt.dir .. "/"), "kept")
+    local _, main_ports = session_for(r.dir)
+    eq(true, main_ports.shared == wt_ports.shared, "one repository: what its tabs hold, its fetches and its private checkouts")
 
     local other = repo.new()
     local s2 = truthy(session_for(other.dir))
     eq(false, s == s2, "another repository, another Session")
+    local _, other_ports = session_for(other.dir)
+    eq(false, main_ports.shared == other_ports.shared, "another repository shares nothing")
     wait_off(s2)
   end)
 
@@ -348,8 +355,8 @@ describe("the Session registry", function()
 end)
 
 -- When the disk cannot say which repository a directory belongs to (a `.git` pointer or a `commondir`
--- file that cannot be read or names no directory), the directory keeps its fallback Session, apart from
--- its repository's, and the registry writes the cause to that Session's log once, when it makes it.
+-- file that cannot be read or names no directory), the directory's Session shares nothing with the
+-- repository's others, and the registry writes the cause to that Session's log once, when it makes it.
 describe("the Session registry's fallbacks", function()
   ---The registry of a fresh setup whose wiring modules attach nothing.
   ---@return fun(dir: string): lookout.Session?, lookout.LateSessionPorts?
@@ -380,7 +387,7 @@ describe("the Session registry's fallbacks", function()
     fd:close()
   end
 
-  it("a linked worktree whose commondir cannot be read gets its own Session, and its log says why", function()
+  it("a linked worktree whose commondir cannot be read shares nothing with the repository's others, and its log says why", function()
     local r = repo.new()
     local wt = r:add_worktree("wt")
     local commondir = vim.fs.normalize(r.dir .. "/.git/worktrees/wt/commondir")
@@ -390,7 +397,8 @@ describe("the Session registry's fallbacks", function()
       local session_for = registry()
       local main, main_ports = session_for(r.dir)
       local split, split_ports = session_for(wt.dir)
-      eq(false, main == split, "the worktree is split off the repository's Session")
+      eq(false, main == split)
+      eq(false, main_ports.shared == split_ports.shared, "split off the repository's other worktrees")
       eq(true, split == session_for(wt.dir .. "/"), "one Session for the worktree, keyed by its git directory")
       local lines = logged(split_ports)
       eq(1, #vim.tbl_filter(function(l)
@@ -426,7 +434,7 @@ describe("the Session registry's fallbacks", function()
     local session_for = registry()
     local s, ports = session_for(r.dir)
     local s2, wt_ports = session_for(wt.dir)
-    eq(true, s == s2, "the worktree shares the repository's Session")
+    eq({ false, true }, { s == s2, ports.shared == wt_ports.shared }, "Sessions of one repository")
     eq(false, any_has(logged(ports), "registry:"))
     eq(false, any_has(logged(wt_ports), "registry:"))
     local _, plain = session_for(world.tmpdir("registry-plain"))
@@ -668,6 +676,47 @@ describe(":Review dispatch", function()
       return #got == 1
     end, nil, "the open handler")
     eq({ kind = "open", request = { kind = "pr", number = 142 } }, got[1])
+  end)
+
+  it("opens a review once a refresh chose the repository, though that refresh could not read the open PRs", function()
+    local got = {}
+    stand_in_wiring({
+      review = function(deps)
+        deps.review_command("open", function(command)
+          got[#got + 1] = command
+        end)
+      end,
+    })
+    local r = repo.new({ register = false })
+    r:git({ "remote", "set-url", "origin", ("https://github.com/%s/%s.git"):format(SLUG.owner, SLUG.name) })
+    repo.register(r)
+    local down = { stderr = "HTTP 502: Bad Gateway\n", exit = 1, repeats = true }
+    gh.scenario({
+      responses = {
+        ["repo view"] = { { stderr = "HTTP 502: Bad Gateway\n", exit = 1 }, { stdout = { parent = vim.NIL } } },
+        LookoutOpenPrs = down,
+      },
+    })
+    vim.api.nvim_set_current_dir(r.dir)
+    lookout().setup({})
+    local s = lookout().health_deps().session_for(r.dir)
+    await(function()
+      return s:choice().kind == "failed"
+    end, nil, "the failed fork-parent read")
+    local refreshed
+    s:refresh("manual", function(answer)
+      refreshed = answer
+    end)
+    eq(false, await(function()
+      return refreshed
+    end, nil, "the refresh").ok, "precondition: no index")
+    eq("chosen", s:choice().kind, "precondition: the repository chosen")
+    local said = #driver.messages()
+    driver.review("142")
+    await(function()
+      return #got == 1 or #driver.messages() > said
+    end, nil, "the open handler, or a refusal")
+    eq({ { kind = "open", request = { kind = "pr", number = 142 } } }, got, vim.inspect(driver.messages()))
   end)
 
   it("FR-022: shows one usage line for invalid arguments and calls no handler", function()

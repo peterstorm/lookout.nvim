@@ -1,5 +1,5 @@
--- orchestrator/session: one repository's Session (AD-1, AD-13, AD-18, AD-23; FR-008, FR-072, FR-073,
--- FR-076, FR-103). Types: lookout.Session, lookout.SessionPorts, lookout.IndexState (types/overlay.lua,
+-- orchestrator/session: one worktree's Session, over its repository (ADR-0032; AD-1, AD-13, AD-18, AD-23;
+-- FR-008, FR-072, FR-073, FR-076, FR-103). Types: lookout.Session, lookout.SessionPorts, lookout.IndexState (types/overlay.lua,
 -- CT-2), lookout.RepoFacts (types/target.lua, CT-4), lookout.LateSessionPorts (shell/ports.lua).
 --
 -- Session.for_dir(cwd, ports, cb) returns the Session at once and answers it once the repository is
@@ -234,7 +234,7 @@ function M.for_dir(cwd, ports, cb)
     choice = {
       kind = "chosen",
       facts = facts,
-      objects = object_store.new(facts, { git = ports.git, background = ports.background, log = ports.log }),
+      objects = object_store.new(facts, { git = ports.git, shared = ports.shared, background = ports.background, log = ports.log }),
     }
     return result.ok(nil)
   end

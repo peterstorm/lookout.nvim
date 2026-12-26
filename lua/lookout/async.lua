@@ -19,6 +19,8 @@
 --           takes its answer and its handler from `answering`, so a defect never leaves the caller waiting.
 --
 -- `Generations` makes the tokens: one current generation per key (a bufnr, a tab).
+--
+-- `lane` keeps work that must not overlap apart: one turn at a time, in the order asked for.
 
 local result = require("lookout.core.result")
 
@@ -311,6 +313,29 @@ function M.answering(cb, op, log)
       end)
     end
     M.surface(msg)
+  end
+end
+
+---Turns taken one at a time, first come first served. A lane is called with what to do once its turn comes: at
+---once when no turn is running, else when the turns asked for before it are over. `start` gets `done`, which it
+---calls once when its work is over; the next turn starts inside that call. `start` hands its work to a flow, whose
+---handler calls `done` too: a turn that never ends holds the lane for good.
+---@return lookout.Lane
+function M.lane()
+  local running, waiting = false, {} ---@type boolean, (fun(done: fun()))[]
+  local function next_turn()
+    local start = table.remove(waiting, 1)
+    running = start ~= nil
+    if start then
+      start((once(next_turn)))
+    end
+  end
+  return function(start)
+    expect("lane", start, "function", "turn")
+    waiting[#waiting + 1] = start
+    if not running then
+      next_turn()
+    end
   end
 end
 

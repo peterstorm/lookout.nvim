@@ -1188,6 +1188,7 @@ describe("history in a temp repository", function()
     local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 }, function() end)
     local objects = require("lookout.orchestrator.object_store").new(FACTS, {
       git = git,
+      shared = require("lookout.shell.ports").repo_share(),
       background = function() end,
       log = function() end,
     })

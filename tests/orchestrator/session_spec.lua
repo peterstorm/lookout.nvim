@@ -152,6 +152,7 @@ local function fake_world(opts)
   assert(config.ok, vim.inspect(config))
   w.ports = {
     git = git,
+    shared = require("lookout.shell.ports").repo_share(),
     gh = gh,
     now = function()
       return w.clock

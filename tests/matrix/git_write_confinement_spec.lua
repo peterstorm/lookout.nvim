@@ -546,7 +546,7 @@ local function store_world()
   function w.background(e)
     w.noticed[#w.noticed + 1] = e
   end
-  w.objects = require("lookout.orchestrator.object_store").new(w.facts, { git = w.port, background = w.background, log = function() end })
+  w.objects = require("lookout.orchestrator.object_store").new(w.facts, { git = w.port, shared = require("lookout.shell.ports").repo_share(), background = w.background, log = function() end })
   w.j = judge(r)
   return w
 end
@@ -726,6 +726,7 @@ describe("sibling: orchestrator/checkouts.lua", function()
     end
     local checkouts = require("lookout.orchestrator.checkouts").new(session, {
       git = local_ports(w).git,
+      turns = require("lookout.async").lane(),
       notify = function(msg)
         error("checkouts notified: " .. msg)
       end,

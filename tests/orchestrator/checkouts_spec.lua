@@ -147,10 +147,12 @@ local function fake_session(state, pins, common)
 end
 
 ---Checkouts over the fakes, and the background notices it made. It never notifies directly.
-local function checkouts_over(git, session)
+---`turns`: the lane another worktree's Checkouts share with it (default: its own).
+local function checkouts_over(git, session, turns)
   local notices = {}
   local c = require(MODULE).new(session, {
     git = git,
+    turns = turns or require("lookout.async").lane(),
     notify = function(msg)
       error("checkouts notified: " .. msg)
     end,
@@ -627,6 +629,7 @@ describe("checkouts serialize their work", function()
       git.fail.worktree_list = { kind = "local_failed", op = "worktree_list", detail = "git exited 128" }
       local checkouts = require(MODULE).new(fake_session(fresh({}), {}), {
         git = git,
+        turns = require("lookout.async").lane(),
         notify = function() end,
         background = function()
           git.fail.worktree_list = nil
@@ -664,6 +667,29 @@ describe("checkouts serialize their work", function()
       local listed = #calls_of(git, "worktree_list")
       eq(2, listed, op .. ": one list per operation")
     end
+  end)
+end)
+
+describe("the Checkouts of two worktrees of one repository", function()
+  it("take turns, so two cleanups at once remove a checkout once and say nothing", function()
+    local git = fake_git()
+    git.trees[dir_of(142)] = { head = HEAD, clean = true }
+    git.held = {}
+    local turns = require("lookout.async").lane()
+    local answered, notices = {}, {}
+    for i = 1, 2 do
+      local c, said = checkouts_over(git, fake_session(fresh({}), {}), turns)
+      notices[i] = said
+      c:cleanup_closed({}, function(r)
+        answered[i] = r
+      end)
+    end
+    while #git.held > 0 do
+      table.remove(git.held, 1)()
+    end
+    eq({ ok(nil), ok(nil) }, answered)
+    eq({ {}, {} }, notices)
+    eq(1, #calls_of(git, "worktree_remove"))
   end)
 end)
 

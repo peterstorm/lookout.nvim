@@ -373,6 +373,7 @@
 
 ---@class lookout.CheckoutsPorts
 ---@field git lookout.LocalGitPort
+---@field turns lookout.Lane        RepoShare.checkouts: shared by every worktree's Checkouts of the repository
 ---@field notify lookout.NotifyFn
 ---@field background lookout.BackgroundFn
 ---@field config lookout.Config

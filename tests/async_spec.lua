@@ -85,7 +85,7 @@ describe("async", function()
   it("AS-029: FR-030: exports two ways to start a flow, view and effect, and no run", function()
     local exports = vim.tbl_keys(require("lookout.async"))
     table.sort(exports)
-    eq({ "Generations", "all", "answering", "await", "effect", "on_stale", "surface", "view" }, exports)
+    eq({ "Generations", "all", "answering", "await", "effect", "lane", "on_stale", "surface", "view" }, exports)
   end)
 end)
 
@@ -1223,5 +1223,48 @@ describe("async.Generations", function()
         eq(live[t.key] == i, t.token(), ("token %d of key %s"):format(i, tostring(t.key)))
       end
     end)
+  end)
+end)
+
+describe("async.lane", function()
+  it("gives one turn at a time, in the order asked for, the next one inside the last one's done", function()
+    local lane, started, ends = require("lookout.async").lane(), {}, {}
+    for i = 1, 3 do
+      lane(function(done)
+        started[#started + 1], ends[i] = i, done
+      end)
+    end
+    eq({ 1 }, started)
+    ends[1]()
+    eq({ 1, 2 }, started)
+    ends[2]()
+    ends[3]()
+    lane(function(done)
+      started[#started + 1] = 4
+      done()
+    end)
+    eq({ 1, 2, 3, 4 }, started)
+  end)
+
+  it("a turn over twice raises, and starts nothing", function()
+    local lane, started, first = require("lookout.async").lane(), {}, nil
+    lane(function(done)
+      first = done
+    end)
+    lane(function()
+      started[#started + 1] = 2
+    end)
+    lane(function()
+      started[#started + 1] = 3
+    end)
+    first()
+    raises(first, "twice")
+    eq({ 2 }, started)
+  end)
+
+  it("refuses a turn that is no function", function()
+    raises(function()
+      require("lookout.async").lane()({})
+    end, "async.lane expects a function")
   end)
 end)

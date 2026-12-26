@@ -80,7 +80,12 @@
         "tests/matrix/left_positions_spec.lua",
         "tests/matrix/submit_events_spec.lua",
         "tests/matrix/stale_work_spec.lua",
-        "tests/shell/object_buf_spec.lua"
+        "tests/shell/object_buf_spec.lua",
+        "tests/async_spec.lua",
+        "tests/init_spec.lua",
+        "tests/orchestrator/object_store_spec.lua",
+        "tests/orchestrator/checkouts_spec.lua",
+        "tests/acceptance/overlay_spec.lua"
       ],
       "cwd": ".",
       "timeoutMs": 400000,

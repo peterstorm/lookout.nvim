@@ -1417,6 +1417,7 @@ describe("effect flow", function()
     local config = results.value_of(require("lookout.core.config").parse({}), "config")
     return require("lookout.orchestrator.session").for_dir("/repo", {
       git = { facts = overrides.facts or answering(ok(GIT_FACTS)), list_refs = answering(ok({})) },
+      shared = require("lookout.shell.ports").repo_share(),
       gh = { open_prs = overrides.open_prs or answering(ok(NO_PRS)) },
       gh_for = function()
         return { fork_parent = answering(ok(nil)) }
@@ -1433,7 +1434,7 @@ describe("effect flow", function()
 
   ---The ObjectStore over `git`.
   local function objects_over(git)
-    return require("lookout.orchestrator.object_store").new(FACTS, { git = git, background = nothing, log = nothing })
+    return require("lookout.orchestrator.object_store").new(FACTS, { git = git, shared = require("lookout.shell.ports").repo_share(), background = nothing, log = nothing })
   end
 
   ---An ObjectStore answering `reads` and holding no pin.
@@ -1480,6 +1481,7 @@ describe("effect flow", function()
   local function checkouts(port)
     return require("lookout.orchestrator.checkouts").new(session_with(objects_with({})), {
       git = { worktree_list = port, worktree_add = answering(ok(nil)) },
+      turns = require("lookout.async").lane(),
       notify = nothing,
       background = nothing,
       config = {},

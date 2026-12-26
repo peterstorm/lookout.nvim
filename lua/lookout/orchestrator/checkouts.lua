@@ -27,7 +27,8 @@
 -- never notify it again. create's failures are a user action's: answered, never passed to `background`.
 --
 -- One operation runs at a time, in call order, so a create never races a removal of the same
--- directory. Each is an effect flow: no tab owns it and it draws nothing. create's staleness is that of
+-- directory. The repository's other worktrees have Checkouts over the same directories, and take turns with this
+-- one (`ports.turns`). Each is an effect flow: no tab owns it and it draws nothing. create's staleness is that of
 -- Review's view flow awaiting it (tests/matrix/stale_work_spec.lua); no flow awaits cleanup_closed or
 -- release. A defect in one is answered as local_failed{op = "checkouts.<op>"} and surfaces
 -- (async.answering), a raise in its caller's callback surfaces, and the next operation runs either way.
@@ -129,8 +130,6 @@ end
 function M.new(session, ports)
   local git, background = ports.git, ports.background
   local kept = {} ---@type table<string, true>  directories of closed PRs' checkouts kept dirty
-  local busy = false
-  local waiting = {} ---@type fun()[]  operations called while one ran, in call order
 
   ---Runs `body` as a flow once every earlier operation answered, and answers what it returns.
   ---@generic T
@@ -138,26 +137,15 @@ function M.new(session, ports)
   ---@param body fun(): lookout.Result<T>
   ---@param cb lookout.Callback<T>
   local function serially(op, body, cb)
-    local function start()
+    ports.turns(function(done)
       local answer, on_error = async.answering(function(r)
-        local next_op = table.remove(waiting, 1) -- before `cb`: a raise there must not stop the queue
-        if next_op then
-          next_op()
-        else
-          busy = false
-        end
+        done() -- before `cb`: a raise there must not stop the queue
         cb(r)
       end, "checkouts." .. op)
       async.effect(function()
         answer(body())
       end, on_error)
-    end
-    if busy then
-      waiting[#waiting + 1] = start
-    else
-      busy = true
-      start()
-    end
+    end)
   end
 
   ---Inside a flow: this repository's private checkouts.

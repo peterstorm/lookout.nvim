@@ -1,4 +1,4 @@
--- orchestrator/object_store: every git object read and fetch of one repository (AD-22, AD-23, AD-14).
+-- orchestrator/object_store: every git object read and fetch of one Session (AD-22, AD-23, AD-14).
 -- The only holder of the full lookout.GitPort. Types: lookout.ObjectStore and lookout.ObjectStorePorts
 -- (types/overlay.lua, CT-2).
 --
@@ -15,13 +15,15 @@
 -- shows it at ERROR every time (`report` in orchestrator/review, orchestrator/comments and wiring/history),
 -- background work passes it to `background` (orchestrator/overlay), and Placements words its own warning.
 --
--- One fetch queue per repository: every git fetch goes through the private `fetch(specs, priority,
+-- One fetch queue per Session: every git fetch goes through the private `fetch(specs, priority,
 -- cb)`. A request whose canonical set (refspecs deduped and sorted by "<oid>:<ref>") equals one in
 -- flight or queued joins it, and a user request promotes the set it joins. A read that misses only after a
 -- fetch of its set ended, though it started before that end, takes that fetch's answer: reads of one lost
 -- object started together cost one refetch, whichever misses first. One git fetch runs at a time;
 -- queued user fetches (fetch_pr, the refetch) run before queued background ones (sync_heads, in batches
--- of at most 50 refspecs), so a user fetch waits for at most the one batch in flight. Concurrent
+-- of at most 50 refspecs), so a user fetch waits for at most the one batch in flight. The Sessions of one
+-- repository's worktrees write the same refs, so each fetch also takes its turn among theirs
+-- (`ports.shared.fetches`), after at most one of each other worktree's. Concurrent
 -- fetches from one Neovim therefore never contend for a ref lock; another Neovim's still can, which is
 -- what the ref-lock rule above covers.
 --
@@ -29,7 +31,8 @@
 -- sync_heads), so a head-only record leaves no base of an older head behind.
 --
 -- Retention: `pin(need)` and `unpin(need)` count holds on a need's PR and on each of its distinct OIDs
--- (two tabs of one PR hold it twice; a need naming an OID twice holds it once); `prune(index)` CAS-deletes
+-- (two tabs of one PR hold it twice; a need naming an OID twice holds it once), in `ports.shared.retained`: a tab
+-- opened from another worktree holds the same refs; `prune(index)` CAS-deletes
 -- the pr and base refs of PRs neither in the index nor held, the commit refs of OIDs not held, and the
 -- reviewed refs of PRs a complete index proves closed, and forgets the recorded OIDs of PRs neither in the
 -- index nor held. Each ref is judged just before its delete, so a pin taken while a prune runs counts.
@@ -209,10 +212,6 @@ local function lost_ref_lock(e)
   return e.detail:find("cannot lock ref", 1, true) ~= nil or e.detail:find("%.lock['\"]?:%s*File exists") ~= nil
 end
 
----@class lookout.Retained
----@field prs table<integer, integer>      PR -> holds (absent: none)
----@field oids table<lookout.Sha, integer> OID -> holds (absent: none)
-
 ---Whether PR n's pr and base refs and recorded OIDs stay: it is in the index or held.
 ---@param open table<integer, true>
 ---@param retained lookout.Retained
@@ -292,7 +291,7 @@ end
 ---The answers of the fetches that ended since a read started, by their set's key.
 ---@alias lookout.object_store.Ended table<string, lookout.object_store.Fetched>
 
----The repository's one fetch queue.
+---A Session's one fetch queue.
 ---@class lookout.object_store.Queue
 ---@field fetch fun(specs: lookout.FetchSpec[], priority: lookout.FetchPriority, cb: lookout.object_store.OnFetched, since: lookout.object_store.Ended?)  with `since`, the answer it holds for the same set is taken when no such fetch is in flight or queued
 ---@field watch fun(): lookout.object_store.Ended   told every fetch that ends from now on, for as long as its holder keeps it
@@ -321,21 +320,26 @@ local function answer_each(cbs, r)
   end
 end
 
----The queue over `git`, fetching from `source`.
+---The queue over `git`, fetching from `source`, each fetch in its turn of `turns`. Which job runs is decided when
+---the turn comes, so a user fetch asked for meanwhile goes first.
 ---@param git lookout.GitPort
+---@param turns lookout.Lane
 ---@param source string  a remote name or URL
 ---@param log fun(line: string)
 ---@return lookout.object_store.Queue
-local function fetch_queue(git, source, log)
+local function fetch_queue(git, turns, source, log)
   local running ---@type lookout.FetchJob?
+  local asked = false -- for a turn that has not come yet
   local waiting = {} ---@type lookout.FetchJob[]
   ---What each read still running watches. Weak keys: an entry goes with the flow that holds it.
   local watched = setmetatable({}, { __mode = "k" }) ---@type table<lookout.object_store.Ended, true>
 
-  local function launch()
-    if running or #waiting == 0 then
-      return
-    end
+  local launch ---@type fun()
+
+  ---Runs the next waiting job; `done` ends its turn.
+  ---@param done fun()
+  local function run_next(done)
+    asked = false
     local job = table.remove(waiting, next_job(waiting))
     running = job
     local returned = false -- whether git answered; if not, the fetch raised and `r` is that defect
@@ -345,16 +349,24 @@ local function fetch_queue(git, source, log)
       for ended in pairs(watched) do
         ended[job.key] = fetched
       end
+      done()
       launch() -- before the answers, so a request an answer makes waits its turn behind queued ones
       answer_each(job.cbs, fetched)
     end, "objects.fetch", log)
     async.effect(function()
-      local r = async.await(function(done)
-        git.fetch(source, job.specs, done)
+      local r = async.await(function(fetched)
+        git.fetch(source, job.specs, fetched)
       end)
       returned = true
       answer(r)
     end, on_error)
+  end
+
+  function launch()
+    if not (running or asked or #waiting == 0) then
+      asked = true
+      turns(run_next)
+    end
   end
 
   local function fetch(specs, priority, cb, since)
@@ -408,9 +420,9 @@ function M.new(facts, ports)
   local function log(line)
     ports.log(line)
   end
-  local queue = fetch_queue(git, fetch_source(facts), log)
+  local queue = fetch_queue(git, ports.shared.fetches, fetch_source(facts), log)
   local recorded = {} ---@type lookout.RecordedOids
-  local retained = { prs = {}, oids = {} } ---@type lookout.Retained
+  local retained = ports.shared.retained
   local objects = {}
 
   ---For work no user action waits on: logs every failure of `results` not shown yet and passes it to

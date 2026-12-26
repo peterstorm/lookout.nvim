@@ -318,8 +318,25 @@
 ---@field check_attr fun(source: lookout.Sha, paths: lookout.RepoPath[], cb: lookout.Callback<table<lookout.RepoPath, boolean>>)
 ---@field blame_line fun(rev: lookout.Sha?, path: lookout.RepoPath, line: integer, with_contents: string[]?, cb: lookout.Callback<lookout.BlamePorcelain>)
 
+---What open review tabs hold: PRs, whose refs, recorded OIDs and private checkout then stay, and OIDs, whose
+---refs do. A count of holds each; absent: none.
+---@class lookout.Retained
+---@field prs table<integer, integer>
+---@field oids table<lookout.Sha, integer>
+
+---Turns taken one at a time (async.lane): `start` runs when its turn comes and calls `done` once when it is over.
+---@alias lookout.Lane fun(start: fun(done: fun()))
+
+---What the Sessions of one repository's worktrees share, since they share its git common directory (ADR-0032).
+---Built by shell/ports.repo_share; setup's registry keeps one per common directory.
+---@class lookout.RepoShare
+---@field retained lookout.Retained   what any worktree's review tabs hold
+---@field fetches lookout.Lane        one git fetch at a time, so no two contend for a ref lock
+---@field checkouts lookout.Lane      one Checkouts operation at a time, so none races another over a directory
+
 ---@class lookout.ObjectStorePorts
 ---@field git lookout.GitPort
+---@field shared lookout.RepoShare
 ---@field background lookout.BackgroundFn
 ---@field log lookout.LogPort
 
@@ -344,6 +361,7 @@
 ---What Session.for_dir is built over.
 ---@class lookout.SessionPorts
 ---@field git lookout.GitPort      reaches only the ObjectStore (the Session keeps only its facts reader)
+---@field shared lookout.RepoShare   handed to the ObjectStore
 ---@field gh lookout.SessionGhPort
 ---@field now fun(): integer       os.time, looked up at call time
 ---@field notify lookout.NotifyFn

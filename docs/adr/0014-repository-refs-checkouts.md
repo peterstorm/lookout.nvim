@@ -55,7 +55,7 @@ The diff range also has to be fixed. If the review's diff is not GitHub's, comme
 **Positive:**
 - lookout is correct on any branch, in a fork or not. Its reviews match GitHub, and nothing outside `refs/lookout/` and its private worktrees is written. That confinement is enforced by one pure owner and a matrix test, not by convention.
 - Base and head are pinned by OID, so a branch that moves after the PR was read cannot skew the diff, and no GitHub string reaches argv.
-- CAS deletes and pins make pruning safe against another Neovim and against open tabs. Refs, worktrees and the store all live in the common directory, so every worktree of the repository shares them.
+- CAS deletes and pins make pruning safe against another Neovim and against open tabs, those of the repository's other worktrees included (ADR-0032). Refs, worktrees and the store all live in the common directory, so every worktree of the repository shares them.
 
 **Negative:**
 - It depends on the remote serving fetch-by-OID. The test origin sets `uploadpack.allowAnySHA1InWant`.

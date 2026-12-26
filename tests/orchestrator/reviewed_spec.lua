@@ -348,7 +348,7 @@ local function temp_world()
   local function background(e)
     notices[#notices + 1] = e
   end
-  local objects = require("lookout.orchestrator.object_store").new(facts, { git = git, background = background, log = function() end })
+  local objects = require("lookout.orchestrator.object_store").new(facts, { git = git, shared = require("lookout.shell.ports").repo_share(), background = background, log = function() end })
   local reviewed = require(MODULE).new(objects, { git = git, background = background })
   return { r = r, c1 = c1, c2 = c2, c3 = c3, side = side, reviewed = reviewed, notices = notices }
 end

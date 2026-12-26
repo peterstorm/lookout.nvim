@@ -297,6 +297,7 @@ function M.attach(deps)
   deps.on_session(function(session, ports)
     local checkouts = Checkouts.new(session, {
       git = ports_mod.local_git(ports.git),
+      turns = ports.shared.checkouts,
       notify = deps.notify,
       background = deps.background,
       config = cfg,

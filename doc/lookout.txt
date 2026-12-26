@@ -36,8 +36,10 @@ works as `gh` does. lookout writes only under `refs/lookout/`, under
 `<git common dir>/lookout/` and in its private worktrees. It never checks
 out, stashes or resets, and never touches your index or your branches.
 
-The repository is the one of Neovim's current directory |getcwd()|; every
-worktree of a repository shares one session, one PR index and one state.
+The repository is the one of Neovim's current directory |getcwd()|. Each of
+its worktrees has a session of its own, with its own branch, files and PR
+index; all of them share the reviews' stored state, the fetched PRs and the
+private worktrees.
 
 ==============================================================================
 2. SETUP                                                      *lookout-setup*
