@@ -581,6 +581,63 @@ describe("file_pane leaves the user's file as it was", function()
     eq(want, opened(head))
   end)
 
+  ---Opens another file in the pane's window, as a jump to a definition does.
+  local function wander(page, layout)
+    local other = vim.fn.tempname()
+    vim.fn.writefile({ "elsewhere" }, other)
+    temp_files[#temp_files + 1] = other
+    vim.api.nvim_win_call(windows(page)[layout == "split" and 3 or 2], function()
+      vim.cmd("edit " .. vim.fn.fnameescape(other))
+    end)
+    return vim.fn.bufnr(other)
+  end
+
+  it("once the review ends with another file in the pane's window, 'hidden' set or not; no window, option or loaded buffer is added", function()
+    local want = untouched()
+    for _, hidden in ipairs({ true, false }) do
+      patch.with_patched(patch.field(vim.o, "hidden", hidden), function()
+        for _, layout in ipairs(LAYOUTS) do
+          for how, finish in pairs(ENDS) do
+            local what = ("%s, %s, hidden %s"):format(layout, how, hidden)
+            local page, pane = fresh()
+            local head = assert(pane:show_file(page, worktree("src/a.lua"), layout)).head
+            wander(page, layout)
+            eq(hidden, vim.api.nvim_buf_is_loaded(head), what .. ": the file left")
+            local ignored, short = vim.o.eventignore, vim.o.shortmess
+            finish(page)
+            eq({ hidden, ignored, short }, { vim.api.nvim_buf_is_loaded(head), vim.o.eventignore, vim.o.shortmess }, what)
+            eq({}, vim.fn.win_findbuf(head), what .. ": no window left on it")
+            eq(want, opened(head), what)
+            eq({}, marks(head), what)
+          end
+        end
+      end)
+    end
+  end)
+
+  it("once the pane shows a file again after its window went to another one: the look it gives back is the user's, not its own", function()
+    local want = untouched()
+    for _, layout in ipairs(LAYOUTS) do
+      for _, between in ipairs({ false, true }) do
+        local what = layout .. (between and ", another changed file first" or "")
+        local page, pane = fresh()
+        local file = worktree("src/a.lua")
+        local head = assert(pane:show_file(page, file, layout)).head
+        local other = wander(page, layout)
+        if between then
+          pane:show_file(page, worktree("src/b.lua"), layout)
+          eq(want, opened(head), what .. ": let go with the pane's next file")
+        end
+        eq(head, assert(pane:show_file(page, file, layout)).head)
+        eq("yes", vim.wo[windows(page)[layout == "split" and 3 or 2]].signcolumn, what .. ": the pane's own look is back")
+        eq(true, vim.api.nvim_buf_is_loaded(other), what .. ": the file it went to is only hidden")
+        file_pane().release(page)
+        tab.close(page)
+        eq(want, opened(head), what)
+      end
+    end
+  end)
+
   it("release of a tab that shows nothing, or again, does nothing", function()
     local page, pane = fresh()
     file_pane().release(page)

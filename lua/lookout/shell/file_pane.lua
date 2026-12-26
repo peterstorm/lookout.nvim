@@ -26,7 +26,9 @@
 -- buffer's, so when another review tab, of any Session, shows the same buffer they are drawn again for that
 -- one: what each tab shows is kept once for all panes (`shown`). Neovim also keeps a buffer's last window
 -- options and folds, and gives them to the next window that shows it, so the head's window gets back the
--- options it had, without the pane's folds, before it lets a buffer go, also when the user closes it.
+-- options it had, without the pane's folds, before it lets a buffer go, also when the user closes it. When the
+-- user opened another file in that window, the buffer went with the pane's look: it is shown once more to give it
+-- its own, in the pane as its next file is shown, or in a window opened for that alone as the review ends.
 
 local content = require("lookout.core.content")
 local inline = require("lookout.core.inline")
@@ -144,6 +146,29 @@ local function restore(win, own)
     end
   end)
   set_local(win, own)
+end
+
+---Runs `body` on a window showing `buf`, opened for it alone and closed after it: no autocommand runs, nothing is
+---drawn, and a buffer that was not loaded is not left loaded.
+---@param buf integer
+---@param body fun(win: integer)
+local function in_passing(buf, body)
+  local loaded, ignored, short = vim.api.nvim_buf_is_loaded(buf), vim.o.eventignore, vim.o.shortmess
+  vim.o.eventignore = "all"
+  vim.o.shortmess = short .. "A" -- loading it asks nothing about a swap file
+  local ok, err = pcall(function()
+    local win = vim.api.nvim_open_win(buf, false, { relative = "editor", row = 0, col = 0, width = 1, height = 1, focusable = false })
+    local done, raised = pcall(body, win)
+    vim.api.nvim_win_close(win, true)
+    if not loaded and vim.api.nvim_buf_is_loaded(buf) then
+      vim.api.nvim_buf_delete(buf, { unload = true })
+    end
+    assert(done, raised)
+  end)
+  vim.o.eventignore, vim.o.shortmess = ignored, short
+  if not ok then
+    error(err, 0)
+  end
 end
 
 ---@param buf integer
@@ -446,19 +471,23 @@ end
 
 -- The pane ------------------------------------------------------------------------------------------------
 
----Ends what is kept for `page`, as the review in it ended: the head's window, while there is one, gets its
----own options back, and the head loses this pane's marks. Call it before the tab closes, and once it has
----(`:tabclose`). Does nothing for a tab that shows nothing.
+---Ends what is kept for `page`, as the review in it ended: the head loses this pane's marks and gets back the
+---options its window had, whether that window still shows it or not. Call it before the tab closes, and once it
+---has (`:tabclose`). Does nothing for a tab that shows nothing.
 ---@param page integer
 function M.release(page)
   local s = shown[page]
   shown[page], signs_of[page] = nil, nil
   if s then
+    let_go(s.head)
     local win = head_window(page, s)
     if win then
       restore(win, s.own)
+    elseif vim.api.nvim_buf_is_valid(s.head) then
+      in_passing(s.head, function(w)
+        restore(w, s.own)
+      end)
     end
-    let_go(s.head)
   end
 end
 
@@ -527,7 +556,12 @@ function FilePane:show_file(page, file, layout, line)
     error(head, 0)
   end
 
-  -- The swap: `prev` off the screen, `file` on, the record with it.
+  -- The swap: `prev` off the screen, `file` on, the record with it. A head whose window went to another file
+  -- comes back first, to be let go as any other.
+  if prev and not prev_win and vim.api.nvim_buf_is_valid(prev.head) then
+    show(win, prev.head)
+    prev_win = win
+  end
   local stays = prev and prev.head == head and prev_win == win
   if prev then
     unsplit(page, prev)
