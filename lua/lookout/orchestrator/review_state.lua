@@ -24,7 +24,9 @@
 -- does (the caller checks its own token), so an edit the user made is stored even when the tab closes first.
 -- The fan-out is a view flow on the tab's token, started once the store answered: a tab gone stale, or
 -- closed, fans nothing out. A subscriber that raises does not keep the others from hearing. Calls made after
--- `close` are refused without reaching the store; calls queued before it still run.
+-- `close` are refused without reaching the store; calls queued before it still run. The one exception is
+-- `apply_owed`: what the answer to something the user sent while the tab was open leaves in the document (the
+-- text of a reply that did not post). It is saved whenever that answer comes, merged as any save is.
 
 local async = require("lookout.async")
 local repo = require("lookout.core.repo")
@@ -143,18 +145,26 @@ function M.new(key, ports, token)
     end, on_error)
   end
 
-  ---Runs `body` after the tab's earlier store operations and answers `cb` with its Result; refused once closed.
+  ---Runs `body` after the tab's earlier store operations and answers `cb` with its Result.
   ---@param op string
   ---@param body fun(): lookout.Result
   ---@param cb lookout.Callback<any>
   local function enqueue(op, body, cb)
-    if closed then
-      return cb(refused(op, "is closed"))
-    end
     queue[#queue + 1] = { op = op, body = body, cb = cb }
     if #queue == 1 then
       run_next()
     end
+  end
+
+  ---enqueue, refused once closed.
+  ---@param op string
+  ---@param body fun(): lookout.Result
+  ---@param cb lookout.Callback<any>
+  local function enqueue_open(op, body, cb)
+    if closed then
+      return cb(refused(op, "is closed"))
+    end
+    enqueue(op, body, cb)
   end
 
   ---@param why "loaded" | "reloaded"
@@ -189,17 +199,41 @@ function M.new(key, ports, token)
     return r
   end
 
+  ---The held document with `changes` applied, held from now on and saved against the base.
+  ---@param changes lookout.DocChange[]
+  ---@return lookout.Result  Result<lookout.ReviewDoc>
+  local function save(changes)
+    if not held then
+      return refused("store.save", "is not loaded")
+    end
+    local rev_ids = {}
+    for i = 1, #changes do
+      rev_ids[i] = ports.rev_id()
+    end
+    local mine = review_doc.apply(held.doc, changes, { now = ports.now(), rev_ids = rev_ids })
+    held = vim.tbl_extend("force", held, { doc = mine })
+    local r = async.await(function(done)
+      ports.store.save(key, base, mine, done)
+    end)
+    if r.ok then
+      base = r.value.doc
+      held = { kind = "writable", doc = r.value.doc }
+    end
+    fan_out("saved")
+    return r.ok and result.ok(held.doc) or r
+  end
+
   ---@type lookout.ReviewState
   local state = {}
 
   function state:load(cb)
-    enqueue("store.load", function()
+    enqueue_open("store.load", function()
       return read("loaded")
     end, cb)
   end
 
   function state:reload(cb)
-    enqueue("store.load", function()
+    enqueue_open("store.load", function()
       return read("reloaded")
     end, cb)
   end
@@ -209,30 +243,19 @@ function M.new(key, ports, token)
   end
 
   function state:apply(changes, cb)
+    enqueue_open("store.save", function()
+      return save(changes)
+    end, cb)
+  end
+
+  function state:apply_owed(changes, cb)
     enqueue("store.save", function()
-      if not held then
-        return refused("store.save", "is not loaded")
-      end
-      local rev_ids = {}
-      for i = 1, #changes do
-        rev_ids[i] = ports.rev_id()
-      end
-      local mine = review_doc.apply(held.doc, changes, { now = ports.now(), rev_ids = rev_ids })
-      held = vim.tbl_extend("force", held, { doc = mine })
-      local r = async.await(function(done)
-        ports.store.save(key, base, mine, done)
-      end)
-      if r.ok then
-        base = r.value.doc
-        held = { kind = "writable", doc = r.value.doc }
-      end
-      fan_out("saved")
-      return r.ok and result.ok(held.doc) or r
+      return save(changes)
     end, cb)
   end
 
   function state:claim_submission(claim, cb)
-    enqueue("store.claim", function()
+    enqueue_open("store.claim", function()
       return submission("store.claim", function(done)
         ports.store.claim_submission(key, claim, done)
       end)
@@ -240,7 +263,7 @@ function M.new(key, ports, token)
   end
 
   function state:settle_submission(s, cb)
-    enqueue("store.settle", function()
+    enqueue_open("store.settle", function()
       local r = submission("store.settle", function(done)
         ports.store.settle_submission(key, s, done)
       end)

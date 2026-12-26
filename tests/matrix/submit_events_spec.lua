@@ -17,12 +17,13 @@
 --              that event; an APPROVE record whose outcome stayed unknown, reconciled with no match past
 --              its window, becomes what submit.replacement answers: on the PR still open its Approve is
 --              posted once; in the tab of the PR since merged it settles rejected with one message,
---              nothing posts and its draft stays pending.
+--              nothing posts and its draft stays pending. An Approve chosen while the PR was open and
+--              confirmed once the tab read it as merged posts nothing.
 --   catch-all  outside lua/lookout/types/, the literals APPROVE, REQUEST_CHANGES and `permitted = true`
 --              appear only in core/submit.lua, and the two event names also in core/review_event.lua,
 --              the leaf vocabulary core/submit offers from and store_parse checks a record's event
 --              against; `permitted = true` never appears there. permitted_for, which finds the permitted
---              event of a recorded one, exists only in core/submit.lua. Comments are not scanned; string
+--              event of one chosen or recorded earlier, is defined only in core/submit.lua. Comments are not scanned; string
 --              contents are.
 
 local driver = require("support.driver")
@@ -449,6 +450,35 @@ describe("through setup", function()
     eq(1, #gh.list(REVIEWS), "one review on GitHub")
   end)
 
+  it("orchestrator/comments: an Approve offered while the PR was open and confirmed once R read it as merged posts nothing", function()
+    local w = cw.new()
+    serve(w, "posted")
+    w:enter()
+    setup(w)
+    local tab = open_review()
+    local v = open_submit()
+    vim.api.nvim_set_current_win(v.editor)
+    driver.press("<Tab>")
+    eq("Event: Comment  [Approve]  Request changes", event_line(v))
+    local pr = w:pr()
+    pr.state, pr.merged_by, pr.merged_at = "MERGED", "bob", pr.updated_at
+    serve(w, "posted")
+    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    driver.press("R")
+    await(function()
+      return rw.find(rw.panel_lines(tab), "[Mm]erged") ~= nil
+    end, 2 * world.WAIT_MS, "the panel to show the PR merged")
+    vim.api.nvim_set_current_win(v.editor)
+    driver.press("<C-s>")
+    await(function()
+      return vim.iter(world.notifications()):any(function(n)
+        return n.msg:find("no longer takes the chosen event (approve)", 1, true) ~= nil
+      end)
+    end, nil, "the message that nothing was sent")
+    eq(0, #cw.calls(OPS.submit), "nothing posts")
+    eq(0, #gh.list(REVIEWS))
+  end)
+
   local function records(w)
     return cw.stored(w, function(x)
       return type(x.settle_until) == "number" and type(x.fingerprint) == "string" and type(x.draft_revs) == "table"
@@ -616,9 +646,9 @@ describe("catch-all", function()
     eq({}, offenders)
   end)
 
-  it("permitted_for exists only in core/submit.lua", function()
+  it("permitted_for is defined only in core/submit.lua", function()
     local function names(src)
-      return scan.code_hits(src, { "%f[%w_]permitted_for%f[^%w_]" })
+      return scan.code_hits(src, { "function%s+[%w_.:]*%f[%w_]permitted_for%f[^%w_]", "%f[%w_]permitted_for%s*=[^=]" })
     end
     truthy(#names(scan.read(OWNER)) > 0, OWNER .. " no longer holds permitted_for")
     eq({}, scan.offenders(scan.shipped_lua(), { [OWNER] = true }, names))

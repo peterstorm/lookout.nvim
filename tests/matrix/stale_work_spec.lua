@@ -37,7 +37,8 @@
 --                Comments awaits the threads read as the tab opens (the stand-in gh's answer held),
 --                the placements of a draft written before a push (R; `git show` held), a reply (<C-s> in
 --                the thread view, GitHub's refusal held) and a submission (confirm, GitHub's rejection
---                held): no float, no sign, no notification, no LookoutReviewChanged, no tab.
+--                held): no float, no sign, no notification, no LookoutReviewChanged, no tab. The reply
+--                alone is owed one line, and its text is stored (FR-051).
 --                The controls get the threads' signs, the draft's sign, GitHub's reason in the thread view
 --                and the rejection's reasons.
 --                orchestrator/placements.lua (per tab): through setup in a copy of the CT-5 review world,
@@ -722,6 +723,7 @@ end
 ---@field when string?   the stale case's name for that (default: "a tab closed while it is awaited")
 ---@field reached (fun(seen: stale_work.Seen): boolean)?  the control's proof (default: any call, event or tab)
 ---@field stored fun(w: review_world.World)?  checked after the stale case: what it kept
+---@field says (fun(message: string): boolean)?  the one line the stale case is owed all the same (default: none)
 
 ---Runs `c` with its work made stale mid-step (`stales`) or left current (the control), and answers what
 ---reached the screen once the step's answer came.
@@ -754,8 +756,12 @@ end
 ---@param cases stale_work.ReviewCase[]
 local function rows(cases)
   for _, c in ipairs(cases) do
-    it(("%s: %s gets no draw, no LookoutReviewChanged, no message, no tab"):format(c.step, c.when or "a tab closed while it is awaited"), function()
+    it(("%s: %s gets no draw, no LookoutReviewChanged, %s, no tab"):format(c.step, c.when or "a tab closed while it is awaited", c.says and "one message" or "no message"), function()
       local seen, w = run_case(c, true)
+      if c.says then
+        truthy(#seen.messages == 1 and c.says(seen.messages[1]), vim.inspect(seen.messages))
+        seen.messages = {}
+      end
       eq({ view = {}, events = {}, messages = {}, new_tabs = 0 }, seen)
       if c.stored then
         c.stored(w)
@@ -1048,6 +1054,14 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       end,
       reached = function(seen)
         return #seen.messages > 0 and vim.tbl_contains(seen.view, "thread_view.update")
+      end,
+      says = function(message)
+        return message:find("GitHub refused the reply", 1, true) and message:find("text is kept", 1, true) and true or false
+      end,
+      stored = function(w)
+        eq({ "please reconsider" }, vim.tbl_map(function(refused)
+          return refused.text
+        end, cw.live(w, "refused")))
       end,
     },
     {

@@ -29,7 +29,9 @@
 --                note is saved onto the note as the document then holds it, which Review may have moved.
 --   threads      a reply and a resolve toggle post at once, each at most one in flight per thread and tab: a
 --                further one posts nothing and says so. GitHub's refusal is one message. The text of a reply
---                that did not post is stored (put_refused) until a retry posts or :q! drops it; after a
+--                that did not post is stored (put_refused) until a retry posts or :q! drops it, the tab
+--                closed meanwhile or not (state:apply_owed); a reply answered after its tab closed draws
+--                nothing, and one that did not post is still said, in one line. After a
 --                failed toggle the threads are read again. An answer redraws the thread's view only while
 --                that view is open: it opens none and closes none.
 --   submission   LC-1 (core/submit_machine.lua) over AD-5's claims and settles, branching only on the steps
@@ -37,7 +39,8 @@
 --                one submission from there, and a step the machine refuses is a defect, raised. s with no
 --                live record opens the submit view; confirm claims a new record, sends, and settles posted
 --                or rejected, any other failure leaving the record live (unknown); confirm while a record
---                is live sends nothing and names when s may retry. s with a live record queries first: a
+--                is live sends nothing and names when s may retry, and one whose event the PR no longer takes
+--                (merged or closed since the view opened) sends nothing and says so. s with a live record queries first: a
 --                match settles posted; no match inside the record's window waits (naming settle_until);
 --                past it submit.replacement decides what the record becomes, usually a replace claim that
 --                sends the same drafts once. A submission ends with its tab like any other flow (FR-034): a
@@ -54,6 +57,7 @@ local compose_core = require("lookout.core.compose")
 local drafts = require("lookout.core.drafts")
 local need = require("lookout.core.object_need")
 local notes = require("lookout.core.notes")
+local renames = require("lookout.core.renames")
 local result = require("lookout.core.result")
 local submit = require("lookout.core.submit")
 local submit_machine = require("lookout.core.submit_machine")
@@ -259,31 +263,49 @@ function M.new(objects, ports)
 
   -- Reads ---------------------------------------------------------------------------------------------------
 
+  ---The merge base GitHub diffs a PR's head against.
+  ---@param reads lookout.ObjectReads
+  ---@param pr lookout.PrCore
+  ---@return lookout.Result<lookout.Sha>
+  local function merge_base_of(reads, pr)
+    return async.await(function(cb)
+      reads.merge_base(pr.base_oid, pr.head_oid, cb)
+    end)
+  end
+
   ---The lines of `path` a new comment on `side` counts, at the commit `origin` names: a PR's RIGHT side
-  ---at its pushed head, its LEFT side at the merge base GitHub diffs against; a note's commit.
+  ---at its pushed head, its LEFT side at the merge base GitHub diffs against, where a file the PR renamed or
+  ---copied is at its old path; a note's commit.
   ---@param origin lookout.CommentOrigin  not the working tree
   ---@param side lookout.Side
   ---@param path lookout.RepoPath
-  ---@param cb lookout.Callback<string[]>
-  local function file_lines(origin, side, path, cb)
+  ---@return lookout.Result<string[]>
+  local function file_lines(origin, side, path)
+    ---@param reads lookout.ObjectReads
+    ---@param rev lookout.Sha
+    ---@param at lookout.RepoPath
+    local function show(reads, rev, at)
+      return async.await(function(cb)
+        reads.show(rev, at, cb)
+      end)
+    end
     if origin.kind == "note" then
       local wanted = need.oids({ origin.rev.sha })
-      if not wanted.ok then
-        return cb(wanted)
-      end
-      return objects:reads(wanted.value).show(origin.rev.sha, path, cb)
+      return wanted.ok and show(objects:reads(wanted.value), origin.rev.sha, path) or wanted
     end
     local pr = origin.pr
     local reads = objects:reads(need.pr(pr.number))
     if side == "RIGHT" then
-      return reads.show(pr.head_oid, path, cb)
+      return show(reads, pr.head_oid, path)
     end
-    reads.merge_base(pr.base_oid, pr.head_oid, function(base)
-      if not base.ok then
-        return cb(base)
-      end
-      reads.show(base.value, path, cb)
+    local base = merge_base_of(reads, pr)
+    if not base.ok then
+      return base
+    end
+    local changes = async.await(function(cb)
+      reads.diff_files(base.value, pr.head_oid, cb)
     end)
+    return changes.ok and show(reads, base.value, renames.base_path(changes.value, path)) or changes
   end
 
   ---The lines GitHub can place an inline comment on: the PR's -U3 diff from the merge base.
@@ -291,9 +313,7 @@ function M.new(objects, ports)
   ---@return lookout.Result<lookout.submit.Placeable>
   local function placeable_of(pr)
     local reads = objects:reads(need.pr(pr.number))
-    local base = async.await(function(cb)
-      reads.merge_base(pr.base_oid, pr.head_oid, cb)
-    end)
+    local base = merge_base_of(reads, pr)
     if not base.ok then
       return base
     end
@@ -449,9 +469,7 @@ function M.new(objects, ports)
     local shown = shown_lines(at.win)
     local lines = shown or {}
     if req.kind ~= "file" and not (origin.kind == "note" and origin.rev.kind == "worktree") then
-      local r = async.await(function(cb)
-        file_lines(origin, req.side or "RIGHT", req.path, cb)
-      end)
+      local r = file_lines(origin, req.side or "RIGHT", req.path)
       if not r.ok then
         return report(r.error)
       end
@@ -486,6 +504,52 @@ function M.new(objects, ports)
     if doc and live_value(doc.refused, id) then
       apply(t, { { kind = "delete_refused", id = id } })
     end
+  end
+
+  ---Stores what the answer `r` to the reply `text` leaves in the document: the text of one that did not post, and
+  ---no text kept earlier for one that did. It is stored with the tab open or closed: the text is the user's, and
+  ---one kept after it posted would be sent twice. `after` hears how the save went, when there is one.
+  ---@param t lookout.comments.Tab
+  ---@param id string  the thread's
+  ---@param text string
+  ---@param r lookout.Result<lookout.ThreadComment>
+  ---@param after lookout.Callback<lookout.ReviewDoc>
+  local function store_reply(t, id, text, r, after)
+    if r.ok then
+      local doc = doc_of(t)
+      if doc and live_value(doc.refused, id) then
+        t.h.state:apply_owed({ { kind = "delete_refused", id = id } }, after)
+      end
+      return
+    end
+    local reason = r.error.kind == "reply_refused" and r.error.reason or result.reason(r.error)
+    t.h.state:apply_owed({ { kind = "put_refused", refused = { id = id, text = text, reason = reason } } }, after)
+  end
+
+  ---@param saved lookout.Result<lookout.ReviewDoc>
+  local function report_unsaved(saved)
+    if not saved.ok then
+      report(saved.error)
+    end
+  end
+
+  ---The answer to a reply whose tab closed meanwhile: nothing to draw. One that did not post is said once its text
+  ---was stored, and shown with it when it could not be.
+  ---@param t lookout.comments.Tab
+  ---@param id string
+  ---@param text string
+  ---@param r lookout.Result<lookout.ThreadComment>
+  local function reply_answered_late(t, id, text, r)
+    if r.ok then
+      return store_reply(t, id, text, r, report_unsaved)
+    end
+    store_reply(t, id, text, r, function(saved)
+      local why = result.describe(r.error)
+      if saved.ok then
+        return notify(why .. "; the review was closed meanwhile, so the reply's text is kept: open the thread again to send it", ERROR)
+      end
+      notify(("%s; the review was closed meanwhile and the reply's text could not be kept (%s). It was:\n%s"):format(why, result.reason(saved.error), text), ERROR)
+    end)
   end
 
   ---Redraws the thread `id` as the tab's state now holds it, if its view is still open; the user may have
@@ -676,7 +740,8 @@ function M.new(objects, ports)
     send(t, plan, claim.record)
   end
 
-  ---confirm: plans the tab's drafts with the chosen event and body, claims a new record and sends.
+  ---confirm: plans the tab's drafts with the chosen event and body, claims a new record and sends. The target
+  ---may have been read again since the event was offered: one it no longer takes claims and sends nothing.
   ---@param t lookout.comments.Tab
   ---@param choice lookout.PermittedEvent
   ---@param body string
@@ -693,6 +758,10 @@ function M.new(objects, ports)
     local placeable = placeable_of(pr)
     if not placeable.ok then
       return report(placeable.error)
+    end
+    if not submit.permitted_for(t.h.target, login.value, choice.event) then
+      local event = choice.event:lower():gsub("_", " ")
+      return notify(("lookout: PR #%d no longer takes the chosen event (%s), so nothing was sent; s offers what it takes now, your text kept"):format(pr.number, event), WARN)
     end
     local doc = assert(doc_of(t), "a review tab's document is loaded")
     local plan = submit.plan(live_values(doc.drafts), placeable.value, choice, body, at.value)
@@ -990,20 +1059,20 @@ function M.new(objects, ports)
     local started = run_once(t, t.replying, thread_id, function()
       local r = async.await(function(cb)
         gh.reply(thread_id, text, cb)
+      end, function(late)
+        reply_answered_late(t, thread_id, text, late)
       end)
+      -- before anything is drawn or said, either of which may close the tab
+      store_reply(t, thread_id, text, r, report_unsaved)
       if r.ok then
         t.h.state:set_threads(with_thread(t.h.state:threads(), thread_id, function(th)
           return vim.tbl_extend("force", th, { comments = vim.list_extend(vim.list_slice(th.comments), { r.value }) })
         end))
         update_thread(t, thread_id, { kind = "posted", text = text })
-        t.h.note_review_work()
-        return drop_refused(t, thread_id)
+        return t.h.note_review_work()
       end
       report(r.error)
-      -- Kept whatever the cause: the view it was typed in may be closed by now.
       update_thread(t, thread_id, { kind = "restore", text = text })
-      local reason = r.error.kind == "reply_refused" and r.error.reason or result.reason(r.error)
-      apply(t, { { kind = "put_refused", refused = { id = thread_id, text = text, reason = reason } } })
     end)
     if not started then
       notify("lookout: the last reply to this thread is still being sent, so this one was not; send it once GitHub has answered", WARN)

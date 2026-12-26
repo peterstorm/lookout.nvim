@@ -947,6 +947,21 @@ describe("ReviewState: stale token and close", function()
     t.state:set_threads({})
     eq({ "loaded" }, whys(t))
   end)
+
+  it("apply_owed: an apply while the tab is open; after close it is still stored, merged as any save, and fans nothing out", function()
+    local store = fake_store()
+    local t = loaded_tab(store)
+    truthy(now(t, "apply_owed", { put_draft("d1") }).ok)
+    eq({ "loaded", "saved" }, whys(t))
+    t.state:close()
+    local other = loaded_tab(store)
+    truthy(now(other, "apply", { put_draft("d2") }).ok)
+    truthy(now(t, "apply_owed", { put_draft("d3") }).ok)
+    for _, id in ipairs({ "d1", "d2", "d3" }) do
+      eq(draft(id), live(store.disk, "drafts", id), id)
+    end
+    eq({ "loaded", "saved" }, whys(t))
+  end)
 end)
 
 -- Every subscriber sees the same last document ----------------------------------------------------------------

@@ -6,6 +6,10 @@
 -- Siblings: orchestrator/review.lua (the narrowed and interdiff views; a describe each) and
 -- orchestrator/placements.lua, which must have no way to position a submission (the catch-all).
 --
+--
+-- A file the PR renamed has another path at the merge base: both owners read it there, which its own
+-- describe pins (core/renames).
+--
 -- Production path only (AD-15): the real setup, `:Review`, keys through Neovim's input, real git on a
 -- temporary repository with a bare origin, the stand-in gh. Observed on the panel, the composer's title,
 -- the stand-in gh's call log (LOOKOUT_FAKE_GH_LOG) and the git shim's (LOOKOUT_FAKE_GIT_LOG).
@@ -346,6 +350,48 @@ for _, view in ipairs(VIEWS) do
     end)
   end)
 end
+
+-- A renamed file --------------------------------------------------------------------------------------------
+
+describe("a file the PR renamed", function()
+  it("c on its base side writes the draft on the merge base's lines, which stand after the next push", function()
+    ids_in_order()
+    local MOVED = "src/session.lua"
+    local w = cw.new()
+    local pr = w:pr()
+    pr.head, pr.commits = pr.base, {}
+    w:push({ [AUTH] = false, [MOVED] = C1_AUTH }, "Rename auth to session")
+    serve(w)
+    w:enter()
+    require("lookout").setup(w:setup_opts())
+    rd.open_review("142")
+    local win = rd.wait_pane(MOVED, C1_AUTH)
+    local s = split_after(B_AUTH, C1_AUTH, function()
+      rw.focus(win, 1)
+      press("t")
+    end)
+    local composer = comment_on(s.base, 3, 5)
+    truthy(cw.title(composer):find("src/session.lua:3-5 (LEFT)", 1, true), "the composer's title: " .. cw.title(composer))
+    rd.type_text("left on the old path")
+    rd.save()
+    local pending = { "Pending  1 draft", "  src/session.lua:3-5  left on the old path" }
+    wait_eq("the draft pending", pending, sv.pending)
+    rw.focus(assert(rw.panel()), 1)
+    press("q")
+    wait_for("the review tab closed", function()
+      return #vim.api.nvim_list_tabpages() == 1
+    end)
+
+    w:push({ [MOVED] = C2_AUTH }, "Change v5")
+    serve(w)
+    rd.open_review("142")
+    rd.wait_pane(MOVED, C2_AUTH)
+    settle()
+    eq(pending, sv.pending(), "after the push")
+    local lines = rw.panel_lines()
+    eq("Outdated  0", lines[rw.section(lines, "Outdated")])
+  end)
+end)
 
 describe("catch-all", function()
   local OWNER = "lua/lookout/orchestrator/comments.lua"

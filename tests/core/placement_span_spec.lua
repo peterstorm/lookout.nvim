@@ -170,7 +170,7 @@ describe("placement_span.reads_needed", function()
   it("on a pr span: a LEFT key from the merge base to the span's base, a RIGHT key to its head, with the PR's need", function()
     local need = { kind = "pr_oids", pr = 7, oids = { C } }
     eq({
-      { kind = "merge_base", key = LEFT, base_oid = PR_BASE, to = BASE, need = need },
+      { kind = "merge_base", key = LEFT, base_oid = PR_BASE, to = BASE, head = HEAD, need = need },
       { kind = "show", key = RIGHT, to = HEAD, need = need },
     }, placement_span.reads_needed(SPANS.pr, both))
   end)

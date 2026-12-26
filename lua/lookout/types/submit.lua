@@ -13,8 +13,8 @@
 --
 -- What CT-7's acceptance tests observe (tests/acceptance/submit_spec.lua) is declared in the sections
 -- "On screen: the submit view" and "The GitHub boundary" below; the rest is the cross-module surface
--- consumers import. core/submit.lua (allowed_events, review_at, plan, match, holds_body, settle_until,
--- record_of, replacement) and core/submit_machine.lua (transition, unmatched, hydrate) are the pure modules these
+-- consumers import. core/submit.lua (allowed_events, permitted_for, review_at, plan, match, holds_body,
+-- settle_until, record_of, replacement) and core/submit_machine.lua (transition, unmatched, hydrate) are the pure modules these
 -- shapes are read and built by.
 
 -- Events (FR-054, FR-055, NFR-013) -----------------------------------------------------------------------------
@@ -26,7 +26,8 @@
 ---core/submit.lua's `allowed_events(target, viewer)` is its only constructor, and `submit.is_permitted`
 ---recognises only the values it issued, unchanged. It offers Comment alone on the viewer's own PR and on a
 ---merged or closed PR, and nothing on a target that is no PR. The submit view offers only these values,
----Comments passes the chosen one on, and `submit.plan` and core/gh_mutation.lua refuse anything else.
+---Comments passes the chosen one on while `submit.permitted_for` still finds it offered (the PR may have been
+---merged since), and `submit.plan` and core/gh_mutation.lua refuse anything else.
 ---@class lookout.PermittedEvent
 ---@field event lookout.ReviewEvent
 ---@field permitted true
@@ -296,6 +297,8 @@
 --             every draft stays pending
 --   unknown:  result.describe(submit_unknown{pr, retry_after?}); after an in-window query found no match,
 --             retry_after is the record's settle_until
+--   stale:    the PR no longer takes the chosen event (merged or closed since the view opened): nothing was
+--             claimed or sent, and the next s offers what it takes now, with the body
 --   lost:     a claim another session beat, nothing sent: that the drafts changed, that its submission is out
 --             (as unknown), or that it settled the record
 

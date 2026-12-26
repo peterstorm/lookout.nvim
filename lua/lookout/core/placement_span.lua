@@ -8,7 +8,8 @@
 --   reads_needed   how each item drift the document needs is read, one plan per key
 --
 -- A LEFT line is counted in the base its commit was diffed against, so its drift runs from that merge base
--- to the span's base. Only a PR has a base to find it with: on a commits span the read is refused.
+-- to the span's base, in each at the path that base has the file at (core/renames). Only a PR has a base to
+-- find it with: on a commits span the read is refused.
 
 local object_need = require("lookout.core.object_need")
 local result = require("lookout.core.result")
@@ -87,7 +88,7 @@ local function plan_for(span, key)
   elseif key.side == "RIGHT" then
     return { kind = "show", key = key, to = span.head, need = need.value }
   elseif pr then
-    return { kind = "merge_base", key = key, base_oid = pr.base_oid, to = span.base, need = need.value }
+    return { kind = "merge_base", key = key, base_oid = pr.base_oid, to = span.base, head = span.head, need = need.value }
   end
   local detail = ("a LEFT-side line at %s has no PR base"):format(key.commit)
   return { kind = "refused", key = key, error = local_failed("review.drift", detail) }

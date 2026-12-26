@@ -473,14 +473,15 @@ function M.record_of(id, plan, doc, started_at, submit_ms)
   }
 end
 
----The event the target offers for a recorded one, or nil when it no longer offers it (an Approve recorded
----before the PR was merged): only allowed_events builds the value plan takes.
+---The event the target offers now for one chosen or recorded earlier, or nil when it no longer offers it (an
+---Approve from before the PR was merged): only allowed_events builds the value plan takes.
 ---@param target lookout.ReviewTarget
----@param record lookout.SubmissionRecord
+---@param login string  the gh account's login
+---@param event lookout.ReviewEvent
 ---@return lookout.PermittedEvent?
-local function permitted_for(target, record)
-  for _, p in ipairs(M.allowed_events(target, record.login)) do
-    if p.event == record.event then
+function M.permitted_for(target, login, event)
+  for _, p in ipairs(M.allowed_events(target, login)) do
+    if p.event == event then
       return p
     end
   end
@@ -530,7 +531,7 @@ end
 ---@return lookout.Replacement
 function M.replacement(input)
   local target, old, doc, placeable = input.target, input.old, input.doc, input.placeable
-  local choice = permitted_for(target, old)
+  local choice = M.permitted_for(target, old.login, old.event)
   if not choice then
     return { kind = "unofferable" }
   end

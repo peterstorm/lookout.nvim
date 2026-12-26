@@ -315,7 +315,7 @@
 -- base: the document last loaded, saved, or answered by a claim or settle. After every store answer it
 -- calls its token and drops the answer (no fan-out) once the tab is gone. A save that fails (a held lock, a
 -- readonly document) keeps the applied document in memory, so the tab still shows the edit and the next
--- apply saves it again.
+-- apply saves it again. Once closed it refuses every call but apply_owed.
 
 ---Why subscribers are called: a load, an apply's save or the document a claim or settle answered
 ---("saved"), a reload (FocusGained, R), new threads.
@@ -335,6 +335,7 @@
 ---@field reload fun(self: lookout.ReviewState, cb: lookout.Callback<lookout.Loaded>)        AD-4 trigger 3: FocusGained, R
 ---@field loaded fun(self: lookout.ReviewState): lookout.Loaded?   nil until load has answered a Loaded
 ---@field apply fun(self: lookout.ReviewState, changes: lookout.DocChange[], cb: lookout.Callback<lookout.ReviewDoc>)   review_doc.apply, then store.save; readonly → local_failed
+---@field apply_owed fun(self: lookout.ReviewState, changes: lookout.DocChange[], cb: lookout.Callback<lookout.ReviewDoc>)   apply, taken after close too: only for what the answer to a reply sent while the tab was open leaves in the document (FR-051)
 ---@field claim_submission fun(self: lookout.ReviewState, claim: lookout.SubmissionClaim, cb: lookout.Callback<lookout.ClaimOutcome>)
 ---@field settle_submission fun(self: lookout.ReviewState, s: lookout.SubmissionSettle, cb: lookout.Callback<lookout.ReviewDoc>)
 ---@field threads fun(self: lookout.ReviewState): lookout.Thread[]

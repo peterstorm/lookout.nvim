@@ -106,7 +106,7 @@ end
 ---the working-tree content it has, `said` what it was told to notify. `opts` are the fake's.
 local function tab(doc, opts)
   local t = { doc = doc, open = true, content = {}, said = {} }
-  t.objects = fake_objects.new(vim.tbl_extend("keep", opts or {}, { answers = { show = show, merge_base = ok(FORK) } }))
+  t.objects = fake_objects.new(vim.tbl_extend("keep", opts or {}, { answers = { show = show, merge_base = ok(FORK), diff_files = ok({}) } }))
   t.p = placements.new({
     objects = t.objects,
     state = {
@@ -181,6 +181,31 @@ describe("Placements reads", function()
     eq({ "f:a.lua", "1:a.lua" }, t.shown())
   end)
 
+  it("reads a LEFT draft on a renamed file at the path each base has it: the renames up to its commit, and up to the head", function()
+    local t = tab(doc_of({ draft("d", "LEFT", C) }), { answers = {
+      show = function(rev, path)
+        local at = ({ [FORK] = "first.lua", [BASE] = "second.lua" })[rev]
+        return path == at and show(rev) or failure("no " .. path)
+      end,
+      merge_base = ok(FORK),
+      diff_files = function(base, head)
+        local from = ({ [FORK .. C] = "first.lua", [BASE .. HEAD] = "second.lua" })[base .. head]
+        return from and ok({ { path = "a.lua", status = "R", previous_path = from } }) or failure("another diff")
+      end,
+    } })
+    t.p:loaded(PR)
+    eq({ { d = 5 } }, t.ask())
+    eq({ "f:first.lua", "1:second.lua" }, t.shown())
+    eq({}, t.said)
+  end)
+
+  it("a RIGHT item asks git for no renamed file: its path is the head's", function()
+    local t = tab(doc_of({ draft("d", "RIGHT", C) }, { note("n", C) }))
+    t.p:loaded(PR)
+    t.ask()
+    eq(0, t.objects.count("diff_files"))
+  end)
+
   it("a LEFT draft on a commits span is outdated with no read, and its one warning says why", function()
     local t = tab(doc_of({ draft("d", "LEFT", C) }))
     t.p:loaded(COMMITS)
@@ -210,7 +235,7 @@ describe("Placements reads", function()
     local shared, panel, signs = loaded_tab(), loaded_tab(), loaded_tab()
     eq(shared.ask(), shared.ask())
     eq(panel.ask(), signs.ask())
-    eq({ 7, 14 }, { #shared.objects.calls, #panel.objects.calls + #signs.objects.calls })
+    eq({ 9, 18 }, { #shared.objects.calls, #panel.objects.calls + #signs.objects.calls })
   end)
 
   it("reads each key once per span: later placements use it, a new span reads it again", function()
@@ -232,6 +257,7 @@ describe("Placements reads", function()
     end
     for _, case in ipairs({
       { side = "LEFT", answers = { merge_base = failure("no base"), show = show }, reads = 1 },
+      { side = "LEFT", answers = { merge_base = ok(FORK), diff_files = failure("no changes"), show = show }, reads = 2 },
       { side = "RIGHT", answers = { show = failure("no blob") }, reads = 1 },
       { side = "RIGHT", answers = { show = no_head }, reads = 2 },
     }) do

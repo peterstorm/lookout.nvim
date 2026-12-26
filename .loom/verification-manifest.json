@@ -73,7 +73,13 @@
         "tests/wiring/review_wiring_spec.lua",
         "tests/acceptance/integrations_spec.lua",
         "tests/core/gh_parse_spec.lua",
-        "tests/core/gh_query_spec.lua"
+        "tests/core/gh_query_spec.lua",
+        "tests/core/renames_spec.lua",
+        "tests/orchestrator/placements_spec.lua",
+        "tests/orchestrator/review_state_spec.lua",
+        "tests/matrix/left_positions_spec.lua",
+        "tests/matrix/submit_events_spec.lua",
+        "tests/matrix/stale_work_spec.lua"
       ],
       "cwd": ".",
       "timeoutMs": 400000,

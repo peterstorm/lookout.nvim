@@ -38,7 +38,8 @@
 ---How one key is read, from `key.commit` at `key.path`.
 ---  show:       the drift from the file at key.commit to the one at `to`, the span's head
 ---  merge_base: the drift from the file at the merge base of `base_oid` and key.commit to the one at `to`,
----              the span's base
+---              the span's base; each base has it at the path it was renamed or copied from, if it was, by
+---              key.commit and by `head`
 ---  refused:    never read: the key is unreadable, for `error`
 ---@alias lookout.placements.Plan lookout.placements.ShowPlan | lookout.placements.MergeBasePlan | lookout.placements.RefusedPlan
 
@@ -56,6 +57,7 @@
 ---@field key lookout.placements.Key
 ---@field base_oid lookout.Sha   the PR's base
 ---@field to lookout.Sha
+---@field head lookout.Sha       the span's head
 ---@field need lookout.ObjectNeed
 
 ---@class lookout.placements.RefusedPlan

@@ -23,6 +23,7 @@ local drift = require("lookout.core.drift")
 local first_ranges = require("lookout.core.first_ranges")
 local machine = require("lookout.core.placements_machine")
 local notice = require("lookout.core.notice")
+local renames = require("lookout.core.renames")
 local result = require("lookout.core.result")
 
 local WARN = vim.log.levels.WARN
@@ -55,34 +56,57 @@ function M.new(deps)
     return holder.kind == "loaded" and holder.generation or 0
   end
 
-  ---Performs `plan`: its key's item drift, from the versions of the file it names.
+  ---Performs `plan`, inside a flow: its key's item drift, from the versions of the file it names. The first
+  ---read that fails is its answer.
   ---@param plan lookout.placements.ReadPlan
-  ---@param cb lookout.Callback<lookout.Drift>
-  local function read(plan, cb)
+  ---@return lookout.Result<lookout.Drift>
+  local function read(plan)
     local key, reads = plan.key, deps.objects:reads(plan.need)
-    ---@param from lookout.Sha
-    local function drift_from(from)
-      reads.show(from, key.path, function(old)
-        if not old.ok then
-          return cb(old)
-        end
-        reads.show(plan.to, key.path, function(new)
-          if not new.ok then
-            return cb(new)
-          end
-          cb(result.ok(drift.compute(old.value, new.value)))
-        end)
+
+    ---The file's lines at `commit`, which has it at key.path.
+    ---@param commit lookout.Sha
+    ---@return lookout.Result<string[]>
+    local function lines_at(commit)
+      return async.await(function(cb)
+        reads.show(commit, key.path, cb)
       end)
     end
-    if plan.kind == "show" then
-      return drift_from(key.commit)
-    end
-    reads.merge_base(plan.base_oid, key.commit, function(base)
-      if not base.ok then
-        return cb(base)
+
+    ---The file's lines at `base`, which `head`'s changes run from.
+    ---@param base lookout.Sha
+    ---@param head lookout.Sha
+    ---@return lookout.Result<string[]>
+    local function base_lines(base, head)
+      local changes = async.await(function(cb)
+        reads.diff_files(base, head, cb)
+      end)
+      if not changes.ok then
+        return changes
       end
-      drift_from(base.value)
+      return async.await(function(cb)
+        reads.show(base, renames.base_path(changes.value, key.path), cb)
+      end)
+    end
+
+    ---@param old string[]
+    ---@param new lookout.Result<string[]>
+    ---@return lookout.Result<lookout.Drift>
+    local function drift_to(old, new)
+      return new.ok and result.ok(drift.compute(old, new.value)) or new
+    end
+
+    if plan.kind == "show" then
+      local old = lines_at(key.commit)
+      return old.ok and drift_to(old.value, lines_at(plan.to)) or old
+    end
+    local base = async.await(function(cb)
+      reads.merge_base(plan.base_oid, key.commit, cb)
     end)
+    if not base.ok then
+      return base
+    end
+    local old = base_lines(base.value, key.commit)
+    return old.ok and drift_to(old.value, base_lines(plan.to, plan.head)) or old
   end
 
   local take ---@type fun(e: lookout.placements.Event)
@@ -92,9 +116,7 @@ function M.new(deps)
   ---@param started_in integer
   local function start(plan, started_in)
     async.view(deps.token, function()
-      local r = async.await(function(cb)
-        read(plan, cb)
-      end)
+      local r = read(plan)
       take({ kind = "answer", generation = started_in, key = plan.key, result = r, doc = doc() })
     end, async.surface)
   end

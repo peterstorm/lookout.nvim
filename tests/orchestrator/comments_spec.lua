@@ -173,6 +173,7 @@ local function fake_objects()
   }
   o.bases = { [BASE .. "|" .. HEAD] = MB, [BASE .. "|" .. OLD] = MB }
   o.diffs = { [MB .. "|" .. HEAD] = DIFF }
+  o.changes = { [MB .. "|" .. HEAD] = { { path = PATH, status = "M" } } } -- git's changed files, base to head
   o.answers = {
     show = function(rev, path)
       local lines = o.files[rev] and o.files[rev][path]
@@ -184,6 +185,10 @@ local function fake_objects()
     end,
     diff = function(base, head)
       return ok(vim.deepcopy(o.diffs[base .. "|" .. (head or "worktree")] or {}))
+    end,
+    diff_files = function(base, head)
+      local changes = o.changes[base .. "|" .. head]
+      return changes and ok(vim.deepcopy(changes)) or err({ kind = "local_failed", op = "diff_files", detail = base .. " " .. head })
     end,
   }
   return o
@@ -960,6 +965,32 @@ describe("composing", function()
     eq(0, #s.gh.calls)
   end)
 
+  it("FR-039: c on the base's side of a file the PR renamed or copied counts the lines of the base's file, at its old path", function()
+    for _, status in ipairs({ "R", "C" }) do
+      local s = shared()
+      local base_lines = { "b1", "b2", "b3" }
+      s.objects.files[MB] = { ["src/old.lua"] = base_lines, [PATH] = status == "C" and { "another", "file" } or nil }
+      s.objects.changes[MB .. "|" .. HEAD] = { { path = PATH, status = status, previous_path = "src/old.lua" } }
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      n.c:compose(tab.tab, { kind = "comment", path = PATH, side = "LEFT", range = { first = 2, last = 2 } }, { win = pane(base_lines), line = 2 })
+      eq({ 1, {} }, { #n.composers, n.notified }, status)
+      last(n.composers).on.save({ "why?" })
+      local d = s.store.live(PR_KEY, "drafts")[1]
+      eq({ PATH, "LEFT", 2, { "b2" }, HEAD }, { d.path, d.side, d.line, d.snapshot, d.commit }, status .. ": GitHub names the file by its new path")
+    end
+  end)
+
+  it("c on the base's side says why when git cannot name the PR's renamed files, and opens nothing", function()
+    local s = shared()
+    s.objects.changes = {}
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    n.c:compose(tab.tab, { kind = "comment", path = PATH, side = "LEFT", range = { first = 2, last = 2 } }, { win = pane(OLD_LINES), line = 2 })
+    eq({ 0, 1 }, { #n.composers, #n.notified })
+    truthy(n.notified[1]:find("diff_files", 1, true), n.notified[1])
+  end)
+
   it("AS-068: a comment in a branch review is a local note on the working tree, its code from the buffer", function()
     local s = shared()
     local n = session(s)
@@ -1303,19 +1334,68 @@ describe("threads", function()
     eq(true, last(n.shown).model.thread.resolved)
   end)
 
-  it("NFR-006: a tab closed while a reply is in flight draws and says nothing", function()
+  it("FR-051, NFR-006: a reply that does not post after its tab closed draws nothing, says why in one line and keeps its text", function()
+    local refusal = { kind = "reply_refused", action = "reply", reason = "locked" }
+    local FAILED = { kind = "fetch_failed", from = "github", op = "reply", detail = "timed out" }
+    for _, e in ipairs({ refusal, FAILED }) do
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      n.c:open_thread(tab.tab, "PRRT_open")
+      local shown, signed = #n.shown, vim.deepcopy(n.signs)
+      local real, answer = s.gh.reply, nil
+      s.gh.reply = function(_, _, cb)
+        answer = cb
+      end
+      last(n.shown).on.send("a long reply\nin two lines")
+      tab.close()
+      answer(err(e))
+      s.gh.reply = real
+      eq({ shown, signed, 0 }, { #n.shown, n.signs, n.work }, e.kind)
+      eq(1, #n.notified, e.kind)
+      truthy(vim.startswith(n.notified[1], result.describe(e)) and n.notified[1]:find("text is kept", 1, true), n.notified[1])
+      local kept = s.store.live(PR_KEY, "refused")
+      eq({ { "PRRT_open", "a long reply\nin two lines" } }, vim.tbl_map(function(r)
+        return { r.id, r.text }
+      end, kept), e.kind)
+
+      local tab2 = open_tab(n, pr_target())
+      n.c:open_thread(tab2.tab, "PRRT_open")
+      eq({ kind = "restore", text = "a long reply\nin two lines" }, last(n.shown).model.reply, e.kind)
+    end
+  end)
+
+  it("FR-051: a kept reply sent again and posted after its tab closed is kept no longer, and says nothing", function()
     local s = shared()
-    s.gh.refuse.reply = "locked"
+    s.store.seed(PR_KEY, { { kind = "put_refused", refused = { id = "PRRT_open", text = "again", reason = "locked" } } })
     local n = session(s)
     local tab = open_tab(n, pr_target())
     n.c:open_thread(tab.tab, "PRRT_open")
     local shown = #n.shown
     s.g.holding.reply = true
-    last(n.shown).on.send("late")
+    last(n.shown).on.send("again")
     tab.close()
     s.g.release("reply")
-    eq({ shown, {} }, { #n.shown, n.notified })
-    eq({}, s.store.live(PR_KEY, "refused"))
+    eq({ shown, {}, {} }, { #n.shown, n.notified, s.store.live(PR_KEY, "refused") })
+  end)
+
+  it("a reply that neither posted nor could be kept once its tab closed is told with its text", function()
+    local s = shared()
+    s.gh.refuse.reply = "locked"
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    n.c:open_thread(tab.tab, "PRRT_open")
+    s.g.holding.reply = true
+    last(n.shown).on.send("a long reply\nin two lines")
+    tab.close()
+    s.store.save = function(_, _, _, cb)
+      cb(err({ kind = "local_failed", op = "lock", detail = "held" }))
+    end
+    s.g.release("reply")
+    eq(1, #n.notified)
+    for _, part in ipairs({ "locked", "held", "a long reply\nin two lines" }) do
+      truthy(n.notified[1]:find(part, 1, true), n.notified[1])
+    end
   end)
 
   it("FR-031: a tab closed while a resolve is in flight, or the threads are read after a refused one, draws nothing more", function()
@@ -1365,6 +1445,9 @@ describe("threads", function()
       end
       last(n.shown).on[case.act]("a reply")
       eq({ 1, shown }, { closed, #n.shown })
+      eq(case.refuse == "reply" and { "a reply" } or {}, vim.tbl_map(function(r)
+        return r.text
+      end, s.store.live(PR_KEY, "refused")), "a refused reply's text is kept")
     end)
   end
 
@@ -1685,6 +1768,41 @@ describe("submission", function()
     eq(1, #merged.notified)
     merged.c:submit(tab.tab)
     eq({ "COMMENT" }, ids(last(merged.submits).model.events, "event"), "the next s offers Comment alone")
+  end)
+
+  it("FR-055: an Approve or Request changes confirmed on a PR re-read as merged or closed since the view opened claims and sends nothing, and the next s offers Comment with the text", function()
+    local CLOSED = { kind = "closed", closed_by = { kind = "user", login = "bob" }, closed_at = NOW - 3600 }
+    for name, case in pairs({
+      ["merged before the confirm"] = { state = MERGED, pick = 2 },
+      ["closed before the confirm"] = { state = CLOSED, pick = 3 },
+      ["merged while the diff is read"] = { state = MERGED, pick = 2, held = true },
+    }) do
+      local s = shared()
+      seed_three(s)
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      n.c:submit(tab.tab)
+      local view = last(n.submits)
+      if case.held then
+        s.objects.hold = true
+        view.on.confirm(view.model.events[case.pick], "LGTM")
+        tab.h.target = pr_target(case.state)
+        s.objects.release()
+        s.objects.hold = false
+      else
+        tab.h.target = pr_target(case.state)
+        view.on.confirm(view.model.events[case.pick], "LGTM")
+      end
+      eq({ 0, 0, 0 }, { s.gh.count("submit"), #s.store.live(PR_KEY, "submissions"), #s.gh.reviews }, name)
+      eq(3, #s.store.live(PR_KEY, "drafts"), name .. ": the drafts stay")
+      eq(1, #n.notified, name)
+      truthy(last(n.notified):find("PR #142 no longer takes", 1, true), last(n.notified))
+      n.c:submit(tab.tab)
+      local model = last(n.submits).model
+      eq({ { "COMMENT" }, "LGTM" }, { ids(model.events, "event"), model.body }, name)
+      submit(n, tab, "LGTM")
+      eq({ 1, 0 }, { #s.gh.reviews, #s.store.live(PR_KEY, "drafts") }, name .. ": the Comment then posts")
+    end
   end)
 
   it("NFR-006: a tab closed while the submission is in flight says nothing and keeps the record live", function()
