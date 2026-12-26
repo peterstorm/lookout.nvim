@@ -444,13 +444,14 @@ end
 ---@param base_sha lookout.Sha   the commit `base` was read at
 ---@param base string[]
 ---@param head string[]
+---@param deleted boolean        the head lacks the file: `head` is empty
 ---@return lookout.PaneFile
-local function pane_file(path, root, sha, base_sha, base, head)
+local function pane_file(path, root, sha, base_sha, base, head, deleted)
   local render = inline.render(base, head)
   if root then
     return { kind = "worktree", path = path, abs = root .. "/" .. path, base = base_sha, lines = head, base_lines = base, render = render }
   end
-  return { kind = "object", path = path, sha = sha, base = base_sha, lines = head, base_lines = base, render = render }
+  return { kind = "object", path = path, sha = sha, deleted = deleted, base = base_sha, lines = head, base_lines = base, render = render }
 end
 
 ---A shown working-tree file with its head now `head`: the same real file (its own path under its own
@@ -1050,7 +1051,7 @@ function M.new(deps, ports)
       return report(got.error)
     end
     local read = got.value
-    present(t, pane_file(path, root, read.span.head or read.span.base, read.span.base, read.base, read.head), read.span, line)
+    present(t, pane_file(path, root, read.span.head or read.span.base, read.span.base, read.base, read.head, entry.status == "D"), read.span, line)
   end
 
   ---What a view shows: the span its diffs run between, its files and the diff of each.

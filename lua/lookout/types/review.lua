@@ -283,9 +283,11 @@
 ---A file shown in the pane: a read-only object buffer, or the real file of a checked-out review. `render`
 ---is over `lines`, the version reviewed. An object buffer holds exactly those; a real file may have moved on
 ---(local commits, unsaved edits), and the pane then draws the render translated to what it holds. `base` is the
----commit `base_lines` were read at: a narrowed view's own, not the target's.
+---commit `base_lines` were read at: a narrowed view's own, not the target's. `deleted`: the head lacks the file,
+---so `lines` is empty and no commit holds them; `sha` is then the head, or the base when the head is the
+---working tree.
 ---@alias lookout.PaneFile
----| { kind: "object", path: lookout.RepoPath, sha: lookout.Sha, base: lookout.Sha, lines: string[], base_lines: string[], render: lookout.InlineRender }
+---| { kind: "object", path: lookout.RepoPath, sha: lookout.Sha, deleted: boolean, base: lookout.Sha, lines: string[], base_lines: string[], render: lookout.InlineRender }
 ---| { kind: "worktree", path: lookout.RepoPath, abs: string, base: lookout.Sha, lines: string[], base_lines: string[], render: lookout.InlineRender }
 
 ---A change the pane drew: the buffer line it starts on and the line of the version reviewed it comes from.

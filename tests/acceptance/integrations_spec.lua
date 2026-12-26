@@ -907,6 +907,40 @@ describe("fugitive: read-only files are fugitive objects, blame buffers reach th
     eq({ BASE, HEAD }, shown, "the base and the head of src/auth.lua, side by side")
   end)
 
+  -- fugitive cannot read a file its commit lacks, and in a branch review the only commit at hand is the base's.
+  for _, case in ipairs({
+    { name = "a PR", args = { "142" }, commit = function(w, files)
+      w:push(files, "Delete user")
+    end },
+    { name = "a branch", args = {}, commit = function(w, files)
+      w.repo:checkout("topic", { create = true })
+      w.repo:commit(files, "Delete user")
+    end },
+  }) do
+    it("FR-154: with fugitive, a file " .. case.name .. " deletes is shown empty under its deleted lines, and says nothing", function()
+      local w = rw.new()
+      local gone = "src/user.lua"
+      case.commit(w, { [gone] = false })
+      w:serve()
+      w:enter()
+      world.use_deps({ "vim-fugitive" })
+      setup(w)
+      open_review(gone, unpack(case.args))
+      local said = #world.notifications()
+      local _, buf = open_file(gone, { "" })
+      eq(nil, fugitive_object(buf), "lookout's own buffer")
+      eq({ false, true }, { vim.bo[buf].modifiable, vim.b[buf].lookout_safe })
+      eq(said, #world.notifications(), vim.inspect(world.notifications()))
+      local virtual = 0
+      for _, ns in pairs(vim.api.nvim_get_namespaces()) do
+        for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+          virtual = virtual + #(m[4].virt_lines or {})
+        end
+      end
+      eq(#rw.lines("base", gone), virtual, "the deleted lines")
+    end)
+  end
+
   it("AS-074: :GBrowse in a read-only PR file hands fugitive's browse handlers the PR head, the path and the range", function()
     local w = rw.new()
     w:serve()

@@ -251,6 +251,7 @@ local function load_head(objects, file)
       sha = file.sha,
       path = file.path,
       lines = file.lines,
+      deleted = file.deleted,
     })
   end
   return safe_buf.load_file(file.abs)
