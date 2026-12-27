@@ -307,3 +307,7 @@ come pinned from `tests/deps.lock` (`scripts/fetch-test-deps.sh`). `LOOKOUT_SEED
 property inputs. `nvim -l scripts/typecheck.lua` runs LuaLS over `lua/` and fails on a diagnostic that
 `scripts/typecheck-baseline.txt` does not count (Neovim 0.10.4 and the LuaLS version CI pins). `bun test scripts/` tests the two scripts: Loom's runner (`scripts/loom-test.ts`)
 and the dependency fetcher, both run as processes against a stub `nvim` or local repositories. Design: [`docs/plans/2026-12-11-lookout-design.md`](docs/plans/2026-12-11-lookout-design.md).
+
+## Licence
+
+[MIT](LICENSE)
