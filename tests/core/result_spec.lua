@@ -258,6 +258,13 @@ describe("result.describe", function()
     truthy(contains(timed, "2026-12-13 14:05:30 UTC"), timed)
   end)
 
+  it("names why a submission's outcome is unknown, and only when there is something to name", function()
+    local result = require("lookout.core.result")
+    local bare = result.describe({ kind = "submit_unknown", pr = 142 })
+    eq(bare .. "; the cause: timed out after 500 ms", result.describe({ kind = "submit_unknown", pr = 142, cause = "timed out after 500 ms" }))
+    eq(bare, result.describe({ kind = "submit_unknown", pr = 142, cause = " \n" }))
+  end)
+
   it("names the private checkout failure", function()
     local result = require("lookout.core.result")
     local line = result.describe({ kind = "worktree_failed", detail = "already exists" })

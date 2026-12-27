@@ -87,8 +87,9 @@ local LINE = {
   end,
   submit_unknown = function(e)
     local line = ("GitHub gave no answer for the review on PR #%d, so it may have posted; submitting again checks first"):format(e.pr)
-    if e.cause then
-      line = ("%s; the cause: %s"):format(line, clean(e.cause))
+    local cause = clean(e.cause or "")
+    if cause ~= "" then
+      line = ("%s; the cause: %s"):format(line, cause)
     end
     return e.retry_after and (line .. " and can post again after " .. time.format_utc(e.retry_after)) or line
   end,

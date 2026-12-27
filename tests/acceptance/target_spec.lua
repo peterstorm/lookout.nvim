@@ -1107,7 +1107,7 @@ describe("repository choice", function()
     end, nil, function()
       return "notifications: " .. vim.inspect(world.notifications())
     end)
-    settle(300)
+    world.settle() -- the refresh retried after it too: one still out when gh is served anew would be joined, and fail
     truthy(gh.count("repo view") > 0, "the fork parent was asked of gh")
     for _, n in ipairs(world.notifications()) do
       local msg = tostring(n.msg)

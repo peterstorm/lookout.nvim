@@ -374,11 +374,12 @@ end
 ---(default WAIT_MS), naming the processes still running.
 ---@param quiet_ms integer?   default 100
 ---@param ms integer?
-function M.settle_processes(quiet_ms, ms)
+---@param held (fun(args: string[]): boolean)?   the argv of a process the test holds, which is not waited for
+function M.settle_processes(quiet_ms, ms, held)
   quiet_ms = quiet_ms or 100
   local function running()
     return vim.tbl_filter(function(s)
-      return not s.exited
+      return not s.exited and not (held and held(s.args))
     end, captured.spawn)
   end
   local quiet_since, seen = nil, #captured.spawn
