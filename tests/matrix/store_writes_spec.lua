@@ -82,14 +82,19 @@ local SHA = string.rep("a", 40)
 ---is free, so a tight loop gives the lock back for no event-loop turn), which no session does.
 local PAUSE_MS = 25
 
+---How long the second writer keeps the lock while the first one wants it: many of the store's 20 ms
+---retries, and well short of the 2 s after which it gives up.
+local HOLD_MS = 400
+
 ---A second Neovim writing through shell/store, one write each: with `what` "review" (the default) it
 ---saves `n` drafts (`<prefix>1` … `<prefix>n`) into #7's review file; with "cache" it puts `n` commits'
 ---PRs (SHAs `<prefix>` then zeros then the index in hex, 40 lowercase hex digits; prefix one hex digit)
----into the commit-prs cache. First it holds the `lock` file `hold`: a number of ms (0: no hold), or a
----path, released once that file exists. It prints "held" once it holds the lock, "releasing" just
----before it lets go and "done" after its last write; a failed write exits 1 naming the error.
+---into the commit-prs cache. First it holds the `lock` file until the file `release` exists. It prints
+---"held" once it holds the lock and "done" after its last write; a failed write exits 1 naming the
+---error. Just before it lets go it makes the file `<release>.done`: what it prints can arrive after the
+---lock is free, so its output cannot show that a write waited.
 local SAVER = "local PAUSE_MS = " .. PAUSE_MS .. "\n" .. [[
-local root, common, prefix, n, hold, lock, what = arg[1], arg[2], arg[3], tonumber(arg[4]), arg[5], arg[6], arg[7] or "review"
+local root, common, prefix, n, release, lock, what = arg[1], arg[2], arg[3], tonumber(arg[4]), arg[5], arg[6], arg[7] or "review"
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
 local review_doc = require("lookout.core.review_doc")
 local KEY = { kind = "pr", n = 7 }
@@ -121,7 +126,7 @@ local function await(start)
   end
   return answer.value
 end
-if hold ~= "0" then
+do
   local ffi = require("ffi")
   pcall(ffi.cdef, "int flock(int fd, int operation);")
   vim.fn.mkdir(vim.fs.dirname(lock), "p")
@@ -129,16 +134,11 @@ if hold ~= "0" then
   assert(ffi.C.flock(fd, 2) == 0)
   io.stdout:write("held\n")
   io.stdout:flush()
-  if tonumber(hold) then
-    vim.uv.sleep(tonumber(hold))
-  else
-    local deadline = vim.uv.hrtime() + 10e9
-    while not vim.uv.fs_stat(hold) and vim.uv.hrtime() < deadline do
-      vim.uv.sleep(10)
-    end
+  local deadline = vim.uv.hrtime() + 10e9
+  while not vim.uv.fs_stat(release) and vim.uv.hrtime() < deadline do
+    vim.uv.sleep(10)
   end
-  io.stdout:write("releasing\n")
-  io.stdout:flush()
+  assert(io.open(release .. ".done", "w")):close()
   ffi.C.flock(fd, 8)
   vim.uv.fs_close(fd)
 end
@@ -199,15 +199,21 @@ local function write_bytes(path, bytes)
   fd:close()
 end
 
----Starts the saver process (SAVER: `hold` ms or a release file's path, `what` "review" by default);
----answers it with its growing stdout.
----@param hold integer|string
+---Starts the saver process (SAVER; `what` "review" by default) and answers it, with its growing stdout,
+---once it holds `lock`. `release()` tells it to let go; `let_go()` is false for as long as it holds it.
 ---@param what ("review"|"cache")?
-local function start_saver(common, prefix, n, hold, lock, what)
-  local script = world.tmpdir("saver") .. "/saver.lua"
+local function start_saver(common, prefix, n, lock, what)
+  local dir = world.tmpdir("saver")
+  local script, release = dir .. "/saver.lua", dir .. "/release"
   write_bytes(script, SAVER)
   local p = { out = "", err = "" }
-  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", script, ROOT, common, prefix, tostring(n), tostring(hold), lock, what or "review" }, {
+  function p.release()
+    write_bytes(release, "")
+  end
+  function p.let_go()
+    return vim.uv.fs_stat(release .. ".done") ~= nil
+  end
+  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", script, ROOT, common, prefix, tostring(n), release, lock, what or "review" }, {
     stdout = function(_, data)
       p.out = p.out .. (data or "")
     end,
@@ -215,6 +221,9 @@ local function start_saver(common, prefix, n, hold, lock, what)
       p.err = p.err .. (data or "")
     end,
   })
+  await(function()
+    return p.out:find("held", 1, true)
+  end, 5000, "the second writer holding the lock")
   return p
 end
 
@@ -309,13 +318,10 @@ describe("persisted writes: owner", function()
     eq({ file, "planted" }, { dropped[1].path, dropped[1].items[1].id })
     truthy(assert(vim.uv.fs_stat(file)).ino ~= inode, "the save replaced the file by rename")
 
-    -- locked: the second writer holds the lock 400 ms before saving; this session's save waits for it
+    -- locked: the second writer holds the lock for HOLD_MS before saving; this session's save waits for it
     local N, M = 20, 20
-    local saver = start_saver(common, "there", N, 400, file .. ".lock")
-    await(function()
-      return saver.out:find("held", 1, true)
-    end, 5000, "the second writer holding the lock")
-    local t0 = vim.uv.hrtime()
+    local saver = start_saver(common, "there", N, file .. ".lock")
+    vim.defer_fn(saver.release, HOLD_MS)
     local snapshots, parse_failures = 0, {}
     for i = 1, M do
       local d = { kind = "file", id = "here" .. i, path = "src/a.lua", side = "RIGHT", commit = SHA, body = "here" }
@@ -324,7 +330,7 @@ describe("persisted writes: owner", function()
         store.save(KEY, base, mine, cb)
       end).doc
       if i == 1 then
-        truthy((vim.uv.hrtime() - t0) / 1e6 >= 300, "the first save did not wait for the second writer's lock")
+        truthy(saver.let_go(), "the first save did not wait for the second writer's lock")
       end
       snapshot_whole(file, parse_failures)
       snapshots = snapshots + 1
@@ -559,16 +565,13 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
     local state = review_state(session(common, {}))
 
     local N = 20
-    local saver = start_saver(common, "there", N, 400, file .. ".lock")
-    await(function()
-      return saver.out:find("held", 1, true)
-    end, 5000, "the second writer holding the lock")
-    local t0 = vim.uv.hrtime()
+    local saver = start_saver(common, "there", N, file .. ".lock")
+    vim.defer_fn(saver.release, HOLD_MS)
     local parse_failures = {}
     for i, op in ipairs(STATE_OPS) do
       run_op(state, op)
       if i == 1 then
-        truthy((vim.uv.hrtime() - t0) / 1e6 >= 300, "the first operation did not wait for the second writer's lock")
+        truthy(saver.let_go(), "the first operation did not wait for the second writer's lock")
       end
       snapshot_whole(file, parse_failures)
       vim.wait(PAUSE_MS, function()
@@ -1063,11 +1066,7 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     local M, N = 5, 20
     local w, shas = history_world(M)
     local file = cache_file(w)
-    local release = world.tmpdir("release") .. "/go"
-    local saver = start_saver(w.git_dir, "b", N, release, file .. ".lock", "cache")
-    await(function()
-      return saver.out:find("held", 1, true)
-    end, 5000, "the second writer holding the cache's lock")
+    local saver = start_saver(w.git_dir, "b", N, file .. ".lock", "cache")
 
     -- the first blame's put meets the held lock: its entry appears only after the second writer let go
     local early = false
@@ -1075,14 +1074,14 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     await(function()
       return gh.count(rw.OPS.commit_prs) >= 1
     end, nil, "the commit's PR lookup")
-    vim.wait(400, function()
+    vim.wait(HOLD_MS, function()
       early = early or cache_entries(file)[shas[1]] ~= nil
       return early
     end, 10)
-    write_bytes(release, "")
+    saver.release()
     await(function()
       local cached = cache_entries(file)[shas[1]] ~= nil
-      early = early or (cached and not saver.out:find("releasing", 1, true))
+      early = early or (cached and not saver.let_go())
       return cached
     end, 5000, "the first commit's PRs cached")
     eq(false, early, "the put wrote while the second writer held the cache's lock")
