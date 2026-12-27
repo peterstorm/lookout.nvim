@@ -292,14 +292,29 @@ function M.attach(deps)
     end
   end
 
-  ---What a press in a float showing `shown` (non-empty) of `target` sends: the thread the selection starts in.
-  ---@param target lookout.ReviewTarget
-  ---@param shown lookout.core.threads.ShownThread[]
-  ---@return lookout.RelaySource
-  local function thread_source(target, shown)
+  ---What a press in the thread float `bufnr` of `h`'s tab sends, read at the press: the thread the selection starts
+  ---in, as the float shows it. The float is drawn again when a reply posts; the threads can also be read again with
+  ---it left as it was, so those it showed when it was entered are looked through too. Nil when it shows none now.
+  ---@param bufnr integer
+  ---@param h lookout.ReviewHandle
+  ---@return lookout.RelaySource?
+  local function thread_source(bufnr, h)
+    local entered = h.state:threads()
+    ---@return lookout.core.threads.ShownThread[]
+    local function shown()
+      local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+      local now = threads.shown_threads(lines, h.state:threads())
+      return #now > 0 and now or threads.shown_threads(lines, entered)
+    end
+    if #shown() == 0 then
+      return nil
+    end
     return function(range)
-      local t = assert(threads.thread_at(shown, range.first), "a float with shadows shows a thread")
-      return { context = relay_item.context(target, t.path), selection = threads.thread_selection(t) }
+      local t = threads.thread_at(shown(), range.first)
+      if not t then
+        error("lookout: this float's thread changed since it was drawn: nothing was sent; open it again", 0)
+      end
+      return { context = relay_item.context(h.target, t.path), selection = threads.thread_selection(t) }
     end
   end
 
@@ -318,8 +333,7 @@ function M.attach(deps)
       if not (review_target.is_pr(h.target) and vim.b[bufnr].lookout_safe) then
         return nil
       end
-      local shown = threads.shown_threads(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), h.state:threads())
-      return #shown > 0 and thread_source(h.target, shown) or nil
+      return thread_source(bufnr, h)
     end
     local place = parts.pane.place(tab)
     if not (place and place.win == win and vim.api.nvim_win_get_buf(win) == bufnr) then

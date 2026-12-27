@@ -95,6 +95,7 @@
 ---@class lookout.err.SubmitUnknown
 ---@field kind "submit_unknown"
 ---@field pr integer
+---@field cause string?  why the outcome is not known, when a send just ended so
 ---@field retry_after integer?  epoch seconds: the record's settle_until, when a retry must wait for it
 
 ---A private checkout (`<common>/lookout/worktrees/...`) could not be created or removed.

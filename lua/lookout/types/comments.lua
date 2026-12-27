@@ -175,6 +175,13 @@
 ---@field anchor lookout.ThreadAnchor
 ---@field resolved boolean       GitHub's state as last read or answered; never set before GitHub answers
 ---@field comments lookout.ThreadComment[]
+---@field unread integer?       how many of its comments are not in `comments`: past the first 100, or malformed;
+---                             nil: none. The conversation ends saying so
+
+---What a read of a PR's threads answers: those read, and how many could not be, which Comments says.
+---@class lookout.ReadThreads
+---@field threads lookout.Thread[]
+---@field unread integer
 
 ---A reply that did not post (AS-041, FR-051): GitHub refused it, or its call failed. Its text is kept in the
 ---thread's reply area and stored like a draft (types/store.lua's `refused` section, keyed by `id`), so it
@@ -362,7 +369,7 @@
 ---Comments' subset of lookout.GhPort (types/overlay.lua).
 ---@class lookout.CommentsGhPort
 ---@field viewer fun(cb: lookout.Callback<string>)
----@field threads fun(number: integer, cb: lookout.Callback<lookout.Thread[]>)
+---@field threads fun(number: integer, cb: lookout.Callback<lookout.ReadThreads>)
 ---@field reply fun(thread_id: string, body: string, cb: lookout.Callback<lookout.ThreadComment>)        the posted comment
 ---@field set_resolved fun(thread_id: string, resolved: boolean, cb: lookout.Callback<boolean>)           GitHub's state after the call
 ---@field my_reviews fun(number: integer, login: string, cb: lookout.Callback<lookout.MyReviews>)

@@ -413,6 +413,15 @@ describe("parse_review_doc on submission records", function()
     eq({ old.body, old.body }, { doc.submissions.s1.value.typed, doc.submissions.s1.value.body })
   end)
 
+  it("reads the comments a record holds; one stored before records held them has none", function()
+    local comments = { { path = "src/a.lua", body = "why?\n" }, { path = "src/b.lua", body = "" } }
+    for _, held in ipairs({ comments, {}, "none" }) do
+      local r = record("s1", { comments = held ~= "none" and held or nil })
+      local doc = parse_ok(with(full_file(), { "submissions", "s1", "value" }, r)).doc
+      eq(held ~= "none" and held or nil, doc.submissions.s1.value.comments)
+    end
+  end)
+
   it("refuses the whole file when a record is malformed rather than dropping it", function()
     for _, overrides in ipairs({
       { typed = false },
@@ -424,6 +433,9 @@ describe("parse_review_doc on submission records", function()
       { body = false },
       { inline_count = -1 },
       { inline_count = 1.5 },
+      { comments = "two" },
+      { comments = { { path = "../up", body = "x" } } },
+      { comments = { { path = "src/a.lua" } } },
       { draft_revs = "d1" },
       { draft_revs = { d1 = 3 } },
       { draft_revs = { [""] = "r" } },

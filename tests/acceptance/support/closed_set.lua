@@ -92,6 +92,7 @@ M.KINDS = {
   { kind = "submit_rejected", per_thread = { { draft_id = ANY, reason = ANY } }, reason = ANY },
   { kind = "submit_rejected", per_thread = { { draft_id = ANY, reason = ANY }, { draft_id = ANY, reason = ANY } }, reason = ANY },
   { kind = "submit_unknown", pr = 1 },
+  { kind = "submit_unknown", pr = 1, cause = ANY },
   { kind = "submit_unknown", pr = 1, retry_after = 0 },
   { kind = "worktree_failed", detail = ANY },
   { kind = "reply_refused", action = "reply", reason = ANY },

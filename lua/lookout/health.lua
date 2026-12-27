@@ -276,7 +276,8 @@ local KEPT_FOR = {
     return "it holds files git ignores (such as a `.env`, or installed packages)", "move what you want to keep and delete the rest"
   end,
   unsaved = function()
-    return "a file in it has unsaved edits in Neovim", "write them (`:wall`) and commit them on a branch, or discard them"
+    return "a file in it has unsaved edits in this or another Neovim, or in the swap file of one that died",
+      "write them (`:wall`) or recover them (`:recover`) and commit them on a branch, or discard them"
   end,
   commits = function(k)
     return ("its commits up to %s are on no branch"):format(k.head:sub(1, 7)),

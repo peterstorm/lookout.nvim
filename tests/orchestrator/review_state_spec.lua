@@ -524,7 +524,7 @@ describe("ReviewState: a reload, claim or settle over edits a failed save left u
       eq(draft("theirs"), live(store.disk, "drafts", "theirs"))
     end)
 
-    it(("%s over another session's edit of an unsaved item keeps mine shown, and the next save reports the conflict and replaces theirs blind, so that session is told it lost the edit"):format(op[1]), function()
+    it(("%s over another session's edit of an unsaved item keeps mine shown, and the save that stores mine reports the conflict and replaces theirs blind, so that session is told it lost the edit"):format(op[1]), function()
       local store = fake_store()
       local t = loaded_tab(store)
       if op[1] == "settle_submission" then
@@ -539,7 +539,7 @@ describe("ReviewState: a reload, claim or settle over edits a failed save left u
       eq(draft("d1", "mine"), live(t.state:loaded().doc, "drafts", "d1"))
       eq(draft("t1"), live(t.state:loaded().doc, "drafts", "t1"))
       value(now(t, "apply", {}))
-      local save = store.of("save")[#store.of("save")]
+      local save = store.of("save")[3] -- after the first and the failed one: a claim's own, else the next edit's
       eq({ { section = "drafts", id = "d1" } }, save.conflicts)
       eq(draft("d1", "mine"), live(store.disk, "drafts", "d1"))
       eq(draft("t1"), live(store.disk, "drafts", "t1"))
@@ -550,6 +550,19 @@ describe("ReviewState: a reload, claim or settle over edits a failed save left u
       )
     end)
   end
+
+  it("a claim over them stores them first, and answers why it cannot, asking the store for no claim", function()
+    local store = fake_store()
+    local t = loaded_tab(store)
+    store.fail.save = LOCK
+    eq(err(LOCK), now(t, "apply", { put_draft("mine") }))
+    store.fail.save = LOCK
+    eq(err(LOCK), now(t, "claim_submission", { kind = "new", record = record("rec1") }))
+    eq({}, store.of("claim_submission"))
+    eq(draft("mine"), live(t.state:loaded().doc, "drafts", "mine"))
+    eq("claimed", value(now(t, "claim_submission", { kind = "new", record = record("rec1") })).kind)
+    eq(draft("mine"), live(store.disk, "drafts", "mine"))
+  end)
 
   it("an edit made on the shown document after the conflict still saves as that conflict, and a second reload keeps it", function()
     local store = fake_store()

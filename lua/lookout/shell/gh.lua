@@ -25,9 +25,9 @@
 --   * an undecided error (INTERNAL, SERVICE_UNAVAILABLE, TIMEOUT, or GitHub's untyped "Something went
 --     wrong") leaves a mutation's outcome unknown, whatever else `errors` holds: GitHub may have done it;
 --   * a review's outcome is known only from the posted review or submit_rejected; after any other answer the
---     caller keeps the record and the next submit reconciles first (LC-1's lose). submit_unknown{pr} is
---     that answer when nothing more is known (past timeouts.submit_ms, an undecided error, an answer that
---     does not show the posted review); a failed run answers its classified error, which names the cause;
+--     caller keeps the record and the next submit reconciles first (LC-1's lose). submit_unknown{pr, cause} is
+--     that answer past timeouts.submit_ms, on an undecided error and on an answer that does not show the
+--     posted review; a failed run answers its classified error, which names the cause;
 --   * a reply or resolve whose outcome is unknown — past timeouts.gh_ms, an undecided error, a failed run that
 --     is neither a rate limit nor a logged-out gh (a lost connection), an answer that does not show what was
 --     done, output process could not keep or read, and a defect while the answer is read, which is then
@@ -101,12 +101,6 @@ end
 ---@return lookout.Err
 local function timed_out(op, ms)
   return fetch_failed(op, ("timed out after %d ms"):format(ms))
-end
-
----@param pr integer
----@return lookout.Err
-local function submit_unknown(pr)
-  return result.err({ kind = "submit_unknown", pr = pr })
 end
 
 -- Shell ------------------------------------------------------------------------------------------------
@@ -448,11 +442,12 @@ function M.new(binding, timeouts)
       if not pages.ok then
         return pages
       end
-      local threads = {}
+      local threads, unread = {}, 0
       for _, p in ipairs(pages.value) do
         vim.list_extend(threads, p.threads)
+        unread = unread + p.unread
       end
-      return result.ok(threads)
+      return result.ok({ threads = threads, unread = unread })
     end)
   end
 
@@ -506,7 +501,7 @@ function M.new(binding, timeouts)
           return result.ok(review)
         end
       end
-      return submit_unknown(plan.pr)
+      return result.err({ kind = "submit_unknown", pr = plan.pr, cause = gm.no_outcome(ending, timeouts.submit_ms) })
     end)
   end
 

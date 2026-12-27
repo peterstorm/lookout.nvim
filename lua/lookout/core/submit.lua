@@ -13,7 +13,8 @@
 -- Shapes this module reads and builds (declared in types/submit.lua, CT-7):
 --   PermittedEvent  { event: ReviewEvent, permitted: true }
 --   ReviewSummary   { id: string, author: Actor, commit: Sha?, state: string, body: string,
---                     inline_count: integer, submitted_at: integer? }   -- gh_parse's my_reviews answer;
+--                     inline_count: integer, comments: ReviewComment[], submitted_at: integer? }
+--                     -- gh_parse's my_reviews answer; comments are those of its inline_count it could read;
 --                     state is GitHub's PullRequestReviewState; nil submitted_at: not submitted (PENDING)
 --   MyReviews       { reviews: ReviewSummary[], unread: UnreadReview[] }
 --   InlineThread    { draft_id, path, side: Side, range: LineRange, body }
@@ -121,10 +122,12 @@ end
 
 -- Placeable lines -------------------------------------------------------------------------------------
 
----@alias lookout.submit.Placeable table<string, { LEFT: table<integer, true>, RIGHT: table<integer, true> }>
+---@alias lookout.submit.Placeable table<string, { LEFT: table<integer, string>, RIGHT: table<integer, true> }>
 
 ---The lines GitHub can place an inline comment on: every line of every hunk of the PR's `-U3` diff,
----context included, per side, keyed by the file's path (a renamed file's new path). A file in the diff
+---context included, per side, keyed by the file's path (a renamed file's new path). A LEFT line comes with its
+---code: nothing a draft stores names the base its lines were counted in, so only the code tells whether they
+---still count there (inline_thread). A file in the diff
 ---with no hunk (binary, mode-only) is present with no line; a file outside the diff is absent.
 ---@param files lookout.FileDiff[]  hunks.parse of the base...head diff with 3 lines of context
 ---@return lookout.submit.Placeable
@@ -133,8 +136,8 @@ function M.placeable(files)
   for _, file in ipairs(files) do
     local sides = out[file.path] or { LEFT = {}, RIGHT = {} }
     for _, h in ipairs(file.hunks) do
-      for l = h.old_start, h.old_start + h.old_count - 1 do
-        sides.LEFT[l] = true
+      for i, code in ipairs(h.old_lines) do
+        sides.LEFT[h.old_start + i - 1] = code
       end
       for l = h.new_start, h.new_start + h.new_count - 1 do
         sides.RIGHT[l] = true
@@ -230,7 +233,9 @@ end
 ---The inline thread for `d`, or nil when GitHub cannot place it. A review takes threads on lines only
 ---(GitHub's DraftPullRequestReviewThread has no file-level form), so a file draft never goes inline. A line
 ---draft needs its lines counted at the reviewed commit (drafts.follow brings them there) with every line of
----its range placeable on its side, so the range lies within one hunk.
+---its range placeable on its side, so the range lies within one hunk. A LEFT draft needs its own code on them
+---too: the PR's base can change while its head, and so the draft's commit, stays (a retargeted PR), and its
+---lines then name other code (FR-053).
 ---@param d lookout.Draft
 ---@param placeable lookout.submit.Placeable
 ---@param commit lookout.Sha
@@ -242,7 +247,8 @@ local function inline_thread(d, placeable, commit)
   end
   local side, range = lines_of(d)
   for l = range.first, range.last do
-    if not file[side][l] then
+    local at = file[side][l]
+    if not at or (side == "LEFT" and at ~= d.snapshot[l - range.first + 1]) then
       return nil
     end
   end
@@ -387,9 +393,54 @@ local function normalized_body(s)
   return (s:gsub("\r\n?", "\n"):gsub("[ \t]+\n", "\n"):gsub("%s+$", ""))
 end
 
+---Whether `review`'s comments can be the ones `record` sent: each that was read is one of them, by path and text.
+---Of one edited since on GitHub only the path is left to compare. A record stored before it held its comments
+---cannot tell, nor can comments that were not read: the count already agreed.
+---@param record lookout.SubmissionRecord
+---@param review lookout.ReviewSummary
+---@return boolean
+local function same_comments(record, review)
+  if not record.comments then
+    return true
+  end
+  local left = vim.tbl_map(function(c)
+    return { path = c.path, body = normalized_body(c.body) }
+  end, record.comments)
+  ---Takes one comment of `left` that `fits`; false when there is none.
+  local function take(fits)
+    for i, c in ipairs(left) do
+      if fits(c) then
+        table.remove(left, i)
+        return true
+      end
+    end
+    return false
+  end
+  local edited = {}
+  for _, c in ipairs(review.comments) do
+    if c.edited then
+      edited[#edited + 1] = c -- after the others: it fits any comment on its path
+    else
+      local body = normalized_body(c.body)
+      local found = take(function(l)
+        return l.path == c.path and l.body == body
+      end)
+      if not found then
+        return false
+      end
+    end
+  end
+  return vim.iter(edited):all(function(c)
+    return take(function(l)
+      return l.path == c.path
+    end)
+  end)
+end
+
 ---Whether GitHub holds the review of a recorded submission (AD-5, AS-051).
 ---  posted:  the first review authored by the recorded login (any case), on the recorded commit, in a state
----           its event posts, with the recorded body (after normalized_body) and inline count, submitted at or
+---           its event posts, with the recorded body (after normalized_body), inline count and comments
+---           (same_comments: two short reviews minutes apart often differ in nothing else), submitted at or
 ---           after started_at - 5 min
 ---  unsure:  none is, but `unread` of the login's reviews could not be read and may be it: each was submitted
 ---           at or after that time, or at one that could not be read either
@@ -411,6 +462,7 @@ function M.match(record, mine)
       and r.submitted_at ~= nil
       and r.submitted_at >= earliest
       and normalized_body(r.body) == body
+      and same_comments(record, r)
     then
       return { kind = "posted", review = r }
     end
@@ -462,6 +514,9 @@ function M.record_of(id, plan, doc, started_at, submit_ms)
     typed = plan.typed,
     body = plan.body_final,
     inline_count = #plan.inline,
+    comments = vim.tbl_map(function(t)
+      return { path = t.path, body = t.body }
+    end, plan.inline),
     draft_revs = revs,
     fingerprint = plan.fingerprint,
     started_at = started_at,
@@ -500,12 +555,15 @@ local function live_sent(record, doc)
 end
 
 ---What an unmatched submission past its settle window becomes (AD-6, FR-035): the drafts it sent, planned
----again with its event and typed body, in a replace claim. The recorded event is decided first, so the
----caller asks with no `placeable`, reads it only on `needs_placeable`, and asks again.
+---again with its event and typed body, in a replace claim. Whose review it is and its event are decided first, so
+---the caller asks with no `placeable`, reads it only on `needs_placeable`, and asks again.
 ---@param input lookout.ReplacementInput
 ---@return lookout.Replacement
 function M.replacement(input)
   local target, old, doc, placeable = input.target, input.old, input.doc, input.placeable
+  if input.viewer:lower() ~= old.login:lower() then
+    return { kind = "other_account" }
+  end
   local choice = M.permitted_for(target, old.login, old.event)
   if not choice then
     return { kind = "unofferable" }

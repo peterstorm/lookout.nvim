@@ -88,6 +88,26 @@ describe("markdown", function()
     }, threads().markdown(t))
   end)
 
+  it("ends with how many of its comments are not shown and where to read them, so a cut thread never looks whole", function()
+    local cut = thread("t", on_lines(40), { comments = { comment("c1", "alice", "why?") } })
+    local whole = threads().markdown(cut)
+    for n, says in pairs({ [1] = "1 more comment is not shown here", [138] = "138 more comments are not shown here" }) do
+      local lines = threads().markdown(vim.tbl_extend("force", cut, { unread = n }))
+      eq(whole, vim.list_slice(lines, 1, #whole))
+      eq({ "", "---", "", says .. "; read the thread on GitHub: https://github.com/o/r/pull/7#discussion_r1" }, vim.list_slice(lines, #whole + 1))
+    end
+  end)
+
+  it("with_reply puts the posted reply at the end, once: a read of the threads may have brought it already", function()
+    local t = thread("t", on_lines(40), { comments = { comment("c1", "alice", "why?") } })
+    local reply = comment("c2", "bob", "because")
+    local once = threads().with_reply(t, reply)
+    eq({ "c1", "c2" }, vim.tbl_map(function(c)
+      return c.id
+    end, once.comments))
+    eq({ 1, once }, { #t.comments, threads().with_reply(once, reply) })
+  end)
+
   it("headers a resolved, a range, a LEFT, a file-level and an outdated thread (AS-040)", function()
     local md = threads().markdown
     eq("# src/auth.lua:52 (RIGHT) · resolved", md(thread("t", on_lines(52), { resolved = true }))[1])

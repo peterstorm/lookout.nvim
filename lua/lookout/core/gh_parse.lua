@@ -49,6 +49,7 @@ local time = require("lookout.core.time")
 ---One page of a PR's review threads (LookoutReviewThreads).
 ---@class lookout.ThreadsPage
 ---@field threads lookout.Thread[]
+---@field unread integer        the page's threads that could not be read
 ---@field next_cursor string?
 
 ---A gh run that exited non-zero, as shell/process.lua answers it.
@@ -673,7 +674,7 @@ local function anchor(node)
   return nil, "line, startLine or diffSide is malformed"
 end
 
----The thread's comments, oldest first. A failed reply is dropped; a failed opener drops the thread, so
+---The thread's comments, oldest first, without those that could not be read. A failed opener fails the thread, so
 ---the first comment is always the thread's opener and the list is never empty.
 ---@param nodes any
 ---@param dropped lookout.GhDropped[]
@@ -715,9 +716,12 @@ local function thread(node, dropped)
   end
   -- GitHub answers a thread's first 100 comments; the rest are reported, so a cut thread never reads as whole
   local total, read = at(node, "comments", "totalCount"), #list(nodes)
-  if is_integer(total) and total > read then
-    drop(dropped, "comment", t.id, ("%d of the thread's %d comments were not read: the answer holds the first %d"):format(total - read, total, read))
+  local cut = is_integer(total) and math.max(total - read, 0) or 0
+  if cut > 0 then
+    drop(dropped, "comment", t.id, ("%d of the thread's %d comments were not read: the answer holds the first %d"):format(cut, total, read))
   end
+  local unread = cut + read - #t.comments
+  t.unread = unread > 0 and unread or nil
   return t
 end
 
@@ -734,16 +738,17 @@ function M.threads_page(stdout)
   if not cursor_ok then
     return result.err(fetch_failed(OP.threads, "a next page without its cursor"))
   end
-  local threads, dropped = {}, {}
+  local threads, unread, dropped = {}, 0, {}
   for _, node in ipairs(connection.nodes) do
     local t, why = thread(node, dropped)
     if t then
       threads[#threads + 1] = t
     else
+      unread = unread + 1
       drop(dropped, "thread", at(node, "id"), why)
     end
   end
-  return parsed({ threads = threads, next_cursor = cursor }, dropped)
+  return parsed({ threads = threads, unread = unread, next_cursor = cursor }, dropped)
 end
 
 -- My reviews (AD-5) ----------------------------------------------------------------------------------------------
@@ -752,6 +757,21 @@ end
 ---state to, core/gh_mutation.lua's posted_review included.
 ---@type table<lookout.GhReviewState, true>
 M.REVIEW_STATES = { PENDING = true, COMMENTED = true, APPROVED = true, CHANGES_REQUESTED = true, DISMISSED = true }
+
+---The comments of a review that can be read, for submit.match to compare: one that cannot be, or lies past the
+---first 100, is only in the review's count.
+---@param nodes any
+---@return lookout.ReviewComment[]
+function M.review_comments(nodes)
+  local out = {}
+  for _, node in ipairs(list(nodes)) do
+    local path, body = at(node, "path"), at(node, "body")
+    if type(path) == "string" and type(body) == "string" then
+      out[#out + 1] = { path = path, body = body, edited = type(node.lastEditedAt) == "string" }
+    end
+  end
+  return out
+end
 
 ---@type lookout.GhSpec
 local REVIEW = {
@@ -777,6 +797,13 @@ local REVIEW = {
     "comments",
     function(v)
       return F.count(at(v, "totalCount"))
+    end,
+  },
+  {
+    "comments",
+    "comments",
+    function(v)
+      return true, M.review_comments(at(v, "nodes"))
     end,
   },
   { "submitted_at", "submittedAt", optional(F.time) },

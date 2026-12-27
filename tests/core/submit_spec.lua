@@ -70,6 +70,17 @@ end
 
 -- Drafts ------------------------------------------------------------------------------------------
 
+---The base side's code in DIFF, by path and line.
+local BASE_CODE = {
+  ["src/a.lua"] = { "l1", "l2", "l3", "l4", "l5", "l6", [19] = "l19", [20] = "l20", [21] = "l21", [22] = "old22", [23] = "l23", [24] = "l24", [25] = "l25" },
+  ["old.txt"] = { "x", "y", "z" },
+}
+
+---What a draft on `line` quotes: on the LEFT side the code DIFF has there, which submit.plan compares.
+local function code_at(path, side, line)
+  return side == "LEFT" and (BASE_CODE[path] or {})[line] or "code at " .. line
+end
+
 local function line_draft(id, path, line, opts)
   opts = opts or {}
   return {
@@ -79,7 +90,7 @@ local function line_draft(id, path, line, opts)
     side = opts.side or "RIGHT",
     commit = opts.commit or HEAD,
     line = line,
-    snapshot = opts.snapshot or { "code at " .. line },
+    snapshot = opts.snapshot or { code_at(path, opts.side, line) },
     body = opts.body or ("comment " .. id),
   }
 end
@@ -88,7 +99,7 @@ local function range_draft(id, path, range, opts)
   opts = opts or {}
   local snapshot = {}
   for l = range.first, range.last do
-    snapshot[#snapshot + 1] = "code at " .. l
+    snapshot[#snapshot + 1] = code_at(path, opts.side, l)
   end
   return {
     kind = "range",
@@ -250,6 +261,9 @@ local function summaries_of(response)
       state = node.state,
       body = node.body,
       inline_count = node.comments.totalCount,
+      comments = vim.tbl_map(function(c)
+        return { path = c.path, body = c.body, edited = c.lastEditedAt ~= vim.NIL }
+      end, node.comments.nodes),
       submitted_at = node.submittedAt ~= vim.NIL and epoch(node.submittedAt) or nil,
     }
   end, response.data.repository.pullRequest.reviews.nodes)
@@ -285,6 +299,9 @@ local function summary_of(r, fields)
     state = GH_STATE[r.event],
     body = r.body,
     inline_count = r.inline_count,
+    comments = vim.tbl_map(function(c)
+      return { path = c.path, body = c.body, edited = false }
+    end, r.comments or {}),
     submitted_at = r.started_at + 2,
   }
   for k, v in pairs(fields or {}) do
@@ -436,9 +453,9 @@ end)
 describe("submit.placeable", function()
   it("is every line of every -U3 hunk, context included, per side", function()
     local got = placeable()
-    eq({ LEFT = union(set(1, 6), set(19, 25)), RIGHT = union(set(1, 7), set(20, 27)) }, got["src/a.lua"])
+    eq({ LEFT = BASE_CODE["src/a.lua"], RIGHT = union(set(1, 7), set(20, 27)) }, got["src/a.lua"], "the base side with its code")
     eq({ LEFT = {}, RIGHT = set(1, 2) }, got["docs/new.md"])
-    eq({ LEFT = set(1, 3), RIGHT = {} }, got["old.txt"])
+    eq({ LEFT = BASE_CODE["old.txt"], RIGHT = {} }, got["old.txt"])
   end)
 
   it("names a binary file, with no placeable line", function()
@@ -463,7 +480,7 @@ describe("submit.placeable", function()
       "-x",
       "+y",
     }, "\n"))
-    eq({ ["b.lua"] = { LEFT = set(4, 4), RIGHT = set(4, 4) } }, submit.placeable(files))
+    eq({ ["b.lua"] = { LEFT = { [4] = "x" }, RIGHT = set(4, 4) } }, submit.placeable(files))
   end)
 end)
 
@@ -558,6 +575,8 @@ describe("submit.plan", function()
       { "a range leaving the hunk", range_draft("d1", "src/a.lua", R(26, 28)) },
       { "the wrong side", line_draft("d1", "docs/new.md", 1, { side = "LEFT" }) },
       { "a file outside the diff", line_draft("d1", "src/b.lua", 1) },
+      { "a LEFT line that holds other code since the PR's base changed", line_draft("d1", "src/a.lua", 4, { side = "LEFT", snapshot = { "older base" } }) },
+      { "a LEFT range one line of which does", range_draft("d1", "src/a.lua", R(20, 22), { side = "LEFT", snapshot = { "l20", "l21", "older base" } }) },
       { "a draft written at another commit", line_draft("d1", "src/a.lua", 4, { commit = OLDER }) },
       -- the same suggestion at HEAD goes inline ("gives an inline suggestion GitHub's suggestion block")
       { "a suggestion written at another commit", suggestion_draft("d1", "src/a.lua", R(4, 4), { "new4()" }, "", OLDER) },
@@ -890,6 +909,64 @@ describe("submit.match", function()
     end
   end)
 
+  ---A record that sent `comments`, each `{ path, body }`.
+  local function sent(comments)
+    return record({
+      body = "",
+      inline_count = #comments,
+      comments = vim.tbl_map(function(c)
+        return { path = c[1], body = c[2] }
+      end, comments),
+    })
+  end
+
+  it("tells two reviews alike in all but their comments apart, whatever order GitHub lists them in", function()
+    local r = sent({ { "a.lua", "nit" }, { "b.lua", "typo" } })
+    local function with(...)
+      return { summary_of(r, { comments = { ... } }) }
+    end
+    local function c(path, body, edited)
+      return { path = path, body = body, edited = edited or false }
+    end
+    eq("PRR_1", matched(r, with(c("b.lua", "typo\r\n"), c("a.lua", "nit"))).id)
+    eq(nil, matched(r, with(c("a.lua", "nit"), c("b.lua", "another"))), "another text")
+    eq(nil, matched(r, with(c("a.lua", "nit"), c("c.lua", "typo"))), "another file")
+    eq(nil, matched(r, with(c("a.lua", "nit"), c("a.lua", "nit"))), "one of them twice")
+    eq("PRR_1", matched(r, with(c("b.lua", "typo, reworded on GitHub", true), c("a.lua", "nit"))).id, "edited since")
+    eq(nil, matched(r, with(c("c.lua", "typo", true), c("a.lua", "nit"))), "edited, on another file")
+    eq("PRR_1", matched(r, with(c("a.lua", "nit"))).id, "the other was not read")
+  end)
+
+  it("goes by the count alone for a record stored before it held its comments", function()
+    local r = record()
+    eq("PRR_1", matched(r, { summary_of(r, { comments = { { path = "a.lua", body = "any", edited = false } } }) }).id)
+  end)
+
+  it("property: a review holding what was sent is found, in any order, edited or partly unread; one text never sent loses it", function()
+    property(function(rand)
+      local comments = {}
+      for i = 1, rand(1, 6) do
+        comments[i] = { ({ "a.lua", "b.lua" })[rand(1, 2)], ({ "nit", "typo", "why?" })[rand(1, 3)] }
+      end
+      local r = sent(comments)
+      local read = {}
+      for _, c in ipairs(r.comments) do
+        if rand(0, 5) > 0 then
+          local edited = rand(0, 3) == 0
+          table.insert(read, rand(1, #read + 1), { path = c.path, body = edited and "reworded" or c.body, edited = edited })
+        end
+      end
+      return { record = r, read = read, spoil = rand(1, math.max(#read, 1)) }
+    end, function(c)
+      local s = summary_of(c.record, { comments = c.read })
+      eq(s, matched(c.record, { s }))
+      if c.read[c.spoil] then
+        s.comments[c.spoil] = { path = "a.lua", body = "never sent", edited = false }
+        eq(nil, matched(c.record, { s }))
+      end
+    end)
+  end)
+
   it("returns the first match, or nil for no reviews", function()
     local r = record()
     eq(nil, matched(r, {}))
@@ -968,6 +1045,15 @@ local function doc_with(drafts)
   return { schema = 1, key = { kind = "pr", n = 142 }, drafts = items, viewed = {}, notes = {}, refused = {}, submissions = {} }
 end
 
+---The comments a record of `plan` holds.
+local function sent_of(plan)
+  local out = {}
+  for i, t in ipairs(plan.inline) do
+    out[i] = { path = t.path, body = t.body }
+  end
+  return out
+end
+
 ---The record a first submission of `drafts` from `doc` stored: planned with `event` and `body`.
 local function submitted(drafts, doc, event, body)
   local submit = require("lookout.core.submit")
@@ -981,6 +1067,7 @@ local function submitted(drafts, doc, event, body)
     typed = body,
     body = plan.body_final,
     inline_count = #plan.inline,
+    comments = sent_of(plan),
     draft_revs = revs,
     fingerprint = plan.fingerprint,
   })
@@ -991,6 +1078,7 @@ local function input_of(old, doc, fields)
   local input = {
     target = OPEN,
     old = old,
+    viewer = old.login,
     doc = doc,
     placeable = { ok = true, value = placeable() },
     id = ID,
@@ -1050,6 +1138,7 @@ function oracle.record_of(id, plan, doc, started_at, submit_ms)
     typed = plan.typed,
     body = plan.body_final,
     inline_count = #plan.inline,
+    comments = sent_of(plan),
     draft_revs = revs,
     fingerprint = plan.fingerprint,
     started_at = started_at,
@@ -1060,6 +1149,9 @@ end
 function oracle.replacement(input)
   local submit = require("lookout.core.submit")
   local old, doc = input.old, input.doc
+  if input.viewer:upper() ~= old.login:upper() then
+    return { kind = "other_account" }
+  end
   local event = oracle.permitted_for(input.target, old)
   if not event then
     return { kind = "unofferable" }
@@ -1097,6 +1189,7 @@ describe("submit.record_of", function()
       typed = "Fine.",
       body = plan.body_final,
       inline_count = 1,
+      comments = { { path = "src/a.lua", body = "comment d1" } },
       draft_revs = { d1 = "r-d1", d2 = "r-d2" },
       fingerprint = plan.fingerprint,
       started_at = NOW,
@@ -1206,6 +1299,18 @@ describe("submit.replacement", function()
     end
   end)
 
+  it("AS-031: is other_account when gh is logged in as someone else than the review was written as, whatever else is wrong; the login's case does not matter", function()
+    local submit = require("lookout.core.submit")
+    local doc = doc_with({ INLINE })
+    local old = submitted({ INLINE }, doc, "APPROVE", "x")
+    for _, target in ipairs({ OPEN, merged_pr(user("alice")) }) do
+      for _, read in ipairs({ vim.NIL, { ok = false, error = READ_FAILED }, { ok = true, value = placeable() } }) do
+        eq({ kind = "other_account" }, submit.replacement(input_of(old, doc, { viewer = "carol", target = target, placeable = read })))
+      end
+    end
+    eq("replace", submit.replacement(input_of(old, doc, { viewer = "BOB" })).kind)
+  end)
+
   it("still replaces a Comment on a merged or closed PR", function()
     local submit = require("lookout.core.submit")
     local doc = doc_with({ INLINE })
@@ -1291,7 +1396,8 @@ describe("submit.replacement", function()
     property(function(rand)
       local case = random_case(rand)
       local target = with_head(rand(0, 1) == 1 and OPEN or targets[rand(1, #targets)], heads[rand(1, #heads)])
-      return input_of(case.old, case.since, { target = target, placeable = reads[rand(1, #reads)], submit_ms = rand(0, 90000) })
+      local viewer = ({ "bob", "Bob", "bob", "bob", "carol" })[rand(1, 5)]
+      return input_of(case.old, case.since, { viewer = viewer, target = target, placeable = reads[rand(1, #reads)], submit_ms = rand(0, 90000) })
     end, function(input)
       local before = vim.deepcopy(input)
       local got = submit.replacement(input)

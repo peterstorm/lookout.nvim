@@ -20,7 +20,7 @@
     "body": "$variables.body",
     "submittedAt": "$now",
     "commit": { "oid": "$variables.commitOID" },
-    "comments": { "totalCount": 0 },
+    "comments": { "totalCount": 0, "nodes": "$variables.threads" },
     "url": "https://github.com/lookout/demo/pull/142#pullrequestreview-${seq}"
   },
   "rejected": {

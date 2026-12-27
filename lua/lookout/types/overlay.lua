@@ -291,7 +291,7 @@
 ---@field fork_parent fun(cb: lookout.Callback<lookout.ForkParent?>)                        nil: not a fork
 ---@field open_prs fun(max_prs: integer, cb: lookout.Callback<lookout.PrIndex>)
 ---@field pr fun(number: integer, cb: lookout.Callback<lookout.PrDetail>)
----@field threads fun(number: integer, cb: lookout.Callback<lookout.Thread[]>)
+---@field threads fun(number: integer, cb: lookout.Callback<lookout.ReadThreads>)
 ---@field my_reviews fun(number: integer, login: string, cb: lookout.Callback<lookout.MyReviews>)
 ---@field commit_prs fun(sha: lookout.Sha, cb: lookout.Callback<lookout.PrRef[]>)
 ---@field reply fun(thread_id: string, body: string, cb: lookout.Callback<lookout.ThreadComment>)  the posted comment

@@ -332,6 +332,16 @@ function M.new(session, ports)
     return result.ok(alone.value and rescued.value or nil)
   end
 
+  ---Inside a flow: PR `n`'s rescued ref dropped, its commits held by a checkout that stands on them. Left behind, it
+  ---would start a later checkout at commits the PR has moved past.
+  ---@param n integer
+  local function drop_rescued(n)
+    local let_go = move_ref(refs().rescued(n), nil)
+    if not let_go.ok then
+      noticed(let_go)
+    end
+  end
+
   ---Inside a flow: git's entry of the gone checkout `c` dropped, the user's commits `mine` held by the rescued ref
   ---first.
   ---@param c lookout.checkouts.Checkout
@@ -375,6 +385,12 @@ function M.new(session, ports)
       local existing = checkout_of(found.value, n)
       if existing and not existing.gone then
         remember_at(existing, head)
+        local rescued = read_ref(refs().rescued(n))
+        if not rescued.ok then
+          noticed(rescued)
+        elseif rescued.value and rescued.value == existing.head then
+          drop_rescued(n) -- an add that failed (a post-checkout hook) can leave its checkout made
+        end
         return result.ok({ root = existing.dir })
       end
       local kept_commits = commits_to_keep(n, existing)
@@ -397,10 +413,7 @@ function M.new(session, ports)
       end
       remember_at(made, head)
       if mine then
-        local let_go = move_ref(refs().rescued(n), nil)
-        if not let_go.ok then
-          noticed(let_go)
-        end
+        drop_rescued(n)
       end
       return result.ok({ root = made.dir })
     end, cb)

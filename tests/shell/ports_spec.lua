@@ -174,7 +174,7 @@ local function plan_for(p)
       choice = permitted
     end
   end
-  local placeable = submit.placeable({ { path = "src/a.lua", hunks = { { old_start = 1, old_count = 3, new_start = 1, new_count = 4 } } } })
+  local placeable = submit.placeable({ { path = "src/a.lua", hunks = { { old_start = 1, old_count = 3, new_start = 1, new_count = 4, old_lines = { "1", "2", "3" } } } } })
   local drafts = {
     { kind = "line", id = "d1", path = "src/a.lua", side = "RIGHT", commit = core.head_oid, line = 2, snapshot = { "two" }, body = "first" },
   }

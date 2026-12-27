@@ -336,6 +336,7 @@ local SUBMISSION = record({
   { "typed", optional(P.text) },
   { "body", P.text },
   { "inline_count", P.count },
+  { "comments", optional(list_of(record({ { "path", P.repo_path }, { "body", P.text } }), "is not a list of comments")) },
   { "draft_revs", P.draft_revs },
   { "fingerprint", P.fingerprint },
   { "started_at", P.count },
