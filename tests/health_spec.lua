@@ -269,13 +269,15 @@ describe("health.report: private checkouts kept (FR-106)", function()
       { kind = "uncommitted", dir = DIR .. "142" },
       { kind = "commits", dir = DIR .. "151", head = OID },
       { kind = "unsaved", dir = DIR .. "160" },
+      { kind = "ignored", dir = DIR .. "171" },
     }))))
     local warnings = at(r, { "warn" })
-    eq(3, #warnings, vim.inspect(warnings))
+    eq(4, #warnings, vim.inspect(warnings))
     for i, want in ipairs({
       { dir = DIR .. "142", why = "uncommitted changes", cure = "commit them on a branch" },
       { dir = DIR .. "151", why = "its commits up to abababa are on no branch", cure = "git branch <name> " .. OID },
       { dir = DIR .. "160", why = "unsaved edits in Neovim", cure = "`:wall`" },
+      { dir = DIR .. "171", why = "files git ignores (such as a `.env`", cure = "move what you want to keep" },
     }) do
       local e = warnings[i]
       truthy(has(e.text, want.dir) and has(e.text, want.why), e.text)

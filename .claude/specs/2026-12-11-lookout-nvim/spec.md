@@ -140,10 +140,10 @@ questions, through relay.nvim, when relay is installed.
 
 **Acceptance Scenarios:**
 - AS-042: Given the cursor on a line (or a visual range), When I press `c`, Then a composer opens below the line, titled `path:range (side)` and showing up to 5 lines of the code. `S` opens the same composer prefilled as a suggestion with the selected lines, and `C` opens a file-level comment
-- AS-043: Given an open composer, When I save (`<C-s>` or `:w`), Then the draft is stored. Closing with `q` keeps the draft and `:q!` discards it. Commenting again on the same range resumes the existing draft
+- AS-043: Given an open composer, When I save (`<C-s>` or `:w`), Then the draft is stored. Closing with `q` keeps the draft and `:q!` discards it. A composer closed with nothing written keeps no draft. Commenting again on the same range resumes the existing draft
 - AS-044: Given saved drafts, When I quit Neovim and open the same PR review later from any worktree of the repository, Then every draft is present
 - AS-045: Given a draft on lines that a new push moved but did not change, When the review refreshes, Then the draft follows the lines without notice and shows a `↷` mark
-- AS-046: Given a draft on lines that a new push deleted, When the review refreshes, Then the draft moves to the panel's Outdated section with its original code quoted, where I can edit it, delete it, or post it as a file-level comment
+- AS-046: Given a draft on lines that a new push deleted, When the review refreshes, Then the draft moves to the panel's Outdated section with its original code quoted, where I can edit it, delete it, or turn it into a file-level comment, which keeps the quoted code and, for a suggestion, the lines it proposed
 
 ### US8: [P2] Submit a review exactly once
 
@@ -156,9 +156,9 @@ questions, through relay.nvim, when relay is installed.
 **Acceptance Scenarios:**
 - AS-047: Given 3 drafts, When I press `s` in the panel, Then a submit view lists the 3 drafts and a body editor and offers Comment, Approve and Request changes
 - AS-048: Given I authored the PR, or the PR is merged or closed without merging, When the submit view opens, Then Approve and Request changes are not offered
-- AS-049: Given one draft is on lines GitHub cannot place an inline comment on (outside the diff), When the submit view opens, Then before I confirm it shows that this draft will go into the review body as `path:line` with the quoted code, and after submission that text is in the review body
+- AS-049: Given one draft is on lines GitHub cannot place an inline comment on (outside the diff) or on a whole file, When the submit view opens, Then before I confirm it shows that this draft will go into the review body as `path:line` with the quoted code, and after submission that text is in the review body
 - AS-050: Given GitHub rejects the submission, When the response arrives, Then nothing was posted (all or nothing), every draft is still stored, and the reason is shown for each rejected thread
-- AS-051: Given the submission's outcome is unknown (timeout or lost connection), When I submit again, Then lookout first checks my reviews on the PR. If one matches the earlier attempt, it marks the drafts as submitted without posting. Otherwise it posts once
+- AS-051: Given the submission's outcome is unknown (timeout or lost connection), When I submit again, Then lookout first checks my reviews on the PR. If one matches the earlier attempt, it marks the drafts as submitted without posting. If some of my reviews cannot be read and may be that attempt, it posts nothing and says so. Otherwise it posts once
 - AS-052: Given a successful submission, When the success response arrives, Then the submitted drafts are cleared and the panel shows 0 pending
 
 ### US9: [P2] Find which PR introduced a line
@@ -314,12 +314,12 @@ questions, through relay.nvim, when relay is installed.
 
 - FR-050: System MUST show GitHub review threads on their lines, telling open, resolved and pending (draft) apart, with a peek and a full thread view
 - FR-051: System MUST post thread replies immediately and MUST let the user toggle a thread's resolved state. When GitHub refuses a reply or a resolve toggle, System MUST show one message with GitHub's reason, MUST keep a refused reply's text in the reply area and persist it like a draft (it survives restarts and can be retried or copied), and MUST show the resolved state GitHub actually has after a refused toggle
-- FR-052: System MUST support line, range, suggestion (prefilled with the selected lines) and file-level drafts. Saving and closing keep a draft, an explicit discard deletes it, and commenting again on the same range resumes its draft
-- FR-053: When the PR head changes, System MUST relocate every draft: one whose lines moved follows them and gets a "moved" mark; one whose lines are gone becomes outdated and is listed with its original code. An outdated draft can be edited, deleted or posted as a file-level comment. A draft MUST NOT be silently placed on different code
+- FR-052: System MUST support line, range, suggestion (prefilled with the selected lines) and file-level drafts. Saving and closing keep a draft unless it says nothing (no text and, for a suggestion, no change), an explicit discard deletes it, and commenting again on the same range resumes its draft
+- FR-053: When the PR head changes, System MUST relocate every draft: one whose lines moved follows them and gets a "moved" mark; one whose lines are gone becomes outdated and is listed with its original code. An outdated draft can be edited, deleted or posted as a file-level comment. A submission MUST place a draft that followed its lines on the lines it stands on now. A draft MUST NOT be silently placed on different code
 - FR-054: Submission MUST post all drafts and the body as one review with Comment, Approve or Request changes, all or nothing
 - FR-055: System MUST NOT offer Approve or Request changes on a PR the user authored, on a merged PR, or on a PR closed without merging. On a closed PR, Comment is the only submission option
-- FR-056: Before the user confirms, System MUST show which drafts GitHub cannot place inline. In the submitted review it MUST put each of them in the body as `path:line` with the quoted code. No draft may be lost
-- FR-057: System MUST clear drafts only after GitHub confirms success. After an unknown outcome it MUST check for the earlier review before posting again, so a review is never posted twice
+- FR-056: Before the user confirms, System MUST show which drafts GitHub cannot place inline. In the submitted review it MUST put each of them in the body as `path:line` with the quoted code, a comment on a whole file as `path` (GitHub takes none of those in a review, ADR-0033). No draft may be lost
+- FR-057: System MUST clear drafts only after GitHub confirms success. After an unknown outcome it MUST check for the earlier review before posting again, so a review is never posted twice. While it cannot tell whether the earlier review is there, it MUST NOT post
 - FR-058: On review targets with no PR, comments MUST be local notes that can be copied as markdown with `path:line` and quoted code
 
 **Merged code**
@@ -348,7 +348,7 @@ questions, through relay.nvim, when relay is installed.
 - FR-103: Downloaded PR content for PRs that are no longer open MUST be removed on the next refresh. A refresh MUST download content only for PRs whose head changed since the previous refresh
 - FR-104: Commit → PR lookups MUST be remembered permanently by commit: the PR that merged a commit never changes. A commit can enter further PRs, so a later answer is joined to the stored one
 - FR-105: A draft MUST keep, with it, enough of the code it was written against to quote that code when it becomes outdated
-- FR-106: Review state (drafts, viewed marks, local notes) of PRs that close or merge MUST be kept indefinitely, so merged-PR reviews keep their viewed marks and unsent drafts are never lost. On the first refresh after a PR closes or merges, System MUST remove that PR's private checkout automatically if that loses no work of the user's. A private checkout with uncommitted changes, with a file that has unsaved edits in the editor, or with commits that no branch, tag or other reference holds, MUST be kept and MUST be listed by the health check
+- FR-106: Review state (drafts, viewed marks, local notes) of PRs that close or merge MUST be kept indefinitely, so merged-PR reviews keep their viewed marks and unsent drafts are never lost. On the first refresh after a PR closes or merges, System MUST remove that PR's private checkout automatically if that loses no work of the user's. A private checkout with uncommitted changes, with files git ignores, with a file that has unsaved edits in the editor, or with commits that no branch, tag or other reference holds, MUST be kept and MUST be listed by the health check
 - FR-107: Local notes on targets with no PR MUST be copyable as markdown and MUST persist across sessions like drafts. They are found again by target: by commit SHA for a commit review; by branch for a branch review, where notes follow the code as the branch moves and notes whose lines are gone are listed as outdated (FR-053 rules); and by branch plus start point for a catch-up, until that catch-up is marked done
 
 ### Integration Requirements
@@ -474,7 +474,7 @@ Known risks and mitigation thoughts (not solutions):
 | A dropped connection during submission causes duplicates or lost work | High | Record the attempt before submitting and check GitHub before retrying; clear drafts only on confirmed success |
 | Several sessions or worktrees write the shared review state at once | Med | All-or-nothing writes plus item-by-item merge on every save (NFR-023); a same-draft conflict is reported to the losing session |
 | Repositories with hundreds of open PRs make refresh slow or the overlay noisy | Med | Configurable limit (default 200), most recently updated kept, hidden count shown in the health check and `:Review pick` (FR-010) |
-| Automatic removal of a private checkout loses the user's edits or commits in it | High | Only checkouts with no uncommitted changes and no commits held by nothing else are removed automatically; others are kept and listed by the health check (FR-106) |
+| Automatic removal of a private checkout loses the user's edits or commits in it | High | Only checkouts with no uncommitted changes, no ignored files and no commits held by nothing else are removed automatically; others are kept and listed by the health check (FR-106) |
 | Rebased PRs make an interdiff include unrelated base changes | Low | Say so explicitly in the review header |
 | GitHub cannot place some inline comments | Med | Move them into the review body with quoted code, and show this before confirmation |
 

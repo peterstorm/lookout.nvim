@@ -783,11 +783,12 @@ local REVIEW = {
 }
 
 ---LookoutMyReviews: the reviews `login` wrote on the PR (logins compare case-insensitively). A nil
----submitted_at is a review not yet submitted (PENDING). GitHub answers the newest 100; the older ones
----it leaves out are reported, so a cut answer never reads as whole.
+---submitted_at is a review not yet submitted (PENDING). One that could not be read is dropped and, unless
+---its author is someone else, listed in `unread`: it may be the review a submission asks about. GitHub
+---answers the newest 100; the older ones it leaves out are reported, so a cut answer never reads as whole.
 ---@param stdout string
 ---@param login string
----@return lookout.Result  Result<GhParsed<ReviewSummary[]>>
+---@return lookout.Result  Result<GhParsed<MyReviews>>
 function M.my_reviews(stdout, login)
   assert(type(login) == "string", "my_reviews needs the viewer's login")
   local decoded = decode(stdout)
@@ -797,11 +798,15 @@ function M.my_reviews(stdout, login)
     return result.err(answer_error(decoded, OP.my_reviews, "data.repository.pullRequest.reviews"))
   end
   local me = login:lower()
-  local reviews, dropped = {}, {}
+  local reviews, unread, dropped = {}, {}, {}
   for _, node in ipairs(nodes) do
     local review, why = record(node, REVIEW)
     if not review then
       drop(dropped, "review", at(node, "id"), why)
+      local author = at(node, "author", "login")
+      if type(author) ~= "string" or author:lower() == me then
+        unread[#unread + 1] = { submitted_at = time.parse_utc_lenient(at(node, "submittedAt")) }
+      end
     elseif review.author.kind == "user" and review.author.login:lower() == me then
       reviews[#reviews + 1] = review
     end
@@ -814,7 +819,7 @@ function M.my_reviews(stdout, login)
   elseif at(connection, "pageInfo", "hasPreviousPage") == true then
     drop(dropped, "review", number, ("older reviews were not read: the answer holds the newest %d"):format(read))
   end
-  return parsed(reviews, dropped)
+  return parsed({ reviews = reviews, unread = unread }, dropped)
 end
 
 -- The PRs of a commit (FR-060, FR-104) ---------------------------------------------------------------------------

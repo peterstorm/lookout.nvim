@@ -243,19 +243,16 @@ function M.new(objects, ports)
     return loaded and loaded.doc
   end
 
-  ---Applies `changes` to the tab's document; `after` runs once they are stored.
+  ---Applies `changes` to the tab's document; `after` runs once they are stored, with the tab still open. A save
+  ---that failed is said also when the tab closed meanwhile: what the user wrote is then nowhere.
   ---@param t lookout.comments.Tab
   ---@param changes lookout.DocChange[]
   ---@param after fun()?
   local function apply(t, changes, after)
-    run(t, function()
-      local r = async.await(function(cb)
-        t.h.state:apply(changes, cb)
-      end)
+    t.h.state:apply(changes, function(r)
       if not r.ok then
-        return report(r.error)
-      end
-      if after then
+        report(r.error)
+      elseif after and t.h.current() then
         after()
       end
     end)
@@ -406,10 +403,19 @@ function M.new(objects, ports)
     t.signed = signed
   end
 
+  ---The tab's document as a submission takes it: its drafts on the lines of the PR's head they stand on now
+  ---(drafts.follow). The placements are read first, the document as that read ended.
+  ---@param t lookout.comments.Tab
+  ---@return lookout.ReviewDoc
+  local function doc_to_send(t)
+    local placed = placed_items(t).drafts
+    return drafts.follow(assert(doc_of(t), "a review tab's document is loaded"), placed, t.h.target.pr.head_oid)
+  end
+
   -- The composer (AS-042, AS-043) -----------------------------------------------------------------------------
 
   ---Opens the composer on `d`; its save and q hand the text to `store`. `stored`: `d` is in the document,
-  ---so :q! has something to delete.
+  ---so :q! has something to delete. A text that says nothing is not kept: what was stored of it goes.
   ---@param t lookout.comments.Tab
   ---@param d lookout.Draft
   ---@param at lookout.ComposerAnchor
@@ -417,19 +423,21 @@ function M.new(objects, ports)
   ---@param store fun(text: lookout.Draft)  `d` with the composer's text
   local function open_composer(t, d, at, stored, store)
     local tab = t.h.tab
-    local function keep(lines)
-      stored = true
-      store(drafts.with_text(d, lines))
+    local function discard()
+      if stored then
+        stored = false
+        self:discard(tab, d.id)
+      end
     end
-    view.composer.open(drafts.composer_model(d), at, {
-      save = keep,
-      keep = keep,
-      discard = function()
-        if stored then
-          self:discard(tab, d.id)
-        end
-      end,
-    })
+    local function keep(lines)
+      local text = drafts.with_text(d, lines)
+      if drafts.is_blank(text) then
+        return discard()
+      end
+      stored = true
+      store(text)
+    end
+    view.composer.open(drafts.composer_model(d), at, { save = keep, keep = keep, discard = discard })
   end
 
   ---@param t lookout.comments.Tab
@@ -636,7 +644,7 @@ function M.new(objects, ports)
   ---@param record lookout.SubmissionRecord
   local function posted(t, record)
     t.h.note_review_work()
-    if submit.holds_body(record, t.body) then
+    if record.typed == t.body then
       t.body = ""
     end
     local line = ("lookout: the review on PR #%d was posted"):format(record.pr)
@@ -646,6 +654,9 @@ function M.new(objects, ports)
     end
     step(t, { kind = "clear" })
     notify(line, INFO)
+    run(t, function() -- its comments are threads now; a flow of its own, so s need not wait for it
+      read_threads(t)
+    end)
   end
 
   ---Settles rejected, saying `line`, why nothing was posted, and with it that the record stayed when its settle
@@ -763,7 +774,7 @@ function M.new(objects, ports)
       local event = choice.event:lower():gsub("_", " ")
       return notify(("lookout: PR #%d no longer takes the chosen event (%s), so nothing was sent; s offers what it takes now, your text kept"):format(pr.number, event), WARN)
     end
-    local doc = assert(doc_of(t), "a review tab's document is loaded")
+    local doc = doc_to_send(t)
     local plan = submit.plan(live_values(doc.drafts), placeable.value, choice, body, at.value)
     local record = submit.record_of(ports.new_id(), plan, doc, ports.now(), ports.config.timeouts.submit_ms)
     claim_and_send(t, { kind = "new", record = record }, plan)
@@ -772,28 +783,30 @@ function M.new(objects, ports)
   ---Past the window with no review found, `old` becomes what submit.replacement answers: replaced in one
   ---claim and its drafts sent once; settled rejected, nothing posted and every draft kept, when the target no
   ---longer offers its event; or left live when the drafts cannot be placed. It is asked first without the
-  ---placeable lines, so they are read only when its answer needs them, and again with the document and clock
-  ---as the read ended.
+  ---placeable lines, so they are read only when its answer needs them, and again with the document (its
+  ---drafts on the head's lines) and clock as the reads ended.
   ---@param t lookout.comments.Tab
   ---@param old lookout.SubmissionRecord
   local function replace(t, old)
     local id = ports.new_id()
+    ---@param doc lookout.ReviewDoc
     ---@param placeable lookout.Result<lookout.submit.Placeable>?
     ---@return lookout.Replacement
-    local function ask(placeable)
+    local function ask(doc, placeable)
       return submit.replacement({
         target = t.h.target,
         old = old,
-        doc = assert(doc_of(t), "a review tab's document is loaded"),
+        doc = doc,
         placeable = placeable,
         id = id,
         now = ports.now(),
         submit_ms = ports.config.timeouts.submit_ms,
       })
     end
-    local answer = ask(nil)
+    local answer = ask(assert(doc_of(t), "a review tab's document is loaded"), nil)
     if answer.kind == "needs_placeable" then
-      answer = ask(placeable_of(t.h.target.pr))
+      local placeable = placeable_of(t.h.target.pr)
+      answer = ask(doc_to_send(t), placeable)
     end
     if answer.kind == "replace" then
       return claim_and_send(t, answer.claim, answer.plan)
@@ -807,7 +820,8 @@ function M.new(objects, ports)
   end
 
   ---s with a live record (AS-051): the viewer's reviews first. A match settles posted; no match ends
-  ---inside the record's window (nothing sent) or, past it, replaces the record.
+  ---inside the record's window (nothing sent) or, past it, replaces the record. While one of the reviews could
+  ---not be read and may be it, nothing is sent and the record stays: it could be posted twice.
   ---@param t lookout.comments.Tab
   ---@param record lookout.SubmissionRecord
   local function reconcile(t, record)
@@ -818,9 +832,15 @@ function M.new(objects, ports)
     if not r.ok then
       step(t, { kind = "reconcile_failed" })
       return report(r.error)
-    elseif submit.match(record, r.value) then
+    end
+    local found = submit.match(record, r.value)
+    if found.kind == "posted" then
       step(t, { kind = "match" })
       return posted(t, record)
+    elseif found.kind == "unsure" then
+      step(t, { kind = "reconcile_failed" })
+      local which = found.unread == 1 and "one of your reviews" or ("%d of your reviews"):format(found.unread)
+      return notify(("lookout: %s on PR #%d could not be read and may be the one sent before, so nothing was sent; look at the PR on GitHub (:Lookout log says what could not be read)"):format(which, record.pr), WARN)
     end
     local unmatched = unmatched_step(t, queried_at)
     if unmatched.next == "replace" then
@@ -850,10 +870,10 @@ function M.new(objects, ports)
     if not placeable.ok then
       return report(placeable.error)
     end
+    local doc = doc_to_send(t)
     if t.submission.kind == "running" then
       return -- an earlier s opened a view, already confirmed: a second would offer what is being sent
     end
-    local doc = assert(doc_of(t), "a review tab's document is loaded")
     local plan = submit.plan(live_values(doc.drafts), placeable.value, events[1], "", at.value)
     local model = {
       pr = pr.number,

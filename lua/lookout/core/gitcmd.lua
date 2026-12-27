@@ -561,13 +561,14 @@ function M.off_refs(oid)
   end)
 end
 
----The status of the private worktree at `dir`, NUL-separated: empty output means clean.
+---The status of the private worktree at `dir`, NUL-separated: its changes, its untracked files, and what git
+---ignores (a wholly ignored directory as one entry, its files not listed). Empty output means clean.
 ---@param common string
 ---@param dir string
 ---@return lookout.Result<lookout.GitCmd>
 function M.status_porcelain(common, dir)
   return command("status_porcelain", { { "dir", worktree_dir, { common = common, dir = dir } } }, function(v)
-    return { "-C", v[1], "status", "--porcelain=v1", "-z", "--untracked-files=all" }
+    return { "-C", v[1], "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching" }
   end)
 end
 

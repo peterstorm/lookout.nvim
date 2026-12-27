@@ -88,6 +88,7 @@ local function gen_record(rand)
     pr = rand(1, 5000),
     commit = ("%040x"):format(rand(0, 2 ^ 31)),
     event = pick(rand, { "COMMENT", "APPROVE", "REQUEST_CHANGES" }),
+    typed = "looks good",
     body = "looks good",
     inline_count = rand(0, 20),
     draft_revs = { ["d-" .. rand(1, 99)] = "r" .. rand(1, 99) },

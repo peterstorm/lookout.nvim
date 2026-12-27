@@ -385,6 +385,7 @@ local function record(id, doc, ids)
     pr = KEY.n,
     commit = SHA,
     event = "COMMENT",
+    typed = "",
     body = "",
     inline_count = #ids,
     draft_revs = draft_revs,

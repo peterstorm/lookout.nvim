@@ -52,8 +52,8 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `inline` | `translate`, `line_in` | `shell/file_pane.lua`, `orchestrator/review.lua` |
 | `content` (new) | `of_buffer`, `text` | `orchestrator/review.lua` |
 | `compose` (new) | where a comment may be written: `origin`, `refusal`, `on_file`, `unanchored` | `orchestrator/comments.lua` |
-| `drafts`, `notes` | which item a key resumes, and a note's start, save and rebase (`resume`, `start`, `as_draft`, `follow`) | `orchestrator/comments.lua` |
-| `submit` | `record_of`, `replacement` (ADR-0005), `holds_body` | `orchestrator/comments.lua` |
+| `drafts`, `notes` | which item a key resumes, and a note's start, save and rebase (`resume`, `start`, `as_draft`, `follow`); what a composer keeps and what a submission takes (`drafts.is_blank`, `drafts.follow`) | `orchestrator/comments.lua` |
+| `submit` | `record_of`, `match`, `replacement` (ADR-0005) | `orchestrator/comments.lua` |
 
 The same rule covers placement (`core/placement.lua`, ADR-0031, `0031-one-placement-rule-and-the-item-drift.md`) and hunk derivation (`drift.changes` and `hunks.from_lines`, ADR-0006).
 

@@ -333,6 +333,7 @@ local SUBMISSION = record({
   { "pr", P.pr },
   { "commit", P.sha },
   { "event", P.event },
+  { "typed", optional(P.text) },
   { "body", P.text },
   { "inline_count", P.count },
   { "draft_revs", P.draft_revs },
@@ -343,10 +344,13 @@ local SUBMISSION = record({
 
 function VALUE.submissions(node)
   local ok, r = SUBMISSION(node)
-  if ok and r.settle_until <= r.started_at then
+  if not ok then
+    return false, r
+  elseif r.settle_until <= r.started_at then
     return false, "settle_until is not after started_at"
   end
-  return ok, r
+  r.typed = r.typed or r.body -- a record from before `typed`: all of its body is kept
+  return true, r
 end
 
 -- Items and sections -------------------------------------------------------------------------------------
@@ -445,11 +449,16 @@ function M.describe_dropped(path, d)
   return ("store %s dropped %s %s: %s"):format(path, d.section, d.id, d.reason)
 end
 
----The sections a warning names, with what it calls one item: they hold text the user wrote for a review.
----@type { section: lookout.StoreSection, one: string }[]
-local WRITTEN = { { section = "drafts", one = "draft" }, { section = "notes", one = "note" } }
+---The sections a warning names, with what it calls one item, several and all of them: they hold text the
+---user wrote for a review.
+---@type { section: lookout.StoreSection, one: string, many: string, all: string }[]
+local WRITTEN = {
+  { section = "drafts", one = "draft", many = "drafts", all = "its whole drafts section" },
+  { section = "notes", one = "note", many = "notes", all = "its whole notes section" },
+  { section = "refused", one = "unsent reply", many = "unsent replies", all = "all its unsent replies" },
+}
 
----The one line telling the user that drafts or notes in the review file at `path` could not be read, so
+---The one line telling the user that text they wrote in the review file at `path` could not be read, so
 ---that they can copy the file before the next write leaves them out, or (`erased`) that a write just did.
 ---Nil when `dropped` names none.
 ---@param path string
@@ -466,7 +475,7 @@ function M.describe_unread(path, dropped, erased)
       end
     end
     if count > 0 then
-      what[#what + 1] = whole and ("its whole %s section"):format(w.section) or ("%d %s"):format(count, count == 1 and w.one or w.section)
+      what[#what + 1] = whole and w.all or ("%d %s"):format(count, count == 1 and w.one or w.many)
     end
   end
   if #what == 0 then
@@ -474,7 +483,8 @@ function M.describe_unread(path, dropped, erased)
   end
   local line = erased and "lookout: could not read %s in %s; a write to that file just erased what it could not read (:Lookout log says why)"
     or "lookout: cannot read %s in %s; the next write to that file erases what it cannot read, so copy the file first (:Lookout log says why)"
-  return line:format(table.concat(what, " and "), text.single_line(text.sanitize(path)))
+  local named = #what > 2 and table.concat(what, ", ", 1, #what - 1) .. " and " .. what[#what] or table.concat(what, " and ")
+  return line:format(named, text.single_line(text.sanitize(path)))
 end
 
 ---The parsed items of a review document's section, each bad one reported in `dropped`.

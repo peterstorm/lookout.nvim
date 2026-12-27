@@ -39,8 +39,8 @@ local M = {}
 ---GitPort's methods (types/overlay.lua).
 local GIT_METHODS = {
   "blame_line", "check_attr", "delete_ref", "diff", "diff_files", "facts", "fetch", "hash_object", "is_ancestor",
-  "is_clean", "list_refs", "log", "merge_base", "on_a_ref", "read_ref", "resolve_rev", "rev_list_count", "show",
-  "update_ref", "worktree_add", "worktree_list", "worktree_remove",
+  "list_refs", "log", "merge_base", "on_a_ref", "read_ref", "resolve_rev", "rev_list_count", "show", "update_ref",
+  "worktree_add", "worktree_list", "worktree_remove", "worktree_state",
 }
 
 ---GhPort's methods (types/overlay.lua).
@@ -51,8 +51,8 @@ local GH_METHODS = {
 
 ---LocalGitPort's methods (types/overlay.lua): no object read and no fetch (AD-22).
 local LOCAL_METHODS = {
-  "delete_ref", "facts", "hash_object", "is_clean", "on_a_ref", "read_ref", "resolve_rev", "update_ref",
-  "worktree_add", "worktree_list", "worktree_remove",
+  "delete_ref", "facts", "hash_object", "on_a_ref", "read_ref", "resolve_rev", "update_ref", "worktree_add",
+  "worktree_list", "worktree_remove", "worktree_state",
 }
 
 ---One line the log kept, and when.

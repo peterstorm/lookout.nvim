@@ -29,7 +29,6 @@ local LOCAL_METHODS = {
   "delete_ref",
   "facts",
   "hash_object",
-  "is_clean",
   "on_a_ref",
   "read_ref",
   "resolve_rev",
@@ -37,11 +36,12 @@ local LOCAL_METHODS = {
   "worktree_add",
   "worktree_list",
   "worktree_remove",
+  "worktree_state",
 }
 local GIT_METHODS = {
   "blame_line", "check_attr", "delete_ref", "diff", "diff_files", "facts", "fetch", "hash_object", "is_ancestor",
-  "is_clean", "list_refs", "log", "merge_base", "on_a_ref", "read_ref", "resolve_rev", "rev_list_count", "show",
-  "update_ref", "worktree_add", "worktree_list", "worktree_remove",
+  "list_refs", "log", "merge_base", "on_a_ref", "read_ref", "resolve_rev", "rev_list_count", "show", "update_ref",
+  "worktree_add", "worktree_list", "worktree_remove", "worktree_state",
 }
 local GH_METHODS = {
   "auth_status", "commit_prs", "fork_parent", "my_reviews", "open_prs", "pr", "reply", "set_resolved",

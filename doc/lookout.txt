@@ -371,6 +371,9 @@ now stands on resumes it; an outdated one opens from the panel (`<CR>`).
   `q`             keep the text and close
   `:q!`           discard the draft
 
+Nothing written, nothing kept: `q` in an empty composer, or in a suggestion
+left as it opened, stores no draft.
+
 On a PR, a comment is a draft anchored to the PR's pushed head, kept on disk
 until you submit it. When the code under a draft changes (a push, or your
 edits in a branch review), the draft follows it (shown `↷` moved) or, when
@@ -398,7 +401,7 @@ note is on the working tree, so `c` on the base's side is refused.
                                                             *lookout-threads*
 GitHub's review threads show as signs (`●` open, `✓` resolved, `✎` your
 draft). `K` peeks the threads on the line without taking the cursor; the
-peek closes when the cursor moves. `<CR>` on a thread in the panel opens
+peek closes when the cursor moves or leaves the window. `<CR>` on a thread in the panel opens
 the thread view: the conversation, and a reply area below it.
 `keys.views.thread`:
 
@@ -425,9 +428,11 @@ The review body you typed is kept while the review tab is open, whatever
 stops the submission, until a review holding it is posted.
 
 Only Comment is offered on your own PR and on merged or closed PRs. A draft
-GitHub cannot place on the diff goes into the review body as `path:line`
-with its code quoted; the summary lists those under "Into the body" before
-you confirm. GitHub takes a review whole or not at all: a rejection keeps
+written before a push goes on the line its code is on now. One GitHub cannot
+place on the diff goes into the review body as `path:line` with its code
+quoted, and a comment on a whole file as its path and text, since a GitHub
+review takes no comment on a file; the summary lists those under "Into the
+body" before you confirm. GitHub takes a review whole or not at all: a rejection keeps
 every draft and says why per thread.
 
 Submission is exactly once. Before posting, lookout records the submission
@@ -435,7 +440,9 @@ in the review file. When GitHub gives no answer (a timeout, a lost
 connection) the record stays: the next `s` first asks GitHub for your
 reviews on the PR and, finding the one sent, settles it without posting.
 If none is found it waits until the earlier request is surely over
-(`timeouts.submit_ms` rounded up, plus 30 seconds) and then posts once.
+(`timeouts.submit_ms` rounded up, plus 30 seconds) and then posts once. When
+one of your reviews cannot be read and may be the one sent, it posts nothing
+and says to look at the PR on GitHub.
 Each submission ends with one message: posted, rejected and why, not known
 yet, or not sent because another session changed the drafts or was first.
 
@@ -767,9 +774,10 @@ repository shares it:
                                                           *lookout-checkouts*
 A private checkout is removed when its PR is closed, after any review tab
 of it closed, unless that would lose work: one with uncommitted changes, with
-a file you edited in this Neovim and did not write, or standing on commits of
-yours that no branch, tag or remote branch holds, is kept, and
-|:checkhealth| lookout lists it and says how to keep the work.
+files git ignores (a `.env`, installed packages), with a file you edited in
+this Neovim and did not write, or standing on commits of yours that no
+branch, tag or remote branch holds, is kept, and |:checkhealth| lookout lists
+it and says how to keep the work.
 
                                                                *lookout-refs*
 Refs, under `refs/lookout/`; `<repo>` names the GitHub repository, so
@@ -809,12 +817,12 @@ line in |lookout-log|. The next write by any session that dropped the item
 parsed, so the item is erased from disk for good, and the session that
 wrote it is not told.
 
-When a draft or a note is dropped, lookout says so once per file, naming
-the file, so you can copy it before the next write. When the drop is first
-found by the write itself, the message says the item was erased. It is
-said again only after lookout has read the file with every draft and note
-intact. A dropped viewed mark or refused reply is in the log only. lookout
-keeps no copy of a dropped item.
+When a draft, a note or a reply not yet sent is dropped, lookout says so
+once per file, naming the file, so you can copy it before the next write.
+When the drop is first found by the write itself, the message says the item
+was erased. It is said again only after lookout has read the file with all
+of them intact. A dropped viewed mark is in the log only. lookout keeps no
+copy of a dropped item.
 
                                                                 *lookout-nfs*
 Locking ~

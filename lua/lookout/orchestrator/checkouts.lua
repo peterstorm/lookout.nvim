@@ -10,8 +10,9 @@
 --                         user's that such a gone one stood on are not lost: the new one stands there
 --                         (see rescued, below).
 --   cleanup_closed(open)  on refreshed: each checkout of a PR not in `open` is removed when that loses
---                         nothing, and kept when it has uncommitted changes, a file with unsaved edits in this
---                         Neovim (`:w` could not write it any more) or commits of the user's (below);
+--                         nothing, and kept when it has uncommitted changes, files git ignores (a `.env`),
+--                         a file with unsaved edits in this Neovim (`:w` could not write it any more) or
+--                         commits of the user's (below);
 --                         `kept` lists it, for the health check. One whose directory is gone holds no
 --                         change, so only its commits are asked for. One whose PR an open review tab pins
 --                         (objects:pinned) is skipped: the tab's buffers live there. The caller passes the
@@ -23,9 +24,10 @@
 --                         each with what removing it would lose. One leaves the list when it is removed
 --                         or its PR is open again; a failed probe or removal leaves its entry as it was.
 --
--- A checkout is removed only through git worktree remove, which refuses one that is not clean, but not one
--- whose detached HEAD is all that holds its commits: git would drop them. So a checkout stays while its HEAD
--- reaches a commit that no branch, tag, remote-tracking or lookout ref does (git.on_a_ref). The PR's own
+-- A checkout is removed only through git worktree remove, which refuses one with changes, but neither one with
+-- ignored files, which it deletes, nor one whose detached HEAD is all that holds its commits: git would drop
+-- them. So a checkout stays while it holds ignored files, or its HEAD reaches a commit that no branch, tag,
+-- remote-tracking or lookout ref does (git.on_a_ref). The PR's own
 -- commits must not count as the user's, though prune deletes the PR's refs once it closes and a squash merge
 -- leaves them on no branch: the checkout ref (core/refs) holds the last head of the PR its checkout was seen
 -- at (by create, and by each cleanup while the PR is open), and goes with the checkout. Without it (its
@@ -68,6 +70,10 @@ local M = {}
 ---@field gone boolean  git lists it, but its directory is gone from the disk
 
 -- Pure ----------------------------------------------------------------------------------------------
+
+---What a checkout that is not clean is kept as.
+---@type table<lookout.WorktreeState, "uncommitted" | "ignored">
+local KEPT_AS = { changed = "uncommitted", ignored = "ignored" }
 
 ---`pr` as a PR number, or a raise naming the caller's defect.
 ---@param pr unknown
@@ -278,13 +284,13 @@ function M.new(session, ports)
   ---@return lookout.Result<lookout.KeptCheckout?>
   local function remove_unless_lossy(c)
     if not c.gone then
-      local clean = async.await(function(answer)
-        git.is_clean(c.dir, answer)
+      local state = async.await(function(answer)
+        git.worktree_state(c.dir, answer)
       end)
-      if not clean.ok then
-        return clean
-      elseif not clean.value then
-        return result.ok({ kind = "uncommitted", dir = c.dir })
+      if not state.ok then
+        return state
+      elseif state.value ~= "clean" then
+        return result.ok({ kind = KEPT_AS[state.value], dir = c.dir })
       end
     end
     local commits = holds_commits(c.head)

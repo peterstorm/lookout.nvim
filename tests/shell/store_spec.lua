@@ -127,6 +127,7 @@ local function record(id, draft_revs)
     pr = 7,
     commit = SHA,
     event = "COMMENT",
+    typed = "",
     body = "",
     inline_count = 0,
     draft_revs = draft_revs or {},

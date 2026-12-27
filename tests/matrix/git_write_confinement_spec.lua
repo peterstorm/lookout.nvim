@@ -436,10 +436,10 @@ describe("sibling: shell/git.lua", function()
           return e.dir == dir
         end), "the private worktree is listed")
       end },
-      { "is_clean", function(cb)
-        port.is_clean(dir, cb)
+      { "worktree_state", function(cb)
+        port.worktree_state(dir, cb)
       end, function(v)
-        eq(true, v)
+        eq("clean", v)
       end },
       { "on_a_ref", function(cb)
         port.on_a_ref(head, cb)
@@ -470,8 +470,8 @@ describe("sibling: shell/git.lua", function()
       { "worktree_remove of the user's working tree", function(cb)
         port.worktree_remove(r.dir, cb)
       end, refused = "local_failed" },
-      { "is_clean of the user's working tree", function(cb)
-        port.is_clean(r.dir, cb)
+      { "worktree_state of the user's working tree", function(cb)
+        port.worktree_state(r.dir, cb)
       end, refused = "local_failed" },
     }
     -- every method of the adapter is driven, so each argv it can run is judged built by gitcmd

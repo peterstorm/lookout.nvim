@@ -37,9 +37,9 @@
 --   reply, set_resolved   the thread id and the reply body are strings; the resolved flag is a boolean
 --   submit_review         the event is a PermittedEvent; pr_id is a non-empty string (as submit.plan
 --                         refuses any other); commit is a full object id (path.sha); body_final is a
---                         string; each inline thread's kind is "lines" or "file", its path a repository
---                         path (path.repo_path) and its body a string, and a lines thread's side is LEFT
---                         or RIGHT and its range 1 <= first <= last (path.line_range)
+--                         string; each inline thread's path is a repository path (path.repo_path), its
+--                         body a string, its side LEFT or RIGHT and its range 1 <= first <= last
+--                         (path.line_range)
 --   every builder         the host cannot read as an option (gh_query.graphql)
 -- submit.plan builds every such plan, so a raise here means a hand-built or stale plan, which would
 -- otherwise reach GitHub as an invalid variable and come back as a late, opaque submit failure.
@@ -123,49 +123,29 @@ local SIDES = { LEFT = true, RIGHT = true }
 
 -- Review threads ---------------------------------------------------------------------------------------
 
--- submit_review's caller, counted from a build or from draft_thread: that function, vim.tbl_map,
--- submit_review, its caller. draft_thread tail-calls the build, so it leaves no frame of its own.
+-- submit_review's caller, counted from draft_thread: draft_thread, vim.tbl_map, submit_review, its caller.
 local THREAD_LEVEL = 4
 
----InlineThread kind -> GitHub's DraftPullRequestReviewThread for it, each field typed. A line range ends
----at `line` and, when it spans more than one line, starts at `startLine` on the same side; a file thread
----has no line.
----@type table<string, fun(t: lookout.InlineThread): table>
-local DRAFT_THREAD = {
-  lines = function(t)
-    local side = t.side
-    if not SIDES[side] then
-      error(("gh_mutation: the inline thread's side is not LEFT or RIGHT: %s"):format(vim.inspect(side)), THREAD_LEVEL)
-    end
-    local range = typed("inline thread's range", path.line_range(t.range), THREAD_LEVEL)
-    local draft = {
-      path = typed("inline thread's path", path.repo_path(t.path), THREAD_LEVEL),
-      body = text("inline thread's body", t.body, THREAD_LEVEL),
-      line = range.last,
-      side = side,
-    }
-    if range.first < range.last then
-      draft.startLine, draft.startSide = range.first, side
-    end
-    return draft
-  end,
-  file = function(t)
-    return {
-      path = typed("inline thread's path", path.repo_path(t.path), THREAD_LEVEL),
-      body = text("inline thread's body", t.body, THREAD_LEVEL),
-      subjectType = "FILE",
-    }
-  end,
-}
-
+---GitHub's DraftPullRequestReviewThread for an inline thread, each field typed. A line range ends at `line`
+---and, when it spans more than one line, starts at `startLine` on the same side.
 ---@param t lookout.InlineThread
 ---@return table
 local function draft_thread(t)
-  local build = DRAFT_THREAD[t.kind]
-  if not build then
-    error(("gh_mutation: InlineThread kind outside the closed set: %s"):format(tostring(t.kind)), THREAD_LEVEL)
+  local side = t.side
+  if not SIDES[side] then
+    error(("gh_mutation: the inline thread's side is not LEFT or RIGHT: %s"):format(vim.inspect(side)), THREAD_LEVEL)
   end
-  return build(t) -- a tail call: THREAD_LEVEL counts on it
+  local range = typed("inline thread's range", path.line_range(t.range), THREAD_LEVEL)
+  local draft = {
+    path = typed("inline thread's path", path.repo_path(t.path), THREAD_LEVEL),
+    body = text("inline thread's body", t.body, THREAD_LEVEL),
+    line = range.last,
+    side = side,
+  }
+  if range.first < range.last then
+    draft.startLine, draft.startSide = range.first, side
+  end
+  return draft
 end
 
 -- Mutations --------------------------------------------------------------------------------------------

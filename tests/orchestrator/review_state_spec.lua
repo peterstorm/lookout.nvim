@@ -46,6 +46,7 @@ local function record(id, draft_revs)
     pr = 7,
     commit = SHA,
     event = "COMMENT",
+    typed = "",
     body = "",
     inline_count = vim.tbl_count(draft_revs or {}),
     draft_revs = draft_revs or {},

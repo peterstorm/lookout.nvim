@@ -228,7 +228,7 @@ describe("gh_mutation.submit_review", function()
     eq("REQUEST_CHANGES", body_of(m().submit_review(HOST, plan_of({}, changes, "fix it"))).variables.event)
   end)
 
-  it("sends each inline thread in plan order: a line, a range with its start, a suggestion, a file", function()
+  it("sends each inline thread in plan order: a line, a range with its start, a suggestion", function()
     local suggestion = {
       kind = "suggestion", id = "d3", path = FILE, commit = HEAD, range = { first = 40, last = 41 },
       snapshot = { "a", "b" }, replacement = { "c" }, body = "try this",
@@ -244,9 +244,37 @@ describe("gh_mutation.submit_review", function()
       { path = FILE, body = "old side", line = 7, side = "LEFT" },
       { path = FILE, body = "this block", line = 23, side = "RIGHT", startLine = 20, startSide = "RIGHT" },
       { path = FILE, body = plan.inline[3].body, line = 41, side = "RIGHT", startLine = 40, startSide = "RIGHT" },
-      { path = FILE, body = "whole file", subjectType = "FILE" },
     }, threads)
     truthy(plan.inline[3].body:find("```suggestion", 1, true), "the suggestion block rides in its body")
+  end)
+
+  it("ADR-0033: sends a comment on a whole file in the body, for GitHub's review takes none as a thread", function()
+    local vars = body_of(m().submit_review(HOST, plan_of({ file_draft("d4", "whole file") }, nil, "Summary"))).variables
+    eq({ {}, ("Summary\n\n%s\nwhole file"):format(FILE) }, { vars.threads, vars.body })
+  end)
+
+  -- GitHub refuses the whole review for one field it does not know, and a stand-in for gh takes any: these are
+  -- the input fields of its public GraphQL schema (docs.github.com/graphql/reference/input-objects).
+  it("names only fields GitHub's AddPullRequestReviewInput and DraftPullRequestReviewThread have", function()
+    local REVIEW = { "clientMutationId", "pullRequestId", "commitOID", "body", "event", "comments", "threads" }
+    local THREAD = { "path", "line", "side", "startLine", "startSide", "body" }
+    local plan = plan_of({
+      line_draft("d1", 7, "LEFT", "a line"),
+      range_draft("d2", 20, 23, "RIGHT", "a range"),
+      file_draft("d3", "a file"),
+      { kind = "suggestion", id = "d4", path = FILE, commit = HEAD, range = { first = 40, last = 41 }, snapshot = { "a", "b" }, replacement = { "c" }, body = "" },
+    })
+    local sent = body_of(m().submit_review(HOST, plan))
+    local input = assert(sent.query:match("addPullRequestReview%(input: (%b{})%)"), sent.query)
+    for field in input:gmatch("([%w_]+):") do
+      truthy(vim.tbl_contains(REVIEW, field), "AddPullRequestReviewInput has no " .. field)
+    end
+    eq(3, #sent.variables.threads)
+    for _, t in ipairs(sent.variables.threads) do
+      for field in pairs(t) do
+        truthy(vim.tbl_contains(THREAD, field), "DraftPullRequestReviewThread has no " .. field)
+      end
+    end
   end)
 
   it("a range of one line is sent as a line, with no start", function()
@@ -281,14 +309,6 @@ describe("gh_mutation.submit_review", function()
       truthy(tostring(e):find("PermittedEvent", 1, true), name .. ": " .. tostring(e))
     end
     eq("COMMENT", body_of(m().submit_review(HOST, plan)).variables.event)
-  end)
-
-  it("raises on an inline thread kind outside the closed set (no plan builds one)", function()
-    local plan = plan_of({ line_draft("d1", 1, "RIGHT", "x") })
-    local odd = vim.tbl_extend("force", {}, plan, { inline = { vim.tbl_extend("force", {}, plan.inline[1], { kind = "hunk" }) } })
-    raises(function(mod)
-      mod.submit_review(HOST, odd)
-    end, "InlineThread kind")
   end)
 
   it("sends the plan's pr_id as pullRequestId, and nothing else names the PR", function()
@@ -340,17 +360,16 @@ describe("gh_mutation.submit_review", function()
     end
   end)
 
-  it("raises on an inline thread whose path is not a repository path, for either kind", function()
-    for _, plan in ipairs({ plan_of({ line_draft("d1", 3, "RIGHT", "x") }), plan_of({ file_draft("d1", "x") }) }) do
-      for _, bad in ipairs({ "", "/etc/passwd", "../up", "a//b", "-flag", "a\nb", 7 }) do
-        raises(function(mod)
-          mod.submit_review(HOST, forged_thread(plan, { path = bad }))
-        end, "path")
-      end
+  it("raises on an inline thread whose path is not a repository path", function()
+    local plan = plan_of({ line_draft("d1", 3, "RIGHT", "x") })
+    for _, bad in ipairs({ "", "/etc/passwd", "../up", "a//b", "-flag", "a\nb", 7 }) do
+      raises(function(mod)
+        mod.submit_review(HOST, forged_thread(plan, { path = bad }))
+      end, "path")
     end
   end)
 
-  it("raises on a lines thread whose range is not 1 <= first <= last", function()
+  it("raises on an inline thread whose range is not 1 <= first <= last", function()
     local plan = plan_of({ range_draft("d1", 2, 4, "RIGHT", "x") })
     for _, bad in ipairs({ { first = 0, last = 1 }, { first = 5, last = 4 }, { first = 1.5, last = 2 }, { first = 1 }, "1-2" }) do
       raises(function(mod)
@@ -359,7 +378,7 @@ describe("gh_mutation.submit_review", function()
     end
   end)
 
-  it("raises on a lines thread whose side is not LEFT or RIGHT, and on a thread body that is not a string", function()
+  it("raises on an inline thread whose side is not LEFT or RIGHT, and on a thread body that is not a string", function()
     local plan = plan_of({ line_draft("d1", 3, "RIGHT", "x") })
     for _, bad in ipairs({ "right", "BOTH", 1 }) do
       raises(function(mod)
@@ -369,25 +388,19 @@ describe("gh_mutation.submit_review", function()
     raises(function(mod)
       mod.submit_review(HOST, forged_thread(plan, { body = 42 }))
     end, "body")
-    raises(function(mod)
-      mod.submit_review(HOST, forged_thread(plan_of({ file_draft("d1", "x") }), { body = false }))
-    end, "body")
   end)
 
   it("blames submit_review's caller for every malformed field of a plan", function()
-    local lines, whole_file = plan_of({ range_draft("d1", 2, 4, "RIGHT", "x") }), plan_of({ file_draft("d1", "x") })
+    local lines = plan_of({ range_draft("d1", 2, 4, "RIGHT", "x") })
     local plans = {
       ["event"] = forged(lines, { event = { event = "COMMENT" } }),
       ["pull request id"] = forged(lines, { pr_id = "" }),
       ["commit"] = forged(lines, { commit = "main" }),
       ["final body"] = forged(lines, { body_final = 42 }),
-      ["kind"] = forged_thread(lines, { kind = "hunk" }),
       ["side"] = forged_thread(lines, { side = "BOTH" }),
       ["range"] = forged_thread(lines, { range = { first = 5, last = 4 } }),
-      ["path"] = forged_thread(lines, { path = "../up" }),
+      ["thread's path"] = forged_thread(lines, { path = "../up" }),
       ["thread's body"] = forged_thread(lines, { body = 42 }),
-      ["thread's path"] = forged_thread(whole_file, { path = "../up" }),
-      ["inline thread's body"] = forged_thread(whole_file, { body = 42 }),
     }
     local misblamed = {}
     for what, plan in pairs(plans) do
@@ -408,12 +421,12 @@ describe("gh_mutation.submit_review", function()
   end)
 
   it("sends the commit and every thread exactly as submit.plan built them", function()
-    local plan = plan_of({ range_draft("d1", 2, 4, "LEFT", "r"), file_draft("d2", "f") })
+    local plan = plan_of({ range_draft("d1", 2, 4, "LEFT", "r"), line_draft("d2", 6, "RIGHT", "l") })
     local vars = body_of(m().submit_review(HOST, plan)).variables
     eq(HEAD, vars.commitOID)
     eq({
       { path = FILE, body = "r", line = 4, side = "LEFT", startLine = 2, startSide = "LEFT" },
-      { path = FILE, body = "f", subjectType = "FILE" },
+      { path = FILE, body = "l", line = 6, side = "RIGHT" },
     }, vars.threads)
   end)
 end)
@@ -466,7 +479,6 @@ describe("gh_mutation: every mutation through gh_query's one encoding", function
         reply = any_string(rand),
         review = any_string(rand),
         line_body = any_string(rand),
-        file_body = any_string(rand),
         path = any_repo_path(rand),
         resolved = rand(1, 2) == 1,
       }
@@ -475,7 +487,6 @@ describe("gh_mutation: every mutation through gh_query's one encoding", function
       local toggle = mod.set_resolved(c.host, c.thread, c.resolved)
       local drafts = {
         { kind = "line", id = "d1", path = c.path, side = "RIGHT", commit = HEAD, line = 5, snapshot = {}, body = c.line_body },
-        { kind = "file", id = "d2", path = c.path, side = "RIGHT", commit = HEAD, body = c.file_body },
       }
       local placeable = { [c.path] = { LEFT = {}, RIGHT = { [5] = true } } }
       local at = { login = VIEWER, pr = 1, commit = HEAD, pr_id = c.pr_id }
@@ -493,7 +504,6 @@ describe("gh_mutation: every mutation through gh_query's one encoding", function
       eq(c.review, vars.body)
       eq({
         { path = c.path, body = c.line_body, line = 5, side = "RIGHT" },
-        { path = c.path, body = c.file_body, subjectType = "FILE" },
       }, vars.threads)
     end)
   end)

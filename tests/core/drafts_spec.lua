@@ -376,6 +376,78 @@ describe("resume", function()
   end)
 end)
 
+-- is_blank, follow ------------------------------------------------------------------------------------------
+
+describe("is_blank", function()
+  it("a comment without text is blank, whatever its kind; one with text is not", function()
+    local d = drafts()
+    for _, req in ipairs({ comment(R(2, 2)), comment(R(2, 3)), file_req() }) do
+      local fresh = d.start("x", req, COMMIT, FILE)
+      eq(true, d.is_blank(fresh), req.kind)
+      eq(true, d.is_blank(d.with_text(fresh, { " ", "" })), req.kind)
+      eq(false, d.is_blank(d.with_text(fresh, { "why?" })), req.kind)
+    end
+  end)
+
+  it("a suggestion is blank only while it has no text and proposes the code as it is", function()
+    local d = drafts()
+    local fresh = d.start("s", suggestion(R(2, 3)), COMMIT, FILE)
+    eq(true, d.is_blank(fresh))
+    for _, lines in ipairs({
+      { "why", "```suggestion", FILE[2], FILE[3], "```" },
+      { "```suggestion", "local secure = false", FILE[3], "```" },
+      { "```suggestion", "```" },
+    }) do
+      eq(false, d.is_blank(d.with_text(fresh, lines)), vim.inspect(lines))
+    end
+  end)
+end)
+
+describe("follow", function()
+  ---A document holding `list` live, each at rev "r-<id>".
+  local function doc_with(list)
+    local items = {}
+    for _, d in ipairs(list) do
+      items[d.id] = { rev = "r-" .. d.id, at = 1, deleted = false, value = d }
+    end
+    return { schema = 1, key = { kind = "pr", n = 1 }, drafts = items, notes = {} }
+  end
+
+  ---`d` placed as `kind` at `first`, as long as it is.
+  local function placed(d, kind, first)
+    local range = d.range or R(d.line, d.line)
+    local at = kind == "outdated" and { kind = kind, cause = "changed" } or { kind = kind, range = R(first, first + range.last - range.first) }
+    return { kind = "lines", draft = d, relocation = at }
+  end
+
+  it("counts a line draft that stands on the head there: its lines and commit, its revision, code and text kept", function()
+    local d = drafts()
+    local line = d.with_text(d.start("l", comment(R(2, 2)), COMMIT, FILE), { "one" })
+    local range = d.with_text(d.start("r", comment(R(2, 3), "LEFT"), COMMIT, FILE), { "two" })
+    local change = d.start("s", suggestion(R(5, 6)), COMMIT, FILE)
+    local doc = doc_with({ line, range, change })
+    local got = d.follow(doc, { placed(line, "drifted", 9), placed(range, "anchored", 2), placed(change, "drifted", 1) }, HEAD)
+    local function moved(of, fields)
+      return { rev = "r-" .. of.id, at = 1, deleted = false, value = vim.tbl_extend("force", of, { commit = HEAD }, fields) }
+    end
+    eq({ l = moved(line, { line = 9 }), r = moved(range, {}), s = moved(change, { range = R(1, 2) }) }, got.drafts)
+    eq(doc_with({ line, range, change }), doc, "the document it was given is as it was")
+    eq({ doc.key, doc.notes }, { got.key, got.notes })
+  end)
+
+  it("leaves an outdated draft, a file draft, and one edited or deleted since it was placed as they are", function()
+    local d = drafts()
+    local out = d.with_text(d.start("o", comment(R(2, 2)), COMMIT, FILE), { "outdated" })
+    local whole = d.with_text(d.start("f", file_req(), COMMIT, FILE), { "file" })
+    local edited = d.with_text(d.start("e", comment(R(3, 3)), COMMIT, FILE), { "before" })
+    local gone = d.with_text(d.start("g", comment(R(5, 5)), COMMIT, FILE), { "gone" })
+    local doc = doc_with({ out, whole, d.with_text(edited, { "after" }), gone })
+    doc.drafts.g = { rev = "r-gone", at = 2, deleted = true }
+    local list = { placed(out, "outdated"), { kind = "file", draft = whole }, placed(edited, "drifted", 8), placed(gone, "drifted", 9) }
+    eq(doc, d.follow(doc, list, HEAD))
+  end)
+end)
+
 -- to_file -------------------------------------------------------------------------------------------------
 
 describe("to_file", function()
@@ -392,10 +464,12 @@ describe("to_file", function()
     }, d.to_file(range, HEAD))
   end)
 
-  it("fences code holding a backtick run with a longer fence, and quotes a suggestion's original code (FR-105)", function()
+  it("fences code holding a backtick run with a longer fence, and keeps a suggestion's original code and the lines it proposed (FR-105)", function()
     local d = drafts()
     local s = d.with_text(d.start("s", suggestion(R(1, 1)), COMMIT, { "x = ```" }), { "why", "```suggestion", "y", "```" })
-    eq("why\n\n````\nx = ```\n````", d.to_file(s, HEAD).body)
+    eq("why\n\n````\nx = ```\n````\n\nsuggested change:\n```\ny\n```", d.to_file(s, HEAD).body)
+    local bare = d.with_text(d.start("s", suggestion(R(1, 1)), COMMIT, { "x" }), { "```suggestion", "y", "```" })
+    eq("```\nx\n```\n\nsuggested change:\n```\ny\n```", d.to_file(bare, HEAD).body)
   end)
 
   it("an outdated draft without a body becomes its fenced code alone", function()

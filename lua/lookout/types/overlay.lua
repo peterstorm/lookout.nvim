@@ -228,6 +228,10 @@
 ---@field head lookout.Sha?   nil: no commit checked out
 ---@field prunable boolean    git still lists it, but its work tree is gone from the disk
 
+---What a private worktree holds beside its commit: nothing; only files git ignores; or changes or untracked
+---files, whatever else.
+---@alias lookout.WorktreeState "clean" | "ignored" | "changed"
+
 ---The full git adapter (shell/git.lua). Only the ObjectStore and shell/ports.lua hold one.
 ---@class lookout.GitPort
 ---@field facts fun(cb: lookout.Callback<lookout.GitFacts>)  what git alone reports; Session.for_dir adds the repository choice
@@ -249,7 +253,7 @@
 ---@field worktree_add fun(dir: string, oid: lookout.Sha, cb: lookout.Callback<nil>)
 ---@field worktree_remove fun(dir: string, cb: lookout.Callback<nil>)
 ---@field worktree_list fun(cb: lookout.Callback<lookout.WorktreeEntry[]>)
----@field is_clean fun(dir: string, cb: lookout.Callback<boolean>)
+---@field worktree_state fun(dir: string, cb: lookout.Callback<lookout.WorktreeState>)
 ---@field on_a_ref fun(oid: lookout.Sha, cb: lookout.Callback<boolean>)   whether a branch, a tag, a remote-tracking or a lookout ref holds the commit
 ---@field hash_object fun(text: string, cb: lookout.Callback<lookout.Sha>)
 
@@ -263,7 +267,7 @@
 ---@field worktree_add fun(dir: string, oid: lookout.Sha, cb: lookout.Callback<nil>)
 ---@field worktree_remove fun(dir: string, cb: lookout.Callback<nil>)
 ---@field worktree_list fun(cb: lookout.Callback<lookout.WorktreeEntry[]>)
----@field is_clean fun(dir: string, cb: lookout.Callback<boolean>)
+---@field worktree_state fun(dir: string, cb: lookout.Callback<lookout.WorktreeState>)
 ---@field on_a_ref fun(oid: lookout.Sha, cb: lookout.Callback<boolean>)   whether a branch, a tag, a remote-tracking or a lookout ref holds the commit
 ---@field hash_object fun(text: string, cb: lookout.Callback<lookout.Sha>)
 
@@ -288,7 +292,7 @@
 ---@field open_prs fun(max_prs: integer, cb: lookout.Callback<lookout.PrIndex>)
 ---@field pr fun(number: integer, cb: lookout.Callback<lookout.PrDetail>)
 ---@field threads fun(number: integer, cb: lookout.Callback<lookout.Thread[]>)
----@field my_reviews fun(number: integer, login: string, cb: lookout.Callback<lookout.ReviewSummary[]>)
+---@field my_reviews fun(number: integer, login: string, cb: lookout.Callback<lookout.MyReviews>)
 ---@field commit_prs fun(sha: lookout.Sha, cb: lookout.Callback<lookout.PrRef[]>)
 ---@field reply fun(thread_id: string, body: string, cb: lookout.Callback<lookout.ThreadComment>)  the posted comment
 ---@field set_resolved fun(thread_id: string, resolved: boolean, cb: lookout.Callback<boolean>)     GitHub's resolved state after the call

@@ -1,7 +1,8 @@
 -- core/drafts: review comments not yet submitted (FR-052, FR-053, FR-105, AD-27). Pure: ids and file lines
 -- arrive as parameters. A draft is created per kind (line, range, suggestion, file) and resumed by the
--- request on the lines it now stands on; an outdated one can become a file draft (to_file). Where a draft
--- stands on the loaded head is core/placement's to decide.
+-- request on the lines it now stands on; an outdated one can become a file draft (to_file); a submission
+-- takes them on the head's own lines (follow). Where a draft stands on the loaded head is core/placement's
+-- to decide.
 
 local placement = require("lookout.core.placement")
 local text = require("lookout.core.text")
@@ -131,6 +132,14 @@ function M.with_text(d, lines)
   return vim.tbl_extend("force", d, { body = body_of(outside), replacement = vim.list_slice(lines, open + 1, close - 1) })
 end
 
+---Whether `d` says nothing: a comment without text, or a suggestion without text that proposes the code as it
+---is. Nothing is kept of one: GitHub refuses a whole review for an empty comment in it.
+---@param d lookout.Draft
+---@return boolean
+function M.is_blank(d)
+  return d.body == "" and (d.kind ~= "suggestion" or vim.deep_equal(d.replacement, d.snapshot))
+end
+
 ---What the composer draws for `d`: its title, up to CODE_MAX lines of its code, and its text (for a
 ---suggestion the body's lines, then its replacement in a suggestion block fenced longer than any
 ---backtick run inside it).
@@ -192,25 +201,62 @@ function M.resume(placed, req)
   return nil
 end
 
+-- Submitting ----------------------------------------------------------------------------------------------
+
+---`doc` with each live line draft that stands on lines of `head` counted there: at its lines now, `head` its
+---commit, its code and revision as they are. What submit.plan and submit.replacement read, so that a comment
+---written before a push goes on its line; one outdated keeps the lines and code it was written on. Nothing of
+---it is stored.
+---@param doc lookout.ReviewDoc
+---@param placed lookout.PlacedDraft[]  where the drafts stand on `head`
+---@param head lookout.Sha
+---@return lookout.ReviewDoc
+function M.follow(doc, placed, head)
+  local drafts = vim.tbl_extend("force", {}, doc.drafts)
+  for _, p in ipairs(placed) do
+    local at = p.kind == "lines" and p.relocation or nil
+    local item = drafts[p.draft.id]
+    -- the draft may have been edited or deleted since it was placed: only the one placed is moved
+    if at and at.kind ~= "outdated" and item and not item.deleted and vim.deep_equal(item.value, p.draft) then
+      local lines = p.draft.kind == "line" and { line = at.range.first } or { range = at.range }
+      drafts[p.draft.id] = vim.tbl_extend("force", item, { value = vim.tbl_extend("force", p.draft, lines, { commit = head }) })
+    end
+  end
+  return vim.tbl_extend("force", doc, { drafts = drafts })
+end
+
 -- Outdated ------------------------------------------------------------------------------------------------
 
+---`lines` in a fence no backtick run inside them closes.
+---@param lines string[]
+---@return string
+local function fenced(lines)
+  local code = table.concat(lines, "\n")
+  local fence = text.fence_for(code)
+  return table.concat({ fence, code, fence }, "\n")
+end
+
 ---The file-level draft an outdated draft becomes (AS-046): same id and path, RIGHT side, written at
----`head`, its body then a blank line then the code it was written on, fenced; just the fenced code
----when the body is empty (FR-053, FR-105).
+---`head`, its text, then the code it was written on, fenced, then for a suggestion the lines it proposed;
+---each a blank line apart, an empty text left out (FR-053, FR-105).
 ---@param d lookout.LineDraft
 ---@param head lookout.Sha
 ---@return lookout.FileDraft
 function M.to_file(d, head)
-  local code = table.concat(assert(d.snapshot, "to_file needs a line draft"), "\n")
-  local fence = text.fence_for(code)
-  local quoted = table.concat({ fence, code, fence }, "\n")
+  local parts = { fenced(assert(d.snapshot, "to_file needs a line draft")) }
+  if d.body ~= "" then
+    table.insert(parts, 1, d.body)
+  end
+  if d.kind == "suggestion" then
+    parts[#parts + 1] = "suggested change:\n" .. fenced(d.replacement)
+  end
   return {
     kind = "file",
     id = d.id,
     path = d.path,
     side = "RIGHT",
     commit = head,
-    body = d.body == "" and quoted or d.body .. "\n\n" .. quoted,
+    body = table.concat(parts, "\n\n"),
   }
 end
 

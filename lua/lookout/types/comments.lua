@@ -24,10 +24,10 @@
 -- file declares no parser.
 --
 -- Discriminants. Every union whose variants differ in being on a whole file or on lines of it uses
--- `kind = "file"` and `kind = "lines"`: Note, PlacedDraft, PlacedNote (and types/submit.lua's
--- InlineThread). Draft alone splits its lines variant three ways, because the three carry different
--- fields: "line" (one line, `line`, as GitHub's single-line comment), "range" (`range`, two or more
--- lines) and "suggestion" (`range` and `replacement`). Draft's kinds are declared once, by its variants.
+-- `kind = "file"` and `kind = "lines"`: Note, PlacedDraft, PlacedNote. Draft alone splits its lines variant
+-- three ways, because the three carry different fields: "line" (one line, `line`, as GitHub's single-line
+-- comment), "range" (`range`, two or more lines) and "suggestion" (`range` and `replacement`). Draft's kinds
+-- are declared once, by its variants.
 
 -- Sides ----------------------------------------------------------------------------------------------------
 
@@ -130,8 +130,8 @@
 ---A draft as the tab shows it. A line draft never reaches the signs or the panel unplaced: its relocation
 ---from its commit to the loaded head is always attached. `anchored` and `drifted` carry the range it is
 ---drawn on (drifted: the lines moved, the panel marks it ↷); `outdated` lists it in the panel's Outdated
----section quoting its snapshot. The submission takes no PlacedDraft: submit.plan positions the document's
----Drafts themselves, on the PR's diff from its merge base.
+---section quoting its snapshot. The submission takes the document's Drafts, those that stand on lines of the
+---head brought there first (drafts.follow), and submit.plan positions them on the PR's diff from its merge base.
 ---@alias lookout.PlacedDraft lookout.PlacedFileDraft | lookout.PlacedLineDraft
 
 ---@class lookout.PlacedFileDraft
@@ -365,7 +365,7 @@
 ---@field threads fun(number: integer, cb: lookout.Callback<lookout.Thread[]>)
 ---@field reply fun(thread_id: string, body: string, cb: lookout.Callback<lookout.ThreadComment>)        the posted comment
 ---@field set_resolved fun(thread_id: string, resolved: boolean, cb: lookout.Callback<boolean>)           GitHub's state after the call
----@field my_reviews fun(number: integer, login: string, cb: lookout.Callback<lookout.ReviewSummary[]>)
+---@field my_reviews fun(number: integer, login: string, cb: lookout.Callback<lookout.MyReviews>)
 ---@field submit_review fun(plan: lookout.SubmitPlan, cb: lookout.Callback<lookout.ReviewSummary>)
 
 ---Draws the signs of one file of a tab: the file pane puts them in whichever buffer shows `path` in that
@@ -451,6 +451,8 @@
 ---@field with_text fun(d: lookout.Draft, lines: string[]): lookout.Draft
 ---@field composer_model fun(d: lookout.Draft): lookout.ComposerModel
 ---@field resume fun(placed: lookout.PlacedDraft[], req: lookout.ComposeRequest): lookout.Draft?
+---@field is_blank fun(d: lookout.Draft): boolean
+---@field follow fun(doc: lookout.ReviewDoc, placed: lookout.PlacedDraft[], head: lookout.Sha): lookout.ReviewDoc
 ---@field to_file fun(d: lookout.LineDraft, head: lookout.Sha): lookout.FileDraft
 
 ---require("lookout.core.threads")
