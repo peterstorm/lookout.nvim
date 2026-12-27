@@ -3,6 +3,7 @@
 -- through shell/safe_buf (sanitized, read-only, span highlights in a lookout namespace); the label for
 -- the tab line and the panel's status line; closing only the review tab.
 
+local patch = require("support.patch")
 local tab = require("lookout.shell.tab")
 
 ---The tab's non-floating windows, left to right (then top to bottom).
@@ -286,6 +287,41 @@ describe("tab.draw_panel", function()
     eq({ "back" }, vim.api.nvim_buf_get_lines(assert(buf), 0, -1, false))
     eq(true, vim.b[buf].lookout_safe)
     eq("#142 · 0/7 · 0 drafts", vim.api.nvim_eval_statusline(vim.wo[again].statusline, { winid = again }).str)
+  end)
+
+  it("restores one panel though an autocommand of the user's raises as it opens", function()
+    local page = tab.open()
+    vim.api.nvim_win_close(assert(tab.panel(page)), true)
+    local surfaced = {}
+    local id = vim.api.nvim_create_autocmd("BufWinEnter", {
+      callback = function()
+        error("the user's own")
+      end,
+    })
+    local ok, err = pcall(patch.with_patched, patch.field(require("lookout.async"), "surface", function(msg)
+      surfaced[#surfaced + 1] = msg
+    end), function()
+      tab.draw_panel(page, { pline("back") })
+    end)
+    vim.api.nvim_del_autocmd(id)
+    eq({ true, 1 }, { ok, #surfaced }, tostring(err))
+    local win, buf = tab.panel(page)
+    eq({ win, 2 }, { windows(page)[1], #windows(page) }, "the panel, and the pane")
+    eq({ "back" }, vim.api.nvim_buf_get_lines(assert(buf), 0, -1, false))
+  end)
+
+  it("raises when a closed panel cannot be reopened, leaving no buffer behind", function()
+    local page = tab.open()
+    vim.api.nvim_win_close(assert(tab.panel(page)), true)
+    local bufs = vim.api.nvim_list_bufs()
+    local ok, err
+    patch.with_patched(patch.field(vim.api, "nvim_open_win", function()
+      error("refused split", 0)
+    end), function()
+      ok, err = pcall(tab.draw_panel, page, { pline("back") })
+    end)
+    eq({ false, "refused split" }, { ok, err })
+    eq({ bufs, 1 }, { vim.api.nvim_list_bufs(), #windows(page) })
   end)
 
   it("does nothing for a tab that is gone", function()

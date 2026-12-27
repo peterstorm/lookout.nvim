@@ -6,7 +6,9 @@
 -- window: one stop per hunk, as inline, where Vim's linematch would stop on every changed line of one;
 -- base_hunks, the base window's stops, on plain renders (clamped to the base, one per base side).
 -- Thread and draft signs per (tab, path), drawn whenever the path is shown, and ]t / [t onto the signed
--- lines. Highlight groups for the three sign states. A worktree file that moved on from the version
+-- lines; of two tabs on one buffer the marks are those of the one on screen. The user's own windows on the
+-- pane's file, which have the user's look. Autocommands of the user's that raise, and what Neovim refuses.
+-- Highlight groups for the three sign states. A worktree file that moved on from the version
 -- reviewed: the marks on the lines both have, the line asked for and the stops answered in its own lines.
 
 local inline = require("lookout.core.inline")
@@ -148,7 +150,10 @@ local function marks(buf)
     end
   end
   table.sort(out, function(a, b)
-    return a.row < b.row or (a.row == b.row and a.col < b.col)
+    if a.row ~= b.row or a.col ~= b.col then
+      return a.row < b.row or (a.row == b.row and a.col < b.col)
+    end
+    return vim.inspect(a.details) < vim.inspect(b.details)
   end)
   return out
 end
@@ -674,6 +679,104 @@ describe("file_pane leaves the user's file as it was", function()
     end
   end)
 
+  ---The ways a user opens another window on the pane's file, from the pane; each answers it.
+  local OPENS = {
+    [":split"] = "split",
+    [":vsplit, to the right"] = "rightbelow vsplit",
+    [":split, below"] = "rightbelow split",
+    [":tab split"] = "tab split",
+    [":tabedit"] = "tabedit %",
+    [":tabnew, then the buffer"] = "let g:lookout_buf = bufnr() | tabnew | execute 'buffer' g:lookout_buf",
+  }
+
+  ---@param page integer
+  ---@param how string   an OPENS command
+  ---@return integer win
+  local function user_window(page, how)
+    vim.api.nvim_set_current_tabpage(page)
+    vim.api.nvim_set_current_win(assert(tab.pane(page)))
+    vim.cmd(how)
+    return vim.api.nvim_get_current_win()
+  end
+
+  it("a window the user opens on the pane's file has the user's look from the start, and the pane keeps its own; both leave the file as it was", function()
+    local want = untouched()
+    for _, layout in ipairs(LAYOUTS) do
+      for how, command in pairs(OPENS) do
+        for ended, finish in pairs(ENDS) do
+          local what = ("%s, %s, %s"):format(layout, how, ended)
+          local page, pane = fresh()
+          local head = assert(pane:show_file(page, worktree("src/a.lua"), layout)).head
+          local the_pane = assert(tab.pane(page))
+          local pane_look = looks(the_pane)
+          local win = user_window(page, command)
+          truthy(win ~= the_pane, what)
+          eq({ head, want }, { vim.api.nvim_win_get_buf(win), looks(win) }, what)
+          eq(pane_look, looks(the_pane), what .. ": the pane")
+          finish(page)
+          if vim.api.nvim_win_is_valid(win) then
+            eq(want, looks(win), what .. ": after the review")
+            vim.api.nvim_win_close(win, true)
+          end
+          eq(want, opened(head), what)
+        end
+      end
+    end
+  end)
+
+  it("what the user sets in a window of theirs on the pane's file stays, whatever the pane shows next", function()
+    local page, pane = fresh()
+    local file = worktree("src/a.lua")
+    pane:show_file(page, file, "inline")
+    local win = user_window(page, "rightbelow split")
+    vim.wo[win].signcolumn = "no"
+    vim.api.nvim_win_call(win, function()
+      vim.cmd("2,4fold")
+    end)
+    pane:show_file(page, file, "split")
+    pane:show_file(page, worktree("src/b.lua"), "inline")
+    eq({ "no", true }, { vim.wo[win].signcolumn, folded(win, 3) })
+  end)
+
+  it("the next file goes where the last one was, not in the user's window beside it; that one takes over once the pane is closed", function()
+    for _, layout in ipairs(LAYOUTS) do
+      for _, command in ipairs({ "rightbelow vsplit", "rightbelow split", "split" }) do
+        local what = layout .. ", " .. command
+        local page, pane = fresh()
+        local file = worktree("src/a.lua")
+        local head = assert(pane:show_file(page, file, layout)).head
+        local the_pane = assert(tab.pane(page))
+        local win = user_window(page, command)
+        local next_head = assert(pane:show_file(page, worktree("src/b.lua"), layout)).head
+        eq({ next_head, head }, { vim.api.nvim_win_get_buf(the_pane), vim.api.nvim_win_get_buf(win) }, what)
+
+        pane:show_file(page, file, layout)
+        vim.api.nvim_win_close(the_pane, true)
+        vim.api.nvim_win_set_cursor(win, { 1, 0 })
+        eq(2, pane:jump_hunk(page, 1), what .. ": ]c moves in the window left")
+        eq(2, vim.api.nvim_win_get_cursor(win)[1])
+        local last = assert(pane:show_file(page, worktree("src/c.lua"), layout)).head
+        eq(last, vim.api.nvim_win_get_buf(win), what .. ": the next file goes there")
+      end
+    end
+  end)
+
+  it("two review tabs on one file: each gives back the user's look, not the other's", function()
+    local want = untouched()
+    for _, layout in ipairs(LAYOUTS) do
+      local file = worktree("src/a.lua")
+      local first, a = fresh()
+      local head = assert(a:show_file(first, file, layout)).head
+      local second, b = fresh()
+      b:show_file(second, file, layout)
+      for _, page in ipairs({ first, second }) do
+        file_pane().release(page)
+        tab.close(page)
+      end
+      eq(want, opened(head), layout)
+    end
+  end)
+
   it("release of a tab that shows nothing, or again, does nothing", function()
     local page, pane = fresh()
     file_pane().release(page)
@@ -704,6 +807,84 @@ describe("file_pane leaves the user's file as it was", function()
       leave(second, b)
       eq(alone, marks(head), how)
     end
+  end)
+end)
+
+describe("file_pane: one buffer in two review tabs", function()
+  local function sign(line)
+    return { { line = line, state = "open" } }
+  end
+
+  ---Two review tabs on one file, the second current: the first inline over BASE, the second over a base of its own.
+  local function both()
+    local file = worktree("src/a.lua")
+    local other = vim.tbl_extend("force", file, { base_lines = HEAD, render = inline.render({ unpack(HEAD, 2) }, HEAD) })
+    local first, a = fresh()
+    local head = assert(a:show_file(first, file, "inline")).head
+    a:set_signs(first, "src/a.lua", sign(3))
+    local second, b = fresh()
+    eq(head, assert(b:show_file(second, other, "inline")).head, "one buffer for both")
+    b:set_signs(second, "src/a.lua", sign(9))
+    return { head = head, first = first, a = a, second = second, b = b, file = file, other = other }
+  end
+
+  local FIRST = { { 2, 24, 25 }, { "3:●:LookoutThreadOpen" } }
+  local SECOND = { { 1 }, { "9:●:LookoutThreadOpen" } }
+
+  local function drawn(head)
+    return { line_hl(head, "DiffAdd"), signs(head) }
+  end
+
+  it("has the marks of the tab on screen, whichever drew last", function()
+    local w = both()
+    eq(SECOND, drawn(w.head))
+    vim.api.nvim_set_current_tabpage(w.first)
+    eq(FIRST, drawn(w.head))
+    local win = windows(w.first)[2]
+    vim.api.nvim_win_set_cursor(win, { 3, 0 })
+    eq(14, w.a:jump_hunk(w.first, 1), "]c goes to its own hunks")
+    vim.api.nvim_set_current_tabpage(w.second)
+    eq(SECOND, drawn(w.head))
+  end)
+
+  it("a tab behind the one on screen draws nothing over it, and shows what it drew once it is entered", function()
+    local w = both()
+    w.a:set_signs(w.first, "src/a.lua", sign(5))
+    local shown = assert(w.a:show_file(w.first, w.file, "inline", 24))
+    eq({ 24, { 2, 14, 24, 29 } }, {
+      shown.line,
+      vim.tbl_map(function(s)
+        return s.line
+      end, shown.stops),
+    }, "it answers its own places all the same")
+    eq(SECOND, drawn(w.head))
+    vim.api.nvim_set_current_tabpage(w.first)
+    eq({ FIRST[1], { "5:●:LookoutThreadOpen" } }, drawn(w.head))
+  end)
+
+  it("follows the edits made in the other tab when it is entered", function()
+    local w = both()
+    vim.api.nvim_buf_set_lines(w.head, 0, 0, false, { "-- typed", "-- above" })
+    vim.api.nvim_set_current_tabpage(w.first)
+    eq({ { 4, 26, 27 }, { "5:●:LookoutThreadOpen" } }, drawn(w.head))
+    vim.bo[w.head].modified = false
+  end)
+
+  it("a tab that is not entered through a window of the user's leaves the marks as they are", function()
+    local w = both()
+    vim.cmd("tabnew")
+    eq(SECOND, drawn(w.head))
+    w.a:show_file(w.first, w.file, "inline")
+    eq(FIRST, drawn(w.head), "with neither on screen the last to draw has them")
+    vim.api.nvim_set_current_tabpage(w.second)
+    eq(SECOND, drawn(w.head))
+  end)
+
+  it("with one of the two gone the other's stay", function()
+    local w = both()
+    file_pane().release(w.second)
+    tab.close(w.second)
+    eq(FIRST, drawn(w.head))
   end)
 end)
 
@@ -1139,6 +1320,133 @@ describe("file_pane refusals", function()
 end)
 
 -- Signs and ]t / [t -------------------------------------------------------------------------------------------
+
+describe("file_pane and what may go wrong as a file is swapped in", function()
+  ---What the pane shows: its windows, their buffers' roles, diff mode, marks and look.
+  local function pane_state(page, shown)
+    local wins = windows(page)
+    local win = wins[#wins]
+    return {
+      windows = #wins,
+      head = vim.api.nvim_win_get_buf(win) == shown.head,
+      base = shown.base and vim.api.nvim_win_get_buf(wins[2]) == shown.base,
+      base_folds = shown.base and fold_states(wins[2], FOLD_PROBE),
+      diff = vim.tbl_map(function(w)
+        return vim.wo[w].diff
+      end, wins),
+      virt_lines = virt_lines(shown.head),
+      added = line_hl(shown.head, "DiffAdd"),
+      signs = signs(shown.head),
+      folds = fold_states(win, FOLD_PROBE),
+      signcolumn = vim.wo[win].signcolumn,
+      cursor = cursor(win),
+    }
+  end
+
+  local LAYOUTS = { "inline", "split" }
+  local EVENTS = { "BufLeave", "BufWinLeave", "BufHidden", "BufEnter", "BufWinEnter", "WinNew", "WinClosed", "WinEnter", "BufWipeout", "OptionSet" }
+
+  ---A pane showing src/a.lua, the cursor in it, and src/b.lua, with a sign, to be shown next.
+  local function about_to_swap(from)
+    local page, pane = fresh()
+    local shown = assert(pane:show_file(page, worktree("src/a.lua"), from))
+    vim.api.nvim_set_current_win(assert(tab.pane(page)))
+    pane:set_signs(page, "src/b.lua", { { line = 3, state = "open" } })
+    return { page = page, pane = pane, shown = shown, win = vim.api.nvim_get_current_win(), file = worktree("src/b.lua") }
+  end
+
+  ---Shows `w`'s next file with an autocommand on `event`, if any, that raises.
+  ---@return boolean ok
+  ---@return lookout.PaneShown|string shown   or what show_file raised
+  ---@return string[] surfaced
+  local function swap(w, to, event)
+    local surfaced, ok, shown = {}, nil, nil
+    local id = event and vim.api.nvim_create_autocmd(event, {
+      callback = function()
+        error("the user's " .. event)
+      end,
+    })
+    patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+      surfaced[#surfaced + 1] = msg
+    end), function()
+      ok, shown = pcall(w.pane.show_file, w.pane, w.page, w.file, to)
+    end)
+    if id then
+      vim.api.nvim_del_autocmd(id)
+    end
+    eq(w.win, vim.api.nvim_get_current_win(), "the cursor stays in the pane")
+    return ok, shown, surfaced
+  end
+
+  it("an autocommand of the user's that raises changes nothing of what is shown; its error surfaces", function()
+    for _, from in ipairs(LAYOUTS) do
+      for _, to in ipairs(LAYOUTS) do
+        local calm = about_to_swap(from)
+        local want = pane_state(calm.page, select(2, swap(calm, to)))
+        for _, event in ipairs(EVENTS) do
+          local what = ("%s to %s, %s"):format(from, to, event)
+          local w = about_to_swap(from)
+          vim.fn.bufload(vim.fn.bufadd(w.file.abs))
+          local ok, shown, surfaced = swap(w, to, event)
+          truthy(ok, what .. ": " .. tostring(shown))
+          eq(want, pane_state(w.page, shown), what)
+          eq(2, w.pane:jump_hunk(w.page, 1), what .. ": the record is the new file's")
+          for _, msg in ipairs(surfaced) do
+            truthy(msg:find("the user's " .. event, 1, true), what .. ": " .. msg)
+          end
+          if vim.startswith(event, "Buf") and event ~= "BufWipeout" then
+            truthy(#surfaced > 0, what .. ": precondition: it ran, and its error surfaced")
+          end
+        end
+      end
+    end
+  end)
+
+  it("one that raises while the file is read refuses it: the pane stays as it was, with no window or buffer more, and shows it once asked again", function()
+    for _, from in ipairs(LAYOUTS) do
+      for _, to in ipairs(LAYOUTS) do
+        for _, event in ipairs({ "BufReadPre", "BufReadPost", "BufEnter" }) do
+          local what = ("%s to %s, %s"):format(from, to, event)
+          local w = about_to_swap(from)
+          local before, bufs = pane_state(w.page, w.shown), vim.api.nvim_list_bufs()
+          local ok, err = swap(w, to, event)
+          eq(false, ok, what)
+          truthy(tostring(err):find("the user's " .. event, 1, true), what .. ": " .. tostring(err))
+          eq(before, pane_state(w.page, w.shown), what)
+          eq(bufs, vim.api.nvim_list_bufs(), what)
+          local again, shown = swap(w, to)
+          eq({ true, true }, { again, again and pane_state(w.page, shown).head }, what)
+        end
+      end
+    end
+  end)
+
+  it("a window Neovim keeps on its buffer raises and leaves the pane as it was, with no window or buffer more; let go, it shows the next file", function()
+    for _, kind in ipairs({ object, worktree }) do
+      for _, from in ipairs(LAYOUTS) do
+        for _, to in ipairs(LAYOUTS) do
+          local what = from .. " to " .. to
+          local page, pane = fresh()
+          pane:set_signs(page, "src/a.lua", { { line = 3, state = "open" } })
+          local shown = assert(pane:show_file(page, kind("src/a.lua"), from))
+          local win = assert(tab.pane(page))
+          open_fold(win, 17)
+          vim.api.nvim_win_set_cursor(win, { 18, 0 })
+          vim.wo[win].winfixbuf = true
+          local before, bufs = pane_state(page, shown), vim.api.nvim_list_bufs()
+          local ok, err = pcall(pane.show_file, pane, page, kind("src/b.lua"), to)
+          eq(false, ok, what)
+          truthy(tostring(err):find("E1513", 1, true), tostring(err))
+          eq(before, pane_state(page, shown), what)
+          eq(bufs, vim.api.nvim_list_bufs(), what)
+          vim.wo[win].winfixbuf = false
+          local after = assert(pane:show_file(page, kind("src/b.lua"), to))
+          eq({ to == "split" and 3 or 2, true }, { #windows(page), pane_state(page, after).head }, what)
+        end
+      end
+    end
+  end)
+end)
 
 describe("file_pane signs", function()
   local SIGNS = {

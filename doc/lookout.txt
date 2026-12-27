@@ -286,6 +286,12 @@ stay honest), added lines and changed words highlighted, unchanged runs
 folded. `t` switches to a side-by-side split, the base read-only on the
 left; the cursor line and open folds carry across.
 
+The pane is one window. Another one you open on its file, with |:split| or in
+a tab of your own, is yours: it has your options and none of the review's
+folds, and the next file opens in the pane, not there. The diff's highlights
+and signs belong to the buffer, so they show in both. When two review tabs
+show the same file, it has those of the tab you are in.
+
 The file is
 - your real file, when you review a PR whose branch you have checked out, a
   private checkout (|:Review-worktree|), a branch or a catch-up: LSP,

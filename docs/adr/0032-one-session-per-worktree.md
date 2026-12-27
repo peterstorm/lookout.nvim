@@ -40,7 +40,7 @@ Three things do belong to the common directory, and were correct only because on
 - **How it travels.** `session_ports(config, share)` carries it as `ports.shared`. The Session hands it to the ObjectStore it builds, and `wiring/review` hands `checkouts` to `Checkouts`.
 - **When the disk cannot say.** A `.git` or `commondir` file that cannot be read gives the directory a Session with a share of its own, and that Session's log says that it does not know what the other worktrees have open.
 - **What stays per Session:** the PR index and its freshness, the recorded OIDs, the HunkCache, the review tabs and the list of checkouts kept.
-- **What Neovim shares:** an object buffer is named by repository, commit and path, so tabs of two Sessions can show the same one. Its key maps and marks are the buffer's: `shell/review_keys.lua` and `shell/file_pane.lua` keep what each tab claims and shows once for all Sessions, by tabpage.
+- **What Neovim shares:** an object buffer is named by repository, commit and path, so tabs of two Sessions can show the same one. Its key maps and marks are the buffer's: `shell/review_keys.lua` and `shell/file_pane.lua` keep what each tab claims and shows once for all Sessions, by tabpage. The marks are those of the tab on screen, drawn again as another one is entered.
 - **Two repositories in one clone:** `repos` may name another GitHub repository for each worktree. A PR's refs and holds carry the repository (ADR-0014), so the Sessions never take one's PR for the other's.
 - **What was already shared through the disk:** review documents (ADR-0004), the refs and the private checkouts.
 
