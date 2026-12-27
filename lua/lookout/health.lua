@@ -272,6 +272,9 @@ local KEPT_FOR = {
   uncommitted = function()
     return "it has uncommitted changes", "commit them on a branch or discard them there"
   end,
+  ignored = function()
+    return "it holds files git ignores (such as a `.env`, or installed packages)", "move what you want to keep and delete the rest"
+  end,
   unsaved = function()
     return "a file in it has unsaved edits in Neovim", "write them (`:wall`) and commit them on a branch, or discard them"
   end,

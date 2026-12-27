@@ -355,6 +355,18 @@ describe("parse_review_doc drops a bad item and keeps the rest", function()
     truthy(not store_parse.describe_unread("/a\27[31m\nb.json", { whole }, false):find("[%c]"), "one clean line")
   end)
 
+  it("FR-051: warns of the unsent replies a write erases, counted or all of them, beside drafts and notes", function()
+    local function item(section, id)
+      return { kind = "item", section = section, id = id, reason = "body is not text" }
+    end
+    local function named(dropped)
+      return store_parse.describe_unread("/r.json", dropped, false):match("cannot read (.-) in /r%.json")
+    end
+    eq("1 unsent reply", named({ item("refused", "PRRT_1") }))
+    eq("1 draft, 1 note and 2 unsent replies", named({ item("refused", "a"), item("refused", "b"), item("notes", "n"), item("drafts", "d") }))
+    eq("all its unsent replies", named({ { kind = "section", section = "refused", reason = "is not an object" } }))
+  end)
+
   it("warns of nothing when no draft or note was dropped", function()
     eq(nil, store_parse.describe_unread("/r.json", {}, false))
     eq(nil, store_parse.describe_unread("/r.json", { { kind = "item", section = "viewed", id = "x", reason = "no" } }, true))
@@ -394,8 +406,16 @@ describe("parse_review_doc on submission records", function()
     eq(true, doc.submissions.s0.deleted)
   end)
 
+  it("reads a record stored before the typed body was, as typed whole", function()
+    local old = record("s1", nil, { body = "Two blockers.\n\nsrc/a.lua:4\nwhy?" })
+    old.typed = nil
+    local doc = parse_ok(with(full_file(), { "submissions", "s1", "value" }, old)).doc
+    eq({ old.body, old.body }, { doc.submissions.s1.value.typed, doc.submissions.s1.value.body })
+  end)
+
   it("refuses the whole file when a record is malformed rather than dropping it", function()
     for _, overrides in ipairs({
+      { typed = false },
       { commit = "abc" },
       { login = "" },
       { login = "has space" },

@@ -13,7 +13,7 @@
 --
 -- What CT-7's acceptance tests observe (tests/acceptance/submit_spec.lua) is declared in the sections
 -- "On screen: the submit view" and "The GitHub boundary" below; the rest is the cross-module surface
--- consumers import. core/submit.lua (allowed_events, permitted_for, review_at, plan, match, holds_body,
+-- consumers import. core/submit.lua (allowed_events, permitted_for, review_at, plan, match,
 -- settle_until, record_of, replacement) and core/submit_machine.lua (transition, unmatched, hydrate) are the pure modules these
 -- shapes are read and built by.
 
@@ -36,10 +36,14 @@
 
 ---A draft GitHub can place, as the thread the review creates: on lines of one side of the reviewed diff
 ---(every line of `range` within one hunk of the PR's -U3 diff on `side`; a suggestion is on RIGHT and its
----body carries GitHub's suggestion block), or on a whole file the diff touches.
----@alias lookout.InlineThread
----| { kind: "lines", draft_id: string, path: lookout.RepoPath, side: lookout.Side, range: lookout.LineRange, body: string }
----| { kind: "file", draft_id: string, path: lookout.RepoPath, body: string }
+---body carries GitHub's suggestion block). There is no file-level one: GitHub posts those only outside a
+---review, one call each, so a file draft goes into the body (ADR-0033).
+---@class lookout.InlineThread
+---@field draft_id string
+---@field path lookout.RepoPath
+---@field side lookout.Side
+---@field range lookout.LineRange
+---@field body string
 
 ---Who reviews which PR at which head, built only by `submit.review_at(pr, login)`. addPullRequestReview
 ---names the PR by its node id, so review_at refuses a PrCore without one as local_failed{op = "submit"}
@@ -61,6 +65,7 @@
 ---@field event lookout.PermittedEvent
 ---@field inline lookout.InlineThread[]   ascending by draft id
 ---@field to_body lookout.Draft[]         the drafts GitHub cannot place, in body order (path, then first line)
+---@field typed string                    the review body the reviewer typed
 ---@field body_final string               the typed body, then one section per `to_body` draft: `path:line`
 ---                                       (`path:first-last`, ` (LEFT)` on the base side) and its code quoted
 ---                                       from the draft's snapshot in a fence, then its text
@@ -79,6 +84,8 @@
 ---@field pr integer
 ---@field commit lookout.Sha
 ---@field event lookout.ReviewEvent        plan.event.event
+---@field typed string                     plan.typed: what a replacement sends again, with the drafts' sections
+---                                        made anew. A record stored without it reads as its whole body
 ---@field body string                      plan.body_final, the body GitHub receives
 ---@field inline_count integer             #plan.inline
 ---@field draft_revs table<string, string> each sent draft's id -> the revision the plan read
@@ -249,11 +256,26 @@
 ---GitHub's PullRequestReviewState. A review still PENDING has no submittedAt.
 ---@alias lookout.GhReviewState "PENDING" | "COMMENTED" | "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"
 
----One of the viewer's reviews on the PR, parsed by core/gh_parse.lua from the LookoutMyReviews answer.
----`submit.match(record, reviews)` takes the first one authored by record.login, on record.commit, in a
----state record.event posts (a posted Approve or Request changes may since be DISMISSED), with the
----recorded body (line endings and trailing whitespace normalized) and inline count, submitted at or
----after record.started_at - 5 min.
+---The viewer's reviews on the PR (core/gh_parse.lua, from the LookoutMyReviews answer): those read, and those
+---that could not be, of which only when they were submitted may be known.
+---@class lookout.MyReviews
+---@field reviews lookout.ReviewSummary[]
+---@field unread lookout.UnreadReview[]
+
+---@class lookout.UnreadReview
+---@field submitted_at integer?        epoch seconds; nil: not known
+
+---Whether GitHub holds a recorded submission's review, as submit.match answers it: it does; it is not among
+---the viewer's reviews; or it is not among those read, and `unread` others may be it.
+---@alias lookout.ReviewMatch
+---| { kind: "posted", review: lookout.ReviewSummary }
+---| { kind: "absent" }
+---| { kind: "unsure", unread: integer }
+
+---One of the viewer's reviews. `submit.match(record, mine)` takes the first one authored by record.login, on
+---record.commit, in a state record.event posts (a posted Approve or Request changes may since be
+---DISMISSED), with the recorded body (line endings and trailing whitespace normalized) and inline count,
+---submitted at or after record.started_at - 5 min.
 ---@class lookout.ReviewSummary
 ---@field id string                    GitHub's node id (PRR_...)
 ---@field author lookout.Actor

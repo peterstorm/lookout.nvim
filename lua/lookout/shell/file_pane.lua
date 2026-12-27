@@ -57,6 +57,10 @@ local SIGN = {
 ---stays open so signs coming and going do not shift the text.
 local PANE_OPTIONS = { foldmethod = "manual", foldenable = true, foldlevel = 0, signcolumn = "yes" }
 
+---The base window's in a split: the render's folds there too, in place of diff mode's own, which keep more
+---lines open.
+local BASE_OPTIONS = { foldmethod = "manual", foldenable = true, foldlevel = 0 }
+
 ---What a tab's pane shows: the file, its render as drawn, the buffer holding its head and, in split mode
 ---only, the base's window and buffer.
 ---`own` is what the head's window had in place of PANE_OPTIONS when it began to show that buffer.
@@ -238,16 +242,12 @@ local function draw_hunks(buf, lines)
   end
 end
 
----The base lines ]c / [c land on in the split's base window, strictly ascending, one per base side of a
----change in `render`: its first deleted base line, or for an insertion the base line after it, clamped to
----1 .. max(1, `base_count`); changes whose sides clamp to one line (an insertion ending the file after a
----change on the base's last line) share one stop. Pure. A change starting at head line `at` (its first
----added line, or the line its deleted lines show above) starts in the base at `at` plus what the changes
----above it deleted minus what they added.
+---The changes of `render`, top down: the head line each starts at (its first added line, or the line its
+---deleted lines show above) and how many base lines more than head lines it has. A head line is in the base at
+---itself plus the `shift` of every change above it. Pure.
 ---@param render lookout.InlineRender
----@param base_count integer
----@return integer[]
-function M.base_hunks(render, base_count)
+---@return { at: integer, shift: integer }[]
+local function changes_of(render)
   local size = {} -- head line a change starts at -> { deleted, added }
   local function change(at)
     size[at] = size[at] or { deleted = 0, added = 0 }
@@ -264,15 +264,43 @@ function M.base_hunks(render, base_count)
   end
   local starts = vim.tbl_keys(size)
   table.sort(starts)
+  return vim.tbl_map(function(at)
+    return { at = at, shift = size[at].deleted - size[at].added }
+  end, starts)
+end
+
+---The base lines ]c / [c land on in the split's base window, strictly ascending, one per base side of a
+---change in `render`: its first deleted base line, or for an insertion the base line after it, clamped to
+---1 .. max(1, `base_count`); changes whose sides clamp to one line (an insertion ending the file after a
+---change on the base's last line) share one stop. Pure.
+---@param render lookout.InlineRender
+---@param base_count integer
+---@return integer[]
+function M.base_hunks(render, base_count)
   local hunks, shift = {}, 0
-  for _, at in ipairs(starts) do
-    local line = math.max(1, math.min(at + shift, base_count))
+  for _, c in ipairs(changes_of(render)) do
+    local line = math.max(1, math.min(c.at + shift, base_count))
     if line ~= hunks[#hunks] then
       hunks[#hunks + 1] = line
     end
-    shift = shift + size[at].deleted - size[at].added
+    shift = shift + c.shift
   end
   return hunks
+end
+
+---The base's lines of each of `render`'s folds, in order: both windows of a split fold the same code, so they
+---stay level. Pure.
+---@param render lookout.InlineRender
+---@return lookout.LineRange[]
+function M.base_folds(render)
+  local changes, next_change, shift = changes_of(render), 1, 0
+  return vim.tbl_map(function(f)
+    while changes[next_change] and changes[next_change].at <= f.first do
+      shift = shift + changes[next_change].shift
+      next_change = next_change + 1
+    end
+    return { first = f.first + shift, last = f.last + shift }
+  end, render.folds)
 end
 
 ---Opens a window left of `win` on a new read-only safe_buf buffer holding `file`'s base, its hunks
@@ -589,7 +617,16 @@ function FilePane:show_file(page, file, layout, line)
     end
   end
   set_local(win, PANE_OPTIONS)
-  fold(win, drawn.folds, carry and carry.open or {})
+  local open = carry and carry.open or {}
+  fold(win, drawn.folds, open)
+  if base then
+    local folds, base_open = M.base_folds(file.render), {}
+    for i, f in ipairs(file.render.folds) do
+      base_open[fold_key(folds[i])] = open[fold_key(f)]
+    end
+    set_local(base.win, BASE_OPTIONS)
+    fold(base.win, folds, base_open)
+  end
   local count = vim.api.nvim_buf_line_count(head)
   local at = line and place(line) or carry and carry.line or 1
   at = math.max(1, math.min(at, count))

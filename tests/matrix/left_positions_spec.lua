@@ -31,8 +31,8 @@
 -- review body.
 --
 -- The expected panel lines and posted variables are literals written from this table and observed green
--- before orchestrator/placements.lua existed, which is v1's behaviour: a change that needs one edited
--- breaks FR-024.
+-- before orchestrator/placements.lua existed: a change that needs one edited breaks FR-024. One was edited:
+-- the draft written at C1 was posted in the body, and since 2026-12-27 goes on the line it stands on (FR-053).
 
 local world = require("support.world")
 local gh = require("support.gh")
@@ -66,10 +66,10 @@ local PENDING = {
 }
 
 ---The posted mutation's `variables` with each object's keys sorted; <C2> stands for the head's SHA. The
----draft written at C1 is not at the reviewed commit, so it goes into the review body (FR-105).
+---draft written at C1 stands on the same line of the merge base, so it is posted on it (FR-053).
 local POSTED = table.concat({
-  [[{"body":"Overall\n\nsrc/auth.lua:2 (LEFT)\n```\nlocal v2 = 2\n```\nleft at the first commit",]],
-  [["commitOID":"<C2>","event":"COMMENT","pullRequestId":"PR_kwDO142","threads":[]],
+  [[{"body":"Overall","commitOID":"<C2>","event":"COMMENT","pullRequestId":"PR_kwDO142","threads":[]],
+  [[{"body":"left at the first commit","line":2,"path":"src/auth.lua","side":"LEFT"},]],
   [[{"body":"left on the merge base","line":5,"path":"src/auth.lua","side":"LEFT","startLine":3,"startSide":"LEFT"},]],
   [[{"body":"right control","line":7,"path":"src/auth.lua","side":"RIGHT"}]}]],
 })
@@ -307,7 +307,7 @@ for _, view in ipairs(VIEWS) do
       assert_drafts_stand("widened back")
     end)
 
-    it("FR-024: in " .. view.name .. ", c on the base side and s position LEFT drafts from the merge base, and post v1's variables", function()
+    it("FR-024: in " .. view.name .. ", c on the base side and s position and post LEFT drafts from the merge base", function()
       local pr = open_with_drafts()
       enter(view)
       local s = split_after(C1_AUTH, C2_AUTH, function() -- the view's own base side is C1's file

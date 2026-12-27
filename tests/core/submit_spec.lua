@@ -264,6 +264,7 @@ local function record(fields)
     pr = 142,
     commit = HEAD,
     event = "COMMENT",
+    typed = "Looks good overall.",
     body = "Looks good overall.",
     inline_count = 2,
     draft_revs = { d1 = "r1", d2 = "r2" },
@@ -498,16 +499,14 @@ describe("submit.plan", function()
     local drafts = {
       line_draft("d3", "src/a.lua", 23),
       range_draft("d1", "src/a.lua", R(20, 22), { side = "LEFT" }),
-      file_draft("d2", "docs/new.md"),
     }
     local p = submit.plan(drafts, placeable(), choice("COMMENT"), "Overall fine.", AT)
     eq({
-      { kind = "lines", draft_id = "d1", path = "src/a.lua", side = "LEFT", range = R(20, 22), body = "comment d1" },
-      { kind = "file", draft_id = "d2", path = "docs/new.md", body = "file comment d2" },
-      { kind = "lines", draft_id = "d3", path = "src/a.lua", side = "RIGHT", range = R(23, 23), body = "comment d3" },
+      { draft_id = "d1", path = "src/a.lua", side = "LEFT", range = R(20, 22), body = "comment d1" },
+      { draft_id = "d3", path = "src/a.lua", side = "RIGHT", range = R(23, 23), body = "comment d3" },
     }, p.inline)
     eq({}, p.to_body)
-    eq("Overall fine.", p.body_final)
+    eq({ "Overall fine.", "Overall fine." }, { p.typed, p.body_final })
     eq("bob", p.login)
     eq(142, p.pr)
     eq(HEAD, p.commit)
@@ -563,6 +562,7 @@ describe("submit.plan", function()
       -- the same suggestion at HEAD goes inline ("gives an inline suggestion GitHub's suggestion block")
       { "a suggestion written at another commit", suggestion_draft("d1", "src/a.lua", R(4, 4), { "new4()" }, "", OLDER) },
       { "a file draft on a file outside the diff", file_draft("d1", "src/b.lua") },
+      { "a file draft on a file in the diff: a review takes no file-level thread", file_draft("d1", "src/a.lua") },
     }
     for _, case in ipairs(cases) do
       local p = submit.plan({ case[2] }, placeable(), choice("COMMENT"), "", AT)
@@ -629,8 +629,8 @@ describe("submit.plan", function()
     }
     local p = submit.plan(drafts, placeable(), choice("COMMENT"), "", AT)
     eq({
-      { kind = "lines", draft_id = "s1", path = "src/a.lua", side = "RIGHT", range = R(23, 24), body = "Call them.\n\n```suggestion\nnew23()\nnew24()\n```" },
-      { kind = "lines", draft_id = "s2", path = "src/a.lua", side = "RIGHT", range = R(4, 4), body = "```suggestion\n```" },
+      { draft_id = "s1", path = "src/a.lua", side = "RIGHT", range = R(23, 24), body = "Call them.\n\n```suggestion\nnew23()\nnew24()\n```" },
+      { draft_id = "s2", path = "src/a.lua", side = "RIGHT", range = R(4, 4), body = "```suggestion\n```" },
     }, p.inline)
   end)
 
@@ -680,12 +680,8 @@ describe("submit.plan", function()
       local seen = {}
       for _, t in ipairs(p.inline) do
         seen[#seen + 1] = t.draft_id
-        if t.kind == "lines" then
-          for l = t.range.first, t.range.last do
-            truthy(lines[t.path][t.side][l], ("%s:%d %s is not placeable"):format(t.path, l, t.side))
-          end
-        else
-          truthy(lines[t.path], t.path .. " is not in the diff")
+        for l = t.range.first, t.range.last do
+          truthy(lines[t.path][t.side][l], ("%s:%d %s is not placeable"):format(t.path, l, t.side))
         end
       end
       for _, d in ipairs(p.to_body) do
@@ -696,8 +692,8 @@ describe("submit.plan", function()
       table.sort(want)
       eq(want, seen)
       for _, d in ipairs(drafts) do
-        if d.kind ~= "file" and d.commit ~= HEAD then
-          truthy(vim.tbl_contains(ids_of(p.to_body, "id"), d.id), d.id .. " from another commit went inline")
+        if d.kind == "file" or d.commit ~= HEAD then
+          truthy(vim.tbl_contains(ids_of(p.to_body, "id"), d.id), d.id .. ", on a file or from another commit, went inline")
         end
       end
     end)
@@ -814,8 +810,16 @@ end)
 -- match --------------------------------------------------------------------------------------------
 
 describe("submit.match", function()
+  ---The review of `reviews`, all the viewer has, that `r` posted; nil: match answers that none is.
+  local function matched(r, reviews)
+    local found = require("lookout.core.submit").match(r, { reviews = reviews, unread = {} })
+    if found.kind == "posted" then
+      return found.review
+    end
+    eq({ kind = "absent" }, found)
+  end
+
   it("golden: finds the review lookout posted in a recorded my_reviews answer", function()
-    local submit = require("lookout.core.submit")
     local reviews = summaries_of(fixture("gh/my_reviews.json"))
     local r = record({
       event = "REQUEST_CHANGES",
@@ -823,81 +827,74 @@ describe("submit.match", function()
       inline_count = 3,
       started_at = epoch("2026-12-11T10:04:50Z"),
     })
-    local got = submit.match(r, reviews)
+    local got = matched(r, reviews)
     eq("PRR_kwDOHx7Yk86A000003", got and got.id)
   end)
 
   it("golden: matches nothing in the recorded answer for an attempt that never reached GitHub", function()
-    local submit = require("lookout.core.submit")
     local reviews = summaries_of(fixture("gh/my_reviews.json"))
     local r = record({ body = "First pass: a few nits.", inline_count = 2, started_at = epoch("2026-12-11T10:04:50Z") })
-    eq(nil, submit.match(r, reviews), "an earlier review with the same text, on an older commit and before the window")
-    eq(nil, submit.match(record({ event = "APPROVE", body = "", inline_count = 1, started_at = epoch("2026-12-11T10:04:50Z") }), reviews), "the pending review")
+    eq(nil, matched(r, reviews), "an earlier review with the same text, on an older commit and before the window")
+    eq(nil, matched(record({ event = "APPROVE", body = "", inline_count = 1, started_at = epoch("2026-12-11T10:04:50Z") }), reviews), "the pending review")
   end)
 
   it("maps each event to GitHub's review state", function()
-    local submit = require("lookout.core.submit")
     for event, state in pairs(GH_STATE) do
       local r = record({ event = event })
-      eq("PRR_1", submit.match(r, { summary_of(r, { state = state }) }).id, event)
+      eq("PRR_1", matched(r, { summary_of(r, { state = state }) }).id, event)
       local others = vim.tbl_filter(function(s)
         return s ~= state
       end, vim.tbl_values(GH_STATE))
       for _, other in ipairs(others) do
-        eq(nil, submit.match(r, { summary_of(r, { state = other }) }), event .. " vs " .. other)
+        eq(nil, matched(r, { summary_of(r, { state = other }) }), event .. " vs " .. other)
       end
-      eq(nil, submit.match(r, { summary_of(r, { state = event }) }), "the event name itself is no state")
-      eq(nil, submit.match(r, { summary_of(r, { state = "PENDING" }) }), "a pending review was not submitted")
+      eq(nil, matched(r, { summary_of(r, { state = event }) }), "the event name itself is no state")
+      eq(nil, matched(r, { summary_of(r, { state = "PENDING" }) }), "a pending review was not submitted")
     end
   end)
 
   it("counts a dismissed review as posted for Approve and Request changes", function()
-    local submit = require("lookout.core.submit")
     for _, event in ipairs({ "APPROVE", "REQUEST_CHANGES" }) do
       local r = record({ event = event })
-      eq("PRR_1", submit.match(r, { summary_of(r, { state = "DISMISSED" }) }).id, event)
+      eq("PRR_1", matched(r, { summary_of(r, { state = "DISMISSED" }) }).id, event)
     end
     local comment = record({ event = "COMMENT" })
-    eq(nil, submit.match(comment, { summary_of(comment, { state = "DISMISSED" }) }))
+    eq(nil, matched(comment, { summary_of(comment, { state = "DISMISSED" }) }))
   end)
 
   it("needs the recorded login (any case), commit and inline count", function()
-    local submit = require("lookout.core.submit")
     local r = record()
-    eq("PRR_1", submit.match(r, { summary_of(r, { author = user("BOB") }) }).id)
-    eq(nil, submit.match(r, { summary_of(r, { author = user("carol") }) }))
-    eq(nil, submit.match(r, { summary_of(r, { author = { kind = "unknown" } }) }))
-    eq(nil, submit.match(r, { summary_of(r, { commit = OLDER }) }))
-    eq(nil, submit.match(r, { summary_of(r, { commit = vim.NIL }) }))
-    eq(nil, submit.match(r, { summary_of(r, { inline_count = 1 }) }))
+    eq("PRR_1", matched(r, { summary_of(r, { author = user("BOB") }) }).id)
+    eq(nil, matched(r, { summary_of(r, { author = user("carol") }) }))
+    eq(nil, matched(r, { summary_of(r, { author = { kind = "unknown" } }) }))
+    eq(nil, matched(r, { summary_of(r, { commit = OLDER }) }))
+    eq(nil, matched(r, { summary_of(r, { commit = vim.NIL }) }))
+    eq(nil, matched(r, { summary_of(r, { inline_count = 1 }) }))
   end)
 
   it("needs submission at or after started_at - 5 min", function()
-    local submit = require("lookout.core.submit")
     local r = record()
-    eq("PRR_1", submit.match(r, { summary_of(r, { submitted_at = r.started_at - 300 }) }).id)
-    eq(nil, submit.match(r, { summary_of(r, { submitted_at = r.started_at - 301 }) }))
-    eq("PRR_1", submit.match(r, { summary_of(r, { submitted_at = r.started_at + 3600 }) }).id)
-    eq(nil, submit.match(r, { summary_of(r, { submitted_at = vim.NIL }) }), "not submitted")
+    eq("PRR_1", matched(r, { summary_of(r, { submitted_at = r.started_at - 300 }) }).id)
+    eq(nil, matched(r, { summary_of(r, { submitted_at = r.started_at - 301 }) }))
+    eq("PRR_1", matched(r, { summary_of(r, { submitted_at = r.started_at + 3600 }) }).id)
+    eq(nil, matched(r, { summary_of(r, { submitted_at = vim.NIL }) }), "not submitted")
   end)
 
   it("compares bodies after normalizing line endings and trailing whitespace only", function()
-    local submit = require("lookout.core.submit")
     local r = record({ body = "First line  \nsecond\t\n\n" })
     for _, same in ipairs({ "First line\r\nsecond\r\n", "First line\rsecond", "First line \nsecond   \n \n" }) do
-      eq("PRR_1", submit.match(r, { summary_of(r, { body = same }) }).id, vim.inspect(same))
+      eq("PRR_1", matched(r, { summary_of(r, { body = same }) }).id, vim.inspect(same))
     end
     for _, other in ipairs({ "First line\n\nsecond", " First line\nsecond", "First  line\nsecond", "first line\nsecond", "First line\nsecond\nthird" }) do
-      eq(nil, submit.match(r, { summary_of(r, { body = other }) }), vim.inspect(other))
+      eq(nil, matched(r, { summary_of(r, { body = other }) }), vim.inspect(other))
     end
   end)
 
   it("returns the first match, or nil for no reviews", function()
-    local submit = require("lookout.core.submit")
     local r = record()
-    eq(nil, submit.match(r, {}))
+    eq(nil, matched(r, {}))
     local reviews = { summary_of(r, { id = "A", body = "x" }), summary_of(r, { id = "B" }), summary_of(r, { id = "C" }) }
-    eq("B", submit.match(r, reviews).id)
+    eq("B", matched(r, reviews).id)
   end)
 
   it("property: finds the review a record describes; changing any compared field loses it", function()
@@ -925,28 +922,21 @@ describe("submit.match", function()
       return { record = r, lag = rand(-300, 3600), breaker = rand(1, #breakers) }
     end, function(c)
       local s = summary_of(c.record, { submitted_at = c.record.started_at + c.lag })
-      eq(s, submit.match(c.record, { s }))
+      eq(s, matched(c.record, { s }))
       breakers[c.breaker](s)
-      eq(nil, submit.match(c.record, { s }))
+      eq(nil, matched(c.record, { s }))
     end)
   end)
-end)
 
-describe("submit.holds_body", function()
-  it("a review holds the text typed for it: as its whole body, or before the sections of the drafts in it", function()
+  it("is unsure while a review that could not be read may be it, and says how many; one read as posted decides", function()
     local submit = require("lookout.core.submit")
-    local typed = "Two blockers.\n\nSee below."
-    eq(true, submit.holds_body(record({ body = typed }), typed))
-    eq(true, submit.holds_body(record({ body = typed .. "\n\nsrc/a.lua:4\n```\nx\n```\nwhy?" }), typed))
-    eq(true, submit.holds_body(record({ body = "" }), ""))
-  end)
-
-  it("holds no other text: another body, a longer one, or one it only starts like", function()
-    local submit = require("lookout.core.submit")
-    for _, typed in ipairs({ "Other.", "Two blockers.\n\nMore", "Two", "Two blockers.\n" }) do
-      eq(false, submit.holds_body(record({ body = "Two blockers." }), typed), typed)
-    end
-    eq(false, submit.holds_body(record({ body = "" }), "typed"))
+    local r = record()
+    local before, at = { submitted_at = r.started_at - 301 }, { submitted_at = r.started_at - 300 }
+    local other = summary_of(r, { body = "another" })
+    eq({ kind = "unsure", unread = 2 }, submit.match(r, { reviews = { other }, unread = { before, at, {} } }))
+    eq({ kind = "absent" }, submit.match(r, { reviews = { other }, unread = { before } }), "submitted before it")
+    local mine = summary_of(r)
+    eq({ kind = "posted", review = mine }, submit.match(r, { reviews = { mine }, unread = { at, {} } }))
   end)
 end)
 
@@ -988,6 +978,7 @@ local function submitted(drafts, doc, event, body)
   end
   return record({
     event = event,
+    typed = body,
     body = plan.body_final,
     inline_count = #plan.inline,
     draft_revs = revs,
@@ -1017,7 +1008,7 @@ local function input_of(old, doc, fields)
 end
 
 ---A reference model for AS-030: the replace steps as orchestrator/comments.lua performed them inline
----(its live_values, permitted_for, typed_body, record_of and the end of its replace), restated as a
+---(its live_values, permitted_for, record_of and the end of its replace), restated as a
 ---function answering lookout.Replacement. Never derived from submit.replacement, so the two can disagree.
 local oracle = {}
 
@@ -1042,19 +1033,6 @@ function oracle.permitted_for(target, old)
   return nil
 end
 
-function oracle.typed_body(old, sections)
-  if sections == "" then
-    return old.body
-  elseif old.body == sections then
-    return ""
-  end
-  local tail = "\n\n" .. sections
-  if #old.body > #tail and old.body:sub(-#tail) == tail then
-    return old.body:sub(1, #old.body - #tail)
-  end
-  return old.body
-end
-
 function oracle.record_of(id, plan, doc, started_at, submit_ms)
   local revs = {}
   for _, t in ipairs(plan.inline) do
@@ -1069,6 +1047,7 @@ function oracle.record_of(id, plan, doc, started_at, submit_ms)
     pr = plan.pr,
     commit = plan.commit,
     event = plan.event.event,
+    typed = plan.typed,
     body = plan.body_final,
     inline_count = #plan.inline,
     draft_revs = revs,
@@ -1098,8 +1077,7 @@ function oracle.replacement(input)
   local sent = vim.tbl_filter(function(d)
     return old.draft_revs[d.id] ~= nil
   end, oracle.live_values(doc.drafts))
-  local body = oracle.typed_body(old, submit.plan(sent, lines.value, event, "", at.value).body_final)
-  local plan = submit.plan(sent, lines.value, event, body, at.value)
+  local plan = submit.plan(sent, lines.value, event, old.typed, at.value)
   local new = oracle.record_of(input.id, plan, doc, input.now, input.submit_ms)
   return { kind = "replace", plan = plan, record = new, claim = { kind = "replace", expected_id = old.id, record = new } }
 end
@@ -1116,6 +1094,7 @@ describe("submit.record_of", function()
       pr = 142,
       commit = HEAD,
       event = "APPROVE",
+      typed = "Fine.",
       body = plan.body_final,
       inline_count = 1,
       draft_revs = { d1 = "r-d1", d2 = "r-d2" },
@@ -1155,26 +1134,26 @@ describe("submit.replacement", function()
     eq({ kind = "replace", expected_id = "rec-1", record = got.record }, got.claim)
   end)
 
-  it("AS-030: sends an edited draft's new text and drops no recorded text", function()
+  it("AS-030: sends an edited draft's new text in place of the one recorded", function()
     local submit = require("lookout.core.submit")
     local old = submitted({ INLINE, TO_BODY }, doc_with({ INLINE, TO_BODY }), "COMMENT", "Two notes.")
     local doc = doc_with({ INLINE, line_draft("d2", "src/b.lua", 9, { body = "reworded" }) })
     doc.drafts.d2.rev = "r-new"
     local got = submit.replacement(input_of(old, doc))
-    eq(old.body .. "\n\nsrc/b.lua:9\n```\ncode at 9\n```\nreworded", got.plan.body_final)
+    eq("Two notes.\n\nsrc/b.lua:9\n```\ncode at 9\n```\nreworded", got.plan.body_final)
     eq({ d1 = "r-d1", d2 = "r-new" }, got.record.draft_revs)
   end)
 
-  it("AS-030: leaves out a sent draft deleted since, as a tombstone or altogether", function()
+  it("AS-030: leaves out a sent draft deleted since, as a tombstone or altogether, its section of the body too", function()
     local submit = require("lookout.core.submit")
     local tombstoned = doc_with({ INLINE, TO_BODY })
-    local old = submitted({ INLINE, TO_BODY }, tombstoned, "COMMENT", "")
+    local old = submitted({ INLINE, TO_BODY }, tombstoned, "COMMENT", "Two notes.")
     tombstoned.drafts.d2 = { rev = "r-gone", at = 1765447200, deleted = true }
     for _, doc in ipairs({ tombstoned, doc_with({ INLINE }) }) do
       local got = submit.replacement(input_of(old, doc))
       eq({ d1 = "r-d1" }, got.record.draft_revs)
       eq({}, got.plan.to_body)
-      eq(old.body, got.plan.body_final)
+      eq("Two notes.", got.plan.body_final)
     end
   end)
 

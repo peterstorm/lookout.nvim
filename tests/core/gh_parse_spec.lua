@@ -663,8 +663,8 @@ end)
 describe("gh_parse.my_reviews", function()
   it("parses the viewer's reviews, a pending one with no submitted_at", function()
     local parsed = value_of(gh().my_reviews(stdout_of("gh/my_reviews.json"), "bob"))
-    eq({}, parsed.dropped)
-    local reviews = parsed.value
+    eq({ {}, {} }, { parsed.dropped, parsed.value.unread })
+    local reviews = parsed.value.reviews
     eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000003", "PRR_kwDOHx7Yk86A000004" }, ids(reviews))
     eq({
       id = "PRR_kwDOHx7Yk86A000001",
@@ -681,8 +681,8 @@ describe("gh_parse.my_reviews", function()
   end)
 
   it("keeps only the login's reviews, case ignored", function()
-    eq(3, #value_of(gh().my_reviews(stdout_of("gh/my_reviews.json"), "BOB")).value)
-    eq({}, value_of(gh().my_reviews(stdout_of("gh/my_reviews.json"), "alice")).value)
+    eq(3, #value_of(gh().my_reviews(stdout_of("gh/my_reviews.json"), "BOB")).value.reviews)
+    eq({}, value_of(gh().my_reviews(stdout_of("gh/my_reviews.json"), "alice")).value.reviews)
   end)
 
   it("REVIEW_STATES is GitHub's PullRequestReviewState, and a review in any of them is kept", function()
@@ -690,16 +690,32 @@ describe("gh_parse.my_reviews", function()
     for state in pairs(gh().REVIEW_STATES) do
       local d = fixture("gh/my_reviews.json")
       d.data.repository.pullRequest.reviews.nodes[1].state = state
-      eq(state, value_of(gh().my_reviews(vim.json.encode(d), "bob")).value[1].state)
+      eq(state, value_of(gh().my_reviews(vim.json.encode(d), "bob")).value.reviews[1].state)
     end
   end)
 
-  it("drops a review in a state outside GitHub's set", function()
+  it("drops a review in a state outside GitHub's set, and counts it as unread with when it was submitted", function()
     local d = fixture("gh/my_reviews.json")
     d.data.repository.pullRequest.reviews.nodes[2].state = "SHIPPED"
     local parsed = value_of(gh().my_reviews(vim.json.encode(d), "bob"))
-    eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000004" }, ids(parsed.value))
+    eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000004" }, ids(parsed.value.reviews))
     eq({ "review" }, dropped_records(parsed.dropped))
+    local at = require("lookout.core.time").parse_utc_lenient(d.data.repository.pullRequest.reviews.nodes[2].submittedAt)
+    eq({ { { submitted_at = at } }, "number" }, { parsed.value.unread, type(at) })
+  end)
+
+  it("counts no unreadable review of another author as unread, and one whose author or time is missing as any", function()
+    for name, case in pairs({
+      another = { author = { login = "carol" }, unread = {} },
+      ["the viewer"] = { author = { login = "Bob" }, submittedAt = "soon", unread = { {} } },
+      ["no author"] = { author = vim.NIL, submittedAt = vim.NIL, unread = { {} } },
+    }) do
+      local d = fixture("gh/my_reviews.json")
+      local node = d.data.repository.pullRequest.reviews.nodes[2]
+      node.state, node.author = "SHIPPED", case.author
+      node.submittedAt = case.submittedAt or node.submittedAt
+      eq(case.unread, value_of(gh().my_reviews(vim.json.encode(d), "bob")).value.unread, name)
+    end
   end)
 
   it("reports the older reviews a cut-short answer leaves out, and keeps the newest it holds", function()
@@ -707,7 +723,7 @@ describe("gh_parse.my_reviews", function()
     d.data.repository.pullRequest.reviews.totalCount = 150
     d.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage = true
     local parsed = value_of(gh().my_reviews(vim.json.encode(d), "bob"))
-    eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000003", "PRR_kwDOHx7Yk86A000004" }, ids(parsed.value))
+    eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000003", "PRR_kwDOHx7Yk86A000004" }, ids(parsed.value.reviews))
     eq({ { record = "review", id = "#142", reason = "147 of the viewer's 150 reviews were not read: the answer holds the newest 3" } }, parsed.dropped)
   end)
 
@@ -716,7 +732,7 @@ describe("gh_parse.my_reviews", function()
     d.data.repository.pullRequest.reviews.totalCount = nil
     d.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage = true
     local parsed = value_of(gh().my_reviews(vim.json.encode(d), "bob"))
-    eq(3, #parsed.value)
+    eq(3, #parsed.value.reviews)
     eq({ { record = "review", id = "#142", reason = "older reviews were not read: the answer holds the newest 3" } }, parsed.dropped)
   end)
 
@@ -724,8 +740,8 @@ describe("gh_parse.my_reviews", function()
     local d = fixture("gh/my_reviews.json")
     d.data.repository.pullRequest.reviews.nodes[2] = vim.NIL
     local parsed = value_of(gh().my_reviews(vim.json.encode(d), "bob"))
-    eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000004" }, ids(parsed.value))
-    eq({ { record = "review", reason = "not an object" } }, parsed.dropped)
+    eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000004" }, ids(parsed.value.reviews))
+    eq({ { { record = "review", reason = "not an object" } }, { {} } }, { parsed.dropped, parsed.value.unread })
   end)
 end)
 
@@ -1008,7 +1024,7 @@ describe("gh_parse logins", function()
 
     local d = fixture("gh/my_reviews.json")
     d.data.repository.pullRequest.reviews.nodes[1].author = { login = "bob\27[1m" }
-    local reviews = value_of(gh().my_reviews(vim.json.encode(d), "bob[1m")).value
+    local reviews = value_of(gh().my_reviews(vim.json.encode(d), "bob[1m")).value.reviews
     eq({ "PRR_kwDOHx7Yk86A000001" }, ids(reviews))
     eq({ kind = "user", login = "bob[1m" }, reviews[1].author)
   end)

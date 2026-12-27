@@ -185,7 +185,7 @@ local GOLDENS = {
   {
     op = "status_porcelain",
     args = pack(COMMON, DIR),
-    argv = { "-C", DIR, "status", "--porcelain=v1", "-z", "--untracked-files=all" },
+    argv = { "-C", DIR, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching" },
     global_last = true, -- -C is a global option: it follows G and precedes the subcommand
   },
   { op = "hash_object_stdin", args = pack(), argv = { "hash-object", "--stdin" } },
@@ -730,7 +730,7 @@ for _, o in ipairs({
   "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames",
   "--find-copies", "--raw", "--no-abbrev", "-z", "--count", "--no-show-signature",
   LOG_FORMAT, "--first-parent", "--porcelain", "-L", "--contents", "-", "--detach",
-  "-C", "--porcelain=v1", "--untracked-files=all", "--stdin", "--verify", "--end-of-options",
+  "-C", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--stdin", "--verify", "--end-of-options",
   "--format=%(objectname) %(refname)", "--version", "--not", "--branches", "--tags", "--remotes", "--glob=refs/lookout/*",
   "--exclude=refs/lookout/rescued/*",
 }) do

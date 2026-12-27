@@ -42,7 +42,7 @@ local function index_of(pairs_)
   return { prs = prs, total_open = #prs, shown = #prs }
 end
 
-local LOCAL_UNUSED = { "resolve_rev", "update_ref", "worktree_add", "worktree_remove", "worktree_list", "is_clean", "hash_object" }
+local LOCAL_UNUSED = { "resolve_rev", "update_ref", "worktree_add", "worktree_remove", "worktree_list", "worktree_state", "hash_object" }
 
 ---The fake world: a GitPort over in-memory refs, a gh whose index answers `w.index` (held while
 ---`w.hold_index`), late binding recorded, a clock at `w.clock`, and every notice recorded.

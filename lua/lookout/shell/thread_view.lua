@@ -375,6 +375,19 @@ function M.new(deps)
         close(win)
       end,
     })
+    -- Leaving the window the peek is about, or the peek itself, closes it; going into the peek does not.
+    for _, buf in ipairs({ vim.api.nvim_win_get_buf(at.win), float.bufnr }) do
+      vim.api.nvim_create_autocmd("WinLeave", {
+        group = vim.api.nvim_create_augroup(GROUP, { clear = false }),
+        buffer = buf,
+        once = true,
+        callback = vim.schedule_wrap(function()
+          if vim.api.nvim_get_current_win() ~= win then
+            close(win)
+          end
+        end),
+      })
+    end
   end
 
   return { show = show, update = update, peek = peek }

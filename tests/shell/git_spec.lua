@@ -267,7 +267,7 @@ describe("shell/git facts", function()
       end, "local_failed", "facts in a repository of another owner")
       eq("facts", e.op)
       carries_exit(e, "facts")
-      for _, op in ipairs({ "is_clean", "worktree_remove" }) do
+      for _, op in ipairs({ "worktree_state", "worktree_remove" }) do
         e = failed_of(function(cb)
           git[op](w.common .. "/lookout/worktrees/x-1", cb)
         end, "local_failed", op .. " in a repository of another owner")
@@ -750,10 +750,10 @@ describe("shell/git refusals", function()
     eq({}, world.git_calls(), "git calls")
   end)
 
-  it("worktree_remove and is_clean outside any work tree answer local_failed naming the directory", function()
+  it("worktree_remove and worktree_state outside any work tree answer local_failed naming the directory", function()
     local outside = world.tmpdir("no-repo")
     local git = port(outside)
-    for _, op in ipairs({ "worktree_remove", "is_clean" }) do
+    for _, op in ipairs({ "worktree_remove", "worktree_state" }) do
       local e = failed_of(function(cb)
         git[op](outside .. "/lookout/worktrees/x-1", cb)
       end, "local_failed", op .. " outside a work tree")
@@ -777,15 +777,15 @@ describe("shell/git private worktrees", function()
       git.worktree_list(cb)
     end, "worktree_list")
     eq({ { dir = real(w.r.dir), head = w.tip, prunable = false }, { dir = dir, head = w.base, prunable = false } }, listed)
-    eq(true, ok_of(function(cb)
-      git.is_clean(dir, cb)
-    end, "is_clean"))
+    eq("clean", ok_of(function(cb)
+      git.worktree_state(dir, cb)
+    end, "worktree_state"))
     local f = assert(io.open(dir .. "/scratch.txt", "wb"))
     f:write("dirty\n")
     f:close()
-    eq(false, ok_of(function(cb)
-      git.is_clean(dir, cb)
-    end, "is_clean dirty"))
+    eq("changed", ok_of(function(cb)
+      git.worktree_state(dir, cb)
+    end, "worktree_state dirty"))
     local e = failed_of(function(cb)
       git.worktree_remove(dir, cb)
     end, "worktree_failed", "worktree_remove of a dirty checkout")
@@ -796,6 +796,37 @@ describe("shell/git private worktrees", function()
       git.worktree_remove(dir, cb)
     end, "worktree_remove")
     eq(0, vim.fn.isdirectory(dir), "removed")
+  end)
+
+  it("tells a worktree holding only files git ignores, one by one or a whole directory, from a clean one and a changed one", function()
+    local w = new_world()
+    local git = port(w.r.dir)
+    local dir = w.common .. "/lookout/worktrees/github.com_o_n-1"
+    ok_of(function(cb)
+      git.worktree_add(dir, w.base, cb)
+    end, "worktree_add")
+    local function write(name)
+      vim.fn.mkdir(vim.fs.dirname(dir .. "/" .. name), "p")
+      local f = assert(io.open(dir .. "/" .. name, "wb"))
+      f:write("x\n")
+      f:close()
+    end
+    local function state()
+      return ok_of(function(cb)
+        git.worktree_state(dir, cb)
+      end, "worktree_state")
+    end
+    vim.fn.mkdir(w.common .. "/info", "p")
+    local exclude = assert(io.open(w.common .. "/info/exclude", "wb"))
+    exclude:write(".env\nnode_modules/\n")
+    exclude:close()
+    eq("clean", state())
+    write(".env")
+    eq("ignored", state())
+    write("node_modules/dep/index.js")
+    eq("ignored", state())
+    write("scratch.txt")
+    eq("changed", state())
   end)
 
   it("on_a_ref: a commit only a worktree's HEAD holds is on none; a branch, a tag, a remote-tracking or a lookout ref counts, and so does being an ancestor", function()
@@ -999,7 +1030,7 @@ describe("shell/git contract", function()
       function(cb) git.blame_line(nil, "src/app.lua", 2, TIP_APP, cb) end,
       function(cb) git.check_attr(w.pr, { "gen.lua" }, cb) end,
       function(cb) git.worktree_add(dir, w.pr, cb) end,
-      function(cb) git.is_clean(dir, cb) end,
+      function(cb) git.worktree_state(dir, cb) end,
       function(cb) git.on_a_ref(w.pr, cb) end,
       function(cb) git.worktree_list(cb) end,
       function(cb) git.worktree_remove(dir, cb) end,
@@ -1088,7 +1119,7 @@ local CALLS = {
   worktree_add = function(git, cb) git.worktree_add(SOME_WORKTREE, SOME_SHA, cb) end,
   worktree_remove = function(git, cb) git.worktree_remove(SOME_WORKTREE, cb) end,
   worktree_list = function(git, cb) git.worktree_list(cb) end,
-  is_clean = function(git, cb) git.is_clean(SOME_WORKTREE, cb) end,
+  worktree_state = function(git, cb) git.worktree_state(SOME_WORKTREE, cb) end,
   on_a_ref = function(git, cb) git.on_a_ref(SOME_SHA, cb) end,
   hash_object = function(git, cb) git.hash_object("x\n", cb) end,
 }

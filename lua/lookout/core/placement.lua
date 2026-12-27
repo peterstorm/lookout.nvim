@@ -3,7 +3,8 @@
 -- parameters, and every relocation goes through core/drift. What a place_* function answers is recomputed at
 -- each call, never stored. A stored range has two writers, both of notes: worktree_relocations moves a
 -- working-tree note's range with its code (below), and the note copy (`y`, core/notes.follow) puts a commit
--- note whose lines moved at its new lines on the commit reviewed. A draft's lines never change.
+-- note whose lines moved at its new lines on the commit reviewed. A stored draft's lines never change: a
+-- submission counts them on the head it reviews in a copy (core/drafts.follow).
 --
 --   capture, relocate      an anchor (lines and the code on them), and where a drift puts it
 --   relocation             the same through an item drift (lookout.ItemDrift): written on the loaded

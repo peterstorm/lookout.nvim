@@ -15,7 +15,7 @@
 1 missing-fields lookout/shell/gh.lua
 1 missing-fields lookout/shell/git.lua
 1 missing-fields lookout/shell/store.lua
-2 missing-return lookout/orchestrator/comments.lua
+1 missing-return lookout/orchestrator/comments.lua
 1 missing-return lookout/shell/submit_view.lua
 1 missing-return lookout/shell/thread_view.lua
 1 missing-return-value lookout/shell/composer.lua

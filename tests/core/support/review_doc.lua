@@ -130,6 +130,7 @@ function M.record(id, draft_revs, fields)
     pr = 7,
     commit = M.SHA,
     event = "COMMENT",
+    typed = "",
     body = "",
     inline_count = vim.tbl_count(draft_revs),
     draft_revs = draft_revs,

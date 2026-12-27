@@ -10,7 +10,7 @@
 --   * gitcmd refuses an argument → gitcmd's local_failed{op = "gitcmd.<op>"}, before any process runs;
 --   * the process could not run → process's error, as it answered it;
 --   * git finds no work tree holding cwd → not_git_repo from facts, local_failed{op} from the methods
---     that need the common directory (worktree_add, worktree_remove, is_clean). Whether it found one is
+--     that need the common directory (worktree_add, worktree_remove, worktree_state). Whether it found one is
 --     read from the file system (no `.git` in cwd or above it, or cwd inside the `.git` git found), not
 --     from git's message, which is localized. Any other refusal of the repository (safe.directory, a
 --     repository git cannot read) → local_failed{op} carrying git's exit;
@@ -568,14 +568,15 @@ function M.new(cwd, timeouts, on_dropped)
     end)
   end
 
-  ---Whether the private checkout at `dir` has no change and no untracked file.
-  function port.is_clean(dir, cb)
-    flow(cb, "is_clean", function()
-      local common = common_dir("is_clean")
+  ---Whether the private checkout at `dir` holds anything git would not have again: a change, an untracked file,
+  ---an ignored one.
+  function port.worktree_state(dir, cb)
+    flow(cb, "worktree_state", function()
+      local common = common_dir("worktree_state")
       if not common.ok then
         return common
       end
-      return read("is_clean", {}, gitcmd.status_porcelain(common.value, dir), on_success(git_parse.parse_clean))
+      return read("worktree_state", {}, gitcmd.status_porcelain(common.value, dir), on_success(git_parse.parse_worktree_state))
     end)
   end
 

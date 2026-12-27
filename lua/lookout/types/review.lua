@@ -385,9 +385,11 @@
 ---@field config lookout.Config
 
 ---A closed PR's private checkout that was not removed, and what removing it would lose: uncommitted changes,
----the place to write a file with unsaved edits, or commits up to `head` that no branch, tag or other ref holds.
+---files git ignores, the place to write a file with unsaved edits, or commits up to `head` that no branch, tag
+---or other ref holds.
 ---@alias lookout.KeptCheckout
 ---| { kind: "uncommitted", dir: string }
+---| { kind: "ignored", dir: string }
 ---| { kind: "unsaved", dir: string }
 ---| { kind: "commits", dir: string, head: lookout.Sha }
 

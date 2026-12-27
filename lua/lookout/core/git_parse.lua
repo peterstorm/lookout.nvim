@@ -469,11 +469,20 @@ function M.parse_worktrees(stdout)
   return result.ok(entries)
 end
 
----`status --porcelain`: a checkout is clean when git prints nothing, no change and no untracked file.
+---`status --porcelain -z --ignored`: clean when git prints nothing; `ignored` when all it prints are ignored
+---files (`!! <path>`), which `git worktree remove` would delete without a word; else `changed`.
 ---@param stdout string
----@return lookout.Result<boolean>
-function M.parse_clean(stdout)
-  return result.ok(stdout == "")
+---@return lookout.Result<lookout.WorktreeState>
+function M.parse_worktree_state(stdout)
+  if stdout == "" then
+    return result.ok("clean")
+  end
+  for _, entry in ipairs(vim.split(stdout, "\0", { plain = true, trimempty = true })) do
+    if not vim.startswith(entry, "!! ") then
+      return result.ok("changed")
+    end
+  end
+  return result.ok("ignored")
 end
 
 ---check-attr's marks as GitPort answers them: true for generated, false for not generated, and no

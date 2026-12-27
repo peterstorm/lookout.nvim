@@ -130,7 +130,7 @@ In editable files (checked-out PRs, private checkouts, branch reviews and catch-
 ### Comments, drafts and submitting
 
 On a PR, `c`, `S` and `C` open a composer float: `<C-s>` or `:w` saves the draft, `q` keeps it
-and closes, `:q!` discards it. Drafts are anchored to the PR's pushed head and stored on disk
+and closes, `:q!` discards it; one closed with nothing written is not kept. Drafts are anchored to the PR's pushed head and stored on disk
 until you submit; when the code under one changes they follow it, or land in the panel's
 Outdated section with the code they were written on, never on different code. Commenting on
 the lines a draft now stands on resumes it. A thread opens in a thread view: type a reply,
@@ -139,9 +139,11 @@ the lines a draft now stands on resumes it. A thread opens in a thread view: typ
 `s` opens the submit view: `<Tab>` chooses Comment, Approve or Request changes (only Comment on
 your own PR and on merged or closed ones), `<C-s>` posts everything as one review, `q` cancels
 and keeps the body you typed for the next `s`.
-Drafts GitHub cannot place on the diff go into the review body, quoted with their code, and the
-view lists them before you confirm. Submission is exactly once: when GitHub gives no answer,
-the next `s` first asks GitHub whether the review arrived and never posts it twice.
+A draft written before a push goes on the line its code is on now. Drafts GitHub cannot place on
+the diff go into the review body, quoted with their code, and so do comments on a whole file,
+which a GitHub review takes no other way; the view lists them before you confirm. Submission is
+exactly once: when GitHub gives no answer, the next `s` first asks GitHub whether the review
+arrived and never posts it twice.
 
 On a commit, branch or catch-up the same keys write local notes; `y` copies them as markdown.
 
@@ -285,7 +287,7 @@ and refused reply on its own. One that fails (a hand edit, or a field another lo
 writes and this one rejects) is dropped at load: the rest of the file is used and the drop is one
 line in `:Lookout log`. The next write by any session that dropped it rebuilds the file from what
 parsed, so the item is erased from disk for good, and the session that wrote it is not told. For a
-draft or a note lookout says so once per file, naming the file, so you can copy it before that write
+draft, a note or a reply not yet sent lookout says so once per file, naming the file, so you can copy it before that write
 ([ADR-0026](docs/adr/0026-stored-files-parsed-at-boundary.md)).
 
 Refs, under `refs/lookout/`: `pr/<repo>/<n>`, `base/<repo>/<n>`, `reviewed/<repo>/<n>` (your last
@@ -294,8 +296,8 @@ reviewed head, for `i`), `checkout/<repo>/<n>` (the PR head a private checkout w
 `commit/<oid>` and `last-look/<branch>` (for catch-ups). `<repo>` names the GitHub repository, so
 worktrees that review different ones never share a PR's. Private checkouts live under
 `<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has uncommitted
-or unsaved changes, or commits that no branch, tag or remote branch holds (`:checkhealth lookout`
-lists those). Real files in private checkouts follow your `'modeline'` setting like any file you open;
+or unsaved changes, files git ignores (a `.env`, installed packages), or commits that no branch, tag
+or remote branch holds (`:checkhealth lookout` lists those). Real files in private checkouts follow your `'modeline'` setting like any file you open;
 every buffer lookout makes itself has modelines off.
 
 ## Development

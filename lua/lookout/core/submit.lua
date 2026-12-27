@@ -15,8 +15,8 @@
 --   ReviewSummary   { id: string, author: Actor, commit: Sha?, state: string, body: string,
 --                     inline_count: integer, submitted_at: integer? }   -- gh_parse's my_reviews answer;
 --                     state is GitHub's PullRequestReviewState; nil submitted_at: not submitted (PENDING)
---   InlineThread    { kind: "lines", draft_id, path, side: Side, range: LineRange, body }
---                 | { kind: "file", draft_id, path, body }
+--   MyReviews       { reviews: ReviewSummary[], unread: UnreadReview[] }
+--   InlineThread    { draft_id, path, side: Side, range: LineRange, body }
 --   SubmitAt        { login, pr, pr_id: string (PrCore.id, never ""), commit }   -- review_at's answer;
 --                     a PR without a node id is refused there as local_failed, before any GitHub call
 --   SubmitPlan      { login, pr, pr_id: string (from SubmitAt; not fingerprinted), commit,
@@ -125,8 +125,7 @@ end
 
 ---The lines GitHub can place an inline comment on: every line of every hunk of the PR's `-U3` diff,
 ---context included, per side, keyed by the file's path (a renamed file's new path). A file in the diff
----with no hunk (binary, mode-only) is present with no line, so a file-level comment can still go
----inline; a file outside the diff is absent.
+---with no hunk (binary, mode-only) is present with no line; a file outside the diff is absent.
 ---@param files lookout.FileDiff[]  hunks.parse of the base...head diff with 3 lines of context
 ---@return lookout.submit.Placeable
 function M.placeable(files)
@@ -228,19 +227,17 @@ local function body_section(d)
   return join(parts, "\n")
 end
 
----The inline thread for `d`, or nil when GitHub cannot place it: a file draft needs its file in the
----diff; a line draft needs to be written at the reviewed commit (its line numbers are that commit's)
----with every line of its range placeable on its side, so the range lies within one hunk.
+---The inline thread for `d`, or nil when GitHub cannot place it. A review takes threads on lines only
+---(GitHub's DraftPullRequestReviewThread has no file-level form), so a file draft never goes inline. A line
+---draft needs its lines counted at the reviewed commit (drafts.follow brings them there) with every line of
+---its range placeable on its side, so the range lies within one hunk.
 ---@param d lookout.Draft
 ---@param placeable lookout.submit.Placeable
 ---@param commit lookout.Sha
 ---@return lookout.InlineThread?
 local function inline_thread(d, placeable, commit)
   local file = placeable[d.path]
-  if d.kind == "file" then
-    return file and { kind = "file", draft_id = d.id, path = d.path, body = d.body } or nil
-  end
-  if not file or d.commit ~= commit then
+  if d.kind == "file" or not file or d.commit ~= commit then
     return nil
   end
   local side, range = lines_of(d)
@@ -249,7 +246,7 @@ local function inline_thread(d, placeable, commit)
       return nil
     end
   end
-  return { kind = "lines", draft_id = d.id, path = d.path, side = side, range = range, body = inline_body(d) }
+  return { draft_id = d.id, path = d.path, side = side, range = range, body = inline_body(d) }
 end
 
 ---A draft's first line for body order; a file draft sorts before every line.
@@ -292,8 +289,7 @@ end
 local function fingerprint(plan)
   local fields = { plan.login, plan.pr, plan.commit, plan.event.event, plan.body_final, #plan.inline }
   for _, t in ipairs(plan.inline) do
-    local first, last = t.range and t.range.first or "", t.range and t.range.last or ""
-    vim.list_extend(fields, { t.kind, t.draft_id, t.path, t.side or "", first, last, t.body })
+    vim.list_extend(fields, { t.draft_id, t.path, t.side, t.range.first, t.range.last, t.body })
   end
   return sha256.hex(encode(fields))
 end
@@ -362,6 +358,7 @@ function M.plan(drafts, placeable, choice, body, at)
     event = choice,
     inline = inline,
     to_body = to_body,
+    typed = body,
     body_final = join(sections, "\n\n"),
   }
   plan.fingerprint = fingerprint(plan)
@@ -390,17 +387,21 @@ local function normalized_body(s)
   return (s:gsub("\r\n?", "\n"):gsub("[ \t]+\n", "\n"):gsub("%s+$", ""))
 end
 
----The review GitHub holds for a recorded submission (AD-5, AS-051): authored by the recorded login (any
----case), on the recorded commit, in a state its event posts, with the recorded body (after
----normalized_body) and inline count, submitted at or after started_at - 5 min. The first such review,
----or nil.
+---Whether GitHub holds the review of a recorded submission (AD-5, AS-051).
+---  posted:  the first review authored by the recorded login (any case), on the recorded commit, in a state
+---           its event posts, with the recorded body (after normalized_body) and inline count, submitted at or
+---           after started_at - 5 min
+---  unsure:  none is, but `unread` of the login's reviews could not be read and may be it: each was submitted
+---           at or after that time, or at one that could not be read either
+---  absent:  GitHub does not hold it
 ---@param record lookout.SubmissionRecord
----@param reviews lookout.ReviewSummary[]  gh.my_reviews of record.login
----@return lookout.ReviewSummary?
-function M.match(record, reviews)
+---@param mine lookout.MyReviews  gh.my_reviews of record.login
+---@return lookout.ReviewMatch
+function M.match(record, mine)
   local states = POSTED_STATES[record.event]
   local login, body = record.login:lower(), normalized_body(record.body)
-  for _, r in ipairs(reviews) do
+  local earliest = record.started_at - SKEW_S
+  for _, r in ipairs(mine.reviews) do
     if
       r.author.kind == "user"
       and r.author.login:lower() == login
@@ -408,22 +409,16 @@ function M.match(record, reviews)
       and states[r.state]
       and r.inline_count == record.inline_count
       and r.submitted_at ~= nil
-      and r.submitted_at >= record.started_at - SKEW_S
+      and r.submitted_at >= earliest
       and normalized_body(r.body) == body
     then
-      return r
+      return { kind = "posted", review = r }
     end
   end
-  return nil
-end
-
----Whether the review `record` sent holds `typed`, the text of a review body: it is the whole body, or its
----start, before the sections of the drafts sent in it (M.plan joins them so).
----@param record lookout.SubmissionRecord
----@param typed string
----@return boolean
-function M.holds_body(record, typed)
-  return record.body == typed or vim.startswith(record.body, typed .. "\n\n")
+  local unread = #vim.tbl_filter(function(u)
+    return u.submitted_at == nil or u.submitted_at >= earliest
+  end, mine.unread)
+  return unread > 0 and { kind = "unsure", unread = unread } or { kind = "absent" }
 end
 
 -- Record and replacement ------------------------------------------------------------------------------
@@ -464,6 +459,7 @@ function M.record_of(id, plan, doc, started_at, submit_ms)
     pr = plan.pr,
     commit = plan.commit,
     event = plan.event.event,
+    typed = plan.typed,
     body = plan.body_final,
     inline_count = #plan.inline,
     draft_revs = revs,
@@ -503,27 +499,6 @@ local function live_sent(record, doc)
   return out
 end
 
----The body to send again as the one the reviewer typed for `record`. The recorded body is that text, then
----the body sections of the drafts sent then; `sections` are those of the drafts sent now (a plan of them
----with an empty body). They are stripped only when they still end the recorded body; otherwise (a draft
----edited since, or gone inline to body because the head moved) all of it is kept. Either way the section
----of a sent draft deleted or changed since can remain in it: no text is lost, but it may be sent again.
----@param record lookout.SubmissionRecord
----@param sections string
----@return string
-local function typed_body(record, sections)
-  if sections == "" then
-    return record.body
-  elseif record.body == sections then
-    return ""
-  end
-  local tail = "\n\n" .. sections
-  if #record.body > #tail and record.body:sub(-#tail) == tail then
-    return record.body:sub(1, #record.body - #tail)
-  end
-  return record.body
-end
-
 ---What an unmatched submission past its settle window becomes (AD-6, FR-035): the drafts it sent, planned
 ---again with its event and typed body, in a replace claim. The recorded event is decided first, so the
 ---caller asks with no `placeable`, reads it only on `needs_placeable`, and asks again.
@@ -543,9 +518,7 @@ function M.replacement(input)
   elseif not placeable.ok then
     return { kind = "unplaceable", error = placeable.error }
   end
-  local sent = live_sent(old, doc)
-  local sections = M.plan(sent, placeable.value, choice, "", at.value).body_final
-  local plan = M.plan(sent, placeable.value, choice, typed_body(old, sections), at.value)
+  local plan = M.plan(live_sent(old, doc), placeable.value, choice, old.typed, at.value)
   local record = M.record_of(input.id, plan, doc, input.now, input.submit_ms)
   return {
     kind = "replace",

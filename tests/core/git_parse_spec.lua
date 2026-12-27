@@ -103,7 +103,7 @@ describe("core/git_parse is decided from plain strings", function()
         remote_heads = out(0),
       }),
       missing_commit = m.missing_commit("show", SHA, out(1)),
-      parse_clean = m.parse_clean(""),
+      parse_worktree_state = m.parse_worktree_state(""),
       version = m.version(out(0, "git version 2.39.5\n"), vim.version.parse),
     }
     for name, r in pairs(answers) do
@@ -620,12 +620,19 @@ describe("git_parse.parse_generated", function()
   end)
 end)
 
-describe("git_parse.parse_clean", function()
+describe("git_parse.parse_worktree_state", function()
   it("answers a checkout clean only when status --porcelain prints nothing", function()
-    eq(true, value_of(gp().parse_clean("")))
-    eq(false, value_of(gp().parse_clean("?? new.txt\0")))
-    eq(false, value_of(gp().parse_clean(" M a.txt\0")))
-    eq(false, value_of(gp().parse_clean("\n")))
+    eq("clean", value_of(gp().parse_worktree_state("")))
+    for _, stdout in ipairs({ "?? new.txt\0", " M a.txt\0", "R  new\0old\0", "\n" }) do
+      eq("changed", value_of(gp().parse_worktree_state(stdout)), vim.inspect(stdout))
+    end
+  end)
+
+  it("answers ignored when every entry is a file git ignores, and changed as soon as one is not", function()
+    eq("ignored", value_of(gp().parse_worktree_state("!! .env\0!! node_modules/\0")))
+    eq("changed", value_of(gp().parse_worktree_state(" M a.txt\0!! .env\0")))
+    eq("changed", value_of(gp().parse_worktree_state("?? new.txt\0!! .env\0")))
+    eq("changed", value_of(gp().parse_worktree_state("R  b\0!! a\0")), "a file renamed from `!! a`")
   end)
 end)
 

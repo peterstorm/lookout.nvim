@@ -403,7 +403,7 @@ describe("shell/gh reads", function()
     end))
     eq({ "PRR_kwDOHx7Yk86A000001", "PRR_kwDOHx7Yk86A000003", "PRR_kwDOHx7Yk86A000004" }, vim.tbl_map(function(r)
       return r.id
-    end, reviews))
+    end, reviews.reviews))
     local call = calls_of("LookoutMyReviews")[1]
     eq({ "bob", 142 }, { call.variables.login, call.variables.number })
   end)

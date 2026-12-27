@@ -259,16 +259,26 @@ local STATE_OF = { COMMENT = "COMMENTED", APPROVE = "APPROVED", REQUEST_CHANGES 
 
 ---GitHub: its threads, its reviews (a review lands when a submit answers posted or lands), and every call.
 local function fake_gh(s)
-  local gh = { calls = {}, list = threads(), reviews = {}, login = "dave", refuse = {}, submits = {} }
+  local gh = { calls = {}, list = threads(), reviews = {}, unread = {}, login = "dave", refuse = {}, submits = {} }
   local function log(op, args)
     gh.calls[#gh.calls + 1] = vim.tbl_extend("force", { op = op }, args or {})
   end
+  ---The calls after the first `from`, but the reads of the threads: every one attached, every R and every
+  ---posted review makes one (gh.count).
   function gh.ops(from)
     local out = {}
     for i = (from or 0) + 1, #gh.calls do
-      out[#out + 1] = gh.calls[i].op
+      if gh.calls[i].op ~= "threads" then
+        out[#out + 1] = gh.calls[i].op
+      end
     end
     return out
+  end
+  ---The latest submit call.
+  function gh.sent()
+    return vim.iter(gh.calls):rev():find(function(c)
+      return c.op == "submit"
+    end)
   end
   function gh.count(op)
     return #vim.tbl_filter(function(c)
@@ -325,7 +335,7 @@ local function fake_gh(s)
   end
   function gh.my_reviews(n, login, cb)
     log("my_reviews", { n = n, login = login })
-    local seen = vim.deepcopy(gh.reviews) -- GitHub's state as the query starts
+    local seen = vim.deepcopy({ reviews = gh.reviews, unread = gh.unread }) -- GitHub's state as the query starts
     s.g.run("my_reviews", function()
       cb(ok(seen))
     end)
@@ -731,6 +741,13 @@ end)
 
 -- Composing ---------------------------------------------------------------------------------------------------
 
+---The texts of the PR's stored drafts.
+local function ids_of_bodies(s)
+  return vim.tbl_map(function(d)
+    return d.body
+  end, s.store.live(PR_KEY, "drafts"))
+end
+
 describe("composing", function()
   local function comment(n, tab, first, last_line, lines)
     local win = pane(lines or HEAD_LINES)
@@ -774,6 +791,60 @@ describe("composing", function()
     eq({ "looks off\nreally" }, vim.tbl_map(function(d)
       return d.body
     end, s.store.live(PR_KEY, "drafts")))
+  end)
+
+  it("AS-043: a composer closed with nothing typed keeps nothing: no new draft, and none of a stored one that was emptied", function()
+    local s = shared()
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    for _, lines in ipairs({ { "" }, { "", "  ", "" } }) do
+      comment(n, tab, 5).on.keep(lines)
+      comment(n, tab, 5).on.save(lines)
+    end
+    eq({ {}, 0 }, { s.store.live(PR_KEY, "drafts"), n.work }, "nothing stored")
+    local composer = comment(n, tab, 5)
+    composer.on.save({ "looks off" })
+    composer.on.save({ "" })
+    eq({}, s.store.live(PR_KEY, "drafts"), "emptied, so gone")
+    composer.on.save({ "after all" })
+    composer.on.keep({ "after all" })
+    eq({ "after all" }, ids_of_bodies(s))
+  end)
+
+  it("AS-042: a suggestion left as it opened is not kept; one that deletes its lines is", function()
+    local s = shared()
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    local function suggest()
+      n.c:compose(tab.tab, { kind = "suggestion", path = PATH, range = { first = 5, last = 6 } }, { win = pane(HEAD_LINES), line = 5 })
+      return last(n.composers)
+    end
+    local opened = suggest()
+    opened.on.keep(opened.model.lines)
+    eq({}, s.store.live(PR_KEY, "drafts"), "the code as it is, and no text")
+    suggest().on.keep({ "```suggestion", "```" })
+    eq({ {} }, vim.tbl_map(function(d)
+      return d.replacement
+    end, s.store.live(PR_KEY, "drafts")))
+  end)
+
+  it("FR-100: a draft whose save fails after its tab closed is said, as one whose tab is open", function()
+    local FULL = { kind = "local_failed", op = "store.save", detail = "disk full" }
+    for _, closes in ipairs({ false, true }) do
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      local answer
+      s.store.save = function(_, _, _, cb)
+        answer = cb
+      end
+      comment(n, tab, 5).on.keep({ "typed as the tab closed" })
+      if closes then
+        tab.close()
+      end
+      answer(err(FULL))
+      eq({ result.describe(FULL) }, n.notified, "tab closed: " .. tostring(closes))
+    end
   end)
 
   -- group.resume-by-placement: OLD's line 3 is line 5 of the head the tab shows, and its line 7 was rewritten.
@@ -1490,7 +1561,7 @@ end
 ---@param started_at integer
 ---@param settle_until integer
 local function other_record(started_at, settle_until)
-  return { id = "rec-other", login = "dave", pr = PR, commit = HEAD, event = "COMMENT", body = "x", inline_count = 0, draft_revs = {}, fingerprint = string.rep("0", 64), started_at = started_at, settle_until = settle_until }
+  return { id = "rec-other", login = "dave", pr = PR, commit = HEAD, event = "COMMENT", typed = "x", body = "x", inline_count = 0, draft_revs = {}, fingerprint = string.rep("0", 64), started_at = started_at, settle_until = settle_until }
 end
 
 ---s, then confirms the submit view it opened with its `pick`th event (default Comment) and `body`.
@@ -1552,8 +1623,7 @@ describe("submission", function()
     local n = session(s)
     local tab = open_tab(n, pr_target())
     submit(n, tab, "Overall fine.")
-    local call = s.gh.calls[#s.gh.calls]
-    eq("submit", call.op)
+    local call = s.gh.sent()
     eq(1, #call.records, "a live record while the mutation runs")
     local r = call.records[1]
     eq({ "dave", PR, HEAD, "COMMENT", call.plan.body_final, 2, NOW, NOW + WINDOW, call.plan.fingerprint }, {
@@ -1669,7 +1739,7 @@ describe("submission", function()
     local n = session(s)
     local tab = open_tab(n, pr_target())
     submit(n, tab, "Typed body.")
-    local first = s.gh.calls[#s.gh.calls].plan
+    local first = s.gh.sent().plan
     s.now = NOW + 2
     local calls = #s.gh.calls
     n.c:submit(tab.tab)
@@ -1681,10 +1751,62 @@ describe("submission", function()
     calls = #s.gh.calls
     n.c:submit(tab.tab)
     eq({ "my_reviews", "submit" }, s.gh.ops(calls))
-    local again = s.gh.calls[#s.gh.calls].plan
+    local again = s.gh.sent().plan
     eq(first.body_final, again.body_final, "the replacement sends the typed body once, the body drafts once")
     eq(first.fingerprint, again.fingerprint)
     eq({ 0, 0, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions"), #s.gh.reviews })
+  end)
+
+  it("FR-050: the comments of a posted review are threads at once: they are read again, found posted or answered", function()
+    for _, outcome in ipairs({ "posted", "lands" }) do
+      local s = shared()
+      seed_three(s)
+      s.gh.submits = { outcome }
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      submit(n, tab)
+      if outcome == "lands" then
+        s.gh.list = vim.list_extend(threads(), { thread("PRRT_new", 3, false, "dave", "draft at 3") })
+        eq(1, s.gh.count("threads"), "an unknown outcome reads none")
+        n.c:submit(tab.tab)
+        eq({ line = 3, state = "open" }, signs_of(n, tab)[1])
+      end
+      eq(2, s.gh.count("threads"), outcome)
+    end
+  end)
+
+  it("FR-053, FR-056: a draft written before a push goes inline on the line it stands on now; one outdated goes into the body as it was written", function()
+    local s = shared()
+    seed_drafts(s, { line_draft("moved", 6, "follows", OLD), line_draft("changed", 7, "rewritten", OLD) })
+    local n = session(s)
+    local tab = open_tab(n, pr_target(), { at = { moved = drifted(8), changed = CHANGED } })
+    submit(n, tab, "")
+    local plan = s.gh.sent().plan
+    eq({ { draft_id = "moved", path = PATH, side = "RIGHT", range = { first = 8, last = 8 }, body = "follows" } }, plan.inline)
+    eq({ "changed" }, ids(plan.to_body))
+    eq("src/a.lua:7\n```\nl7\n```\nrewritten", plan.body_final)
+    eq({}, s.store.live(PR_KEY, "drafts"), "both were sent as they are stored")
+  end)
+
+  it("AS-051: while one of the viewer's reviews cannot be read and may be the one sent, s sends nothing, inside the window or past it, and says to look", function()
+    local s = shared()
+    seed_three(s)
+    s.gh.submits = { "lost" }
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    submit(n, tab)
+    s.gh.unread = { { submitted_at = NOW + 1 }, {} }
+    for _, now in ipairs({ NOW + 2, NOW + 10 * WINDOW }) do
+      s.now = now
+      local calls = #s.gh.calls
+      n.c:submit(tab.tab)
+      eq({ "my_reviews" }, s.gh.ops(calls))
+      truthy(last(n.notified):find("2 of your reviews on PR #142 could not be read", 1, true), last(n.notified))
+      eq({ 3, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") })
+    end
+    s.gh.unread = { { submitted_at = NOW - 3600 } } -- from before the submission: not it
+    n.c:submit(tab.tab)
+    eq({ 1, 0 }, { #s.gh.reviews, #s.store.live(PR_KEY, "drafts") })
   end)
 
   it("FR-057: a record survives two restarts; s then checks my reviews before anything is sent", function()
@@ -1703,9 +1825,7 @@ describe("submission", function()
     s.now = NOW + WINDOW + 10
     local calls = #s.gh.calls
     n.c:submit(tab2.tab)
-    eq({ "my_reviews", "submit" }, vim.tbl_filter(function(op)
-      return op ~= "threads"
-    end, s.gh.ops(calls)))
+    eq({ "my_reviews", "submit" }, s.gh.ops(calls))
     eq({ 1, 0 }, { #s.gh.reviews, #s.store.live(PR_KEY, "submissions") })
   end)
 
@@ -1979,7 +2099,7 @@ describe("submission", function()
       s.objects.release()
     end)
     eq({ { read = false, kind = "needs_placeable" }, { read = true, kind = "replace" } }, asks)
-    local call = s.gh.calls[#s.gh.calls]
+    local call = s.gh.sent()
     eq({ "my_reviews", "submit" }, s.gh.ops(w.from))
     local want = submit_core.replacement({
       target = w.tab.h.target,
