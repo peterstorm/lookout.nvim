@@ -73,9 +73,11 @@ local function private_worktree(w)
   return nil
 end
 
----Serves #142 closed from now on.
+---Serves #142 closed from now on. No refresh is running then: the case's own would join it (session.lua) and be
+---answered #142 open.
 ---@param w review_world.World
 local function close_pr(w)
+  world.settle_processes(nil, WAIT * 4)
   local pr = w:pr()
   pr.state = "CLOSED"
   pr.closed_by = "alice"
