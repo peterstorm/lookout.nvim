@@ -727,6 +727,22 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
     end
   end)
 
+  it("the rescued ref goes once a checkout stands on its commit, one an add that failed had made too; not while it stands elsewhere", function()
+    for head, left in pairs({ [MINE] = "gone", [OLDER] = MINE }) do
+      local git = fake_git()
+      git.trees[dir_of(142)] = { head = head, clean = true }
+      git.refs[RESCUED_REF] = MINE
+      local checkouts, notices = checkouts_over(git, fake_session(fresh({ 142 }), {}))
+      eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
+      eq({ left, {} }, { git.refs[RESCUED_REF] or "gone", notices }, head)
+      git.refs[RESCUED_REF] = MINE
+      git.fail.read_ref = { kind = "local_failed", op = "read_ref", detail = "git exited 128" }
+      eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD), "the checkout is there all the same")
+      eq(MINE, git.refs[RESCUED_REF])
+      truthy(vim.tbl_contains(notices, git.fail.read_ref) or vim.deep_equal(notices[#notices], git.fail.read_ref), vim.inspect(notices))
+    end
+  end)
+
   it("a rescued commit another ref holds by now is not gone back to; one that cannot be let go is a background notice", function()
     local git = fake_git()
     git.refs[RESCUED_REF] = MINE -- since then the user made a branch there

@@ -1143,14 +1143,16 @@ describe("CT-10 loud error kinds, one line each", function()
     return panel
   end
 
+  local PAST_SUBMIT_MS = { kind = "submit_unknown", pr = PR, cause = ("timed out after %d ms"):format(TIMEOUTS.submit_ms) }
+
   it("FR-071: SC-008 NFR-022 submit_unknown: a submission unanswered past submit_ms becomes exactly one submit_unknown line for PR #7", function()
     lost_submission()
-    expect_exact_line({ kind = "submit_unknown", pr = PR }, "the submission past submit_ms")
+    expect_exact_line(PAST_SUBMIT_MS, "the submission past submit_ms")
   end)
 
   it("FR-071: SC-008 submit_unknown: s again inside the stored record's window names PR #7 and the retry window from that record, and sends nothing", function()
     local panel = lost_submission()
-    expect_exact_line({ kind = "submit_unknown", pr = PR }, "the submission past submit_ms")
+    expect_exact_line(PAST_SUBMIT_MS, "the submission past submit_ms")
     local settle_until = T0 + math.ceil(TIMEOUTS.submit_ms / 1000) + 30 -- AD-5: started_at + ceil(submit_ms / 1000) + 30
     local submits = gh.count(OPS.submit)
     vim.api.nvim_set_current_win(panel)

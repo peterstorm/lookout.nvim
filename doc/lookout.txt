@@ -216,7 +216,8 @@ Any other argument shows the accepted forms in one line.
     older than the newest 100 that were not read, and each part of a diff
     lookout could not show (a section naming no file, a hunk cut short, an
     `@@` line that is no hunk header, a line outside any hunk), an object
-    that is missing, a PR the overlay could not read. Nothing is
+    that is missing, a PR the overlay could not read, a review that did not
+    post and was answered after its tab closed. Nothing is
     written to disk and no token, body or source line is recorded.
     `q` (`keys.views.log.close`) closes it.
 
@@ -324,8 +325,9 @@ In the panel, the pane's files and object buffers:
                                     range
   `S`       `suggest`               suggest a change to the line or range
                                     (on the head's side)
-  `C`       `file_comment`          comment on the whole file; on a draft's
-                                    panel line, turn it into a file comment
+  `C`       `file_comment`          comment on the whole file; on an outdated
+                                    draft's panel line, turn it into a file
+                                    comment
 
 In the panel only:
 
@@ -401,8 +403,11 @@ note is on the working tree, so `c` on the base's side is refused.
                                                             *lookout-threads*
 GitHub's review threads show as signs (`●` open, `✓` resolved, `✎` your
 draft). `K` peeks the threads on the line without taking the cursor; the
-peek closes when the cursor moves or leaves the window. `<CR>` on a thread in the panel opens
-the thread view: the conversation, and a reply area below it.
+peek closes when the cursor moves or leaves the window. `<CR>` on a thread in
+the panel opens the thread view: the conversation, and a reply area below it.
+A thread's first 100 comments are shown; one with more says at its end how
+many are missing and where to read them. A thread that could not be read at
+all is counted in a warning.
 `keys.views.thread`:
 
   `<C-s>` or `:w`   `send`: post the reply at once
@@ -429,11 +434,12 @@ stops the submission, until a review holding it is posted.
 
 Only Comment is offered on your own PR and on merged or closed PRs. A draft
 written before a push goes on the line its code is on now. One GitHub cannot
-place on the diff goes into the review body as `path:line` with its code
+place on the diff, or one on the base's side whose lines hold other code since
+the PR's base changed, goes into the review body as `path:line` with its code
 quoted, and a comment on a whole file as its path and text, since a GitHub
 review takes no comment on a file; the summary lists those under "Into the
-body" before you confirm. GitHub takes a review whole or not at all: a rejection keeps
-every draft and says why per thread.
+body" before you confirm. GitHub takes a review whole or not at all: a
+rejection keeps every draft and says why per thread.
 
 Submission is exactly once. Before posting, lookout records the submission
 in the review file. When GitHub gives no answer (a timeout, a lost
@@ -442,7 +448,9 @@ reviews on the PR and, finding the one sent, settles it without posting.
 If none is found it waits until the earlier request is surely over
 (`timeouts.submit_ms` rounded up, plus 30 seconds) and then posts once. When
 one of your reviews cannot be read and may be the one sent, it posts nothing
-and says to look at the PR on GitHub.
+and says to look at the PR on GitHub. When `gh` is by then logged in as
+someone else, it posts nothing either: the drafts and the text you typed stay
+for the next `s`, which sends them as that account.
 Each submission ends with one message: posted, rejected and why, not known
 yet, or not sent because another session changed the drafts or was first.
 
@@ -888,9 +896,10 @@ Every failure is one line naming what failed. The kinds:
   object_missing       a git object is gone and one refetch did not help
   submit_rejected      GitHub refused the review; nothing was posted
   submit_unknown       no answer: the review may have posted, and the next
-                       `s` checks first. A cause other than GitHub's
-                       silence (`gh` missing, logged out, no network) is
-                       named after the line and written to |lookout-log|
+                       `s` checks first. The cause (a timeout, an error
+                       of GitHub's, `gh` missing or logged out, no
+                       network) is named after the line and written to
+                       |lookout-log|
   worktree_failed      the private checkout could not be made
   reply_refused        GitHub refused a reply or a resolve
   local_failed         a local operation failed: a save, a ref move, a

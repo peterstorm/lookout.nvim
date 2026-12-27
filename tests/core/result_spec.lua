@@ -33,6 +33,7 @@ local EVERY = {
   { kind = "submit_rejected", per_thread = { { draft_id = "d1", reason = "line is not part of the diff" } }, reason = "Validation Failed" },
   { kind = "submit_rejected", per_thread = {} },
   { kind = "submit_unknown", pr = 142 },
+  { kind = "submit_unknown", pr = 142, cause = "timed out after 60000 ms" },
   { kind = "submit_unknown", pr = 142, retry_after = 1797170730 },
   { kind = "worktree_failed", detail = "fatal: '/x' already exists" },
   { kind = "reply_refused", action = "reply", reason = "thread is locked" },
@@ -107,7 +108,7 @@ local function gen_error(rand, kind)
       return { per_thread = per_thread, reason = opt(hostile(rand)) }
     end,
     submit_unknown = function()
-      return { pr = rand(1, 99999), retry_after = opt(int()) }
+      return { pr = rand(1, 99999), cause = opt(hostile(rand)), retry_after = opt(int()) }
     end,
     worktree_failed = function()
       return { detail = hostile(rand) }
@@ -255,6 +256,13 @@ describe("result.describe", function()
     local timed = result.describe({ kind = "submit_unknown", pr = 142, retry_after = 1797170730 })
     truthy(contains(bare, "PR #142") and contains(bare, "may have posted") and not contains(bare, "UTC"), bare)
     truthy(contains(timed, "2026-12-13 14:05:30 UTC"), timed)
+  end)
+
+  it("names why a submission's outcome is unknown, and only when there is something to name", function()
+    local result = require("lookout.core.result")
+    local bare = result.describe({ kind = "submit_unknown", pr = 142 })
+    eq(bare .. "; the cause: timed out after 500 ms", result.describe({ kind = "submit_unknown", pr = 142, cause = "timed out after 500 ms" }))
+    eq(bare, result.describe({ kind = "submit_unknown", pr = 142, cause = " \n" }))
   end)
 
   it("names the private checkout failure", function()

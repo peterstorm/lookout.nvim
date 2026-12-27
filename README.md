@@ -143,7 +143,7 @@ A draft written before a push goes on the line its code is on now. Drafts GitHub
 the diff go into the review body, quoted with their code, and so do comments on a whole file,
 which a GitHub review takes no other way; the view lists them before you confirm. Submission is
 exactly once: when GitHub gives no answer, the next `s` first asks GitHub whether the review
-arrived and never posts it twice.
+arrived and never posts it twice, nor as another account than the one it was written as.
 
 On a commit, branch or catch-up the same keys write local notes; `y` copies them as markdown.
 
@@ -296,7 +296,7 @@ reviewed head, for `i`), `checkout/<repo>/<n>` (the PR head a private checkout w
 `commit/<oid>` and `last-look/<branch>` (for catch-ups). `<repo>` names the GitHub repository, so
 worktrees that review different ones never share a PR's. Private checkouts live under
 `<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has uncommitted
-or unsaved changes, files git ignores (a `.env`, installed packages), or commits that no branch, tag
+changes, changes unsaved in any Neovim, files git ignores (a `.env`, installed packages), or commits that no branch, tag
 or remote branch holds (`:checkhealth lookout` lists those). Real files in private checkouts follow your `'modeline'` setting like any file you open;
 every buffer lookout makes itself has modelines off.
 

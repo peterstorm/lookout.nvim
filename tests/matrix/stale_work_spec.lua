@@ -1197,7 +1197,11 @@ describe("sibling: orchestrator/placements.lua (per tab), through setup", functi
             and buf ~= nil
             and vim.deep_equal({ 41 }, cw.sign_lines(buf, "LookoutThreadPending"))
         end, 4 * world.WAIT_MS, "the draft placed on the pushed head")
-        driver.settle(200) -- the rest of R's work: the held read still runs, so `settled` cannot end here
+        -- The rest of R's work, its threads read included. `settled` cannot end here, for the held read still
+        -- runs; the quiet outlasts the 150 ms debounce.
+        world.settle_processes(300, 4 * world.WAIT_MS, function(args)
+          return vim.tbl_contains(args, older.sha .. ":" .. AUTH)
+        end)
         eq(0, failed(), "precondition: the held read is still out")
         lose() -- what the held read is about to find
       end,

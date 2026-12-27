@@ -192,7 +192,9 @@ describe("gh_query reads", function()
     truthy(body.query:find("reviews%(last:%s*100,%s*author:%s*%$login%)"), "the login's latest reviews: " .. body.query)
     assert_fields(body.query, {
       "id", "author", "login", "state", "body", "submittedAt", "commit", "oid", "comments", "totalCount",
+      "path", "lastEditedAt",
     }, "LookoutMyReviews")
+    truthy(body.query:find("comments%(first:%s*100%)%s*{%s*totalCount%s*nodes%s*{%s*path body lastEditedAt%s*}"), "each review's comments: " .. body.query)
   end)
 
   it("commit_prs: LookoutCommitPrs { owner, name, oid } reads the commit's associated PRs", function()

@@ -276,7 +276,7 @@ describe("health.report: private checkouts kept (FR-106)", function()
     for i, want in ipairs({
       { dir = DIR .. "142", why = "uncommitted changes", cure = "commit them on a branch" },
       { dir = DIR .. "151", why = "its commits up to abababa are on no branch", cure = "git branch <name> " .. OID },
-      { dir = DIR .. "160", why = "unsaved edits in Neovim", cure = "`:wall`" },
+      { dir = DIR .. "160", why = "unsaved edits in this or another Neovim, or in the swap file of one that died", cure = "`:recover`" },
       { dir = DIR .. "171", why = "files git ignores (such as a `.env`", cure = "move what you want to keep" },
     }) do
       local e = warnings[i]

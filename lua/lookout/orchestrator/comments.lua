@@ -13,10 +13,11 @@
 -- the token itself but through update_thread, whose guard is for a tab closed in the same step, with no await
 -- in between.
 --
---   attach       a PR's threads read into state:set_threads and the signs drawn; the panel's thread and
---                draft lines (a note's line is a draft line carrying the note's id) open the thread view and
---                the composer. Every fan-out of the state redraws the signs; a reload (R, FocusGained)
---                reads the threads again.
+--   attach       a PR's threads read into state:set_threads and the signs drawn; of two reads out at once the one
+--                started later is kept, and one that GitHub answered a reply or toggle beside is made again; threads
+--                that could not be read are counted in a warning. The panel's thread and draft lines (a note's
+--                line is a draft line carrying the note's id) open the thread view and the composer. Every
+--                fan-out of the state redraws the signs; a reload (R, FocusGained) reads the threads again.
 --   placement    where each draft and note stands is the answer of the handle's Placements, which Review's
 --                panel reads too (orchestrator/placements.lua); Comments reads no item drift, and Placements
 --                says the ones that could not be read. A PR's drafts are signed there.
@@ -25,8 +26,10 @@
 --                compared sanitized, as the object buffer shows them; the draft keeps git's code); on a
 --                target without a PR, a local note on the reviewed commit or the working tree. A draft or
 --                note that the Placements stand on exactly those lines is resumed, whatever line numbers it
---                was written with. The composer's save and q store the text, :q! deletes what was stored. A
---                note is saved onto the note as the document then holds it, which Review may have moved.
+--                was written with. C on an outdated draft in the panel makes it a file comment (AS-046); on
+--                any other draft or note it says why not. The composer's save and q store the text, :q!
+--                deletes what was stored. A note is saved onto the note as the document then holds it, which
+--                Review may have moved.
 --   threads      a reply and a resolve toggle post at once, each at most one in flight per thread and tab: a
 --                further one posts nothing and says so. GitHub's refusal is one message. The text of a reply
 --                that did not post is stored (put_refused) until a retry posts or :q! drops it, the tab
@@ -159,6 +162,10 @@ end
 ---@field h lookout.ReviewHandle
 ---@field submission lookout.comments.Submission
 ---@field body string                               the review body typed and not posted yet ("" for none)
+---@field reads { started: integer, taken: integer } the reads of the threads: how many were started, and which was
+---                                                 the last whose answer was taken
+---@field answered integer                          the replies and resolve toggles GitHub has done
+---@field unread integer                            how many threads the last warning said could not be read
 ---@field replying table<string, true>              the threads with a reply in flight, by id
 ---@field toggling table<string, true>              the threads with a resolve toggle in flight, by id
 ---@field signed table<lookout.RepoPath, true>       the paths whose signs are drawn
@@ -320,12 +327,9 @@ function M.new(objects, ports)
     return files.ok and result.ok(submit.placeable(files.value)) or files
   end
 
-  ---The gh account's login, read once.
+  ---The gh account's login now: what a send goes by, for the user may have switched accounts since the last one.
   ---@return lookout.Result<string>
-  local function viewer_login()
-    if viewer then
-      return result.ok(viewer)
-    end
+  local function current_login()
     local r = async.await(function(cb)
       gh.viewer(cb)
     end)
@@ -335,20 +339,46 @@ function M.new(objects, ports)
     return r
   end
 
-  ---Reads a PR's threads into the tab's state (open, R); a target without a PR has none.
+  ---The gh account's login as last read: enough for what the submit view offers.
+  ---@return lookout.Result<string>
+  local function viewer_login()
+    return viewer and result.ok(viewer) or current_login()
+  end
+
+  ---Reads a PR's threads into the tab's state (open, R); a target without a PR has none. An answer older than one
+  ---already taken is dropped, a failure too: a later read tells more. One that GitHub answered a reply or toggle
+  ---beside may lack it, so the threads are read again.
   ---@param t lookout.comments.Tab
   local function read_threads(t)
     local pr = t.h.target.pr
     if not pr then
       return
     end
-    local r = async.await(function(cb)
-      gh.threads(pr.number, cb)
-    end)
+    local mine, answered, r ---@type integer, integer, lookout.Result<lookout.ReadThreads>
+    repeat
+      mine, answered = t.reads.started + 1, t.answered
+      t.reads.started = mine
+      r = async.await(function(cb)
+        gh.threads(pr.number, cb)
+      end)
+      if mine < t.reads.taken then
+        return
+      end
+    until t.answered == answered or not r.ok
     if not r.ok then
       return report(r.error)
     end
-    t.h.state:set_threads(r.value)
+    t.reads.taken = mine
+    local read = r.value --[[@as lookout.ReadThreads]]
+    local changed = read.unread ~= t.unread
+    t.unread = read.unread
+    t.h.state:set_threads(read.threads)
+    if read.unread > 0 and changed then
+      local one = read.unread == 1
+      notify(("lookout: %s on PR #%d could not be read and %s not shown; look at the PR on GitHub (:Lookout log says why)"):format(
+        one and "1 thread" or ("%d threads"):format(read.unread), pr.number, one and "is" or "are"
+      ), WARN)
+    end
   end
 
   -- Signs (AS-038) ------------------------------------------------------------------------------------------
@@ -659,6 +689,16 @@ function M.new(objects, ports)
     end)
   end
 
+  ---Keeps `typed`, the text of a review that will not be sent, for the next submit view; what the user typed since
+  ---comes first.
+  ---@param t lookout.comments.Tab
+  ---@param typed string
+  local function keep_body(t, typed)
+    if t.body == "" then
+      t.body = typed
+    end
+  end
+
   ---Settles rejected, saying `line`, why nothing was posted, and with it that the record stayed when its settle
   ---failed. True once it is settled.
   ---@param t lookout.comments.Tab
@@ -676,16 +716,26 @@ function M.new(objects, ports)
   end
 
   ---addPullRequestReview of `plan`, whose record a won claim stored. Posted and rejected settle; any other
-  ---failure leaves the outcome unknown and the record live, so the next s reconciles. A failure that is
-  ---not submit_unknown itself (gh missing, an auth failure, a spawn error) is named after the unknown
-  ---line and written to the log, so an environment problem reads as one and not only as "may have posted".
+  ---failure leaves the outcome unknown and the record live, so the next s reconciles. Its cause (a timeout, an
+  ---error of GitHub's, gh missing, a spawn error) is named after the unknown line and written to the log, so an
+  ---environment problem reads as one and not only as "may have posted". Of an answer that came after the tab
+  ---closed nothing is said (FR-034); one that did not post is in the log.
   ---@param t lookout.comments.Tab
   ---@param plan lookout.SubmitPlan
   ---@param record lookout.SubmissionRecord
   local function send(t, plan, record)
     step(t, { kind = "send" })
+    ---@param e lookout.Error
+    ---@return string
+    local function cause_of(e)
+      return e.kind == "submit_unknown" and e.cause or result.reason(e)
+    end
     local r = async.await(function(cb)
       gh.submit_review(plan, cb)
+    end, function(late)
+      if not late.ok then
+        ports.log(("submit of the review on PR #%d, answered after its review was closed: %s"):format(record.pr, cause_of(late.error)))
+      end
     end)
     if r.ok then
       step(t, { kind = "succeed" })
@@ -698,13 +748,9 @@ function M.new(objects, ports)
       return
     end
     step(t, { kind = "lose" })
-    local unknown = result.describe({ kind = "submit_unknown", pr = record.pr })
-    if r.error.kind == "submit_unknown" then
-      return notify(unknown, WARN)
-    end
-    local cause = result.reason(r.error)
+    local cause = cause_of(r.error)
     ports.log(("submit of the review on PR #%d: outcome unknown, the cause: %s"):format(record.pr, cause))
-    notify(("%s; the cause: %s"):format(unknown, cause), WARN)
+    notify(result.describe({ kind = "submit_unknown", pr = record.pr, cause = cause }), WARN)
   end
 
   ---A lost claim, in which nothing was sent. The claim's step goes by the document: unknown while a record is
@@ -758,7 +804,7 @@ function M.new(objects, ports)
   ---@param body string
   local function send_new(t, choice, body)
     local pr = t.h.target.pr
-    local login = viewer_login()
+    local login = current_login()
     if not login.ok then
       return report(login.error)
     end
@@ -781,13 +827,19 @@ function M.new(objects, ports)
   end
 
   ---Past the window with no review found, `old` becomes what submit.replacement answers: replaced in one
-  ---claim and its drafts sent once; settled rejected, nothing posted and every draft kept, when the target no
-  ---longer offers its event; or left live when the drafts cannot be placed. It is asked first without the
+  ---claim and its drafts sent once; settled rejected, nothing posted and every draft and its text kept, when the
+  ---target no longer offers its event or gh is logged in as someone else; or left live when the drafts cannot be
+  ---placed or the login not read. It is asked first without the
   ---placeable lines, so they are read only when its answer needs them, and again with the document (its
   ---drafts on the head's lines) and clock as the reads ended.
   ---@param t lookout.comments.Tab
   ---@param old lookout.SubmissionRecord
   local function replace(t, old)
+    local login = current_login()
+    if not login.ok then
+      step(t, { kind = "reconcile_failed" })
+      return report(login.error)
+    end
     local id = ports.new_id()
     ---@param doc lookout.ReviewDoc
     ---@param placeable lookout.Result<lookout.submit.Placeable>?
@@ -796,6 +848,7 @@ function M.new(objects, ports)
       return submit.replacement({
         target = t.h.target,
         old = old,
+        viewer = login.value,
         doc = doc,
         placeable = placeable,
         id = id,
@@ -815,8 +868,11 @@ function M.new(objects, ports)
     if answer.kind == "unplaceable" then
       return report(answer.error)
     end
-    assert(answer.kind == "unofferable", "submit.replacement asked again for the placeable lines it was given")
-    rejected(t, old, ("lookout: the review recorded for PR #%d never reached GitHub and this PR no longer takes its event, so it was not sent; its drafts stay pending"):format(old.pr), WARN)
+    assert(answer.kind ~= "needs_placeable", "submit.replacement asked again for the placeable lines it was given")
+    keep_body(t, old.typed)
+    local why = answer.kind == "unofferable" and "this PR no longer takes its event"
+      or ("it was written as @%s, while gh is now logged in as @%s"):format(old.login, login.value)
+    rejected(t, old, ("lookout: the review recorded for PR #%d never reached GitHub and %s, so it was not sent; its drafts stay pending"):format(old.pr, why), WARN)
   end
 
   ---s with a live record (AS-051): the viewer's reviews first. A match settles posted; no match ends
@@ -908,18 +964,19 @@ function M.new(objects, ports)
     local placed = head and placed_items(t).notes
     -- the document as it is now, which the placements were answered from: an edit made meanwhile is copied
     local list = live_values(assert(doc_of(t), "a review tab's document is loaded").notes)
+    if #list == 0 then
+      return notify("lookout: no local notes to copy", INFO)
+    end
     local copy = placed and notes.follow(list, placed, head) or { notes = list, changes = {}, unread = 0 }
     vim.fn.setreg('"', notes.markdown(copy.notes))
-    if #list > 0 then
-      local line = ("lookout: copied %d local note%s as markdown"):format(#list, #list == 1 and "" or "s")
-      if copy.unread == 0 then
-        notify(line, INFO)
-      else
-        local one = copy.unread == 1
-        notify(("%s; %d could not be placed on commit %s (%s code could not be read), so %s copied as outdated, at the lines %s written on"):format(
-          line, copy.unread, head:sub(1, 7), one and "its" or "their", one and "it is" or "they are", one and "it was" or "they were"
-        ), WARN)
-      end
+    local line = ("lookout: copied %d local note%s as markdown"):format(#list, #list == 1 and "" or "s")
+    if copy.unread == 0 then
+      notify(line, INFO)
+    else
+      local one = copy.unread == 1
+      notify(("%s; %d could not be placed on commit %s (%s code could not be read), so %s copied as outdated, at the lines %s written on"):format(
+        line, copy.unread, head:sub(1, 7), one and "its" or "their", one and "it is" or "they are", one and "it was" or "they were"
+      ), WARN)
     end
     if #copy.changes > 0 then
       apply(t, copy.changes)
@@ -948,7 +1005,7 @@ function M.new(objects, ports)
   -- Public ----------------------------------------------------------------------------------------------------
 
   function self:attach(h)
-    local t = { h = h, submission = { kind = "resting" }, body = "", replying = {}, toggling = {}, signed = {}, drawing = 0 }
+    local t = { h = h, submission = { kind = "resting" }, body = "", reads = { started = 0, taken = 0 }, answered = 0, unread = 0, replying = {}, toggling = {}, signed = {}, drawing = 0 }
     local unsubscribe_state = h.state:subscribe(function(_, why)
       on_change(t, why)
     end)
@@ -1006,11 +1063,27 @@ function M.new(objects, ports)
       return
     end
     local doc = doc_of(t)
-    local d = doc and live_value(doc.drafts, draft_id)
-    local pr = t.h.target.pr
-    if d and pr and d.kind ~= "file" then
-      compose_draft(t, drafts.to_file(d, pr.head_oid), here(), false)
+    if doc and live_value(doc.notes, draft_id) then
+      return notify("lookout: C makes a file comment of an outdated draft; this is a local note", WARN)
     end
+    local d = doc and live_value(doc.drafts, draft_id)
+    if not d then
+      return
+    elseif d.kind == "file" then
+      return notify("lookout: this draft is a comment on the whole file already", WARN)
+    end
+    local at = here()
+    run(t, function()
+      local placed = vim.iter(placed_items(t).drafts):find(function(p)
+        return p.draft.id == draft_id
+      end)
+      if not placed or placed.kind ~= "lines" then
+        return -- deleted or turned into one meanwhile
+      elseif placed.relocation.kind ~= "outdated" then
+        return notify("lookout: this draft still stands on its lines, so it stays there; C makes a file comment of an outdated one", WARN)
+      end
+      compose_draft(t, drafts.to_file(placed.draft, t.h.target.pr.head_oid), at, false)
+    end)
   end
 
   function self:save(tab, draft)
@@ -1085,8 +1158,9 @@ function M.new(objects, ports)
       -- before anything is drawn or said, either of which may close the tab
       store_reply(t, thread_id, text, r, report_unsaved)
       if r.ok then
+        t.answered = t.answered + 1
         t.h.state:set_threads(with_thread(t.h.state:threads(), thread_id, function(th)
-          return vim.tbl_extend("force", th, { comments = vim.list_extend(vim.list_slice(th.comments), { r.value }) })
+          return threads.with_reply(th, r.value)
         end))
         update_thread(t, thread_id, { kind = "posted", text = text })
         return t.h.note_review_work()
@@ -1114,6 +1188,7 @@ function M.new(objects, ports)
         gh.set_resolved(thread_id, not thread.resolved, cb)
       end)
       if r.ok then
+        t.answered = t.answered + 1
         t.h.state:set_threads(with_thread(t.h.state:threads(), thread_id, function(th)
           return vim.tbl_extend("force", th, { resolved = r.value })
         end))

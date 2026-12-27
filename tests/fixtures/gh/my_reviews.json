@@ -22,7 +22,19 @@
                 "oid": "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841"
               },
               "comments": {
-                "totalCount": 2
+                "totalCount": 2,
+                "nodes": [
+                  {
+                    "path": "src/config.lua",
+                    "body": "nit: name it opts",
+                    "lastEditedAt": null
+                  },
+                  {
+                    "path": "src/init.lua",
+                    "body": "Unused now?",
+                    "lastEditedAt": "2026-12-10T16:00:00Z"
+                  }
+                ]
               }
             },
             {
@@ -37,7 +49,24 @@
                 "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
               },
               "comments": {
-                "totalCount": 3
+                "totalCount": 3,
+                "nodes": [
+                  {
+                    "path": "src/config.lua",
+                    "body": "This drops the compat flag.",
+                    "lastEditedAt": null
+                  },
+                  {
+                    "path": "src/config.lua",
+                    "body": "And this one.",
+                    "lastEditedAt": null
+                  },
+                  {
+                    "path": "src/init.lua",
+                    "body": "Still called from setup().",
+                    "lastEditedAt": null
+                  }
+                ]
               }
             },
             {
@@ -52,7 +81,14 @@
                 "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
               },
               "comments": {
-                "totalCount": 1
+                "totalCount": 1,
+                "nodes": [
+                  {
+                    "path": "src/init.lua",
+                    "body": "draft",
+                    "lastEditedAt": null
+                  }
+                ]
               }
             }
           ]

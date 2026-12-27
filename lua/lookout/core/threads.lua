@@ -50,7 +50,8 @@ local function state_of(t)
 end
 
 ---The conversation, oldest first: a header naming where the thread is and its state, then each comment
----under its author, separated by rules. Bodies keep their lines (CRLF or LF).
+---under its author, separated by rules. Bodies keep their lines (CRLF or LF). Comments that were not read are
+---counted at the end, with where to read them: the conversation never looks whole when it is not.
 ---@param t lookout.Thread
 ---@return string[]
 function M.markdown(t)
@@ -62,7 +63,22 @@ function M.markdown(t)
     vim.list_extend(out, { "", byline(c.author), "" })
     vim.list_extend(out, vim.split(c.body, "\r?\n"))
   end
+  if t.unread then
+    local more = t.unread == 1 and "1 more comment is" or ("%d more comments are"):format(t.unread)
+    vim.list_extend(out, { "", "---", "", ("%s not shown here; read the thread on GitHub: %s"):format(more, t.comments[1].url) })
+  end
   return out
+end
+
+---The thread with the reply `c` GitHub posted at its end; as it is when a read of the threads brought it already.
+---@param t lookout.Thread
+---@param c lookout.ThreadComment
+---@return lookout.Thread
+function M.with_reply(t, c)
+  local held = vim.iter(t.comments):any(function(x)
+    return x.id == c.id
+  end)
+  return held and t or vim.tbl_extend("force", t, { comments = vim.list_extend(vim.list_slice(t.comments), { c }) })
 end
 
 ---The thread's lines in path's head file, or nil: another path, a file-level or outdated thread, or a

@@ -381,7 +381,7 @@
 ---@field turns lookout.Lane        RepoShare.checkouts: shared by every worktree's Checkouts of the repository
 ---@field notify lookout.NotifyFn
 ---@field background lookout.BackgroundFn
----@field unsaved_under fun(dir: string): boolean   whether this Neovim has unsaved edits of a file under `dir`
+---@field unsaved_under fun(dir: string): boolean   whether a Neovim has unsaved edits of a file under `dir`
 ---@field config lookout.Config
 
 ---A closed PR's private checkout that was not removed, and what removing it would lose: uncommitted changes,

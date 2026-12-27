@@ -85,12 +85,37 @@ local function buf_path(root, bufnr)
   return file and repo_relative(resolve(vim.fs.normalize(root)), file)
 end
 
----Whether a loaded buffer holds unsaved edits of a file under `dir`, one not on disk yet included.
+---Whether a swap file says that another Neovim has unsaved edits of a file whose path starts with `prefix`, or
+---left them behind when it died. Read from the directories of this one's 'directory' that are not relative to the
+---edited file: a swap file beside the file is seen by git status. An edit is in the swap file only once that
+---Neovim wrote it there ('updatetime', 4 s by default).
+---@param prefix string
+---@return boolean
+local function swapped_under(prefix)
+  local mine = vim.fn.getpid()
+  local dirs = vim.tbl_filter(function(dir)
+    return vim.startswith(dir, "/")
+  end, vim.tbl_map(vim.fs.normalize, vim.opt.directory:get()))
+  for _, dir in ipairs(dirs) do
+    for name, kind in vim.fs.dir(dir) do
+      if kind == "file" and name:find("%.s%l%l$") then
+        local info = vim.fn.swapinfo(dir .. "/" .. name)
+        if info.dirty == 1 and info.pid ~= mine and vim.startswith(resolve(vim.fn.fnamemodify(info.fname, ":p")), prefix) then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+---Whether a file under `dir` has unsaved edits, one not on disk yet included: in a loaded buffer here, or in a
+---swap file of another Neovim.
 ---@param dir string absolute; a trailing slash or symlink is fine
 ---@return boolean
 function M.unsaved_under(dir)
   local prefix = resolve(vim.fs.normalize(dir)) .. "/"
-  return vim.iter(vim.api.nvim_list_bufs()):any(function(bufnr)
+  return swapped_under(prefix) or vim.iter(vim.api.nvim_list_bufs()):any(function(bufnr)
     if not (vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].modified) then
       return false
     end

@@ -88,6 +88,8 @@
 ---                                        made anew. A record stored without it reads as its whole body
 ---@field body string                      plan.body_final, the body GitHub receives
 ---@field inline_count integer             #plan.inline
+---@field comments { path: lookout.RepoPath, body: string }[]?  each inline thread as sent, which tells this
+---                                        review from another as short; nil in a record stored without them
 ---@field draft_revs table<string, string> each sent draft's id -> the revision the plan read
 ---@field fingerprint string               plan.fingerprint
 ---@field started_at integer               epoch seconds, read by the claiming session just before its claim
@@ -136,6 +138,7 @@
 ---@class lookout.ReplacementInput
 ---@field target lookout.ReviewTarget                               the target as the tab shows it now
 ---@field old lookout.SubmissionRecord                              the unmatched live record
+---@field viewer string                                             the login gh sends as, read for this press
 ---@field doc lookout.ReviewDoc                                     the document the drafts are read from
 ---@field placeable lookout.Result<lookout.submit.Placeable>?       nil: not read yet
 ---@field id string                                                 the new record's id
@@ -143,6 +146,8 @@
 ---@field submit_ms integer                                         the submit timeout
 
 ---The one answer, decided in this order:
+---  other_account:   gh is logged in as someone else than the recorded login, so the review would be theirs.
+---                   Nothing else was looked at. The record is settled rejected and every draft stays pending
 ---  unofferable:     the target no longer offers the recorded event; nothing else was looked at. The record
 ---                   is settled rejected and every draft stays pending (ADR-0005)
 ---  unplaceable:     the drafts cannot be planned at this PR: `submit.review_at` refused it, or the placeable
@@ -151,6 +156,7 @@
 ---  replace:         `claim` the new `record`, then send `plan`: the old record's drafts still live, with its
 ---                   event and typed body. `claim.record` is `record`
 ---@alias lookout.Replacement
+---| { kind: "other_account" }
 ---| { kind: "unofferable" }
 ---| { kind: "needs_placeable" }
 ---| { kind: "unplaceable", error: lookout.Error }
@@ -272,10 +278,17 @@
 ---| { kind: "absent" }
 ---| { kind: "unsure", unread: integer }
 
+---A comment of a review, as submit.match compares it. `edited`: changed on GitHub since it was posted, so its
+---text is no longer the one sent.
+---@class lookout.ReviewComment
+---@field path string
+---@field body string
+---@field edited boolean
+
 ---One of the viewer's reviews. `submit.match(record, mine)` takes the first one authored by record.login, on
 ---record.commit, in a state record.event posts (a posted Approve or Request changes may since be
----DISMISSED), with the recorded body (line endings and trailing whitespace normalized) and inline count,
----submitted at or after record.started_at - 5 min.
+---DISMISSED), with the recorded body (line endings and trailing whitespace normalized), inline count and
+---comments, submitted at or after record.started_at - 5 min.
 ---@class lookout.ReviewSummary
 ---@field id string                    GitHub's node id (PRR_...)
 ---@field author lookout.Actor
@@ -283,6 +296,7 @@
 ---@field state lookout.GhReviewState
 ---@field body string
 ---@field inline_count integer         the review's comments
+---@field comments lookout.ReviewComment[]  those that were read, for submit.match
 ---@field submitted_at integer?        epoch seconds; nil while PENDING
 
 -- On screen: the submit view (AS-047, AS-048, AS-049, FR-055, FR-056) ---------------------------------------------------

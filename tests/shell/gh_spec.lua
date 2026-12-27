@@ -327,10 +327,10 @@ describe("shell/gh reads", function()
     nodes[3].path = 42
     gh.scenario({ responses = { LookoutReviewThreads = { stdout = page } } })
     local p = port()
-    local threads = value_of(answer(function(cb)
+    local read = value_of(answer(function(cb)
       p.threads(142, cb)
     end))
-    eq(4, #threads)
+    eq({ 4, 1 }, { #read.threads, read.unread })
     eq(1, #drops)
     eq("LookoutReviewThreads", drops[1].op)
     eq({ { "comment", "PRRC_kwDOHx7Yk85u000004" }, { "thread", "PRRT_kwDOHx7Yk85a000003" } }, vim.tbl_map(function(d)
@@ -359,12 +359,13 @@ describe("shell/gh reads", function()
     eq(0, #drops)
   end)
 
-  it("threads answers every thread across pages, oldest first", function()
+  it("threads answers every thread across pages, oldest first, and how many could not be read", function()
     local page1, page2 = fixture("gh/threads.json"), fixture("gh/threads.json")
     local c1, c2 = page1.data.repository.pullRequest.reviewThreads, page2.data.repository.pullRequest.reviewThreads
     c1.nodes = { c1.nodes[1], c1.nodes[2], c1.nodes[3] }
     c1.pageInfo = { hasNextPage = true, endCursor = "T2" }
-    c2.nodes = { c2.nodes[4], c2.nodes[5] }
+    c2.nodes = { c2.nodes[4], c2.nodes[5], vim.NIL }
+    table.insert(c1.nodes, 1, vim.NIL)
     gh.scenario({
       responses = {
         LookoutReviewThreads = {
@@ -373,12 +374,13 @@ describe("shell/gh reads", function()
         },
       },
     })
-    local threads = value_of(answer(function(cb)
+    local read = value_of(answer(function(cb)
       port().threads(142, cb)
     end))
+    eq(2, read.unread)
     eq({ "PRRT_kwDOHx7Yk85a000001", "PRRT_kwDOHx7Yk85a000002", "PRRT_kwDOHx7Yk85a000003", "PRRT_kwDOHx7Yk85a000004", "PRRT_kwDOHx7Yk85a000005" }, vim.tbl_map(function(t)
       return t.id
-    end, threads))
+    end, read.threads))
     local calls = calls_of("LookoutReviewThreads")
     eq(2, #calls)
     eq(142, calls[1].variables.number)
@@ -833,7 +835,7 @@ local function plan_from_detail(p)
       choice = permitted
     end
   end
-  local placeable = submit.placeable({ { path = "src/a.lua", hunks = { { old_start = 1, old_count = 3, new_start = 1, new_count = 4 } } } })
+  local placeable = submit.placeable({ { path = "src/a.lua", hunks = { { old_start = 1, old_count = 3, new_start = 1, new_count = 4, old_lines = { "1", "2", "3" } } } } })
   local drafts = {
     { kind = "line", id = "d1", path = "src/a.lua", side = "RIGHT", commit = core.head_oid, line = 2, snapshot = { "two" }, body = "first" },
     { kind = "range", id = "d2", path = "src/a.lua", side = "RIGHT", commit = core.head_oid, range = { first = 1, last = 3 }, snapshot = { "1", "2", "3" }, body = "second" },
@@ -872,6 +874,7 @@ describe("shell/gh submit_review", function()
       state = "COMMENTED",
       body = plan.body_final,
       inline_count = 2,
+      comments = { { path = "src/a.lua", body = "first", edited = false }, { path = "src/a.lua", body = "second", edited = false } },
       submitted_at = 1765414800,
     }, review)
     local sent = calls_of(SUBMIT_OP)
@@ -891,7 +894,7 @@ describe("shell/gh submit_review", function()
     submit_world({ stdout = { data = { addPullRequestReview = { pullRequestReview = { id = "PRR_1" } } } } })
     local p = port()
     local plan = plan_from_detail(p)
-    eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
+    eq({ kind = "submit_unknown", pr = 142, cause = "the answer does not show the posted review" }, error_of(answer(function(cb)
       p.submit_review(plan, cb)
     end)))
   end)
@@ -932,7 +935,7 @@ describe("shell/gh submit_review", function()
     local p = port({ gh_ms = 4000, submit_ms = 200 })
     local plan = plan_from_detail(p)
     local t0 = vim.uv.hrtime()
-    eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
+    eq({ kind = "submit_unknown", pr = 142, cause = "timed out after 200 ms" }, error_of(answer(function(cb)
       p.submit_review(plan, cb)
     end)))
     truthy((vim.uv.hrtime() - t0) / 1e6 < 900, "answered at the timeout")
@@ -955,7 +958,7 @@ describe("shell/gh submit_review", function()
       submit_world(rejected_with({ { type = error_type ~= "none" and error_type or nil, path = { "addPullRequestReview" }, message = "Something went wrong while executing your query." } }), { rate_limit = { stdout = fixture("gh/errors.json").rate_limit } })
       local p = port()
       local plan = plan_from_detail(p)
-      eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
+      eq({ kind = "submit_unknown", pr = 142, cause = "Something went wrong while executing your query." }, error_of(answer(function(cb)
         p.submit_review(plan, cb)
       end)), error_type)
       eq(0, #calls_of("rate_limit"))

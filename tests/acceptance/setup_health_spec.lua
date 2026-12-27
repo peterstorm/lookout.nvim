@@ -670,11 +670,13 @@ local function private_worktree(w)
   return nil
 end
 
----Opens #142's review and reopens it on lookout's private checkout; returns that checkout.
+---Opens #142's review and reopens it on lookout's private checkout, its file in the pane; returns that checkout.
+---The panel can name the checkout first (another redraw while its file is read), beside the read-only copy of
+---the same path.
 local function open_private(w)
   open_review("142")
   review("worktree")
-  return wait_for("the review reopened on a private checkout of #142", function()
+  local wt = wait_for("the review reopened on a private checkout of #142", function()
     if rw.panel() == nil or not vim.endswith(rw.panel_lines()[2] or "", "checked out · private") then
       return nil
     end
@@ -682,6 +684,11 @@ local function open_private(w)
   end, WAIT * 2, function()
     return rw.worktrees(w.repo)
   end)
+  wait_for("the pane to show the checkout's own file", function()
+    local _, buf = rw.pane()
+    return buf ~= nil and vim.startswith(rw.buf_path(buf), vim.uv.fs_realpath(wt.path) .. "/")
+  end, WAIT * 2)
+  return wt
 end
 
 local function wait_removed(what, w, wt)
@@ -699,8 +706,10 @@ local function write_uncommitted_change()
   end)
 end
 
----#142 closes on GitHub: the index lists no open PR and its detail says CLOSED.
+---#142 closes on GitHub: the index lists no open PR and its detail says CLOSED. No refresh is running then: the
+---case's own would join it (session.lua) and be answered #142 open.
 local function close_pr(w)
+  world.settle_processes(nil, WAIT * 4)
   local pr = w:pr()
   pr.state = "CLOSED"
   pr.closed_by = "alice"

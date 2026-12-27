@@ -571,6 +571,7 @@ describe("gh_parse.threads_page", function()
     local threads = parsed.value.threads
     eq({ "PRRT_kwDOHx7Yk85a000001", "PRRT_kwDOHx7Yk85a000003", "PRRT_kwDOHx7Yk85a000004", "PRRT_kwDOHx7Yk85a000005" }, ids(threads))
     eq({ "PRRC_kwDOHx7Yk85u000001" }, ids(threads[1].comments))
+    eq({ 1, 1 }, { threads[1].unread, parsed.value.unread }, "one comment of it, and one thread, not read")
     eq({ "comment", "thread" }, dropped_records(parsed.dropped))
   end)
 
@@ -619,6 +620,7 @@ describe("gh_parse.threads_page", function()
     local threads = parsed.value.threads
     eq(5, #threads, "the cut thread is kept with the comments read")
     eq({ "PRRC_kwDOHx7Yk85u000001", "PRRC_kwDOHx7Yk85u000002" }, ids(threads[1].comments))
+    eq({ 138, nil, 0 }, { threads[1].unread, threads[2].unread, parsed.value.unread })
     eq({
       { record = "comment", id = "PRRT_kwDOHx7Yk85a000001", reason = "138 of the thread's 140 comments were not read: the answer holds the first 2" },
     }, parsed.dropped)
@@ -673,11 +675,26 @@ describe("gh_parse.my_reviews", function()
       state = "COMMENTED",
       body = "First pass: a few nits.",
       inline_count = 2,
+      comments = {
+        { path = "src/config.lua", body = "nit: name it opts", edited = false },
+        { path = "src/init.lua", body = "Unused now?", edited = true },
+      },
       submitted_at = 1796916000,
     }, reviews[1])
     eq("CHANGES_REQUESTED", reviews[2].state)
     eq("PENDING", reviews[3].state)
     eq(nil, reviews[3].submitted_at)
+  end)
+
+  it("leaves out of a review's comments one that cannot be read; its count still has it", function()
+    for _, broken in ipairs({ vim.NIL, { path = vim.NIL, body = "x" }, { path = "src/init.lua" } }) do
+      local d = fixture("gh/my_reviews.json")
+      d.data.repository.pullRequest.reviews.nodes[1].comments.nodes[2] = broken
+      local r = value_of(gh().my_reviews(vim.json.encode(d), "bob")).value.reviews[1]
+      eq({ 2, { "src/config.lua" } }, { r.inline_count, vim.tbl_map(function(c)
+        return c.path
+      end, r.comments) })
+    end
   end)
 
   it("keeps only the login's reviews, case ignored", function()

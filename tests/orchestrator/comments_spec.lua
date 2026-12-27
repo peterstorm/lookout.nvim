@@ -255,20 +255,23 @@ local function fake_store(s)
   return st
 end
 
+---Why the outcome of a "lost" or "lands" submit is not known, as shell/gh says it of a timeout.
+local NO_ANSWER = "timed out after 60000 ms"
+
 local STATE_OF = { COMMENT = "COMMENTED", APPROVE = "APPROVED", REQUEST_CHANGES = "CHANGES_REQUESTED" }
 
 ---GitHub: its threads, its reviews (a review lands when a submit answers posted or lands), and every call.
 local function fake_gh(s)
-  local gh = { calls = {}, list = threads(), reviews = {}, unread = {}, login = "dave", refuse = {}, submits = {} }
+  local gh = { calls = {}, list = threads(), unread_threads = 0, reviews = {}, unread = {}, login = "dave", refuse = {}, submits = {} }
   local function log(op, args)
     gh.calls[#gh.calls + 1] = vim.tbl_extend("force", { op = op }, args or {})
   end
-  ---The calls after the first `from`, but the reads of the threads: every one attached, every R and every
-  ---posted review makes one (gh.count).
+  ---The calls after the first `from`, but the reads: of the threads, which every tab attached, every R and every
+  ---posted review makes, and of the login, which every send makes (gh.count).
   function gh.ops(from)
     local out = {}
     for i = (from or 0) + 1, #gh.calls do
-      if gh.calls[i].op ~= "threads" then
+      if gh.calls[i].op ~= "threads" and gh.calls[i].op ~= "viewer" then
         out[#out + 1] = gh.calls[i].op
       end
     end
@@ -293,9 +296,11 @@ local function fake_gh(s)
   end
   function gh.threads(n, cb)
     log("threads", { n = n })
+    -- GitHub's state as the query starts
+    local seen = gh.threads_error and err(gh.threads_error) or ok({ threads = vim.deepcopy(gh.list), unread = gh.unread_threads })
     s.g.run("threads", function()
-      cb(ok(vim.deepcopy(gh.list)))
-    end)
+      cb(seen)
+    end, { ask = gh.count("threads") })
   end
   function gh.reply(id, body, cb)
     log("reply", { id = id, body = body })
@@ -355,6 +360,9 @@ local function fake_gh(s)
           state = STATE_OF[plan.event.event],
           body = plan.body_final,
           inline_count = #plan.inline,
+          comments = vim.tbl_map(function(t)
+            return { path = t.path, body = t.body, edited = false }
+          end, plan.inline),
           submitted_at = s.now,
           plan = plan,
         }
@@ -369,7 +377,7 @@ local function fake_gh(s)
           reason = "Unprocessable",
         }))
       end
-      cb(err({ kind = "submit_unknown", pr = plan.pr }))
+      cb(err({ kind = "submit_unknown", pr = plan.pr, cause = NO_ANSWER }))
     end, { called_at = s.now })
   end
   return gh
@@ -669,6 +677,75 @@ describe("attach", function()
     eq(2, s.gh.count("threads"))
     eq({ { line = 4, state = "open" }, { line = 5, state = "pending" }, { line = 9, state = "resolved" } }, signs_of(n, tab))
     eq({}, tab.placements.review_only)
+  end)
+
+  ---Answers the held reads of the threads in the order of `asks`, each the how manieth it was.
+  local function answer_reads(s, asks)
+    for _, ask in ipairs(asks) do
+      s.g.release("threads", function(h)
+        return h.meta.ask == ask
+      end)
+    end
+  end
+
+  it("FR-050: of two reads of the threads out at once the one started later stands, whichever is answered last, and an older failure is not told", function()
+    for _, older in ipairs({ "read", "failed" }) do
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      s.g.holding.threads = true
+      s.gh.threads_error = older == "failed" and { kind = "fetch_failed", from = "github", op = "threads", detail = "lost" } or nil
+      tab.reload()
+      s.gh.threads_error, s.gh.list = nil, { thread("PRRT_new", 3, false, "carol", "newer") }
+      tab.reload()
+      answer_reads(s, { 3, 2 })
+      eq({ { "PRRT_new" }, {} }, { vim.tbl_map(function(t)
+        return t.id
+      end, tab.state:threads()), n.notified }, older)
+    end
+  end)
+
+  it("FR-050: a read of the threads that GitHub answered a reply or a toggle beside is made again, so neither goes from view", function()
+    for act, run in pairs({
+      reply = function(n, tab)
+        n.c:reply(tab.tab, "PRRT_open", "done")
+      end,
+      toggle = function(n, tab)
+        n.c:toggle_resolved(tab.tab, "PRRT_open")
+      end,
+    }) do
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      s.g.holding.threads = true
+      tab.reload()
+      run(n, tab)
+      answer_reads(s, { 2 })
+      local function held()
+        local t = tab.state:threads()[1]
+        return { #t.comments, t.resolved }
+      end
+      local want = act == "reply" and { 2, false } or { 1, true }
+      eq({ want, 3 }, { held(), s.gh.count("threads") }, act .. ": the answer from before it is not taken")
+      answer_reads(s, { 3 })
+      eq(want, held(), act)
+    end
+  end)
+
+  it("FR-050: threads that could not be read are counted in one warning, said again only when the count changes", function()
+    local s = shared()
+    s.gh.unread_threads = 1
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    eq({ "lookout: 1 thread on PR #142 could not be read and is not shown; look at the PR on GitHub (:Lookout log says why)" }, n.notified)
+    tab.reload()
+    eq(1, #n.notified)
+    s.gh.unread_threads = 2
+    tab.reload()
+    eq("lookout: 2 threads on PR #142 could not be read and are not shown; look at the PR on GitHub (:Lookout log says why)", n.notified[2])
+    s.gh.unread_threads = 0
+    tab.reload()
+    eq(2, #n.notified)
   end)
 
   it("FR-001: a review without a PR signs no draft its document holds", function()
@@ -1117,11 +1194,29 @@ describe("composing", function()
     truthy(n.notified[1]:find("window", 1, true) and n.notified[1]:find(PATH, 1, true), n.notified[1])
   end)
 
+  it("AS-046: C on a draft that still stands on its lines, on a comment on the whole file and on a note opens nothing and says why", function()
+    local s = shared()
+    local file = { kind = "file", id = "whole", path = PATH, side = "RIGHT", commit = HEAD, body = "all of it" }
+    seed_drafts(s, { line_draft("stays", 3, "here"), line_draft("moved", 4, "there", OLD), file })
+    s.store.seed(PR_KEY, { { kind = "put_note", note = { kind = "file", id = "n1", path = PATH, body = "mine" } } })
+    local n = session(s)
+    local tab = open_tab(n, pr_target(), { at = { moved = drifted(5) } })
+    for id, says in pairs({ stays = "still stands on its lines", moved = "still stands on its lines", whole = "on the whole file already", n1 = "a local note" }) do
+      n.notified = {}
+      n.c:to_file(tab.tab, id)
+      eq({ 0, 1 }, { #n.composers, #n.notified }, id)
+      truthy(n.notified[1]:find(says, 1, true), n.notified[1])
+    end
+    n.notified = {}
+    n.c:to_file(tab.tab, "gone")
+    eq({ 0, {} }, { #n.composers, n.notified })
+  end)
+
   it("AS-046: <CR> edits an outdated draft; C turns it into a file-level draft with the same id; :q! there keeps it", function()
     local s = shared()
     seed_drafts(s, { line_draft("old7", 7, "was here", OLD) })
     local n = session(s)
-    local tab = open_tab(n, pr_target())
+    local tab = open_tab(n, pr_target(), { at = { old7 = CHANGED } })
     n.c:edit(tab.tab, "old7")
     eq({ "was here" }, last(n.composers).model.lines)
 
@@ -1584,6 +1679,9 @@ local function unknown_line(retry_after)
   return result.describe({ kind = "submit_unknown", pr = PR, retry_after = retry_after })
 end
 
+---The line of a submit gh got no answer to.
+local NO_ANSWER_LINE = unknown_line(nil) .. "; the cause: " .. NO_ANSWER
+
 ---Runs `fn` recording every ask of submit.replacement: whether the placeable lines were given, and the answer.
 ---@param fn fun()
 ---@return { read: boolean, kind: string }[]
@@ -1674,7 +1772,7 @@ describe("submission", function()
     local n = session(s)
     local tab = open_tab(n, pr_target())
     submit(n, tab)
-    eq({ unknown_line(nil) }, n.notified)
+    eq({ NO_ANSWER_LINE }, n.notified)
     eq({ 3, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") })
     s.now = NOW + 2
     local calls, views = #s.gh.calls, #n.submits
@@ -1684,8 +1782,9 @@ describe("submission", function()
     eq({ 0, 0, 1, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions"), #s.gh.reviews, n.work })
   end)
 
-  it("AS-051: a submit failing for another cause than an unknown outcome names and logs that cause, and keeps the drafts and the record", function()
+  it("AS-051: a submit whose outcome is not known names and logs the cause, and keeps the drafts and the record", function()
     for _, cause in ipairs({
+      { kind = "submit_unknown", pr = PR, cause = "Something went wrong while executing your query." },
       { kind = "gh_missing" },
       { kind = "gh_unauthenticated", host = "github.com" },
       { kind = "local_failed", op = "submit", detail = "spawn failed: ENOENT" },
@@ -1696,22 +1795,89 @@ describe("submission", function()
       local n = session(s)
       local tab = open_tab(n, pr_target())
       submit(n, tab)
-      eq({ unknown_line(nil) .. "; the cause: " .. result.reason(cause) }, n.notified, cause.kind)
+      local why = cause.cause or result.reason(cause)
+      eq({ unknown_line(nil) .. "; the cause: " .. why }, n.notified, cause.kind)
       eq(1, #n.logged, cause.kind)
       truthy(n.logged[1]:find(("PR #%d"):format(PR), 1, true), n.logged[1])
-      truthy(n.logged[1]:find(result.reason(cause), 1, true), n.logged[1])
+      truthy(n.logged[1]:find(why, 1, true), n.logged[1])
       eq({ 3, 1 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") }, "the record stays live: the next s reconciles")
     end
   end)
 
-  it("AS-051: an unknown outcome gh answered as such shows the unknown line alone and logs nothing", function()
+  it("AS-051: a review alike in all but its comments is not taken for the one that never reached GitHub: s sends that one, no draft lost", function()
+    local s = shared()
+    seed_drafts(s, { line_draft("a", 3, "nit") })
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    submit(n, tab, "")
+    seed_drafts(s, { line_draft("b", 3, "typo") })
+    tab.reload()
+    s.gh.submits = { "lost" }
+    s.now = NOW + 60
+    submit(n, tab, "")
+    eq({ 1, 1 }, { #s.gh.reviews, #s.store.live(PR_KEY, "drafts") }, "premise: one posted, the next one lost")
+
+    s.now = NOW + 60 + WINDOW
+    n.c:submit(tab.tab)
+    eq({ "nit", "typo" }, vim.tbl_map(function(r)
+      return r.plan.inline[1].body
+    end, s.gh.reviews))
+    eq({ 0, 0 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions") })
+  end)
+
+  it("LC-1: a review recorded under another account than gh is logged in as now is not sent as that one: one line names both, and its drafts and text stay", function()
     local s = shared()
     seed_three(s)
     s.gh.submits = { "lost" }
     local n = session(s)
-    submit(n, open_tab(n, pr_target()))
-    eq({ unknown_line(nil) }, n.notified)
-    eq({}, n.logged)
+    local tab = open_tab(n, pr_target())
+    submit(n, tab, "As dave.")
+    s.gh.login, s.now = "erin", NOW + WINDOW
+    local again = session(s) -- a restart: the typed text is in the record alone
+    tab = open_tab(again, pr_target())
+    local calls = #s.gh.calls
+    again.c:submit(tab.tab)
+    eq({ "my_reviews" }, s.gh.ops(calls), "nothing sent")
+    eq({
+      "lookout: the review recorded for PR #142 never reached GitHub and it was written as @dave, while gh is now logged in as @erin, so it was not sent; its drafts stay pending",
+    }, again.notified)
+    eq({ 3, 0, 0 }, { #s.store.live(PR_KEY, "drafts"), #s.store.live(PR_KEY, "submissions"), #s.gh.reviews })
+    again.c:submit(tab.tab)
+    eq("As dave.", last(again.submits).model.body)
+  end)
+
+  it("a confirm sends as the account gh is logged in as then, not the one the view was opened under", function()
+    local s = shared()
+    seed_three(s)
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    n.c:submit(tab.tab)
+    s.gh.login = "erin"
+    last(n.submits).on.confirm(last(n.submits).model.events[1], "Fine.")
+    eq({ "erin", 1 }, { s.gh.sent().plan.login, #s.gh.reviews })
+  end)
+
+  it("a submit over drafts a failed save left unsaved saves them first; while it cannot, it says why and claims and sends nothing", function()
+    local LOCK = { kind = "local_failed", op = "lock", detail = "held" }
+    local s = shared()
+    seed_drafts(s, { line_draft("a", 3, "first") })
+    local n = session(s)
+    local tab = open_tab(n, pr_target())
+    local save, fails = s.store.save, true
+    s.store.save = function(key, base, mine, cb)
+      if fails then
+        return cb(err(LOCK))
+      end
+      save(key, base, mine, cb)
+    end
+    n.c:save(tab.tab, line_draft("a", 3, "reworded"))
+    n.notified = {}
+    submit(n, tab)
+    eq({ result.describe(LOCK) }, n.notified, "its own reason, not that another session changed the drafts")
+    eq({ 0, 0 }, { s.gh.count("submit"), #s.store.live(PR_KEY, "submissions") })
+    fails = false
+    submit(n, tab)
+    eq({ "reworded", 0 }, { s.gh.reviews[1].plan.inline[1].body, #s.store.live(PR_KEY, "drafts") })
   end)
 
   it("AS-033: an unmatched check a second before the window ends waits: the pending line names settle_until, nothing is sent, and the next s checks again", function()
@@ -1949,7 +2115,7 @@ describe("submission", function()
     eq({ {}, 1, 1 }, { n.notified, #s.store.live(PR_KEY, "submissions"), #s.gh.reviews })
   end)
 
-  it("AS-026: a tab closed while its claimed review is being posted: the post completes, the record stays live, nothing is said or stored, and the next s settles it", function()
+  it("AS-026: a tab closed while its claimed review is being posted: the post completes, the record stays live, nothing is said or stored, one that did not post is in the log, and the next s settles it", function()
     for _, outcome in ipairs({ "posted", "lands", "lost", "rejected" }) do
       local s = shared()
       seed_three(s)
@@ -1963,7 +2129,11 @@ describe("submission", function()
       tab.close()
       s.g.release("submit")
       local posted = (outcome == "posted" or outcome == "lands") and 1 or 0
-      eq({ posted, {}, {}, 0 }, { #s.gh.reviews, n.notified, n.logged, n.work }, outcome)
+      eq({ posted, {}, 0 }, { #s.gh.reviews, n.notified, n.work }, outcome)
+      eq(outcome == "posted" and 0 or 1, #n.logged, outcome)
+      for _, line in ipairs(n.logged) do
+        truthy(line:find("PR #142", 1, true) and line:find(outcome == "rejected" and "Unprocessable" or NO_ANSWER, 1, true), line)
+      end
       eq(file, s.store.files[repo.key_string(PR_KEY)], outcome .. ": the stored file is as the claim left it")
 
       s.now = NOW + WINDOW
@@ -1990,6 +2160,7 @@ describe("submission", function()
     { name = "the settle of a rejection", held = "settle", press = "confirm", answer = "rejected", sends = 1, drafts = 3, records = 0 },
     { name = "the check of my reviews", held = "my_reviews", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the settle of a match", held = "settle", press = "s", first = "lands", drafts = 0, records = 0 },
+    { name = "the login read of a replace", held = "viewer", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the merge base read of a replace", held = "merge_base", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the diff read of a replace", held = "diff", press = "s", first = "lost", drafts = 3, records = 1 },
     { name = "the claim of a replace", held = "claim", press = "s", first = "lost", drafts = 3, records = 1 },
@@ -2104,6 +2275,7 @@ describe("submission", function()
     local want = submit_core.replacement({
       target = w.tab.h.target,
       old = w.old,
+      viewer = "dave",
       doc = doc,
       placeable = ok(submit_core.placeable(DIFF)),
       id = call.records[1].id,
@@ -2201,6 +2373,18 @@ describe("submission", function()
       eq(case.next_ops, w.s.gh.ops(w.from), case.outcome)
       eq({ drafts = 0, records = 0, reviews = 1 }, held_in(w.s), case.outcome)
     end
+  end)
+
+  it("LC-1: a replace that cannot read whom gh is logged in as says so once and keeps the record and the drafts; the next s replaces", function()
+    local FAILED = { kind = "gh_unauthenticated", host = "github.com" }
+    local w = past_window(1, pr_target())
+    local restore = failing(w.s.gh, "viewer", FAILED)
+    w.n.c:submit(w.tab.tab)
+    eq({ result.describe(FAILED) }, w.n.notified)
+    eq({ drafts = 3, records = 1, reviews = 0 }, held_in(w.s))
+    restore()
+    w.n.c:submit(w.tab.tab)
+    eq({ drafts = 0, records = 0, reviews = 1 }, held_in(w.s))
   end)
 
   it("LC-1: a confirm whose claim fails says so once, sends nothing and keeps the drafts; the next confirm posts once", function()
@@ -2784,14 +2968,13 @@ describe("copy_notes", function()
     eq(line_note("n1", 3, "moved note", OLD), notes_by_id(s, KEY).n1)
   end)
 
-  it("FR-058: y with no notes copies nothing", function()
+  it("FR-058: y with no notes says so and leaves the register as it is", function()
     local s = shared()
     local n = session(s)
     local tab = open_tab(n, COMMIT_TARGET)
     vim.fn.setreg('"', "stale")
     n.c:copy_notes(tab.tab)
-    eq("", vim.fn.getreg('"'))
-    eq({}, n.notified)
+    eq({ "stale", { "lookout: no local notes to copy" } }, { vim.fn.getreg('"'), n.notified })
   end)
 end)
 

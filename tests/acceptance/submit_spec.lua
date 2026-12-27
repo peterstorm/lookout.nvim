@@ -283,9 +283,10 @@ local function lost_line()
   return ("%s; the cause: %s"):format(unknown_line(nil), require("lookout.core.result").reason(cause))
 end
 
----Waits for the submit_unknown line an unknown outcome shows (naming the window, the cause, or neither).
+---Waits for the submit_unknown line an unknown outcome shows (naming the window or the cause).
 local function wait_unknown(at, ms)
-  local accepted = { unknown_line(at + WINDOW), unknown_line(nil), lost_line() }
+  local timed_out = ("%s; the cause: timed out after %d ms"):format(unknown_line(nil), SUBMIT_MS)
+  local accepted = { unknown_line(at + WINDOW), timed_out, lost_line() }
   return wait_for("a submit_unknown line for #142", function()
     return vim.iter(messages()):find(function(m)
       return vim.tbl_contains(accepted, m)

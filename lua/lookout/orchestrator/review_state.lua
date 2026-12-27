@@ -8,7 +8,9 @@
 -- shows the edit, and the next save (any apply) stores it; a reload, claim or settle lays such unsaved edits
 -- over the fresh document through store_merge, as a save would, mine kept where both sessions changed an
 -- item. Those conflicts stay in the merge base (`rebase`), so the save that stores the edits reports them
--- and the other session is told, by its lost check, that its edit was replaced. Failures the store answers
+-- and the other session is told, by its lost check, that its edit was replaced. A claim stores such edits
+-- first, and is refused when they cannot be: it is checked against the file, which lacks them, so it would
+-- lose and read as if another session had changed the drafts. Failures the store answers
 -- (a held lock, a saved-revs file it cannot read or write, a readonly file) reach the caller's callback as
 -- they came; a defect raised while an operation runs (a subscriber's too) answers its caller local_failed
 -- once, then surfaces, and the operations queued behind it still run.
@@ -223,6 +225,15 @@ function M.new(key, ports, token)
     return r.ok and result.ok(held.doc) or r
   end
 
+  ---The edits a failed save left unsaved, saved now; nothing to do without any.
+  ---@return lookout.Result<lookout.ReviewDoc?>
+  local function save_unsaved()
+    if held and held.doc ~= base then
+      return save({})
+    end
+    return result.ok(nil)
+  end
+
   ---@type lookout.ReviewState
   local state = {}
 
@@ -256,6 +267,10 @@ function M.new(key, ports, token)
 
   function state:claim_submission(claim, cb)
     enqueue_open("store.claim", function()
+      local saved = save_unsaved()
+      if not saved.ok then
+        return saved
+      end
       return submission("store.claim", function(done)
         ports.store.claim_submission(key, claim, done)
       end)

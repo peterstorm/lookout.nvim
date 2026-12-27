@@ -359,6 +359,26 @@ describe("buffers.unsaved_under", function()
     wipe(saved)
   end)
 
+  it("counts the unsaved edits of another Neovim, read from its swap file, until they are written", function()
+    local dir, swaps, beside = tmpdir({ "src/a.lua" }), tmpdir({ "none" }), tmpdir({ "b.lua" })
+    local before = vim.o.directory
+    vim.o.directory = ".," .. swaps .. "//"
+    local child = vim.fn.jobstart({ vim.v.progpath, "--clean", "--embed", "--headless" }, { rpc = true })
+    local fine, why = pcall(function()
+      vim.rpcrequest(child, "nvim_command", "set swapfile directory=" .. vim.fn.fnameescape(swaps) .. "//")
+      vim.rpcrequest(child, "nvim_command", "edit " .. vim.fn.fnameescape(dir .. "/src/a.lua"))
+      eq(false, buffers.unsaved_under(dir), "nothing changed in it")
+      vim.rpcrequest(child, "nvim_buf_set_lines", 0, 0, 1, false, { "ONE" })
+      vim.rpcrequest(child, "nvim_command", "preserve")
+      eq({ true, false }, { buffers.unsaved_under(dir), buffers.unsaved_under(beside) })
+      vim.rpcrequest(child, "nvim_command", "silent write")
+      eq(false, buffers.unsaved_under(dir), "written")
+    end)
+    vim.fn.jobstop(child)
+    vim.o.directory = before
+    truthy(fine, why)
+  end)
+
   it("does not count a directory whose name only starts the same, nor a buffer that is no file on disk", function()
     local dir = tmpdir({ "a.lua" })
     local made = { buf_named(dir .. "0/a.lua"), buf_named("lookout://x/" .. dir .. "/a.lua"), buf_named(dir .. "/scratch") }

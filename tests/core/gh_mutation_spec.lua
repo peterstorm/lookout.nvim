@@ -65,9 +65,13 @@ local function line_draft(id, line, side, body)
 end
 
 local function range_draft(id, first, last, side, body)
+  local snapshot = {}
+  for i = 1, last - first + 1 do
+    snapshot[i] = "x"
+  end
   return {
     kind = "range", id = id, path = FILE, side = side, commit = HEAD, range = { first = first, last = last },
-    snapshot = { "x" }, body = body,
+    snapshot = snapshot, body = body,
   }
 end
 
@@ -75,11 +79,12 @@ local function file_draft(id, body)
   return { kind = "file", id = id, path = FILE, side = "RIGHT", commit = HEAD, body = body }
 end
 
----Every line 1-100 of FILE is placeable on both sides, so every line draft goes inline.
+---Every line 1-100 of FILE is placeable on both sides, the base side's all "x" as the drafts quote them, so every
+---line draft goes inline.
 local function placeable_all()
   local sides = { LEFT = {}, RIGHT = {} }
   for l = 1, 100 do
-    sides.LEFT[l], sides.RIGHT[l] = true, true
+    sides.LEFT[l], sides.RIGHT[l] = "x", true
   end
   return { [FILE] = sides }
 end
@@ -688,6 +693,10 @@ describe("gh_mutation.posted_review", function()
       state = "COMMENTED",
       body = plan.body_final,
       inline_count = 2,
+      comments = {
+        { path = plan.inline[1].path, body = plan.inline[1].body, edited = false },
+        { path = plan.inline[2].path, body = plan.inline[2].body, edited = false },
+      },
       submitted_at = 1765414800,
     }, m().posted_review({ id = "PRR_ct_1", state = "COMMENTED", submittedAt = "2025-12-11T01:00:00Z" }, plan))
   end)
@@ -1031,6 +1040,9 @@ local former = (function()
       state = review.state,
       body = plan.body_final,
       inline_count = #plan.inline,
+      comments = vim.tbl_map(function(t)
+        return { path = t.path, body = t.body, edited = false }
+      end, plan.inline),
       submitted_at = epoch(review.submittedAt),
     }
   end

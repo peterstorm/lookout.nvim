@@ -301,6 +301,20 @@ function M.rejection(errors, plan)
   return result.err({ kind = "submit_rejected", per_thread = per_thread, reason = reason })
 end
 
+---Why a review's outcome is not known: what its run ended with when GitHub neither refused the review nor showed
+---it posted.
+---@param ending lookout.gh.MutationEnding  timed_out, undecided or answered
+---@param timeout_ms integer  the timeout the run was armed with
+---@return string
+function M.no_outcome(ending, timeout_ms)
+  if ending.kind == "timed_out" then
+    return ("timed out after %d ms"):format(timeout_ms)
+  elseif ending.kind == "undecided" then
+    return message_of(ending.errors[1]) or "GitHub did not say whether it was posted"
+  end
+  return "the answer does not show the posted review"
+end
+
 ---GitHub's refusal of a reply or resolve: reply_refused naming `action`, its reason GitHub's first message.
 ---@param errors table[]  a refused ending's errors (never empty)
 ---@param action "reply" | "resolve" | "unresolve"
@@ -331,6 +345,9 @@ function M.posted_review(review, plan)
     state = review.state,
     body = plan.body_final,
     inline_count = #plan.inline,
+    comments = vim.tbl_map(function(t)
+      return { path = t.path, body = t.body, edited = false }
+    end, plan.inline),
     submitted_at = submitted_at,
   }
 end

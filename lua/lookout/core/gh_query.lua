@@ -180,7 +180,10 @@ query LookoutMyReviews($owner: String!, $name: String!, $number: Int!, $login: S
         nodes {
           id author { login } state body submittedAt
           commit { oid }
-          comments { totalCount }
+          comments(first: 100) {
+            totalCount
+            nodes { path body lastEditedAt }
+          }
         }
       }
     }
