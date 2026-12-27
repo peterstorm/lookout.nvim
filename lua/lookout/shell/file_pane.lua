@@ -499,23 +499,33 @@ end
 
 -- The pane ------------------------------------------------------------------------------------------------
 
----Ends what is kept for `page`, as the review in it ended: the head loses this pane's marks and gets back the
----options its window had, whether that window still shows it or not. Call it before the tab closes, and once it
+---Forgets what `page` shows: the head loses this pane's marks and gets back the options its window had, whether
+---that window still shows it or not. Answers the window, nil when it shows another buffer or is gone.
+---@param page integer
+---@param s lookout.file_pane.Shown   the page's
+---@return integer?
+local function drop(page, s)
+  shown[page] = nil
+  let_go(s.head)
+  local win = head_window(page, s)
+  if win then
+    restore(win, s.own)
+  elseif vim.api.nvim_buf_is_valid(s.head) then
+    in_passing(s.head, function(w)
+      restore(w, s.own)
+    end)
+  end
+  return win
+end
+
+---Ends what is kept for `page`, as the review in it ended (drop). Call it before the tab closes, and once it
 ---has (`:tabclose`). Does nothing for a tab that shows nothing.
 ---@param page integer
 function M.release(page)
   local s = shown[page]
-  shown[page], signs_of[page] = nil, nil
+  signs_of[page] = nil
   if s then
-    let_go(s.head)
-    local win = head_window(page, s)
-    if win then
-      restore(win, s.own)
-    elseif vim.api.nvim_buf_is_valid(s.head) then
-      in_passing(s.head, function(w)
-        restore(w, s.own)
-      end)
-    end
+    drop(page, s)
   end
 end
 
@@ -635,6 +645,23 @@ function FilePane:show_file(page, file, layout, line)
     vim.api.nvim_set_current_win(win)
   end
   return { head = head, base = base and base.buf, line = at, stops = stops }
+end
+
+---Shows no file in `page`'s pane (ReviewViewPort.clear_pane): the one it showed is let go as when another is
+---shown, a split's base window closed, and an empty buffer is in the pane. A window the user opened another file in
+---keeps that. The signs of every path stay kept. Does nothing for a tab that shows nothing.
+---@param page integer
+function FilePane:clear(page)
+  forget_closed()
+  local s = shown[page]
+  if not s then
+    return
+  end
+  unsplit(page, s)
+  local win = drop(page, s)
+  if win then
+    tab.empty(win)
+  end
 end
 
 ---Keeps `signs` as `path`'s signs in `page` (SignsView.set), replacing earlier ones, and draws them now

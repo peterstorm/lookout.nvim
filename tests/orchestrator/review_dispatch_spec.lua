@@ -206,6 +206,25 @@ describe("Review:dispatch", function()
     eq(nil, last_shown(w).line, "a file not yet shown opens as before")
   end)
 
+  it("AS-024: <CR> on a file the pane kept from another view opens it in this one, at no line of the other's", function()
+    local w = world()
+    w.objects.files[MB]["src/a.lua"] = { "one", "two", "three", "four", "five" }
+    w.objects.files[HEAD]["src/a.lua"] = { "one", "TWO", "three", "four", "FIVE" }
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
+    eq(2, last_shown(w).line, "precondition: walking the whole PR's changes")
+    w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+    local function open_again()
+      w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
+      return { last_shown(w).file.sha, last_shown(w).line }
+    end
+    eq({ C2 }, open_again(), "opened as the commit left it, at no line")
+    eq({ C2, 2 }, open_again(), "and then walked")
+    w.review:dispatch(tab, "widen", panel_ctx(tab))
+    eq({ HEAD }, open_again(), "widened again: the same")
+    eq({ HEAD, 5 }, open_again())
+  end)
+
   it("<CR> on a commit narrows to that commit's own diff, and <BS> widens back", function()
     local w = world()
     local tab = open_pr(w)
@@ -262,6 +281,103 @@ describe("Review:dispatch", function()
       eq({ { abs = "/repo/src/a.lua", line = case.goes } }, w.view.gotos)
     end)
   end
+
+  ---#142's src/a.lua side by side, the head having two lines more on top; answers the tab and the base's buffer.
+  local function split_pr(w)
+    w.objects.files[HEAD]["src/a.lua"] = { "h1", "h2", "one", "TWO", "three" }
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "toggle_layout", { tab = tab, buf_kind = "object", line = 1 })
+    eq("split", last_shown(w).layout)
+    return tab, w.keys.attached[#w.keys.attached].bufnr
+  end
+
+  it("a key pressed in the split's base window acts at the head's line: gF there, and <CR> goes on from it", function()
+    local w = world()
+    local tab, base = split_pr(w)
+    w.review:dispatch(tab, "goto_worktree", { tab = tab, bufnr = base, buf_kind = "object", line = 3 })
+    eq({ { abs = "/repo/src/a.lua", line = 5 } }, w.view.gotos, "the base's line 3 is the head's line 5")
+    w.review:dispatch(tab, "open", file_ctx(tab, "src/a.lua"))
+    eq(1, last_shown(w).line, "no change after line 5: the first")
+  end)
+
+  it("gx in the split's base window opens the base's page, at the base's line and its path there", function()
+    local w = world()
+    local span = key(MB, HEAD)
+    w.objects.changes[span][1] = { path = "src/a.lua", previous_path = "src/was.lua", status = "R", blob = W.BLOB_A }
+    w.objects.files[MB]["src/was.lua"] = { "one", "two", "three" }
+    local tab, base = split_pr(w)
+    w.review:dispatch(tab, "browse", { tab = tab, bufnr = base, buf_kind = "object", line = 3 })
+    w.review:dispatch(tab, "browse", { tab = tab, bufnr = base - 1, buf_kind = "object", line = 5 })
+    eq({
+      "https://github.com/o/r/blob/" .. MB .. "/src/was.lua#L3",
+      "https://github.com/o/r/blob/" .. HEAD .. "/src/a.lua#L5",
+    }, w.urls)
+  end)
+
+  it("gx on a file the head lacks opens the base's page, in the pane and in the panel", function()
+    local w = world()
+    w.objects.changes[key(MB, HEAD)] = { { path = "src/a.lua", status = "D" } }
+    local tab = open_pr(w)
+    eq(true, last_shown(w).file.deleted)
+    w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "object", line = 1 })
+    w.review:dispatch(tab, "browse", file_ctx(tab, "src/a.lua"))
+    local page = "https://github.com/o/r/blob/" .. MB .. "/src/a.lua"
+    eq({ page, page }, w.urls)
+  end)
+
+  describe("in a branch review", function()
+    ---The branch review's tab: src/a.lua at HEAD is `one TWO three`; the working tree has two lines more on top.
+    local function branch_tab(w)
+      w.objects.files[W.LOCAL] = { ["src/a.lua"] = { "one", "TWO", "three" } }
+      w.objects.diffs[key(W.LOCAL, nil)] = { { path = "src/a.lua", status = "M", binary = false, hunks = {} } }
+      w.new():open({ kind = "default" })
+      local bufnr = W.worktree_buf(w)
+      w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/a.lua", lines = { "x", "y", "one", "TWO", "three" }, changedtick = 1 }
+      return w.view.tabs[1], bufnr
+    end
+
+    it("gx names the line of the last commit the working tree's line is", function()
+      local w = W.branch_world()
+      local tab = branch_tab(w)
+      w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "worktree", line = 4 })
+      w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "hunk", path = "src/a.lua", line = 2 } })
+      local page = "https://github.com/o/r/blob/" .. W.LOCAL .. "/src/a.lua#L2"
+      eq({ page, page }, w.urls)
+      eq({}, w.notes)
+    end)
+
+    it("gx on a file no commit has yet says so and opens nothing; one renamed since the commit opens at its path there", function()
+      local w = W.branch_world()
+      local tab = branch_tab(w)
+      w.objects.diffs[key(W.LOCAL, nil)] = { { path = "src/a.lua", status = "A", binary = false, hunks = {} } }
+      w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "worktree", line = 4 })
+      eq({}, w.urls)
+      eq({ { msg = "lookout: src/a.lua is in no commit yet, so GitHub has no page for it", level = vim.log.levels.WARN } }, w.notes)
+      w.objects.files[W.LOCAL] = { ["src/was.lua"] = { "one", "TWO", "three" } }
+      w.objects.diffs[key(W.LOCAL, nil)] = { { path = "src/a.lua", old_path = "src/was.lua", status = "R", binary = false, hunks = {} } }
+      w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "worktree", line = 4 })
+      eq({ "https://github.com/o/r/blob/" .. W.LOCAL .. "/src/was.lua#L2" }, w.urls)
+    end)
+
+    it("gx whose commit cannot be read says why and opens nothing", function()
+      local w = W.branch_world()
+      local tab = branch_tab(w)
+      w.objects.files[W.LOCAL] = {}
+      w.review:dispatch(tab, "browse", { tab = tab, buf_kind = "worktree", line = 4 })
+      eq({}, w.urls)
+      eq(1, #w.notes)
+      eq(vim.log.levels.ERROR, w.notes[1].level)
+    end)
+
+    it("gF on a file that is no longer on disk says so instead of opening an empty one", function()
+      local w = W.branch_world()
+      local tab = branch_tab(w)
+      w.view.absent["/repo/src/a.lua"] = true
+      w.review:dispatch(tab, "goto_worktree", { tab = tab, buf_kind = "worktree", line = 1 })
+      eq({}, w.view.gotos)
+      eq({ { msg = "lookout: src/a.lua is not in the working tree", level = vim.log.levels.WARN } }, w.notes)
+    end)
+  end)
 
   it("gF on a file the narrowed view leaves out opens nothing", function()
     local w = world()
@@ -492,6 +608,46 @@ describe("Review:dispatch", function()
     eq("panel", first.what, "the pane already shows a file: the new panel waits for no file read")
     truthy(has_line(first.lines, "Files  0/1 viewed"), vim.inspect(texts(first.lines)))
     truthy(has_line(first.lines, "A src/c.lua"), vim.inspect(texts(first.lines)))
+  end)
+
+  it("R on a pushed head whose files cannot be read shows nothing of the old one: the header, an empty pane; the next R brings the file back", function()
+    local w = world()
+    local tab = open_pr(w, { path = "yarn.lock", line = 1 })
+    local NEW = sha(0x77)
+    w.objects.bases[key(BASE, NEW)] = MB
+    w.objects.changes[key(MB, NEW)] = w.objects.changes[key(MB, HEAD)]
+    w.objects.files[NEW] = w.objects.files[HEAD]
+    w.targets.answers[2] = ok(pr_target(OPEN, { head_oid = NEW }))
+    w.targets.answers[3] = w.targets.answers[2]
+    local why = { kind = "local_failed", op = "diff_files", detail = "timed out" }
+    w.objects.diff_files_error = why
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    eq({ tab }, w.view.cleared)
+    eq({ { msg = result.describe(why), level = vim.log.levels.ERROR } }, w.notes)
+    truthy(not has_line(w.view.panels[tab], "src/a.lua"), vim.inspect(texts(w.view.panels[tab])))
+    eq(NEW, w.review:handle(tab).target.pr.head_oid)
+    for _, action in ipairs({ "browse", "goto_worktree", "toggle_layout" }) do
+      w.review:dispatch(tab, action, { tab = tab, buf_kind = "object", line = 2 })
+    end
+    eq({ {}, {}, 1 }, { w.urls, w.view.gotos, #w.notes }, "no key acts on what is gone")
+
+    w.objects.diff_files_error = nil
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    eq({ "yarn.lock", NEW }, { last_shown(w).file.path, last_shown(w).file.sha })
+    eq({ tab }, w.view.cleared, "once")
+  end)
+
+  it("R on a pushed head: the handle names the new head only once the placements are on it, as the pane still shows the old", function()
+    local w = world()
+    local tab = open_pr(w)
+    local NEW = sha(0x77)
+    w.objects.bases[key(BASE, NEW)] = MB
+    w.targets.answers[2] = ok(pr_target(OPEN, { head_oid = NEW }))
+    w.g.holding.merge_base = true
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    eq(HEAD, w.review:handle(tab).target.pr.head_oid)
+    w.g.release()
+    eq(NEW, w.review:handle(tab).target.pr.head_oid)
   end)
 
   it("R whose re-resolve fails keeps the tab and its pin and says why once", function()

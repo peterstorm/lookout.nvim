@@ -191,7 +191,7 @@ change against your lines. It takes the cursor. Its keys are
     existing checkout is reused as it stands, your edits and commits in it
     untouched; one whose directory you deleted is made again, at your
     commits if you had made any there. Says so when the tab reviews no open
-    PR.
+    PR, or when an `R` found meanwhile that the PR is no longer open.
 
 :Review refresh                                           *:Review-refresh*
     Refreshes the PR index now. Works while the repository's overlay is
@@ -262,7 +262,8 @@ The panel ~
 
 Every line acts on `<CR>`:
 - a file opens in the pane; on the file the pane already shows, `<CR>`
-  moves to its next change, so repeated `<CR>` walks its changes;
+  moves to its next change, so repeated `<CR>` walks its changes. After
+  narrowing or widening, the first `<CR>` opens the file in that view;
 - a hunk line under an expanded file (`=`) opens the file at that line;
 - a thread opens the thread view, a draft or note its composer;
 - a commit narrows the review to that commit (`<BS>` widens back);
@@ -302,7 +303,9 @@ key or command that needs it, once per session for the overlay.
 Buffer-local keys of the review tab. Each is remappable under its config
 name or disabled with `false` (|lookout-keys|). `g?` in the panel lists the
 keys active for the review at hand; an action that does not apply to it
-(`s` on a commit, `D` outside a catch-up) is neither mapped nor listed.
+(`s` on a commit, `D` outside a catch-up) is neither mapped nor listed. The
+keys are there in the review's own tab: in a window of yours on the same file,
+in another tab, every key is yours.
 
 In the panel, the pane's files and object buffers:
 
@@ -316,10 +319,14 @@ In the panel, the pane's files and object buffers:
   `K`       `thread_peek`           the threads on the line in a float,
                                     else the LSP hover
   `gF`      `goto_worktree`         this line in your working tree's file,
-                                    in a new tab
+                                    in a new tab; says so when the file is
+                                    not there
   `gx`      `browse`                open on GitHub: the file at this line,
                                     or the panel line's PR, commit, file,
-                                    thread or compare view
+                                    thread or compare view. In the base
+                                    window, and for a deleted file, the
+                                    base's page; in a branch review, the
+                                    last commit's, at the line it has there
   `t`       `toggle_layout`         inline / side-by-side
   `c`       `comment`               comment on the line, or the Visual
                                     range
@@ -327,7 +334,8 @@ In the panel, the pane's files and object buffers:
                                     (on the head's side)
   `C`       `file_comment`          comment on the whole file; on an outdated
                                     draft's panel line, turn it into a file
-                                    comment
+                                    comment. The three say so when the pane
+                                    shows no file
 
 In the panel only:
 
@@ -338,7 +346,9 @@ In the panel only:
   `s`        `submit`          submit the review (PRs, |lookout-submit|)
   `R`        `refresh`         refresh the index, the PR, its threads and
                              the review state; files that could not be
-                             read are read again
+                             read are read again. When a new head's files
+                             cannot be read, the panel is its header
+                             alone and the pane is empty
   `i`        `interdiff`       what changed since your last review (open
                              PRs, |lookout-interdiff|)
   `D`        `caught_up`       mark the catch-up done (catch-ups)

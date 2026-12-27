@@ -69,9 +69,10 @@
 
 ---Only an open-PR review tracks its reviewed head: `tracked` iff the target is `open_pr`. review_core.new
 ---decides which; with_ref and recorded build the next `tracked` from one and refuse an `untracked`.
----`recorded` turns true the first time this tab records at its loaded head.
+---`ref` is `unread` until reviewed:read has answered: a failed read is no "never reviewed", and Review reads it
+---again before it records. `recorded` turns true once this tab's record at its loaded head was answered.
 ---@alias lookout.ReviewedHead
----| { kind: "tracked", ref: lookout.ReviewedRef, recorded: boolean }
+---| { kind: "tracked", ref: lookout.ReviewedRef | { kind: "unread" }, recorded: boolean }
 ---| { kind: "untracked" }
 
 ---What the files and diffs span: the whole target, one commit of it, or the interdiff. `interdiff`
@@ -266,8 +267,9 @@
 
 ---@class lookout.ReviewKeyCtx
 ---@field tab integer
+---@field bufnr integer   the buffer it was pressed in: the split's two are both `object` buffers in a snapshot
 ---@field buf_kind lookout.ReviewBufKind
----@field line integer
+---@field line integer    that buffer's
 ---@field action lookout.PanelAction?
 
 ---What a ranged key's handler gets besides the press: the Visual selection's lines, first <= last.
@@ -287,12 +289,13 @@
 ---A file shown in the pane: a read-only object buffer, or the real file of a checked-out review. `render`
 ---is over `lines`, the version reviewed. An object buffer holds exactly those; a real file may have moved on
 ---(local commits, unsaved edits), and the pane then draws the render translated to what it holds. `base` is the
----commit `base_lines` were read at: a narrowed view's own, not the target's. `deleted`: the head lacks the file,
+---commit `base_lines` were read at: a narrowed view's own, not the target's; `base_path` is the file's path there,
+---a renamed file's old one. `deleted`: the head lacks the file,
 ---so `lines` is empty and no commit holds them; `sha` is then the head, or the base when the head is the
 ---working tree.
 ---@alias lookout.PaneFile
----| { kind: "object", path: lookout.RepoPath, sha: lookout.Sha, deleted: boolean, base: lookout.Sha, lines: string[], base_lines: string[], render: lookout.InlineRender }
----| { kind: "worktree", path: lookout.RepoPath, abs: string, base: lookout.Sha, lines: string[], base_lines: string[], render: lookout.InlineRender }
+---| { kind: "object", path: lookout.RepoPath, sha: lookout.Sha, deleted: boolean, base: lookout.Sha, base_path: lookout.RepoPath, lines: string[], base_lines: string[], render: lookout.InlineRender }
+---| { kind: "worktree", path: lookout.RepoPath, abs: string, base: lookout.Sha, base_path: lookout.RepoPath, lines: string[], base_lines: string[], render: lookout.InlineRender }
 
 ---A change the pane drew: the buffer line it starts on and the line of the version reviewed it comes from.
 ---@class lookout.PaneStop
@@ -314,7 +317,8 @@
 ---@field set_label fun(tab: integer, label: string)                  review_core.summary
 ---@field draw_panel fun(tab: integer, lines: lookout.PanelLine[], cursor: integer?)
 ---@field show_file fun(tab: integer, file: lookout.PaneFile, layout: "inline"|"split", line: integer?): lookout.PaneShown?   `line` is one of `file.lines`; nil: nothing shown
----@field goto_worktree fun(abs: string, line: integer)
+---@field clear_pane fun(tab: integer)                                 the pane shows no file; the one it had is let go as when another is shown
+---@field goto_worktree fun(abs: string, line: integer): boolean      false, opening nothing: there is no such file
 ---@field panel_buf fun(tab: integer): integer?                       the panel's buffer (nil: the tab is gone)
 ---@field snapshot fun(root: string, bufnr: integer): lookout.BufferSnapshot?   shell/buffers.snapshot: a branch review's edited lines
 
@@ -400,10 +404,18 @@
 ---@field cleanup_closed fun(self: lookout.Checkouts, open: table<integer, true>, cb: lookout.Callback<nil>)
 ---@field release fun(self: lookout.Checkouts, pr: integer, cb: lookout.Callback<nil>)
 
+---A branch review's file edited: its lines now and, to tell where its notes' code went, before (nil: not known).
+---`base_path` is its path at the merge base, a renamed file's old one.
+---@class lookout.BranchEdit
+---@field path lookout.RepoPath
+---@field base_path lookout.RepoPath
+---@field was string[]?
+---@field now string[]
+
 ---A branch review's diff against the buffer's lines, and the relocation of its viewed marks and notes
 ---(FR-064, Phase 7).
 ---@class lookout.BranchReview
----@field on_change fun(self: lookout.BranchReview, target: lookout.ReviewTarget, snapshot: lookout.BufferSnapshot, doc: lookout.ReviewDoc, cb: lookout.Callback<{ diff: lookout.FileDiff, changes: lookout.DocChange[] }>)
+---@field on_change fun(self: lookout.BranchReview, target: lookout.ReviewTarget, edit: lookout.BranchEdit, doc: lookout.ReviewDoc, cb: lookout.Callback<{ diff: lookout.FileDiff, changes: lookout.DocChange[] }>)
 
 ---Only what changed since the last-reviewed head, on the PR's files (FR-063, Phase 7).
 ---@class lookout.Interdiff

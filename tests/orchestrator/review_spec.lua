@@ -101,6 +101,7 @@ describe("Review:open", function()
       sha = HEAD,
       deleted = false,
       base = MB,
+      base_path = "src/a.lua",
       lines = { "one", "TWO", "three" },
       base_lines = { "one", "two", "three" },
       render = inline.render({ "one", "two", "three" }, { "one", "TWO", "three" }),

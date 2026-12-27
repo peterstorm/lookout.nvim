@@ -638,6 +638,27 @@ describe("file_pane leaves the user's file as it was", function()
     end
   end)
 
+  it("clear empties the pane, in either layout: the file gets back its marks-free look, its edits stay, and it can be shown again", function()
+    for _, layout in ipairs({ "inline", "split" }) do
+      local page, pane = fresh()
+      local file = worktree("src/clear.lua")
+      local head = pane:show_file(page, file, layout).head
+      vim.api.nvim_buf_set_lines(head, 0, 1, false, { "edited" })
+      local own = vim.wo[tab.pane(page)].signcolumn
+      eq("yes", own, "precondition: the pane's look")
+      pane:clear(page)
+      local wins = windows(page)
+      eq(2, #wins, "the panel and the pane: " .. layout)
+      eq({ "" }, vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(wins[2]), 0, -1, false))
+      eq({}, vim.api.nvim_buf_get_extmarks(head, -1, 0, -1, {}))
+      eq({ true, "edited" }, { vim.bo[head].modified, vim.api.nvim_buf_get_lines(head, 0, 1, false)[1] })
+      eq(nil, pane:line_map(page))
+      pane:clear(page)
+      eq(head, pane:show_file(page, file, layout).head)
+      vim.bo[head].modified = false
+    end
+  end)
+
   it("release of a tab that shows nothing, or again, does nothing", function()
     local page, pane = fresh()
     file_pane().release(page)

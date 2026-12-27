@@ -213,7 +213,7 @@ describe("review_core.new", function()
   end)
 
   it("tracks the reviewed head of an open PR only, with no ref read yet and nothing recorded", function()
-    eq({ kind = "tracked", ref = { kind = "none" }, recorded = false }, core().new(TARGETS.open_pr, files()).reviewed)
+    eq({ kind = "tracked", ref = { kind = "unread" }, recorded = false }, core().new(TARGETS.open_pr, files()).reviewed)
     for _, kind in ipairs({ "merged_pr", "closed_pr", "commit", "branch", "since_last_look" }) do
       eq({ kind = "untracked" }, core().new(TARGETS[kind], files()).reviewed, kind)
     end
@@ -313,6 +313,7 @@ describe("review_core.should_record and cas_old", function()
 
   it("the CAS's old value: none -> nil (the zero OID), behind -> the reviewed head, at_head -> the head", function()
     eq(nil, core().cas_old(open_review({ kind = "none" })))
+    eq(false, (pcall(core().cas_old, core().new(TARGETS.open_pr, files()))), "a ref not read yet has no old value to name")
     eq(OLD, core().cas_old(open_review(BEHIND)))
     eq(HEAD, core().cas_old(open_review({ kind = "at_head" })))
   end)

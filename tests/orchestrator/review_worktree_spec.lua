@@ -55,6 +55,67 @@ describe("Review:worktree", function()
     eq("alice → main · ✓ checks · snapshot", texts(w.view.panels[tab])[2])
   end)
 
+  local PRIVATE = "/common/lookout/worktrees/r-142"
+
+  ---Holds what `create` answers; answers the function that lets it through.
+  local function held_create(w)
+    local answer
+    function w.checkouts:create(pr, head, cb)
+      w.created[#w.created + 1] = { pr = pr, head = head }
+      answer = cb
+    end
+    w.worktrees = { { dir = PRIVATE, head = HEAD } }
+    return function()
+      answer(ok({ root = PRIVATE }))
+    end
+  end
+
+  it("an R taken while the checkout is made keeps what it brought, in the checkout", function()
+    local w = world()
+    local tab = open_pr(w)
+    local let = held_create(w)
+    w.review:worktree(tab)
+    w.targets.answers[2] = ok(pr_target(W.OPEN, { title = "Retitled" }))
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    eq("snapshot", w.review:handle(tab).target.mode.kind, "precondition: R was taken first")
+    let()
+    local target = w.review:handle(tab).target
+    eq({ PRIVATE, "Retitled" }, { target.mode.root, target.pr.title })
+    eq(PRIVATE .. "/src/a.lua", last_shown(w).file.abs)
+    eq({}, w.notes)
+  end)
+
+  it("an R still reading the checkout's divergence when the checkout is taken stays in it", function()
+    local w = world()
+    w.head = { kind = "branch", name = "main", oid = LOCAL }
+    local tab = open_pr(w)
+    local let = held_create(w)
+    w.review:worktree(tab)
+    local facts
+    function w.git.facts(cb)
+      facts = facts or cb
+    end
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    truthy(facts, "precondition: R is reading which checkout the PR is in")
+    let()
+    eq(PRIVATE, w.review:handle(tab).target.mode.root)
+    facts(ok({ toplevel = "/repo", head = w.head }))
+    eq(PRIVATE, w.review:handle(tab).target.mode.root)
+  end)
+
+  it("a PR R found merged while the checkout is made says so, and offers the checkout for removal", function()
+    local w = world()
+    local tab = open_pr(w)
+    local let = held_create(w)
+    w.review:worktree(tab)
+    w.targets.answers[2] = ok(pr_target(MERGED))
+    w.review:dispatch(tab, "refresh", panel_ctx(tab))
+    let()
+    eq("merged_pr", w.review:handle(tab).target.kind)
+    eq({ { msg = "lookout: PR #142 is no longer open, so it stays out of a private checkout", level = vim.log.levels.WARN } }, w.notes)
+    eq({ 142 }, w.released)
+  end)
+
   it("reopens only an open PR's review", function()
     local w = world()
     w.targets.answers.default = ok(pr_target(MERGED))
@@ -91,6 +152,48 @@ describe("Review:buf_changed", function()
     eq("check", w.store.saves[1].notes.n1.value.body)
     eq(inline.render({ "one", "two", "three" }, { "one", "new", "two", "three" }), last_shown(w).file.render)
     truthy(has_line(w.view.panels[tab], "M src/a.lua  +1"), vim.inspect(texts(w.view.panels[tab])))
+  end)
+
+  it("a file renamed since the merge base is diffed from its old path there when edited", function()
+    local w = branch_world()
+    local span = W.key(MB, nil)
+    w.objects.files[MB]["src/old.lua"] = { "one", "two", "three" }
+    w.objects.changes[span] = { { path = "src/a.lua", previous_path = "src/old.lua", status = "R" } }
+    w.objects.diffs[span] = { { path = "src/a.lua", old_path = "src/old.lua", status = "R", binary = false, hunks = {} } }
+    w.new():open({ kind = "default" })
+    w.branch_answer = ok({ diff = { path = "src/a.lua", status = "M", binary = false, hunks = {} }, changes = {} })
+    local bufnr = worktree_buf(w)
+    w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/a.lua", lines = { "one", "2", "three" }, changedtick = 7 }
+    w.review:buf_changed(bufnr)
+    eq({ path = "src/a.lua", base_path = "src/old.lua", was = { "one", "two", "three" }, now = { "one", "2", "three" } }, w.branch_calls[1].edit)
+    truthy(has_line(w.view.panels[w.view.tabs[1] ], "R src/a.lua ← src/old.lua"), "still the rename")
+  end)
+
+  it("edits of one file are taken one after another, each from the content the one before left; of those waiting only the last", function()
+    local w = branch_world()
+    w.new():open({ kind = "default" })
+    local bufnr, held = worktree_buf(w), {}
+    function w.branch:on_change(_, edit, _, cb)
+      held[#held + 1] = { edit = edit, answer = function()
+        cb(ok({ diff = { path = edit.path, status = "M", binary = false, hunks = {} }, changes = {} }))
+      end }
+    end
+    local function edited(line)
+      w.view.snapshots[bufnr] = { bufnr = bufnr, path = "src/a.lua", lines = { line }, changedtick = 1 }
+      w.review:buf_changed(bufnr)
+    end
+    edited("first")
+    edited("second")
+    edited("third")
+    eq(1, #held, "the first is still read")
+    held[1].answer()
+    eq({ "first" }, last_shown(w).file.lines)
+    eq(2, #held, "the second gave way to the third")
+    eq({ { "first" }, { "third" } }, { held[2].edit.was, held[2].edit.now })
+    held[2].answer()
+    eq({ "third" }, last_shown(w).file.lines)
+    edited("fourth")
+    eq({ "third" }, held[3].edit.was, "and the next is taken at once")
   end)
 
   it("a worktree file still shown after narrowing stays the editable file when edited, and the narrowed view keeps the commit's diff", function()

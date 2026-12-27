@@ -25,7 +25,8 @@
 --                close` closes the tab: once the answer comes, nothing reaches the closed tab's view, no
 --                LookoutReviewChanged fires, nothing is said and no tab opens. The steps: reviewed:read
 --                (the first load), targets:resolve (R), and the awaited effects open_file (<CR>),
---                goto_worktree (gF), load_files (a commit narrowed to), record_reviewed and apply
+--                goto_worktree (gF), browse (gx in a branch review, which opens no page then), load_files (a
+--                commit narrowed to), record_reviewed and apply
 --                (<Space>) with the reload fan-out (FocusGained) queued behind it, whose edit is still
 --                stored; `:Review worktree`'s reopen after Checkouts:create; interdiff:compute (i, a tab
 --                whose reviewed ref is behind the head); and branch:on_change (an edit of a branch review's
@@ -667,11 +668,41 @@ local function review_tab(ms)
   end, ms, "the review tab to open")
 end
 
+---A review world on a branch without a PR that changes src/util.lua.
+---@return review_world.World
+local function branch_world()
+  local w = review_world()
+  w.repo:checkout("feature/notes", { create = true })
+  local util = rw.lines("base", "src/util.lua")
+  util[2] = 'local t2 = "two"'
+  w.repo:commit({ ["src/util.lua"] = rw.text(util) }, "Tune util")
+  return w
+end
+
+---`:Review` there and src/util.lua in its pane; answers the review tab and the real file's buffer.
+---@return integer tab
+---@return integer buf
+local function open_branch_review()
+  driver.review()
+  await(function()
+    return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/util.lua") ~= nil
+  end, 2 * world.WAIT_MS, "the branch review's panel")
+  rw.focus_file("src/util.lua")
+  driver.press("<CR>")
+  local buf = await(function()
+    local _, b = rw.pane()
+    return b and vim.endswith(vim.api.nvim_buf_get_name(b), "/src/util.lua") and b
+  end, nil, "the working file in the pane")
+  settled() -- <CR> reads what a case holds next, and the pane showed the file already
+  return vim.api.nvim_get_current_tabpage(), buf
+end
+
 ---@class stale_work.Seen
 ---@field view string[]       the screen's calls (stale_work.ViewRecord)
 ---@field events table[]      LookoutReviewChanged data
 ---@field messages string[]   vim.notify lines
 ---@field new_tabs integer
+---@field pages integer       pages opened in the browser
 
 ---The view armed on `tab`, and the User events, messages and tabs counted from now on; the returned
 ---function answers what reached the screen since.
@@ -680,7 +711,7 @@ end
 ---@return fun(): stale_work.Seen
 local function watch(tab, view)
   view.arm(tab)
-  local events, messages, tabs = {}, #world.notifications(), #vim.api.nvim_list_tabpages()
+  local events, messages, tabs, pages = {}, #world.notifications(), #vim.api.nvim_list_tabpages(), #world.opened()
   local group = vim.api.nvim_create_augroup("stale_work_review_events", { clear = true })
   vim.api.nvim_create_autocmd("User", {
     group = group,
@@ -698,6 +729,7 @@ local function watch(tab, view)
         return tostring(n.msg)
       end, vim.list_slice(world.notifications(), messages + 1)),
       new_tabs = #vim.api.nvim_list_tabpages() - tabs,
+      pages = #world.opened() - pages,
     }
   end
 end
@@ -721,7 +753,7 @@ end
 ---  git command completed (nil: a gh answer or a save, whose end `settled` waits for)
 ---@field stale (fun(tab: integer, w: review_world.World))?  what makes the work stale (default: close(tab))
 ---@field when string?   the stale case's name for that (default: "a tab closed while it is awaited")
----@field reached (fun(seen: stale_work.Seen): boolean)?  the control's proof (default: any call, event or tab)
+---@field reached (fun(seen: stale_work.Seen): boolean)?  the control's proof (default: any call, event, tab or page)
 ---@field stored fun(w: review_world.World)?  checked after the stale case: what it kept
 ---@field says (fun(message: string): boolean)?  the one line the stale case is owed all the same (default: none)
 
@@ -762,7 +794,7 @@ local function rows(cases)
         truthy(#seen.messages == 1 and c.says(seen.messages[1]), vim.inspect(seen.messages))
         seen.messages = {}
       end
-      eq({ view = {}, events = {}, messages = {}, new_tabs = 0 }, seen)
+      eq({ view = {}, events = {}, messages = {}, new_tabs = 0, pages = 0 }, seen)
       if c.stored then
         c.stored(w)
       end
@@ -770,7 +802,7 @@ local function rows(cases)
 
     it(("%s, control: %s gets %s"):format(c.step, c.when and "work left current" or "a tab left open", c.shows), function()
       local seen = run_case(c, false)
-      local reached = c.reached and c.reached(seen) or (#seen.view + #seen.events + seen.new_tabs > 0)
+      local reached = c.reached and c.reached(seen) or (#seen.view + #seen.events + seen.new_tabs + seen.pages > 0)
       truthy(reached, "nothing reached the screen: " .. vim.inspect(seen))
     end)
   end
@@ -823,6 +855,18 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
         local reading = hold_git("diff")
         rw.focus(assert(rw.pane()), 40)
         driver.press("gF")
+        return tab, reading()
+      end,
+    },
+    {
+      step = "browse (gx in a branch review's file)",
+      shows = "the page of the last commit's file",
+      world = branch_world,
+      begin = function()
+        local tab = open_branch_review()
+        local reading = hold_git("diff")
+        rw.focus(assert(rw.pane()), 2)
+        driver.press("gx")
         return tab, reading()
       end,
     },
@@ -922,27 +966,9 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
     {
       step = "branch:on_change (an edit of a branch review's file, after the debounce)",
       shows = "the file's redrawn diff",
-      world = function()
-        local w = review_world()
-        w.repo:checkout("feature/notes", { create = true })
-        local util = rw.lines("base", "src/util.lua")
-        util[2] = 'local t2 = "two"'
-        w.repo:commit({ ["src/util.lua"] = rw.text(util) }, "Tune util") -- a branch without a PR
-        return w
-      end,
+      world = branch_world,
       begin = function(w)
-        driver.review()
-        await(function()
-          return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/util.lua") ~= nil
-        end, 2 * world.WAIT_MS, "the branch review's panel")
-        rw.focus_file("src/util.lua")
-        driver.press("<CR>")
-        local buf = await(function()
-          local _, b = rw.pane()
-          return b and vim.endswith(vim.api.nvim_buf_get_name(b), "/src/util.lua") and b
-        end, nil, "the working file in the pane")
-        local tab = vim.api.nvim_get_current_tabpage()
-        settled() -- <CR> reads that same object, and the pane showed the file already: held is the edit's read
+        local tab, buf = open_branch_review()
         local reading = hold_git("show", w.repo:rev("main") .. ":src/util.lua")
         vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "-- edited" })
         vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf, modeline = false })
@@ -1207,7 +1233,7 @@ describe("sibling: orchestrator/placements.lua (per tab), through setup", functi
       end,
     })
     local seen = run_case(reloaded, true)
-    eq({ view = {}, events = {}, messages = {}, new_tabs = 0 }, seen)
+    eq({ view = {}, events = {}, messages = {}, new_tabs = 0, pages = 0 }, seen)
   end)
 end)
 

@@ -40,6 +40,51 @@ describe("Review:note_review_work", function()
     eq({}, w.notes, "Reviewed passes its own failures to background; the tab says nothing")
   end)
 
+  it("a record that failed is made again by the next review work, and once it is answered never again", function()
+    local w = world()
+    w.reviewed.record_answer = err({ kind = "local_failed", op = "update_ref", detail = "cannot lock ref" })
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    w.reviewed.record_answer = nil
+    w.review:note_review_work(tab)
+    w.review:note_review_work(tab)
+    local one = { pr = 142, head = HEAD, old = nil }
+    eq({ one, one }, w.reviewed.records)
+  end)
+
+  it("review work done while the record is out makes no second one", function()
+    local w = world()
+    local tab, answer = open_pr(w), nil
+    function w.reviewed:record(_, _, _, cb)
+      w.reviewed.records[#w.reviewed.records + 1] = true
+      answer = cb
+    end
+    w.review:note_review_work(tab)
+    w.review:note_review_work(tab)
+    eq(1, #w.reviewed.records)
+    answer(ok({ moved = true }))
+    w.review:note_review_work(tab)
+    eq(1, #w.reviewed.records)
+  end)
+
+  it("a reviewed head that could not be read is read again before it is recorded, and its ↻ line appears", function()
+    local w = world()
+    local failed = { kind = "local_failed", op = "read_ref", detail = "cannot read" }
+    w.reviewed.read_answer = err(failed)
+    local tab = open_pr(w)
+    w.review:note_review_work(tab)
+    eq({}, w.reviewed.records, "what the ref holds is not known: nothing to compare and swap")
+    eq({ result.describe(failed), result.describe(failed) }, vim.tbl_map(function(n)
+      return n.msg
+    end, w.notes))
+    w.reviewed.read_answer = nil
+    w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 2, rebased = false } }
+    w.review:note_review_work(tab)
+    eq({ { pr = 142, head = HEAD, old = C1 } }, w.reviewed.records)
+    truthy(W.has_line(w.view.panels[tab], "↻ 2 commits"), vim.inspect(W.texts(w.view.panels[tab])))
+    eq(2, #w.notes)
+  end)
+
   it("a failed reviewed-head record leaves the tab usable", function()
     local w = world()
     w.reviewed.record_answer = err({ kind = "local_failed", op = "update_ref", detail = "cannot lock ref" })
