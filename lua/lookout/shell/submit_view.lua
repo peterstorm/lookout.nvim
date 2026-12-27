@@ -3,7 +3,7 @@
 --
 -- The view is two floats in the review's tab: the summary (a read-only scratch buffer titled by the PR)
 -- and below it the body editor, composer.text_area's acwrite buffer, which holds the cursor and starts
--- empty. The summary reads, two spaces between parts:
+-- with SubmitViewModel.body. The summary reads, two spaces between parts:
 --   Event: [Comment]  Approve  Request changes     the offered events, each by its label, chosen in brackets
 --   Inline  <n>                                    then "  <path>:<line>[-<last>]  <first body line>" per draft
 --   Into the body  <m>                             then "  <path>:<line>[-<last>][ (LEFT)]  <first body line>"
@@ -13,9 +13,10 @@
 -- title; a key set to false is not mapped:
 --   next_event (<Tab>)   choose the next offered event, wrapping
 --   confirm (<C-s>)      confirm(the chosen PermittedEvent itself, the body); the view closes
---   cancel (q)           cancel(); the view closes
--- Closing either float any other way closes the other and reports cancel; close(tab) reports nothing.
--- Opening in a tab that is no longer valid draws nothing and reports cancel, once, on the next tick.
+--   cancel (q)           cancel(the body as typed); the view closes
+-- Closing either float any other way closes the other and reports cancel the same way, but :q! in the editor
+-- discards the body: cancel(""). close(tab) reports nothing.
+-- Opening in a tab that is no longer valid draws nothing and reports cancel(model.body), once, on the next tick.
 -- :w in the editor sends nothing. One view per tab: opening it again redraws it in place, keeping the
 -- body and the chosen event while the new model still offers it (else its first, Comment).
 --
@@ -221,6 +222,14 @@ end
 ---@field shown lookout.submit_view.Choice   the latest open's model and the event chosen in it
 ---@field on lookout.SubmitViewEvents        the latest open's events: every key reads them when pressed
 
+---The review body the view's editor holds; "" once :q! unloaded it.
+---@param view lookout.submit_view.Open
+---@return string
+local function typed_body(view)
+  local buf = view.editor.bufnr
+  return vim.api.nvim_buf_is_loaded(buf) and body_of(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) or ""
+end
+
 ---@param cfg lookout.Config
 ---@return lookout.SubmitView
 function M.new(cfg)
@@ -257,8 +266,9 @@ function M.new(cfg)
   ---@param tab integer
   local function bind(view, tab)
     local function cancel()
+      local body = typed_body(view)
       finish(tab, view, function()
-        view.on.cancel()
+        view.on.cancel(body)
       end)
     end
     ---keys.views.submit's actions: what each does and its map's description.
@@ -274,7 +284,7 @@ function M.new(cfg)
         desc = "submit the review",
         fn = function()
           local choice = view.shown.event
-          local body = body_of(vim.api.nvim_buf_get_lines(view.editor.bufnr, 0, -1, false))
+          local body = typed_body(view)
           finish(tab, view, function()
             view.on.confirm(choice, body)
           end)
@@ -318,7 +328,7 @@ function M.new(cfg)
         name = "submit",
         float = editor_float,
         enter = enter,
-        lines = { "" },
+        lines = vim.split(shown.model.body, "\n", { plain = true }),
         -- :w keeps the text and sends nothing; :q! closes the editor, which its WinClosed reports.
         write = function()
           return true
@@ -341,13 +351,15 @@ function M.new(cfg)
     require_permitted(model.events)
     if not vim.api.nvim_tabpage_is_valid(tab) then
       vim.schedule(function()
-        on.cancel()
+        on.cancel(model.body)
       end)
       return
     end
     local stale = open[tab]
-    -- A float closed this tick leaves the view in `open` until its WinClosed runs: it is replaced too.
+    -- A float closed this tick leaves the view in `open` until its WinClosed runs: it is replaced too, by a
+    -- view starting with the body typed in it, since it will not report its cancel any more.
     if stale and not (valid(stale.summary.win) and valid(stale.editor.win)) then
+      model = vim.tbl_extend("force", model, { body = typed_body(stale) })
       close_view(tab)
     end
     local view = open[tab]

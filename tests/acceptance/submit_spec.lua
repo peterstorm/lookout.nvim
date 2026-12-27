@@ -29,6 +29,7 @@ local gh = require("support.gh")
 local driver = require("support.driver")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local disk = require("acceptance.support.disk")
 local rd = require("acceptance.support.review_driver")
 local sv = require("acceptance.support.submit_view")
 local submit_peer = require("acceptance.support.submit_peer")
@@ -276,9 +277,15 @@ local function unknown_line(retry_after)
   return require("lookout.core.result").describe({ kind = "submit_unknown", pr = PR, retry_after = retry_after })
 end
 
----Waits for the submit_unknown line an unknown outcome shows (naming the window or not).
+---The line of a submission whose connection was lost: submit_unknown's, then the cause gh reported.
+local function lost_line()
+  local cause = { kind = "fetch_failed", from = "github", op = OPS.submit, detail = "error connecting to api.github.com" }
+  return ("%s; the cause: %s"):format(unknown_line(nil), require("lookout.core.result").reason(cause))
+end
+
+---Waits for the submit_unknown line an unknown outcome shows (naming the window, the cause, or neither).
 local function wait_unknown(at, ms)
-  local accepted = { unknown_line(at + WINDOW), unknown_line(nil) }
+  local accepted = { unknown_line(at + WINDOW), unknown_line(nil), lost_line() }
   return wait_for("a submit_unknown line for #142", function()
     return vim.iter(messages()):find(function(m)
       return vim.tbl_contains(accepted, m)
@@ -695,7 +702,7 @@ describe("an unknown outcome", function()
     local w = start({ at = T, submits = { { kind = "lost" }, { kind = "posted", repeats = true } } })
     local tab = seed_drafts(w)
     submit()
-    wait_unknown(T)
+    eq(lost_line(), wait_unknown(T), "the line names the lost connection")
     local stored = records(w)
     eq(1, #stored, "the record stays live")
     eq({ started_at = T, settle_until = T + WINDOW }, { started_at = stored[1].started_at, settle_until = stored[1].settle_until })
@@ -957,14 +964,19 @@ describe("dispatches return at once", function()
     local view = wait_for("the submit view", submit_view)
     type_body(view, BODY)
     vim.api.nvim_set_current_win(view.editor.win)
-    local monitor = tick_monitor()
-    local ms = timed(function()
-      press("<C-s>")
+    local ms, done, gap
+    -- This case bounds the wait for GitHub. The store also flushes the review file and its directory
+    -- synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
+    disk.without_flush(function()
+      local monitor = tick_monitor()
+      ms = timed(function()
+        press("<C-s>")
+      end)
+      done = vim.wait(WAIT + DELAY_MS, function()
+        return pending_header(tab) == drafts_header(0)
+      end, 5)
+      gap = monitor.stop()
     end)
-    local done = vim.wait(WAIT + DELAY_MS, function()
-      return pending_header(tab) == drafts_header(0)
-    end, 5)
-    local gap = monitor.stop()
     truthy(s_ms <= RETURN_MS, ("s returned after %.1f ms (limit %.0f)"):format(s_ms, RETURN_MS))
     truthy(ms <= RETURN_MS, ("<C-s> returned after %.1f ms (limit %.0f)"):format(ms, RETURN_MS))
     truthy(done, "the submission completes once GitHub answers")

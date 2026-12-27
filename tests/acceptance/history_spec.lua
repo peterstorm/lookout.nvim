@@ -51,7 +51,7 @@ local T121 = BASE_TIME + 3 * 3600
 local OID_VAR = rw.COMMIT_VAR
 local COMMIT_PRS_FIXTURE = "graphql/history/commit_prs.json"
 local BRANCH = "feature/notes" -- the branch without a PR
-local REVIEWED = "refs/lookout/reviewed/" .. rw.PR
+local REVIEWED = rw.REFS.reviewed(rw.PR)
 local OPS = {
   reply = "LookoutAddPullRequestReviewThreadReply",
   submit = "LookoutAddPullRequestReview",
@@ -397,7 +397,7 @@ local function mutation_answers()
         stdout = {
           data = {
             addPullRequestReview = {
-              pullRequestReview = { id = "PRR_9002", databaseId = 9002, state = "COMMENTED", url = url .. "#pullrequestreview-9002" },
+              pullRequestReview = { id = "PRR_9002", databaseId = 9002, state = "COMMENTED", submittedAt = "2026-12-10T15:20:00Z", url = url .. "#pullrequestreview-9002" },
             },
           },
         },
@@ -1217,6 +1217,11 @@ describe("interdiff", function()
       return rw.line_highlighted(buf, 3, "DiffAdd") and rw.line_highlighted(buf, 9, "DiffAdd")
     end)
     eq(false, rw.line_highlighted(buf, 2, "DiffAdd"), "line 2 changed before the last look: not shown as changed")
+    local _, token = open_file("src/token.lua")
+    wait_for("line 1 shown as changed since the last look", function()
+      return rw.line_highlighted(token, 1, "DiffAdd")
+    end)
+    eq(false, rw.line_highlighted(token, 2, "DiffAdd"), "the PR adds the file, but it was there at the last look")
   end)
 
   it("AS-066: after a rebase the interdiff's header says the PR was rebased and that it includes base-branch changes", function()

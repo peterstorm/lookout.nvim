@@ -178,6 +178,11 @@ local GOLDENS = {
   { op = "worktree_remove", args = pack(COMMON, DIR), argv = { "worktree", "remove", "--", DIR }, writes = { DIR } },
   { op = "worktree_list", args = pack(), argv = { "worktree", "list", "--porcelain", "-z" } },
   {
+    op = "off_refs",
+    args = pack(A),
+    argv = { "rev-list", "--max-count=1", A, "--not", "--branches", "--tags", "--remotes", "--exclude=refs/lookout/rescued/*", "--glob=refs/lookout/*", "--" },
+  },
+  {
     op = "status_porcelain",
     args = pack(COMMON, DIR),
     argv = { "-C", DIR, "status", "--porcelain=v1", "-z", "--untracked-files=all" },
@@ -226,7 +231,7 @@ describe("gitcmd goldens", function()
     for _, op in ipairs({
       "facts", "fetch", "delete_ref", "update_ref", "merge_base", "diff", "diff_files", "show", "rev_list_count",
       "is_ancestor", "log", "blame_line", "check_attr", "worktree_add", "worktree_remove", "worktree_list",
-      "status_porcelain", "hash_object_stdin", "rev_parse", "list_refs", "version",
+      "off_refs", "status_porcelain", "hash_object_stdin", "rev_parse", "list_refs", "version",
     }) do
       truthy(seen[op], "no golden for " .. op)
       eq("function", type(gitcmd()[op]), op)
@@ -696,6 +701,7 @@ local OPS = {
   { "worktree_add", { "common", "dir", "sha" } },
   { "worktree_remove", { "common", "dir" } },
   { "worktree_list", {} },
+  { "off_refs", { "sha" } },
   { "status_porcelain", { "common", "dir" } },
   { "hash_object_stdin", {} },
   { "rev_parse", { "rev" } },
@@ -725,7 +731,8 @@ for _, o in ipairs({
   "--find-copies", "--raw", "--no-abbrev", "-z", "--count", "--no-show-signature",
   LOG_FORMAT, "--first-parent", "--porcelain", "-L", "--contents", "-", "--detach",
   "-C", "--porcelain=v1", "--untracked-files=all", "--stdin", "--verify", "--end-of-options",
-  "--format=%(objectname) %(refname)", "--version",
+  "--format=%(objectname) %(refname)", "--version", "--not", "--branches", "--tags", "--remotes", "--glob=refs/lookout/*",
+  "--exclude=refs/lookout/rescued/*",
 }) do
   OPTIONS[o] = true
 end

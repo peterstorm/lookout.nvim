@@ -8,10 +8,8 @@ local MODULE = "lookout.orchestrator.branch_review"
 local MERGE_BASE = ("b"):rep(40)
 local OTHER_BASE = ("c"):rep(40)
 local HEAD = ("d"):rep(40)
-local COMMIT = ("e"):rep(40)
 local PATH = "src/util.lua"
 
-local gen = require("support.gen")
 local results = require("support.results")
 local ok, err = results.ok, results.err
 
@@ -44,33 +42,27 @@ end
 
 local KEY = { kind = "branch", name = "feature/notes", hash8 = "0123abcd" }
 
----A worktree note on `lines[range]` of `path`.
-local function lines_note(id, lines, range, path, rev)
+---A worktree note on `lines[range]` of PATH.
+local function lines_note(id, lines, range)
   return {
     kind = "lines",
     id = id,
-    path = path or PATH,
-    rev = rev or { kind = "worktree" },
+    path = PATH,
+    rev = { kind = "worktree" },
     range = range,
     snapshot = vim.list_slice(lines, range.first, range.last),
     body = "about " .. id,
   }
 end
 
----`changes` applied to `doc` (an empty branch document without one), stamped.
-local function applied(changes, doc)
-  local review_doc = require("lookout.core.review_doc")
-  local ids = {}
-  for i = 1, #changes do
-    ids[i] = "rev" .. i
-  end
-  return review_doc.apply(doc or review_doc.empty(KEY), changes, { now = 1, rev_ids = ids })
-end
-
+---A branch document holding `notes`.
 local function doc_of(notes)
-  return applied(vim.tbl_map(function(n)
-    return { kind = "put_note", note = n }
-  end, notes))
+  local review_doc = require("lookout.core.review_doc")
+  local changes, ids = {}, {}
+  for i, n in ipairs(notes) do
+    changes[i], ids[i] = { kind = "put_note", note = n }, "rev" .. i
+  end
+  return review_doc.apply(review_doc.empty(KEY), changes, { now = 1, rev_ids = ids })
 end
 
 ---A fake ObjectStore over in-memory commits: `files[sha][path]` are a commit's file lines; `added[path]`
@@ -136,18 +128,6 @@ describe("diff", function()
     }, v.diff)
     eq({ { kind = "oids", oids = { MERGE_BASE } } }, objects.needs, "the merge base read through objects:reads")
     eq({ { name = "show", args = { MERGE_BASE, PATH } } }, objects.calls, "the merge-base content, nothing else")
-  end)
-
-  it("answers a deletion with the line it followed, and a buffer equal to the merge base with no hunks", function()
-    local branch = require(MODULE).new(fake_objects())
-    local now = numbered("t", 10)
-    eq({}, changed_value(now, nil, { branch = branch }).diff.hunks, "unchanged")
-    table.remove(now, 10)
-    table.remove(now, 1)
-    eq({
-      { old_start = 1, old_count = 1, new_start = 0, new_count = 0, old_lines = { "local t1 = 1" }, new_lines = {} },
-      { old_start = 10, old_count = 1, new_start = 8, new_count = 0, old_lines = { "local t10 = 10" }, new_lines = {} },
-    }, changed_value(now, nil, { branch = branch }).diff.hunks)
   end)
 
   it("a file absent at the merge base is added: every buffer line in one hunk", function()
@@ -233,36 +213,8 @@ describe("diff", function()
   end)
 end)
 
-describe("note relocation", function()
-  local base = numbered("t", 10)
-
-  it("a note on lines an edit moved follows them: put at its new range with its code and text", function()
-    local branch = require(MODULE).new(fake_objects())
-    local note = lines_note("n8", base, R(8, 8))
-    local doc = doc_of({ note })
-    eq({}, changed_value(base, doc, { branch = branch }).changes, "its code is where it was")
-    local now = vim.list_extend({ "-- one", "-- two" }, vim.deepcopy(base))
-    local moved = vim.tbl_extend("force", note, { range = R(10, 10) })
-    eq({ { kind = "put_note", note = moved } }, changed_value(now, doc, { branch = branch }).changes)
-  end)
-
-  it("a note whose lines were rewritten is outdated: no change, so it keeps its range and original code", function()
-    local branch = require(MODULE).new(fake_objects())
-    local doc = doc_of({ lines_note("n3", base, R(3, 3)) })
-    changed_value(base, doc, { branch = branch })
-    local now = numbered("t", 10, { [3] = "local t3 = nil -- rewritten" })
-    eq({}, changed_value(now, doc, { branch = branch }).changes)
-  end)
-
-  it("with nothing seen of the file yet (a new session), a note is found again by its own code", function()
-    local branch = require(MODULE).new(fake_objects())
-    local note = lines_note("n8", base, R(8, 8))
-    local now = vim.list_extend({ "-- header" }, vim.deepcopy(base))
-    eq({ { kind = "put_note", note = vim.tbl_extend("force", note, { range = R(9, 9) }) } },
-      changed_value(now, doc_of({ note }), { branch = branch }).changes)
-  end)
-
-  it("a note on a repeated line follows the edit, not the first copy of its code", function()
+describe("note relocation (the rule is core/placement's worktree_relocations)", function()
+  it("relocates through the content it last saw of the file: a note on a repeated line follows the edit, not the first copy of its code", function()
     local branch = require(MODULE).new(fake_objects({ files = { [MERGE_BASE] = { [PATH] = { "a" } } } }))
     local before = { "if a then", "end", "if b then", "end" }
     local note = lines_note("end2", before, R(4, 4))
@@ -271,44 +223,6 @@ describe("note relocation", function()
     local now = vim.list_extend({ "-- header" }, vim.deepcopy(before))
     eq({ { kind = "put_note", note = vim.tbl_extend("force", note, { range = R(5, 5) }) } },
       changed_value(now, doc, { branch = branch }).changes)
-  end)
-
-  it("a note moved earlier but not yet applied is still found: the answer depends on the document it is given", function()
-    local branch = require(MODULE).new(fake_objects())
-    local note = lines_note("n8", base, R(8, 8))
-    local doc = doc_of({ note })
-    changed_value(base, doc, { branch = branch })
-    local one = vim.list_extend({ "-- one" }, vim.deepcopy(base))
-    changed_value(one, doc, { branch = branch }) -- answered n8 at 9; Review never applied it
-    local two = vim.list_extend({ "-- two" }, vim.deepcopy(one))
-    eq({ { kind = "put_note", note = vim.tbl_extend("force", note, { range = R(10, 10) }) } },
-      changed_value(two, doc, { branch = branch }).changes)
-  end)
-
-  it("moves only live worktree lines notes of this file, in id order", function()
-    local branch = require(MODULE).new(fake_objects())
-    local file_note = { kind = "file", id = "f", path = PATH, rev = { kind = "worktree" }, body = "file" }
-    local doc = applied({
-      { kind = "put_note", note = lines_note("z", base, R(2, 2)) },
-      { kind = "put_note", note = lines_note("a", base, R(5, 6)) },
-      { kind = "put_note", note = file_note },
-      { kind = "put_note", note = lines_note("commit", base, R(4, 4), PATH, { kind = "commit", sha = COMMIT }) },
-      { kind = "put_note", note = lines_note("other", base, R(4, 4), "src/other.lua") },
-      { kind = "put_note", note = lines_note("gone", base, R(4, 4)) },
-      { kind = "delete_note", id = "gone" },
-    })
-    local now = vim.list_extend({ "-- header" }, vim.deepcopy(base))
-    eq({
-      { kind = "put_note", note = vim.tbl_extend("force", lines_note("a", base, R(5, 6)), { range = R(6, 7) }) },
-      { kind = "put_note", note = vim.tbl_extend("force", lines_note("z", base, R(2, 2)), { range = R(3, 3) }) },
-    }, changed_value(now, doc, { branch = branch }).changes)
-  end)
-
-  it("leaves viewed marks to the blob comparison: an edit writes no viewed change", function()
-    local branch = require(MODULE).new(fake_objects())
-    local doc = applied({ { kind = "put_viewed", viewed = { path = PATH, blob = COMMIT } } })
-    changed_value(base, doc, { branch = branch })
-    eq({}, changed_value(numbered("t", 10, { [4] = "edited" }), doc, { branch = branch }).changes)
   end)
 
   it("remembers content per working tree: another checkout's buffer of the same path is not its old side", function()
@@ -322,68 +236,6 @@ describe("note relocation", function()
     local moved = changed_value(now, doc, { branch = branch, root = "/repo" }).changes
     eq(1, #moved)
     eq({ "end" }, vim.list_slice(now, moved[1].note.range.first, moved[1].note.range.last))
-  end)
-
-  ---Lines over a small alphabet, so repeats are common and the diff has real choices to make.
-  local function random_lines(rand, max_len)
-    return gen.random_lines(rand, { min = 1, max = max_len, alphabet = gen.ALPHABETS.branch })
-  end
-
-  ---A random edit: lines kept, rewritten or deleted, with numbered lines inserted between them; never empty.
-  local function random_edit(rand, lines)
-    return gen.random_edit(rand, lines, { numbered_inserts = true, non_empty = true })
-  end
-  local function random_case(rand)
-    local before = random_lines(rand, 12)
-    local notes = {}
-    for i = 1, rand(1, 4) do
-      local first = rand(1, #before)
-      notes[i] = lines_note("n" .. i, before, R(first, math.min(#before, first + rand(0, 2))))
-    end
-    local edits = { random_edit(rand, before) }
-    edits[2] = random_edit(rand, edits[1])
-    return { before = before, notes = notes, edits = edits, fresh = rand(1, 2) == 1 }
-  end
-
-  it("property: every note it moves holds its own code at its new range", function()
-    property(random_case, function(c)
-      local branch = require(MODULE).new(fake_objects())
-      local doc = doc_of(c.notes)
-      if not c.fresh then
-        changed_value(c.before, doc, { branch = branch })
-      end
-      for _, now in ipairs(c.edits) do
-        local changes = changed_value(now, doc, { branch = branch }).changes
-        for _, ch in ipairs(changes) do
-          eq("put_note", ch.kind)
-          eq(ch.note.snapshot, vim.list_slice(now, ch.note.range.first, ch.note.range.last), "moved onto its own code")
-          local stored = doc.notes[ch.note.id].value
-          eq(vim.tbl_extend("force", stored, { range = ch.note.range }), ch.note, "only the range changes")
-          truthy(not vim.deep_equal(stored.range, ch.note.range), "a put moves the note")
-        end
-        doc = applied(changes, doc)
-      end
-    end)
-  end)
-
-  it("property: applying its answer settles the notes: the same content again changes nothing", function()
-    property(random_case, function(c)
-      local branch = require(MODULE).new(fake_objects())
-      local doc = doc_of(c.notes)
-      for _, now in ipairs({ c.before, c.edits[1], c.edits[2] }) do
-        doc = applied(changed_value(now, doc, { branch = branch }).changes, doc)
-        eq({}, changed_value(now, doc, { branch = branch }).changes, "idempotent over unchanged content")
-      end
-    end)
-  end)
-
-  it("property: a note on unchanged content never moves, and nothing outside its section changes", function()
-    property(random_case, function(c)
-      local branch = require(MODULE).new(fake_objects())
-      local doc = doc_of(c.notes)
-      eq({}, changed_value(c.before, doc, { branch = branch }).changes, "first sight")
-      eq({}, changed_value(vim.deepcopy(c.before), doc, { branch = branch }).changes, "unchanged")
-    end)
   end)
 end)
 
@@ -403,84 +255,28 @@ describe("the working tree as a review opens it (pure)", function()
     eq({ 2, 1 }, { additions, deletions }, "the committed line and the unsaved one")
   end)
 
+  it("AS-012: diff draws a file with every kind of change as its former hunk-rebuilding loop did: an edit, an insertion, a moved line, deletions inside and at the end", function()
+    local base_lines = { "local x = 1", "keep 1", "keep 2", "gone", "keep 3", "p", "q", "keep 4", "tail" }
+    local now = { "local x = 2", "keep 1", "inserted", "keep 2", "keep 3", "q", "p", "keep 4" }
+    eq({
+      path = PATH,
+      status = "M",
+      binary = false,
+      hunks = {
+        { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "local x = 1" }, new_lines = { "local x = 2" } },
+        { old_start = 2, old_count = 0, new_start = 3, new_count = 1, old_lines = {}, new_lines = { "inserted" } },
+        { old_start = 4, old_count = 1, new_start = 4, new_count = 0, old_lines = { "gone" }, new_lines = {} },
+        { old_start = 6, old_count = 1, new_start = 5, new_count = 0, old_lines = { "p" }, new_lines = {} },
+        { old_start = 7, old_count = 0, new_start = 7, new_count = 1, old_lines = {}, new_lines = { "p" } },
+        { old_start = 9, old_count = 1, new_start = 8, new_count = 0, old_lines = { "tail" }, new_lines = {} },
+      },
+    }, require(MODULE).diff(PATH, base_lines, now))
+  end)
+
   it("AS-069: a path the merge base lacks is added, every line in one hunk", function()
     local d = require(MODULE).diff(PATH, nil, { "a", "b" })
     eq("A", d.status)
     eq({ { old_start = 0, old_count = 0, new_start = 1, new_count = 2, old_lines = {}, new_lines = { "a", "b" } } }, d.hunks)
-  end)
-
-  it("FR-107: relocations put a note whose code the branch moved since at its new lines, with nothing seen of the file", function()
-    local note = lines_note("n8", base, R(8, 8))
-    local rewritten = lines_note("n3", base, R(3, 3))
-    local held = lines_note("n1", base, R(1, 1))
-    local now = vim.list_extend({ "-- header" }, numbered("t", 10, { [3] = "local t3 = nil" }))
-    eq({
-      { kind = "put_note", note = vim.tbl_extend("force", held, { range = R(2, 2) }) },
-      { kind = "put_note", note = vim.tbl_extend("force", note, { range = R(9, 9) }) },
-    }, require(MODULE).relocations(doc_of({ note, rewritten, held }), PATH, now), "in id order; the rewritten one stays")
-    eq({}, require(MODULE).relocations(doc_of({ held }), PATH, base), "a note on its own code stays")
-  end)
-
-  it("FR-107: relocations leave notes of other paths, commit notes and file notes alone", function()
-    local now = vim.list_extend({ "-- header" }, vim.deepcopy(base))
-    local doc = doc_of({
-      lines_note("other", base, R(4, 4), "src/other.lua"),
-      lines_note("commit", base, R(4, 4), PATH, { kind = "commit", sha = COMMIT }),
-      { kind = "file", id = "f", path = PATH, rev = { kind = "worktree" }, body = "file" },
-    })
-    eq({}, require(MODULE).relocations(doc, PATH, now))
-  end)
-
-  it("FR-064: place answers a note at its range anchored where the tab first placed it, moved (↷) once elsewhere, outdated once its code is not there", function()
-    local place = require(MODULE).place
-    local note = lines_note("n8", base, R(8, 8))
-    eq({ kind = "lines", note = note, relocation = { kind = "anchored", range = R(8, 8) } }, place(note, base, R(8, 8)))
-    local now = vim.list_extend({ "-- one", "-- two" }, vim.deepcopy(base))
-    local moved = vim.tbl_extend("force", note, { range = R(10, 10) })
-    eq({ kind = "lines", note = moved, relocation = { kind = "drifted", range = R(10, 10) } }, place(moved, now, R(8, 8)))
-    eq({ kind = "lines", note = note, relocation = { kind = "outdated" } }, place(note, now, R(8, 8)), "its code left line 8")
-    local rewritten = numbered("t", 10, { [8] = "local t8 = nil" })
-    eq({ kind = "lines", note = note, relocation = { kind = "outdated" } }, place(note, rewritten, R(8, 8)))
-    eq({ kind = "lines", note = note, relocation = { kind = "outdated" } }, place(note, { "short" }, R(8, 8)), "past the end")
-  end)
-
-  it("FR-064: place answers a note on a file the tab has no content of at its range, and a file note as a file note", function()
-    local place = require(MODULE).place
-    local note = lines_note("n8", base, R(8, 8))
-    eq({ kind = "lines", note = note, relocation = { kind = "anchored", range = R(8, 8) } }, place(note, nil, R(8, 8)))
-    local file_note = { kind = "file", id = "f", path = PATH, rev = { kind = "worktree" }, body = "file" }
-    eq({ kind = "file", note = file_note }, place(file_note, base, nil))
-  end)
-
-  it("property: place never stands a note on lines that are not its code, and after relocations every note whose code is found stands", function()
-    ---Exactly `n` lines of code over four symbols (no blank line): not the describe's random_lines.
-    local function random_code_lines(rand, n)
-      local lines = {}
-      for i = 1, n do
-        lines[i] = ({ "a", "b", "end", "x = 1" })[rand(1, 4)]
-      end
-      return lines
-    end
-    property(function(rand)
-      local before = random_code_lines(rand, rand(1, 10))
-      local first = rand(1, #before)
-      local range = R(first, math.min(#before, first + rand(0, 2)))
-      local now = random_code_lines(rand, rand(1, 12))
-      return { note = lines_note("n", before, range), now = now }
-    end, function(c)
-      local M = require(MODULE)
-      local doc = doc_of({ c.note })
-      local changes = M.relocations(doc, PATH, c.now)
-      local stored = #changes > 0 and changes[1].note or c.note
-      local placed = M.place(stored, c.now, c.note.range)
-      if placed.relocation.kind ~= "outdated" then
-        local r = placed.relocation.range
-        eq(c.note.snapshot, vim.list_slice(c.now, r.first, r.last), "stands on its own code")
-        eq(placed.relocation.kind == "drifted", not vim.deep_equal(r, c.note.range), "↷ iff it left the range first placed")
-      else
-        eq(0, #changes, "a note relocations moved stands")
-      end
-    end)
   end)
 end)
 

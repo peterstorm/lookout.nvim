@@ -1,4 +1,4 @@
--- Reviewed (AD-20, AD-25): the last-reviewed head of an open PR, refs/lookout/reviewed/<n>.
+-- Reviewed (AD-20, AD-25): the last-reviewed head of an open PR, its `reviewed` ref (core/refs).
 --   read(pr, head)          none | at_head | behind{baseline{reviewed, commits, rebased}}, the two object
 --                           reads through objects:reads(need.pr_oids(pr, { reviewed })) (FR-074's owner)
 --   record(pr, head, old)   CAS update-ref (no old: the zero OID); a lost CAS answers { moved = false,
@@ -10,8 +10,10 @@ local repo = require("support.repo")
 require("support.world") -- the real git behind the shim, a hermetic HOME; fresh lookout modules per case
 
 local MODULE = "lookout.orchestrator.reviewed"
-local REF = "refs/lookout/reviewed/142"
+local REPO = { host = "github.com", owner = "lookout", name = "demo" }
+local REF = require("support.refs").of(REPO).reviewed(142)
 
+local patch = require("support.patch")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -74,6 +76,7 @@ local function reviewed_over(git, objects)
   local notices = {}
   local r = require(MODULE).new(objects, {
     git = git,
+    repo = REPO,
     background = function(e)
       notices[#notices + 1] = e
     end,
@@ -207,6 +210,127 @@ describe("reviewed:record", function()
   end)
 end)
 
+---Runs `fn` and answers every defect it handed to async.surface.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local surfaced = {}
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    surfaced[#surfaced + 1] = msg
+  end), fn)
+  return surfaced
+end
+
+---Fails unless `surfaced` is one error naming `defect`, with a traceback.
+---@param surfaced string[]
+---@param defect string
+---@param what string
+local function surfaced_once(surfaced, defect, what)
+  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
+end
+
+---Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
+---@param got lookout.Result[]
+---@param op string
+---@param defect string
+---@param what string
+local function answered_defect(got, op, defect, what)
+  eq(1, #got, what .. ": answers " .. vim.inspect(got))
+  local e = results.error_of(got[1], what, "local_failed")
+  eq(op, e.op, what)
+  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
+  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
+end
+
+describe("a defect in Reviewed", function()
+  ---An ObjectStore of a PR two commits past OLDER, answering at once.
+  local function objects_behind()
+    return require("orchestrator.support.object_store").new({ answers = { rev_list_count = ok(2), is_ancestor = ok(true) } })
+  end
+
+  ---Each operation, on a ref at OLDER.
+  local OPERATIONS = {
+    read = {
+      value = { kind = "behind", baseline = { reviewed = OLDER, commits = 2, rebased = false } },
+      start = function(reviewed, cb)
+        reviewed:read(142, HEAD, cb)
+      end,
+    },
+    record = {
+      value = { moved = true },
+      start = function(reviewed, cb)
+        reviewed:record(142, HEAD, OLDER, cb)
+      end,
+    },
+  }
+
+  ---@param op "read" | "record"
+  ---@param git table
+  ---@param objects table
+  ---@param defect string
+  local function answers_defect(op, git, objects, defect)
+    git.refs[REF] = OLDER
+    local reviewed = reviewed_over(git, objects)
+    local got, collect = answers.collect()
+    surfaced_once(surfaced_by(function()
+      OPERATIONS[op].start(reviewed, collect)
+    end), defect, op .. " / " .. defect)
+    answered_defect(got, "reviewed." .. op, defect, op .. " / " .. defect)
+  end
+
+  it("raised by a git port or an object read answers local_failed{reviewed.<op>} once and surfaces once", function()
+    for op, port in pairs({ read = "read_ref", record = "update_ref" }) do
+      local git = fake_git()
+      git[port] = function()
+        error(port .. " exploded")
+      end
+      answers_defect(op, git, objects_behind(), port .. " exploded")
+    end
+    for _, name in ipairs({ "rev_list_count", "is_ancestor" }) do
+      local objects = objects_behind()
+      objects.answers[name] = function()
+        error(name .. " exploded")
+      end
+      answers_defect("read", fake_git(), objects, name .. " exploded")
+    end
+  end)
+
+  it("raised by background, given record's failure, still answers record's caller once and surfaces once", function()
+    local git = fake_git()
+    git.fail.update_ref = { kind = "local_failed", op = "update_ref", detail = "cannot lock ref" }
+    local reviewed = require(MODULE).new(objects_behind(), {
+      git = git,
+      repo = REPO,
+      background = function()
+        error("background exploded")
+      end,
+    })
+    local got, collect = answers.collect()
+    surfaced_once(surfaced_by(function()
+      reviewed:record(142, HEAD, nil, collect)
+    end), "background exploded", "record")
+    answered_defect(got, "reviewed.record", "background exploded", "record")
+  end)
+
+  it("raised by the caller on its answer surfaces once and answers nothing more", function()
+    for op, operation in pairs(OPERATIONS) do
+      local git = fake_git()
+      git.refs[REF] = OLDER
+      local got = {}
+      local reviewed = reviewed_over(git, objects_behind())
+      surfaced_once(surfaced_by(function()
+        operation.start(reviewed, function(r)
+          got[#got + 1] = r
+          error("caller defect")
+        end)
+      end), "caller defect", op)
+      eq({ ok(operation.value) }, got, op)
+    end
+  end)
+end)
+
 -- A temp repository: the real adapter and ObjectStore -------------------------------------------------
 
 local TIMEOUTS = { fetch_ms = 5000, git_ms = 5000 }
@@ -227,8 +351,8 @@ local function temp_world()
   local function background(e)
     notices[#notices + 1] = e
   end
-  local objects = require("lookout.orchestrator.object_store").new(facts, { git = git, background = background, log = function() end })
-  local reviewed = require(MODULE).new(objects, { git = git, background = background })
+  local objects = require("lookout.orchestrator.object_store").new(facts, { git = git, shared = require("lookout.shell.ports").repo_share(), background = background, log = function() end })
+  local reviewed = require(MODULE).new(objects, { git = git, repo = REPO, background = background })
   return { r = r, c1 = c1, c2 = c2, c3 = c3, side = side, reviewed = reviewed, notices = notices }
 end
 

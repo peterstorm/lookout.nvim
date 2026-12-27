@@ -2,10 +2,12 @@
 -- ReviewTarget. Driven through Targets.new over the real ObjectStore, which runs over an in-memory fake
 -- GitPort (the same table serves as the LocalGitPort, as shell/ports.lua's local_git(git) is a subset),
 -- a fake gh, a recording catch_up and a session port answering the default branch and the open PRs.
--- Every fake answers synchronously, so each resolve has answered by the time it returns.
+-- Every fake answers synchronously, so each resolve has answered by the time it returns, but in the case
+-- that holds the PR's fetch to look at the resolution while it waits.
 
 local MODULE = "lookout.orchestrator.targets"
 
+local patch = require("support.patch")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -19,21 +21,14 @@ local FACTS = {
   default_branch = "main",
 }
 
-local function pr_ref(n)
-  return "refs/lookout/pr/" .. n
-end
-
-local function base_ref(n)
-  return "refs/lookout/base/" .. n
-end
+local REFS = require("support.refs").of("o/r")
+local pr_ref, base_ref = REFS.pr, REFS.base
 
 local function commit_ref(oid)
   return "refs/lookout/commit/" .. oid
 end
 
-local function reviewed_ref(n)
-  return "refs/lookout/reviewed/" .. n
-end
+local reviewed_ref = REFS.reviewed
 
 ---A fake GitPort over an in-memory repository: local refs, objects and commits, the objects origin
 ---serves, and the revisions resolve_rev knows. `fail[method]` makes that method answer its error.
@@ -191,7 +186,7 @@ end
 ---A world: the fake git (origin serving every PR's head and base), the real ObjectStore over it, a gh
 ---answering `prs` (pr_not_found otherwise, or `gh_fail` when set), a catch_up answering
 ---`catch_up_answer` or a catch-up of the asked branch, and a session whose default branch is
----`default_branch` and whose index lists `open_prs`.
+---`default_branch` and whose index lists `open_prs`. The catch_up raises `catch_up_defect` when set.
 local function world()
   local w = {
     git = fake_git(),
@@ -204,12 +199,13 @@ local function world()
   }
   w.objects = require("lookout.orchestrator.object_store").new(FACTS, {
     git = w.git,
+    shared = require("lookout.shell.ports").repo_share(),
     background = function(e)
       w.backgrounds[#w.backgrounds + 1] = e
     end,
     log = function() end,
   })
-  local gh = {
+  w.gh = {
     pr = function(n, cb)
       w.asked[#w.asked + 1] = n
       if w.gh_fail then
@@ -224,9 +220,12 @@ local function world()
   }
   local function catch_up(request, cb)
     w.catch_ups[#w.catch_ups + 1] = request
+    if w.catch_up_defect then
+      error(w.catch_up_defect)
+    end
     cb(w.catch_up_answer or ok({ kind = "since_last_look", branch = request.branch, from = request.from or sha(9), to = sha(10), groups = {} }))
   end
-  local session = {
+  w.session = {
     default_branch = function()
       return w.default_branch
     end,
@@ -234,7 +233,7 @@ local function world()
       return w.open_prs
     end,
   }
-  w.targets = require(MODULE).new(w.objects, { gh = gh, git = w.git, session = session, catch_up = catch_up, config = {} })
+  w.targets = require(MODULE).new(w.objects, { gh = w.gh, git = w.git, session = w.session, catch_up = catch_up, config = {} })
 
   ---Serves PR n from gh and its head and base from origin.
   function w.pr(n, state)
@@ -277,8 +276,8 @@ describe("resolve a PR", function()
     local r = w.resolve({ kind = "pr", number = 142 })
     eq(ok({ kind = "open_pr", pr = d.core, mode = { kind = "snapshot" } }), r)
     eq({ 142 }, w.asked, "one PR-detail read")
-    eq(sha(342), w.git.refs[pr_ref(142)], "the head fetched to refs/lookout/pr/142")
-    eq(sha(242), w.git.refs[base_ref(142)], "the base fetched to refs/lookout/base/142")
+    eq(sha(342), w.git.refs[pr_ref(142)], "the head fetched to its pr ref")
+    eq(sha(242), w.git.refs[base_ref(142)], "the base fetched to its base ref")
     eq(true, w.objects:pinned(142), "pinned for the review")
     eq(sha(7), w.git.refs[reviewed_ref(142)], "an open PR keeps its reviewed ref")
   end)
@@ -289,7 +288,7 @@ describe("resolve a PR", function()
     w.git.refs[reviewed_ref(7)] = sha(5)
     local r = w.resolve({ kind = "pr", number = 7 })
     eq(ok({ kind = "merged_pr", pr = d.core, merged_by = MERGED.merged_by, merged_at = MERGED.merged_at }), r)
-    eq(nil, w.git.refs[reviewed_ref(7)], "refs/lookout/reviewed/7 dropped")
+    eq(nil, w.git.refs[reviewed_ref(7)], "#7's reviewed ref dropped")
     eq(sha(207), w.git.refs[pr_ref(7)], "the head fetched")
     eq(true, w.objects:pinned(7))
   end)
@@ -300,7 +299,7 @@ describe("resolve a PR", function()
     w.git.refs[reviewed_ref(9)] = sha(5)
     local r = w.resolve({ kind = "pr", number = 9 })
     eq(ok({ kind = "closed_pr", pr = d.core, closed_by = CLOSED.closed_by, closed_at = CLOSED.closed_at }), r)
-    eq(nil, w.git.refs[reviewed_ref(9)], "refs/lookout/reviewed/9 dropped")
+    eq(nil, w.git.refs[reviewed_ref(9)], "#9's reviewed ref dropped")
     eq(true, w.objects:pinned(9))
   end)
 
@@ -690,6 +689,187 @@ describe("resolve the default", function()
         eq({}, w.asked)
       end
     end)
+  end)
+end)
+
+---Runs `fn` and answers every defect it handed to async.surface.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local surfaced = {}
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    surfaced[#surfaced + 1] = msg
+  end), fn)
+  return surfaced
+end
+
+---Fails unless `surfaced` is one error naming `defect`, with a traceback.
+---@param surfaced string[]
+---@param defect string
+---@param what string
+local function surfaced_once(surfaced, defect, what)
+  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
+end
+
+---Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
+---@param got lookout.Result[]
+---@param op string
+---@param defect string
+---@param what string
+local function answered_defect(got, op, defect, what)
+  eq(1, #got, what .. ": answers " .. vim.inspect(got))
+  local e = results.error_of(got[1], what, "local_failed")
+  eq(op, e.op, what)
+  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
+  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
+end
+
+---Each request, and every port its resolution calls: `git` methods, and `w`'s other ports by name.
+---@type { what: string, request: lookout.TargetRequest, arrange: fun(w: table), ports: string[] }[]
+local RESOLUTIONS = {
+  {
+    what = "an open PR",
+    request = { kind = "pr", number = 7 },
+    arrange = function(w)
+      w.pr(7, OPEN)
+    end,
+    ports = { "gh.pr", "objects.pin", "objects.fetch_pr" },
+  },
+  {
+    what = "a merged PR",
+    request = { kind = "pr", number = 7 },
+    arrange = function(w)
+      w.pr(7, MERGED)
+    end,
+    ports = { "gh.pr", "objects.pin", "objects.fetch_pr", "objects.drop_reviewed" },
+  },
+  {
+    what = "a commit",
+    request = { kind = "commit", rev = { kind = "short", rev = "abc1234" } },
+    arrange = function(w)
+      w.git.revs.abc1234 = sha(50)
+      w.git.commit(sha(50), { parents = { sha(49) }, subject = "Split util", author = "Ada", at = 1 })
+    end,
+    ports = { "git.resolve_rev", "objects.reads" },
+  },
+  {
+    what = "a catch-up",
+    request = { kind = "since", rev = { kind = "short", rev = "abc1234" } },
+    arrange = function(w)
+      w.git.revs.abc1234 = sha(50)
+    end,
+    ports = { "git.facts", "git.resolve_rev", "catch_up" },
+  },
+  {
+    what = "the default, a branch review",
+    request = { kind = "default" },
+    arrange = function(w)
+      w.git.head = { kind = "branch", name = "topic", oid = sha(60) }
+      w.topic_branch()
+    end,
+    ports = { "git.facts", "session.default_branch", "session.open_prs", "git.resolve_rev", "objects.reads" },
+  },
+  {
+    what = "the default, an open PR",
+    request = { kind = "default" },
+    arrange = function(w)
+      w.git.head = { kind = "branch", name = "topic", oid = sha(207) }
+      w.pr(7, OPEN)
+      w.open_prs = { summary(7, "topic") }
+    end,
+    ports = { "gh.pr", "objects.fetch_pr" },
+  },
+  {
+    what = "the default, a catch-up",
+    request = { kind = "default" },
+    arrange = function() end,
+    ports = { "catch_up" },
+  },
+}
+
+---Makes the port named "<holder>.<method>" (or "catch_up") raise.
+local function break_port(w, name)
+  local holder, method = name:match("^(%w+)%.([%w_]+)$")
+  if holder then
+    w[holder][method] = function()
+      error(name .. " exploded")
+    end
+  else
+    w.catch_up_defect = name .. " exploded"
+  end
+end
+
+describe("a defect", function()
+  it("raised in any port before the answer answers local_failed{targets.resolve} once, surfaces once and leaves no PR pinned", function()
+    for _, c in ipairs(RESOLUTIONS) do
+      for _, port in ipairs(c.ports) do
+        local what = c.what .. " / " .. port
+        local w = world()
+        c.arrange(w)
+        break_port(w, port)
+        local got = {}
+        surfaced_once(surfaced_by(function()
+          w.targets:resolve(c.request, function(r)
+            got[#got + 1] = r
+          end)
+        end), port .. " exploded", what)
+        answered_defect(got, "targets.resolve", port .. " exploded", what)
+        eq(false, w.objects:pinned(7), what .. ": the PR is unpinned")
+      end
+    end
+  end)
+
+  it("raised once a held port answered answers the caller all the same, the PR unpinned", function()
+    local w = world()
+    w.pr(7, OPEN)
+    local answer_fetch
+    w.objects.fetch_pr = function(_, _, _, cb)
+      answer_fetch = cb
+    end
+    local got = {}
+    w.targets:resolve({ kind = "pr", number = 7 }, function(r)
+      got[#got + 1] = r
+    end)
+    eq({ {}, true }, { got, w.objects:pinned(7) }, "pinned while its objects are fetched")
+    surfaced_once(surfaced_by(function()
+      answer_fetch(nil) -- no Result: reading it raises in the flow
+    end), "nil value", "the fetch")
+    answered_defect(got, "targets.resolve", "nil value", "the fetch")
+    eq(false, w.objects:pinned(7))
+  end)
+
+  it("one_pin holds one pin: a second raises and pins nothing, and release drops the first", function()
+    local w = world()
+    local need = require("lookout.core.object_need")
+    local pin, release = require(MODULE).one_pin(w.objects)
+    release()
+    eq(false, w.objects:pinned(7), "nothing is held before a pin")
+    pin(need.pr(7))
+    local good, e = pcall(pin, need.pr(8))
+    eq(false, good)
+    truthy(tostring(e):find("pinned twice", 1, true), tostring(e))
+    eq({ true, false }, { w.objects:pinned(7), w.objects:pinned(8) }, "the first pin alone is held")
+    release()
+    eq(false, w.objects:pinned(7))
+  end)
+
+  it("raised by the caller on its answer surfaces once and answers nothing more; the PR it was given stays pinned", function()
+    for _, c in ipairs(RESOLUTIONS) do
+      local w = world()
+      c.arrange(w)
+      local got = {}
+      surfaced_once(surfaced_by(function()
+        w.targets:resolve(c.request, function(r)
+          got[#got + 1] = r
+          error("caller defect")
+        end)
+      end), "caller defect", c.what)
+      eq(1, #got, c.what .. ": answers")
+      eq(true, got[1].ok, c.what .. ": " .. vim.inspect(got[1]))
+      eq(got[1].value.pr ~= nil, w.objects:pinned(7), c.what .. ": pinned")
+    end
   end)
 end)
 

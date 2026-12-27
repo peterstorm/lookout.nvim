@@ -1,6 +1,7 @@
 -- Owned rule (FR-072, AS-016, AD-13): a background failure notifies once per kind per Neovim session.
 -- Owner: lua/lookout/shell/notify.lua (`background`, deciding with lua/lookout/core/notice.lua over the
--- one process-wide seen set).
+-- one process-wide seen set). core/notice.lua also words the outdated-items warning (FR-021) for
+-- lua/lookout/orchestrator/placements.lua, which uses that wording alone and decides no background failure.
 --
 -- Rows:
 --   owner        notify.background: each of the 10 loud kinds raised twice gives one line each; a second
@@ -13,10 +14,12 @@
 --                Session built as setup builds it, Session.for_dir over session_ports(config); Reviewed and
 --                Checkouts over that Session and its ports, git narrowed by ports.local_git:
 --                Session: an automatic refresh failing twice gives one line; a manual refresh while
---                rate limited shows its line every time, after an automatic one noticed the kind.
---                ObjectStore: object_missing (its refetch failed) and a failed sync_heads, each raised
---                twice, give one line each. Session's then ObjectStore's fetch_failed give one line in
---                all.
+--                rate limited shows its line every time, after an automatic one noticed the kind. So does
+--                one whose changed heads cannot be fetched (sync_heads fails), while automatic ones,
+--                failing at the index and at the heads alike (fetch_failed), give one line in all.
+--                ObjectStore: a prune failing twice (a ref's lock held) gives one line; a failed sync_heads
+--                and an object_missing (its refetch failed) none, however often: they are answered to a
+--                refresh and to a read, whose asker shows them.
 --                Reviewed: a failed record (update-ref to a commit the repository lacks), raised twice,
 --                gives one line.
 --                Checkouts: cleanup_closed failing twice, then release failing (git refuses to remove a
@@ -27,7 +30,8 @@
 --                FocusGained's automatic refresh failing twice gives one line; :Review refresh while rate
 --                limited shows its line every time, after FocusGained's refresh noticed the kind, and
 --                FocusGained while gated shows none; :Review 999 shows pr_not_found's line every time
---                after the kind was noticed.
+--                after the kind was noticed. A default branch no remote HEAD names, guessed anew by each
+--                refresh, gives one line in all.
 --                Checkouts through wiring/review (CT-5's review world): the private checkout of #142,
 --                made by :Review worktree and locked once its tab closed, cannot be removed by the
 --                cleanup_closed each refresh runs once #142 closed: two :Review refresh and a FocusGained
@@ -40,26 +44,33 @@
 --                with no error or warning (AS-078).
 --   history      through the real setup in CT-5's review world (wiring/history over the Session's
 --                review parts): :Review since <a commit neither the repository nor origin holds>, run
---                twice, fails the catch-up's log read: the ObjectStore's object_missing is one line in
---                all, History and the review add none (FR-074) and no tab opens. The user's own
---                actions show their line on every press, after their kind was noticed: <leader>rb and
+--                twice, fails the catch-up's log read: each run shows the object_missing in one line
+--                (FR-074) and no tab opens. The user's own actions show their line on every press,
+--                after their kind was noticed too: <leader>rb and
 --                :Review since while GitHub fails the commit→PR lookup (fetch_failed; a failed lookup
 --                is asked again each time), and :Review done while the last-look ref cannot move (its
 --                lock held: local_failed from update_ref; the point stays unset).
 --   comments     through the real setup (wiring/comments, CT-6's world): in #142's thread view, a reply
 --                GitHub refuses (<C-s>) and a resolve it refuses (<C-r>), each pressed twice, show their
 --                reply_refused line with GitHub's reason every time, after the kind was noticed; each
---                press reaches GitHub and the refused text stays in the reply area. A draft written
---                with the composer whose commit then names one neither the repository nor origin holds
---                (the review file's commit rewritten, its rev kept): two R presses in the panel each
---                read its drift and refetch that commit, and the ObjectStore's object_missing is one
---                line in all, Comments adding none (FR-074); the draft's own outdated line, naming its
---                path, commit and why, shows on each R.
---   not covered  History's commit-prs cache failures are warned at most once per blame or catch-up, a
+--                press reaches GitHub and the refused text stays in the reply area.
+--   placements   through the same setup (orchestrator/placements): a draft written with the composer and a
+--                note, both at a commit neither the repository nor origin holds (put in the review file, the
+--                draft's rev kept): two R presses in the panel each read their one item drift once and
+--                refetch that commit once, and the items' one outdated line, counting both and naming their
+--                path, commit and why (the object_missing), shows once on each R (FR-021), nothing else
+--                saying the miss (FR-074).
+--   overlay      not here: a PR whose hunks cannot be read shows one line over two loads
+--                (tests/wiring/overlay_wiring_spec.lua), a missing commit's one line and the other PRs'
+--                marks are AS-019's (tests/acceptance/overlay_spec.lua).
+--   not covered History's commit-prs cache failures are warned at most once per blame or catch-up, a
 --                per-flow rule (tests/orchestrator/history_spec.lua), never a background notice.
---   catch-all   static: lookout.core.notice is required only by shell/notify.lua; notify.background
---                is bound only by its owner shell/notify.lua, shell/ports.lua and init.lua; every
---                `background` field declared in lua/lookout/types/ is lookout.BackgroundFn.
+--   catch-all   static: lookout.core.notice is required only by shell/notify.lua, and by
+--                orchestrator/placements.lua for unreadable_items alone (never family, key, empty or
+--                decide); no shipped file words the drafts-only or notes-only outdated line it replaced;
+--                notify.background is bound only by its owner shell/notify.lua, shell/ports.lua
+--                and init.lua; every `background` field declared in lua/lookout/types/ is
+--                lookout.BackgroundFn.
 
 local cw = require("acceptance.support.comments_world")
 local driver = require("support.driver")
@@ -74,6 +85,7 @@ local world = require("support.world")
 local result = require("lookout.core.result")
 
 local OWNER = "lua/lookout/shell/notify.lua"
+local PLACEMENTS = "lua/lookout/orchestrator/placements.lua"
 local MODULE = "lookout.shell.notify"
 
 ---The module as a new Neovim session loads it: nothing seen yet.
@@ -121,6 +133,65 @@ local LOUD = {
 ---@return string[]
 local function notice_requires(src)
   return scan.find_all(scan.mask(src), scan.require_patterns("lookout.core.notice"))
+end
+
+---What follows a value whose `unreadable_items` is read.
+local WORDING = "^%s*%.%s*unreadable_items%f[^%w_]"
+
+---Each use `src`'s code makes of lookout.core.notice other than its `unreadable_items`, as "line N: text".
+---The module may only be bound whole by `local <alias> = require(...)`, and it or an alias only read as
+---`.unreadable_items`: any other mention is reported (another field, an index, the module handed on).
+---@param src string
+---@return string[]
+local function beyond_wording(src)
+  local code, found, aliases = scan.mask(src), {}, {}
+
+  ---Reports each match of `pattern` in `masked` that `allowed`, given the text around it, refuses.
+  ---@param masked string
+  ---@param pattern string
+  ---@param allowed fun(before: string, after: string): boolean
+  local function check(masked, pattern, allowed)
+    local s, e = masked:find(pattern)
+    while s do
+      if not allowed(masked:sub(1, s - 1), masked:sub(e + 1)) then
+        found[#found + 1] = ("line %d: %s"):format(scan.line_of(code, s), code:match("^[^\n]*", s))
+      end
+      s, e = masked:find(pattern, e + 1)
+    end
+  end
+
+  for _, req in ipairs(scan.require_patterns("lookout.core.notice")) do
+    check(code, req .. "%s*%)?", function(before, after)
+      local alias = before:match("%f[%w_]local%s+([%a_][%w_]*)%s*=%s*$")
+      if alias and not after:find("^%s*[%.:%[%({\"']") then
+        aliases[alias] = true
+        return true
+      end
+      return after:find(WORDING) ~= nil
+    end)
+  end
+  local bare = scan.mask(src, { strings = true })
+  for alias in pairs(aliases) do
+    check(bare, "%f[%w_]" .. alias .. "%f[^%w_]", function(before, after)
+      local bound = before:find("%f[%w_]local%s+$") ~= nil and after:find("^%s*=%s*require%f[^%w_]") ~= nil
+      return bound or after:find(WORDING) ~= nil
+    end)
+  end
+  return found
+end
+
+---The uses of lookout.core.notice that shipped file `rel`, holding `src`, may not make: none is barred to
+---its owner, all but the wording to placements, and every require to any other file.
+---@param rel string
+---@param src string
+---@return string[]
+local function notice_offences(rel, src)
+  if rel == OWNER then
+    return {}
+  elseif rel == PLACEMENTS then
+    return beyond_wording(src)
+  end
+  return notice_requires(src)
 end
 
 ---Each reference to the notify module's `background` in `src`'s code: `<alias>.background` or
@@ -383,46 +454,64 @@ describe("row: orchestrator/session.lua", function()
   end)
 end)
 
-describe("row: orchestrator/object_store.lua", function()
-  it("object_missing and a failed sync_heads, each raised twice, show one line each", function()
+describe("row: orchestrator/session.lua, changed heads", function()
+  it("automatic refreshes failing at the index, then at a changed head, show one line in all; a manual one its line every time", function()
     fresh_lookout()
-    local objects = open_session():objects()
-    local need = require("lookout.core.object_need")
-    local missing, failed
+    local session = open_session()
+    serve_failing_index()
+    local want = {} -- each line from its own failure: git's two stderr lines come in either order
     local msgs = shown(function()
-      for n = 1, 2 do
-        local miss = results.error_of(fixtures.answer_of(function(cb)
-          objects:reads(need.oids({ absent(n) }).value).show(absent(n), "README.md", cb)
-        end, "a read origin cannot serve"), "the read", "object_missing")
-        eq(absent(n), miss.sha)
-        missing = missing or miss
+      local first = results.error_of(refresh(session, "focus"), "the automatic refresh", "fetch_failed")
+      eq("github", first.from)
+      want[1] = result.describe(first)
+      local pr = {
+        number = 1, title = "Gone", state = "OPEN", author = "alice", viewer_did_author = false, is_draft = false,
+        head = absent(1), head_ref = "gone", base = absent(2), base_ref = "main", updated_at = T0, files = {},
+      }
+      gh.scenario({ responses = { [INDEX_OP] = { stdout = rw.index_page({ rw.index_node(pr) }), repeats = true } } })
+      for _, reason in ipairs({ "focus", "manual", "manual" }) do
+        local failed = results.error_of(refresh(session, reason), "a refresh whose changed head origin lacks", "fetch_failed")
+        eq("remote", failed.from)
+        want[#want + 1] = reason == "manual" and result.describe(failed) or nil
       end
+    end)
+    eq(want, msgs)
+  end)
+end)
+
+describe("row: orchestrator/object_store.lua", function()
+  it("a prune failing twice shows one line; a failed sync_heads and an object_missing none: their askers show them", function()
+    fresh_lookout()
+    local session, _, r = open_session()
+    local objects = session:objects()
+    local need = require("lookout.core.object_need")
+    local ref = require("support.refs").of(SLUG).pr(9)
+    r:query({ "update-ref", ref, "HEAD" })
+    local lock = ("%s/.git/%s.lock"):format(r.dir, ref)
+    vim.fn.writefile({}, lock)
+    local failed
+    local msgs = shown(function()
+      local miss = results.error_of(fixtures.answer_of(function(cb)
+        objects:reads(need.oids({ absent(1) }).value).show(absent(1), "README.md", cb)
+      end, "a read origin cannot serve"), "the read", "object_missing")
+      eq(absent(1), miss.sha)
       for n = 1, 2 do
         local sync = results.error_of(fixtures.answer_of(function(cb)
           objects:sync_heads({ { pr = n, head = absent(n) } }, cb)
         end, "sync_heads of a head origin lacks"), "sync_heads", "fetch_failed")
         eq("remote", sync.from)
-        failed = failed or sync
+      end
+      for _ = 1, 2 do
+        local pruned = results.error_of(fixtures.answer_of(function(cb)
+          objects:prune({ prs = {}, total_open = 0, shown = 0 }, cb)
+        end, "prune of a locked ref"), "prune", "local_failed")
+        failed = failed or pruned
       end
     end)
-    eq({ result.describe(missing), result.describe(failed) }, msgs)
+    eq({ result.describe(failed) }, msgs)
     eq({}, world.notifications(), "no line outside the watched calls")
-  end)
-
-  it("Session's then ObjectStore's fetch_failed show one line in all", function()
-    fresh_lookout()
-    local session = open_session()
-    serve_failing_index()
-    local first
-    local msgs = shown(function()
-      first = results.error_of(refresh(session, "focus"), "the automatic refresh", "fetch_failed")
-      eq("github", first.from)
-      local sync = results.error_of(fixtures.answer_of(function(cb)
-        session:objects():sync_heads({ { pr = 1, head = absent(1) } }, cb)
-      end, "sync_heads"), "sync_heads", "fetch_failed")
-      eq("remote", sync.from)
-    end)
-    eq({ result.describe(first) }, msgs)
+    vim.fn.delete(lock)
+    r:query({ "update-ref", "-d", ref })
   end)
 end)
 
@@ -443,7 +532,7 @@ describe("row: orchestrator/reviewed.lua", function()
   it("a failed record, raised twice, shows one line", function()
     fresh_lookout()
     local session, ports = open_session()
-    local reviewed = require("lookout.orchestrator.reviewed").new(session:objects(), local_ports(ports))
+    local reviewed = require("lookout.orchestrator.reviewed").new(session:objects(), vim.tbl_extend("error", local_ports(ports), { repo = session:facts().github.repo }))
     local first
     local msgs = shown(function()
       for n = 1, 2 do
@@ -468,7 +557,10 @@ describe("row: orchestrator/checkouts.lua", function()
     fresh_lookout()
     local session, ports, r = open_session()
     gh.scenario({ responses = { [INDEX_OP] = { stdout = EMPTY_INDEX, repeats = true } } })
-    local checkouts = require("lookout.orchestrator.checkouts").new(session, local_ports(ports))
+    local checkouts = require("lookout.orchestrator.checkouts").new(session, vim.tbl_extend("error", local_ports(ports), {
+      turns = ports.shared.checkouts,
+      unsaved_under = require("lookout.shell.buffers").unsaved_under,
+    }))
     local created = fixtures.answer_of(function(cb)
       checkouts:create(1, r:rev("HEAD"), cb)
     end, "checkouts:create(1)")
@@ -658,6 +750,28 @@ describe("row: init.lua (through setup)", function()
     eq({ line, line, line }, msgs, "the noticed kind, then each :Review 999's line")
   end)
 
+  it("a default branch no remote HEAD names (a remote added by hand) is guessed as main, said in one line and one log note in all, whatever the refreshes", function()
+    gh.scenario({ responses = { [INDEX_OP] = { stdout = EMPTY_INDEX, repeats = true } } })
+    local r = github_repo()
+    r:git({ "remote", "set-head", "origin", "--delete" })
+    local seen = count_refreshes()
+    local session, notes
+    local msgs = shown(function()
+      session = set_up_in(r)
+      focus(seen)
+      focus(seen)
+      local _, ports = require("lookout").health_deps().session_for(r.dir)
+      notes = vim.tbl_map(function(n)
+        return n.line
+      end, assert(ports).log.notes())
+      driver.settle(SETTLE_MS)
+    end)
+    eq("main", session:facts().default_branch)
+    eq(1, #msgs, vim.inspect(msgs))
+    truthy(msgs[1]:find("no remote HEAD names it, so lookout takes main", 1, true), msgs[1])
+    eq(msgs, notes, "the log says the same")
+  end)
+
   it("Checkouts through wiring/review: each refresh's cleanup failing to remove a closed PR's locked private checkout shows one line in all", function()
     local w = rw.new()
     w:serve()
@@ -815,7 +929,7 @@ local function each_action_shows(msgs, from, to, needles)
 end
 
 describe("row: wiring/history and orchestrator/history (through setup)", function()
-  it(":Review since <a commit no repository holds>, twice: the catch-up's log read fails, and the ObjectStore's object_missing shows one line in all", function()
+  it(":Review since <a commit no repository holds>, twice: the catch-up's log read fails, and each run shows the object_missing in one line", function()
     review_world()
     world.git_log()
     local gone = absent(42)
@@ -825,12 +939,12 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
       local fetches = #world.git_calls("fetch")
       truthy(fetches > 0, "the first catch-up refetched " .. gone)
       driver.review("since", gone)
-      await(function()
-        return #world.git_calls("fetch") > fetches
-      end, 2 * world.WAIT_MS, "the second catch-up's refetch")
+      await_lines(msgs, 2, "the second catch-up's object_missing")
+      truthy(#world.git_calls("fetch") > fetches, "the second catch-up refetched it again")
       driver.settle(SETTLE_MS)
     end)
-    eq({ result.describe({ kind = "object_missing", sha = gone }) }, msgs, "the ObjectStore's notice; History and the review add none (FR-074)")
+    local line = result.describe({ kind = "object_missing", sha = gone })
+    eq({ line, line }, msgs, "one line per run, from the review alone (FR-074)")
     eq(1, #vim.api.nvim_list_tabpages(), "no catch-up tab opened")
   end)
 
@@ -941,7 +1055,10 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     eq(2, #cw.calls(cw.OPS.resolve), "each <C-r> sent the resolve")
   end)
 
-  it("a draft's drift read of a commit no repository holds, raised by two R presses, shows the ObjectStore's object_missing once and the draft's outdated line each time", function()
+end)
+
+describe("row: orchestrator/placements (through setup)", function()
+  it("an item drift from a commit no repository holds, read by two R presses, shows one outdated line for its draft and note each time, and no other line of the miss", function()
     local w = cw.new()
     cw.serve(w, {})
     review_world(w, false)
@@ -971,18 +1088,35 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     eq(w:pr().head, drafted.commit, "precondition: the composer drafts at #142's pushed head")
 
     -- The draft now names a commit neither the repository nor origin holds (a head a force-push dropped
-    -- and gc pruned). Only its commit changes: its rev stays, so the reload reads no lost edit.
+    -- and gc pruned). Only its commit changes: its rev stays, so the reload reads no lost edit. A note on
+    -- the same file, written at that commit, is stored beside it.
     local gone = absent(43)
     local file = cw.review_file(w)
-    local fd = assert(io.open(file, "rb"))
-    local text, n = fd:read("*a"):gsub('("commit"%s*:%s*")' .. drafted.commit .. '"', "%1" .. gone .. '"')
-    fd:close()
-    eq(1, n, "the draft's commit, the review file's only one at #142's head")
-    fd = assert(io.open(file, "wb"))
-    fd:write(text)
+    local doc = assert(cw.document(file, { raw = true }))
+    local _, item = cw.live_item(doc, "drafts", function(d)
+      return d.body == body
+    end)
+    eq(drafted.commit, item.value.commit, "precondition: the stored draft's commit")
+    item.value.commit = gone
+    doc.notes.n1 = {
+      rev = "seed-n1",
+      at = item.at,
+      deleted = false,
+      value = {
+        id = "n1",
+        kind = "lines",
+        path = "src/auth.lua",
+        rev = { kind = "commit", sha = gone },
+        range = { first = 40, last = 40 },
+        snapshot = { "gone" },
+        body = "noted there too",
+      },
+    }
+    local fd = assert(io.open(file, "wb"))
+    fd:write(vim.json.encode(doc))
     fd:close()
 
-    ---The git fetches that asked for `gone` by name: each is a drift read's refetch.
+    ---The git fetches that asked for `gone` by name: each is an item drift read's refetch.
     local function refetches()
       return #vim.tbl_filter(function(c)
         return vim.iter(c.argv):any(function(a)
@@ -990,7 +1124,7 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
         end)
       end, world.git_calls("fetch"))
     end
-    ---The reads of a file at `gone` the shim logged: each is one drift read's first try.
+    ---The reads of a file at `gone` the shim logged: each is one item drift read's first try.
     local function reads()
       return #vim.tbl_filter(function(c)
         return vim.iter(c.argv):any(function(a)
@@ -1000,34 +1134,27 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     end
     eq(0, refetches(), "precondition: nothing asked for " .. gone .. " yet")
 
-    -- One R starts several reads of `gone` (the review panel's placement and the pane's signs), and
-    -- the ObjectStore joins each one's refetch to the fetch of the same set in flight. A fetch that
-    -- lands in a few milliseconds can finish before the last of them misses, which then refetches on
-    -- its own: held for half a bounded wait, the one fetch is still in flight when every read of the
-    -- same R asks for it, so each R refetches exactly once. A fetch joined that way would hide a reader
-    -- reading twice, so the reads are counted too: each reader reads `gone` once per R.
-    world.slow_git({ fetch = math.floor(world.WAIT_MS / 2) })
+    -- The panel and the pane's signs both place the two items on each R, from the tab's one Placements, so
+    -- the item drift is read once. The reads are counted as well as the fetches: the ObjectStore joins a
+    -- refetch to one of the same commit in flight, which would hide a second read.
     rw.focus_panel("^#142")
     local msgs = shown(function(msgs)
       driver.press("R")
-      await_lines(msgs, 2, "the first R's object_missing and outdated lines")
+      await_lines(msgs, 1, "the first R's outdated line")
       driver.settle(SETTLE_MS)
-      eq(1, refetches(), "the first R's drift reads refetched " .. gone .. " in one fetch")
-      eq(2, reads(), "the first R: one read of " .. gone .. " by the panel's placement, one by the pane's signs")
+      eq(1, refetches(), "the first R refetched " .. gone .. " once")
+      eq(1, reads(), "the first R: one read of " .. gone .. " for the panel and the signs")
       driver.press("R")
-      await_lines(msgs, 3, "the second R's outdated line")
+      await_lines(msgs, 2, "the second R's outdated line")
       driver.settle(SETTLE_MS)
-      eq(2, refetches(), "the second R's drift reads refetched " .. gone .. " again, in one fetch")
-      eq(4, reads(), "the second R: one read of " .. gone .. " by each reader again")
+      eq(2, refetches(), "the second R refetched " .. gone .. " once more")
+      eq(2, reads(), "the second R: one more read of " .. gone)
     end)
-    local missing = result.describe({ kind = "object_missing", sha = gone, pr = rw.PR })
-    eq(missing, msgs[1], "the ObjectStore's notice of the first read")
-    eq(3, #msgs, vim.inspect(msgs))
-    each_action_shows(msgs, 2, 3, {
-      ("lookout: drafts on src/auth.lua written at %s are outdated"):format(gone:sub(1, 7)),
-      (missing:gsub("^lookout: ", "")),
-      "R reads it again",
-    })
+    local outdated = ("lookout: 1 draft and 1 note on src/auth.lua written at %s are outdated, as how that file changed since could not be read (%s); R reads it again"):format(
+      gone:sub(1, 7),
+      result.reason({ kind = "object_missing", sha = gone, pr = rw.PR })
+    )
+    eq({ outdated, outdated }, msgs, "one line per R")
     eq(gone, cw.draft(w, body).commit, "the draft stays, outdated")
   end)
 end)
@@ -1050,15 +1177,59 @@ describe("catch-all: static", function()
     end
   end)
 
-  it("lookout.core.notice is required only by " .. OWNER, function()
+  it("recognises each use of lookout.core.notice beyond unreadable_items in placements, and any require of it in a third file", function()
+    local bound = 'local notice = require("lookout.core.notice")\n'
+    for _, src in ipairs({
+      bound .. "deps.notify(notice.unreadable_items(w), WARN)",
+      bound .. 'local s = "notice.decide" -- notice.key(e)\nreturn notice.unreadable_items',
+      "local n = require 'lookout.core.notice'\nn.unreadable_items(w)",
+      'local words = require("lookout.core.notice").unreadable_items',
+    }) do
+      eq({}, notice_offences(PLACEMENTS, src), "false alarm: " .. src)
+      eq(1, #notice_offences("lua/lookout/orchestrator/comments.lua", src), "a third file passed: " .. src)
+    end
+    for _, src in ipairs({
+      bound .. "notice.decide(seen, k)",
+      bound .. "notice.key(e)",
+      bound .. "notice.family(op)",
+      bound .. "notice.empty()",
+      bound .. 'notice["decide"](seen, k)',
+      bound .. "notice.unreadable_items_of(w)",
+      bound .. "local n = notice",
+      bound .. "hand_on(notice)",
+      'local decide = require("lookout.core.notice").decide',
+      "local key = require([[lookout.core.notice]]).key",
+      'local key = require("lookout.core.notice")["key"]',
+      'require("lookout.core.notice").decide(seen, k)',
+      'local a, notice = 1, require("lookout.core.notice")',
+      'return { notice = require("lookout.core.notice") }',
+    }) do
+      eq(1, #notice_offences(PLACEMENTS, src), "missed: " .. src)
+    end
+  end)
+
+  it("lookout.core.notice is required only by " .. OWNER .. ", and by " .. PLACEMENTS .. " for unreadable_items alone", function()
     local files = scan.shipped_lua()
-    truthy(vim.tbl_contains(files, OWNER), "the scan did not find " .. OWNER)
-    truthy(#notice_requires(scan.read(OWNER)) > 0, OWNER .. " no longer requires lookout.core.notice")
+    for _, rel in ipairs({ OWNER, PLACEMENTS }) do
+      truthy(vim.tbl_contains(files, rel), "the scan did not find " .. rel)
+      truthy(#notice_requires(scan.read(rel)) > 0, rel .. " no longer requires lookout.core.notice")
+    end
     local offenders = {}
     for _, rel in ipairs(files) do
-      if rel ~= OWNER then
-        for _, hit in ipairs(notice_requires(scan.read(rel))) do
-          offenders[#offenders + 1] = rel .. " " .. hit
+      for _, hit in ipairs(notice_offences(rel, scan.read(rel))) do
+        offenders[#offenders + 1] = rel .. " " .. hit
+      end
+    end
+    eq({}, offenders)
+  end)
+
+  it("FR-021: no shipped file words the drafts-only or notes-only outdated line the combined one replaced", function()
+    local offenders = {}
+    for _, rel in ipairs(scan.shipped_lua()) do
+      local src = scan.read(rel)
+      for _, old in ipairs({ "lookout: drafts on ", "lookout: notes on " }) do
+        if src:find(old, 1, true) then
+          offenders[#offenders + 1] = rel .. ": " .. old
         end
       end
     end

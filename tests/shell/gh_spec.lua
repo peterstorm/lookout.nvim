@@ -1,6 +1,7 @@
 -- shell/gh: the GhPort adapter (AD-8, AD-13, NFR-022, FR-071), the anti-corruption layer between gh and
 -- lookout, judged over the stand-in gh (tests/support/bin/gh, first on PATH through support.world) and
--- the real event loop. Every case builds its port with `gh.new({ cwd, repo }, timeouts)`, points the
+-- the real event loop. A case of the port builds it with `gh.new({ cwd, repo, on_dropped }, timeouts)`;
+-- one of version or auth_status_for, which need no repository, calls the module. A case points the
 -- stand-in at a scenario and reads the stand-in's call log: what argv and stdin gh was given, and which
 -- variables each GraphQL call carried.
 --
@@ -11,17 +12,25 @@
 --   * reads, reply and resolve are armed with gh_ms (a timeout is fetch_failed{from = "github"} naming
 --     it), submit_review with submit_ms (a timeout is submit_unknown{pr}: LC-1's lose);
 --   * a failed run is classified: gh_missing, gh_unauthenticated{host}, rate_limited{reset_at} (its reset
---     read with `gh api rate_limit`), pr_not_found{number}, fetch_failed{from = "github"}; a mutation
---     GitHub refuses is reply_refused{action, reason} or submit_rejected{per_thread, reason?}, while a
---     reply or resolve whose errors are transient (RATE_LIMITED, INTERNAL, ...) is classified like a
---     failed run, and so is a review answered RATE_LIMITED; a review answered INTERNAL,
---     SERVICE_UNAVAILABLE or TIMEOUT may have been posted, so it is submit_unknown{pr};
+--     read with `gh api rate_limit`), pr_not_found{number}, fetch_failed{from = "github"}; each ending
+--     core/gh_mutation classifies a mutation's run into is answered as the port promises: refused is its
+--     reply_refused or submit_rejected, a rate limit is completed with its reset time, a review that failed
+--     without GitHub's `errors` is its classified cause and one otherwise unknown submit_unknown{pr}, and a
+--     reply or resolve whose outcome is unknown says GitHub may have done it, gh's lost output included.
+--     The classification itself (each ending, a rejection and its reasons, a posted review or comment, what a
+--     reply or resolve answers, the account gh auth status names) is judged from plain answers in
+--     tests/core/gh_mutation_spec.lua and tests/core/gh_parse_spec.lua (AD-2: replace, don't layer);
 --   * every record gh_parse drops reaches the binding's on_dropped with its op, never a body;
---   * each method answers its callback exactly once, after returning (NFR-001).
+--   * each method answers its callback exactly once, after returning (NFR-001);
+--   * a defect raised in a flow is answered local_failed{op} once, then surfaced (FR-032): at once when it
+--     is raised before gh runs. One raised once gh ran a reply or resolve is answered fetch_failed saying
+--     GitHub may have done it, as any unknown outcome of theirs is. No gh can cause a defect, so it is
+--     raised in place of a function the flow calls (support.patch).
 
 local world = require("support.world")
 local results = require("support.results")
 local gh = require("support.gh")
+local patch = require("support.patch")
 
 local REPO = { host = "github.com", owner = "lookout", name = "demo" }
 local TIMEOUTS = { gh_ms = 4321, submit_ms = 5432 }
@@ -53,7 +62,7 @@ local function without_gh(fn)
   end
   require("support.fake_git").with_env({ PATH = world.tmpdir("empty") }, function()
     fresh()
-    require("support.patch").restoring(fresh, fn)
+    patch.restoring(fresh, fn)
   end)
 end
 
@@ -144,26 +153,12 @@ describe("shell/gh viewer, auth_status and fork_parent", function()
     eq(TIMEOUTS.gh_ms, armed().LookoutViewer)
   end)
 
-  it("auth_status reads the account gh is logged in to on the host, in gh's current and older formats", function()
+  it("auth_status asks gh auth status about the host and answers the account it reports, read from stdout and stderr", function()
     gh.scenario({ responses = {} }) -- the stand-in's default: logged in to github.com as octocat
     eq({ host = "github.com", login = "octocat" }, value_of(answer(port().auth_status)))
     eq({ "auth", "status", "--hostname", "github.com" }, calls_of("auth status")[1].argv)
     gh.scenario({ responses = { ["auth status"] = { stderr = "github.com\n  ✓ Logged in to github.com as hubot (oauth_token)\n" } } })
     eq({ host = "github.com", login = "hubot" }, value_of(answer(port().auth_status)))
-  end)
-
-  it("auth_status names the active account when gh holds several for the host", function()
-    local out = table.concat({
-      "github.com",
-      "  ✓ Logged in to github.com account first (keyring)",
-      "  - Active account: false",
-      "",
-      "  ✓ Logged in to github.com account second (keyring)",
-      "  - Active account: true",
-      "",
-    }, "\n")
-    gh.scenario({ responses = { ["auth status"] = { stdout = out } } })
-    eq({ host = "github.com", login = "second" }, value_of(answer(port().auth_status)))
   end)
 
   it("auth_status answers fetch_failed when gh's report names no account it can read, and gh_unauthenticated when logged out", function()
@@ -646,14 +641,6 @@ local REPLY_OP = "LookoutAddPullRequestReviewThreadReply"
 local THREADS_FIXTURE = "graphql/comments/threads.json"
 
 describe("shell/gh reply and set_resolved", function()
-  ---A reply GitHub answers with the fixture's posted comment, its author replaced by `author`.
-  local function reply_by(author)
-    local answer_json = vim.deepcopy(fixture(THREADS_FIXTURE)[REPLY_OP])
-    answer_json.data.addPullRequestReviewThreadReply.comment.author = author
-    gh.scenario({ responses = { [REPLY_OP] = { stdout = answer_json } } })
-    return reply_answer()
-  end
-
   it("reply sends the body byte-equal and answers the posted comment", function()
     local body = 'a "quoted" -F field=@/etc/passwd\nsecond line\t$(rm -rf /) `x` 😀'
     gh.scenario({ responses = { [REPLY_OP] = { stdout = fixture(THREADS_FIXTURE)[REPLY_OP] } } })
@@ -670,34 +657,6 @@ describe("shell/gh reply and set_resolved", function()
     eq({ threadId = "PRRT_open", body = body }, call.variables)
     assert_argv_clean()
     eq(TIMEOUTS.gh_ms, armed()[REPLY_OP])
-  end)
-
-  it("FR-152: a posted reply's author is parsed by gh_parse: its control characters stripped, a login still invalid a malformed answer", function()
-    eq({ kind = "user", login = "mallory[2J" }, value_of(reply_by({ login = "mallory\27[2J" })).author)
-    eq({ kind = "user", login = "octo-cat" }, value_of(reply_by({ login = "\tocto\r-cat\127\n" })).author)
-    for _, bad in ipairs({ { login = "\27[2J" }, { login = "" }, { login = 42 }, {} }) do
-      local e = error_of(reply_by(bad))
-      eq({ "fetch_failed", "github", REPLY_OP }, { e.kind, e.from, e.op }, vim.inspect(bad))
-    end
-  end)
-
-  it("FR-152: a just-posted reply is the viewer's, so a null or absent author is a malformed answer, never an unknown Actor", function()
-    for name, author in pairs({ null = vim.NIL, absent = false }) do
-      local e = error_of(reply_by(author or nil))
-      eq({ "fetch_failed", "github", REPLY_OP }, { e.kind, e.from, e.op }, name)
-    end
-  end)
-
-  it("a reply GitHub refuses is reply_refused with GitHub's message; one without its comment is fetch_failed", function()
-    local locked = fixture(THREADS_FIXTURE).refusals.locked
-    gh.scenario({ responses = { [REPLY_OP] = { stdout = locked.stdout, stderr = locked.stderr, exit = 1 } } })
-    eq(
-      { kind = "reply_refused", action = "reply", reason = "Unable to create comment because issue is locked." },
-      error_of(reply_answer())
-    )
-    gh.scenario({ responses = { [REPLY_OP] = { stdout = { data = { addPullRequestReviewThreadReply = { comment = { id = "PRRC_1" } } } } } } })
-    local e = error_of(reply_answer())
-    eq({ "fetch_failed", "github", REPLY_OP }, { e.kind, e.from, e.op })
   end)
 
   it("a reply that times out or answers no JSON is fetch_failed from github", function()
@@ -729,30 +688,28 @@ describe("shell/gh reply and set_resolved", function()
     eq({ kind = "gh_unauthenticated", host = "github.com" }, error_of(reply_answer()))
   end)
 
-  it("a reply or toggle GitHub answers INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT is fetch_failed carrying GitHub's message, never reply_refused", function()
-    for _, error_type in ipairs({ "INTERNAL", "SERVICE_UNAVAILABLE", "TIMEOUT" }) do
-      for _, call in ipairs({
-        { op = REPLY_OP, field = "addPullRequestReviewThreadReply", start = function(p, cb)
-          p.reply("PRRT_open", "hi", cb)
-        end },
-        { op = "LookoutResolveReviewThread", field = "resolveReviewThread", start = function(p, cb)
-          p.set_resolved("PRRT_open", true, cb)
-        end },
-      }) do
-        local transient = {
-          exit = 1,
-          stderr = "gh: Something went wrong while executing your query.\n",
-          stdout = { data = { [call.field] = vim.NIL }, errors = { { type = error_type, path = { call.field }, message = "Something went wrong while executing your query." } } },
-        }
-        gh.scenario({ responses = { [call.op] = transient } })
-        local p = port()
-        local e = error_of(answer(function(cb)
-          call.start(p, cb)
-        end))
-        eq({ "fetch_failed", "github", call.op }, { e.kind, e.from, e.op }, error_type)
-        truthy(e.detail:find("Something went wrong", 1, true), e.detail)
-        eq(0, #calls_of("rate_limit"), error_type)
-      end
+  it("a reply or toggle whose GitHub error leaves its outcome undecided is fetch_failed carrying GitHub's message, reading no rate limit", function()
+    for _, call in ipairs({
+      { op = REPLY_OP, field = "addPullRequestReviewThreadReply", start = function(p, cb)
+        p.reply("PRRT_open", "hi", cb)
+      end },
+      { op = "LookoutResolveReviewThread", field = "resolveReviewThread", start = function(p, cb)
+        p.set_resolved("PRRT_open", true, cb)
+      end },
+    }) do
+      local transient = {
+        exit = 1,
+        stderr = "gh: Something went wrong while executing your query.\n",
+        stdout = { data = { [call.field] = vim.NIL }, errors = { { type = "SERVICE_UNAVAILABLE", path = { call.field }, message = "Something went wrong while executing your query." } } },
+      }
+      gh.scenario({ responses = { [call.op] = transient } })
+      local p = port()
+      local e = error_of(answer(function(cb)
+        call.start(p, cb)
+      end))
+      eq({ "fetch_failed", "github", call.op }, { e.kind, e.from, e.op })
+      truthy(e.detail:find("Something went wrong", 1, true), e.detail)
+      eq(0, #calls_of("rate_limit"))
     end
   end)
 
@@ -761,6 +718,11 @@ describe("shell/gh reply and set_resolved", function()
     local f = fixture(THREADS_FIXTURE)
     local cases = {
       { name = "a lost connection", response = fixture("gh/errors.json").network },
+      { name = "an undecided GitHub error beside a rate limit", response = {
+        exit = 1,
+        stderr = "gh: API rate limit exceeded\n",
+        stdout = { data = { addPullRequestReviewThreadReply = vim.NIL }, errors = { { type = "RATE_LIMITED", message = "API rate limit exceeded" }, { type = "INTERNAL", message = "Something went wrong" } } },
+      } },
       { name = "a transient GitHub error", response = {
         exit = 1,
         stderr = "gh: Something went wrong while executing your query.\n",
@@ -776,6 +738,26 @@ describe("shell/gh reply and set_resolved", function()
       end))
       eq({ "fetch_failed", "github", REPLY_OP }, { e.kind, e.from, e.op }, c.name)
       truthy(vim.endswith(e.detail, "; " .. MAY), c.name .. ": " .. e.detail)
+      eq(0, #calls_of("rate_limit"), c.name)
+    end
+  end)
+
+  it("a reply or toggle whose gh ran but whose output could not be kept says GitHub may have done it; one whose gh never started does not", function()
+    local lost = { kind = "local_failed", op = REPLY_OP, detail = "gh's output passed the 64 MiB cap, so it was stopped" }
+    local process = require("lookout.shell.process")
+    for _, ran in ipairs({ true, false }) do
+      patch.with_patched(patch.field(process, "run", function(_, cb)
+        vim.schedule(function()
+          cb({ ok = false, error = lost }, ran)
+        end)
+      end), function()
+        local unknown = { kind = "fetch_failed", from = "github", op = REPLY_OP, detail = lost.detail .. "; the reply may have been posted: check the thread before sending it again" }
+        eq(ran and unknown or lost, error_of(reply_answer()))
+        local toggled = error_of(answer(function(cb)
+          port().set_resolved("PRRT_open", true, cb)
+        end))
+        eq(ran and lost.detail .. "; the thread may have been resolved" or lost.detail, toggled.detail)
+      end)
     end
   end)
 
@@ -905,40 +887,11 @@ describe("shell/gh submit_review", function()
     eq(TIMEOUTS.gh_ms, armed().LookoutPrDetail)
   end)
 
-  it("a posted review GitHub answers with its id and state alone is the review sent, submitted_at unknown", function()
-    submit_world({ stdout = { data = { addPullRequestReview = { pullRequestReview = { id = "PRR_ct10_1", state = "COMMENTED", url = "https://x/1" } } } } })
+  it("LC-1: an answer gh_mutation reads no posted review from is submit_unknown, so the next submit reconciles", function()
+    submit_world({ stdout = { data = { addPullRequestReview = { pullRequestReview = { id = "PRR_1" } } } } })
     local p = port()
     local plan = plan_from_detail(p)
-    local review = value_of(answer(function(cb)
-      p.submit_review(plan, cb)
-    end))
-    eq({ "PRR_ct10_1", "COMMENTED", plan.body_final, 2, plan.commit }, { review.id, review.state, review.body, review.inline_count, review.commit })
-    eq(nil, review.submitted_at)
-  end)
-
-  it("LC-1: an answer without the posted review's id and state proves nothing and is submit_unknown, so the next submit reconciles", function()
-    for _, created in ipairs({ vim.empty_dict(), { id = "PRR_1" }, { id = "PRR_1", state = "SUBMITTED" }, vim.NIL }) do
-      submit_world({ stdout = { data = { addPullRequestReview = { pullRequestReview = created } } } })
-      local p = port()
-      local plan = plan_from_detail(p)
-      eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
-        p.submit_review(plan, cb)
-      end)), vim.inspect(created))
-    end
-  end)
-
-  it("FR-056: a review GitHub rejects per thread is submit_rejected naming each refused draft", function()
-    local rejected = fixture(SUBMIT_FIXTURE).rejected
-    submit_world(rejected)
-    local p = port()
-    local plan = plan_from_detail(p)
-    eq({
-      kind = "submit_rejected",
-      per_thread = {
-        { draft_id = "d1", reason = "Pull request review thread line must be part of the diff" },
-        { draft_id = "d2", reason = "Pull request review thread diff hunk can't be blank" },
-      },
-    }, error_of(answer(function(cb)
+    eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
       p.submit_review(plan, cb)
     end)))
   end)
@@ -956,13 +909,22 @@ describe("shell/gh submit_review", function()
     end)))
   end)
 
-  it("LC-1: a lost connection is submit_unknown for the PR, never a rejection", function()
-    submit_world(fixture(SUBMIT_FIXTURE).lost)
-    local p = port()
-    local plan = plan_from_detail(p)
-    eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
-      p.submit_review(plan, cb)
-    end)))
+  it("LC-1: a submission that exits non-zero without GitHub's errors answers its cause, never a rejection: the network, a logged-out gh, a rejected token", function()
+    local errors = fixture("gh/errors.json")
+    local network = { kind = "fetch_failed", from = "github", op = SUBMIT_OP, detail = "error connecting to api.github.com" }
+    local logged_out = { kind = "gh_unauthenticated", host = "github.com" }
+    for _, case in ipairs({
+      { response = fixture(SUBMIT_FIXTURE).lost, expected = network },
+      { response = errors.unauthenticated_no_token, expected = logged_out },
+      { response = errors.unauthenticated_bad_credentials, expected = logged_out },
+    }) do
+      submit_world(case.response)
+      local p = port()
+      local plan = plan_from_detail(p)
+      eq(case.expected, error_of(answer(function(cb)
+        p.submit_review(plan, cb)
+      end)))
+    end
   end)
 
   it("LC-1, NFR-022: a submission past submit_ms is submit_unknown, armed with submit_ms", function()
@@ -977,34 +939,6 @@ describe("shell/gh submit_review", function()
     eq(200, armed()[SUBMIT_OP])
   end)
 
-  it("FR-056: a rejection naming threads and the review is submit_rejected with both the per-thread reasons and the review's", function()
-    submit_world(rejected_with({
-      { type = "UNPROCESSABLE", path = { "addPullRequestReview", "threads", 1 }, message = "Line is outside the diff" },
-      { type = "UNPROCESSABLE", path = { "addPullRequestReview" }, message = "Review body is too long" },
-      { type = "UNPROCESSABLE", path = { "addPullRequestReview", "threads", 0 } },
-    }))
-    local p = port()
-    local plan = plan_from_detail(p)
-    eq({
-      kind = "submit_rejected",
-      per_thread = { { draft_id = "d2", reason = "Line is outside the diff" }, { draft_id = "d1", reason = "GitHub refused this comment" } },
-      reason = "Review body is too long",
-    }, error_of(answer(function(cb)
-      p.submit_review(plan, cb)
-    end)))
-  end)
-
-  it("FR-056: an error naming a thread index the plan does not hold is the review's reason, not a thread's", function()
-    for _, step in ipairs({ 2, -1, 0.5, "0" }) do
-      submit_world(rejected_with({ { type = "UNPROCESSABLE", path = { "addPullRequestReview", "threads", step }, message = "No such thread" } }))
-      local p = port()
-      local plan = plan_from_detail(p)
-      eq({ kind = "submit_rejected", per_thread = {}, reason = "No such thread" }, error_of(answer(function(cb)
-        p.submit_review(plan, cb)
-      end)), vim.inspect(step))
-    end
-  end)
-
   it("AD-13, LC-1: a submission GitHub answers RATE_LIMITED is rate_limited, never submit_rejected", function()
     local errors = fixture("gh/errors.json")
     submit_world(errors.rate_limited_graphql, { rate_limit = { stdout = errors.rate_limit } })
@@ -1016,32 +950,16 @@ describe("shell/gh submit_review", function()
     eq(1, #calls_of("rate_limit"))
   end)
 
-  it("LC-1: a submission GitHub answers INTERNAL, SERVICE_UNAVAILABLE or TIMEOUT has an unknown outcome: submit_unknown, never a failure", function()
-    for _, error_type in ipairs({ "INTERNAL", "SERVICE_UNAVAILABLE", "TIMEOUT" }) do
-      for _, exit in ipairs({ 1, 0 }) do
-        local answered = rejected_with({ { type = error_type, path = { "addPullRequestReview" }, message = "Something went wrong while executing your query." } })
-        answered.exit = exit
-        submit_world(answered, { rate_limit = { stdout = fixture("gh/errors.json").rate_limit } })
-        local p = port()
-        local plan = plan_from_detail(p)
-        eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
-          p.submit_review(plan, cb)
-        end)), error_type .. " exit " .. exit)
-        eq(0, #calls_of("rate_limit"), error_type)
-      end
+  it("LC-1: a submission whose GitHub error leaves its outcome undecided is submit_unknown, never a failure, reading no rate limit", function()
+    for _, error_type in ipairs({ "TIMEOUT", "none" }) do
+      submit_world(rejected_with({ { type = error_type ~= "none" and error_type or nil, path = { "addPullRequestReview" }, message = "Something went wrong while executing your query." } }), { rate_limit = { stdout = fixture("gh/errors.json").rate_limit } })
+      local p = port()
+      local plan = plan_from_detail(p)
+      eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
+        p.submit_review(plan, cb)
+      end)), error_type)
+      eq(0, #calls_of("rate_limit"))
     end
-  end)
-
-  it("LC-1: a submission answered RATE_LIMITED beside an error of unknown outcome is submit_unknown, so the next submit reconciles", function()
-    submit_world(rejected_with({
-      { type = "RATE_LIMITED", path = { "addPullRequestReview" }, message = "API rate limit exceeded" },
-      { type = "TIMEOUT", path = { "addPullRequestReview" }, message = "Timeout on validation of query" },
-    }), { rate_limit = { stdout = fixture("gh/errors.json").rate_limit } })
-    local p = port()
-    local plan = plan_from_detail(p)
-    eq({ kind = "submit_unknown", pr = 142 }, error_of(answer(function(cb)
-      p.submit_review(plan, cb)
-    end)))
   end)
 
   it("LC-1: without gh on PATH submit_review answers gh_missing, sending nothing", function()
@@ -1053,5 +971,284 @@ describe("shell/gh submit_review", function()
       end)))
     end)
     eq(0, #calls_of(SUBMIT_OP))
+  end)
+end)
+
+-- Defects ------------------------------------------------------------------------------------------------------------
+
+local function boom()
+  error("boom", 0)
+end
+
+---Every answer `start`'s callback was given and every defect handed to async.surface, once it answered and
+---any second answer had its time to arrive.
+---@param start fun(cb: fun(r: lookout.Result))
+---@param on_answer fun(r: lookout.Result)?  what the caller does with each answer
+---@return { answers: lookout.Result[], surfaced: string[] }
+local function outcome(start, on_answer)
+  local seen = { answers = {}, surfaced = {} }
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    seen.surfaced[#seen.surfaced + 1] = msg
+  end), function()
+    start(function(r)
+      seen.answers[#seen.answers + 1] = r
+      if on_answer then
+        on_answer(r)
+      end
+    end)
+    vim.wait(world.WAIT_MS, function()
+      return #seen.answers > 0
+    end, 5)
+    vim.wait(SETTLE_MS, function()
+      return false
+    end, 5)
+  end)
+  return seen
+end
+
+---`start` answered `expected` once, and surfaced `surfaced` "boom" defects (default 1), each with its
+---traceback.
+---@param start fun(cb: fun(r: lookout.Result))
+---@param expected lookout.Error
+---@param surfaced integer?
+local function answers_and_surfaces(start, expected, surfaced)
+  local seen = outcome(start)
+  eq({ { ok = false, error = expected } }, seen.answers)
+  eq(surfaced or 1, #seen.surfaced, "surfaced " .. vim.inspect(seen.surfaced))
+  for _, msg in ipairs(seen.surfaced) do
+    truthy(msg:find("boom", 1, true) and msg:find("stack traceback", 1, true), msg)
+  end
+end
+
+---`start` answered local_failed{op} with "boom" once, and surfaced `surfaced` defects (default 1).
+---@param start fun(cb: fun(r: lookout.Result))
+---@param op string
+---@param surfaced integer?
+local function answers_defect(start, op, surfaced)
+  answers_and_surfaces(start, { kind = "local_failed", op = op, detail = "boom" }, surfaced)
+end
+
+---Runs `fn` with process.run raising.
+---@param fn fun()
+local function with_broken_process(fn)
+  patch.with_patched(patch.field(require("lookout.shell.process"), "run", boom), fn)
+end
+
+---Runs `fn` with process answering each run whose argv holds `word` with an ok output that raises when
+---read, in a tick of its own as a real answer comes; every other run is process's own.
+---@param word string
+---@param fn fun()
+local function with_unreadable_output(word, fn)
+  local process = require("lookout.shell.process")
+  local run = process.run
+  patch.with_patched(patch.field(process, "run", function(spec, cb)
+    if not vim.list_contains(spec.argv, word) then
+      return run(spec, cb)
+    end
+    vim.schedule(function()
+      cb({ ok = true, value = setmetatable({}, { __index = boom }) })
+    end)
+  end), fn)
+end
+
+---Calls of the port that run gh once, each with the method it calls and the op it carries.
+---@type { method: string, op: string, call: fun(p: lookout.GhPort, cb: fun(r: lookout.Result)) }[]
+local CALLS = {
+  { method = "viewer", op = "LookoutViewer", call = function(p, cb) p.viewer(cb) end },
+  { method = "auth_status", op = "auth_status", call = function(p, cb) p.auth_status(cb) end },
+  { method = "fork_parent", op = "fork_parent", call = function(p, cb) p.fork_parent(cb) end },
+  { method = "pr", op = "LookoutPrDetail", call = function(p, cb) p.pr(142, cb) end },
+  { method = "threads", op = "LookoutReviewThreads", call = function(p, cb) p.threads(142, cb) end },
+  { method = "my_reviews", op = "LookoutMyReviews", call = function(p, cb) p.my_reviews(142, "bob", cb) end },
+  { method = "commit_prs", op = "LookoutCommitPrs", call = function(p, cb) p.commit_prs(HEAD, cb) end },
+  { method = "reply", op = "LookoutAddPullRequestReviewThreadReply", call = function(p, cb) p.reply("PRRT_open", "hi", cb) end },
+  { method = "set_resolved", op = "LookoutResolveReviewThread", call = function(p, cb) p.set_resolved("PRRT_open", true, cb) end },
+  { method = "set_resolved", op = "LookoutUnresolveReviewThread", call = function(p, cb) p.set_resolved("PRRT_open", false, cb) end },
+}
+
+describe("shell/gh defects", function()
+  for _, case in ipairs(CALLS) do
+    it(("FR-032: a defect in %s is answered local_failed{op = %s} once, then surfaced"):format(case.method, case.op), function()
+      local p = port()
+      with_broken_process(function()
+        answers_defect(function(cb)
+          case.call(p, cb)
+        end, case.op)
+      end)
+    end)
+  end
+
+  it("FR-032, LC-1: a defect in submit_review is answered local_failed, never submit_rejected, once, then surfaced", function()
+    submit_world({ stdout = { data = vim.NIL } })
+    local p = port()
+    local plan = plan_from_detail(p)
+    with_broken_process(function()
+      answers_defect(function(cb)
+        p.submit_review(plan, cb)
+      end, SUBMIT_OP)
+    end)
+  end)
+
+  for op, case in pairs({
+    [REPLY_OP] = {
+      may = "the reply may have been posted: check the thread before sending it again",
+      call = function(p, cb) p.reply("PRRT_open", "hi", cb) end,
+    },
+    LookoutResolveReviewThread = {
+      may = "the thread may have been resolved",
+      call = function(p, cb) p.set_resolved("PRRT_open", true, cb) end,
+    },
+    LookoutUnresolveReviewThread = {
+      may = "the thread may have been unresolved",
+      call = function(p, cb) p.set_resolved("PRRT_open", false, cb) end,
+    },
+  }) do
+    it(("FR-032: a defect while %s's answer is read says GitHub may have done it, once, then surfaces"):format(op), function()
+      local p = port()
+      with_unreadable_output("graphql", function()
+        answers_and_surfaces(function(cb)
+          case.call(p, cb)
+        end, { kind = "fetch_failed", from = "github", op = op, detail = "boom; " .. case.may })
+      end)
+    end)
+  end
+
+  it("FR-032, LC-1: a defect while submit_review's answer is read is answered local_failed once, then surfaced", function()
+    submit_world({ stdout = { data = vim.NIL } })
+    local p = port()
+    local plan = plan_from_detail(p)
+    with_unreadable_output("graphql", function()
+      answers_defect(function(cb)
+        p.submit_review(plan, cb)
+      end, SUBMIT_OP)
+    end)
+  end)
+
+  ---Runs `fn` with every mutation rate limited by GitHub, and the read of the reset time answered by `reset`.
+  ---@param reset fun(cb: fun(r: lookout.Result, ran: boolean))
+  ---@param fn fun()
+  local function with_rate_limited_mutations(reset, fn)
+    patch.with_patched(patch.field(require("lookout.shell.process"), "run", function(spec, cb)
+      if spec.op == "rate_limit" then
+        return reset(cb)
+      end
+      local limited = vim.json.encode({ errors = { { type = "RATE_LIMITED", message = "API rate limit exceeded" } } })
+      cb({ ok = true, value = { code = 1, stdout = limited, stderr = "", timed_out = false } }, true)
+    end), fn)
+  end
+
+  ---The reply and both toggles, each started on a fresh port.
+  local THREAD_CALLS = {
+    [REPLY_OP] = function(cb) port().reply("PRRT_open", "hi", cb) end,
+    LookoutResolveReviewThread = function(cb) port().set_resolved("PRRT_open", true, cb) end,
+    LookoutUnresolveReviewThread = function(cb) port().set_resolved("PRRT_open", false, cb) end,
+  }
+
+  it("a rate-limited reply or toggle whose rate_limit read fails is that read's failure alone: GitHub did not do it", function()
+    local cannot_run = { kind = "local_failed", op = "rate_limit", detail = "gh could not start" }
+    local lost = { code = 1, stdout = "", stderr = "error connecting to api.github.com\n", timed_out = false }
+    for _, case in ipairs({
+      { answer = { ok = false, error = cannot_run }, ran = false, expected = cannot_run },
+      { answer = { ok = true, value = lost }, ran = true, expected = { kind = "fetch_failed", from = "github", op = "rate_limit", detail = "error connecting to api.github.com" } },
+      {
+        answer = { ok = true, value = vim.tbl_extend("force", lost, { timed_out = true }) },
+        ran = true,
+        expected = { kind = "fetch_failed", from = "github", op = "rate_limit", detail = "timed out after 4321 ms" },
+      },
+    }) do
+      with_rate_limited_mutations(function(cb)
+        cb(case.answer, case.ran)
+      end, function()
+        for op, call in pairs(THREAD_CALLS) do
+          eq({ answers = { { ok = false, error = case.expected } }, surfaced = {} }, outcome(call), op)
+        end
+      end)
+    end
+  end)
+
+  it("FR-032: a defect while a rate-limited mutation's reset time is read is local_failed, surfaced: GitHub did not do it", function()
+    with_rate_limited_mutations(function(cb)
+      cb({ ok = true, value = setmetatable({}, { __index = boom }) }, true)
+    end, function()
+      for op, call in pairs(THREAD_CALLS) do
+        answers_defect(call, op)
+      end
+    end)
+  end)
+
+  it("the defect cases here call every method of the port", function()
+    local called = { open_prs = true, submit_review = true }
+    for _, case in ipairs(CALLS) do
+      called[case.method] = true
+    end
+    for method in pairs(port()) do
+      truthy(called[method], method .. " has no defect case")
+    end
+  end)
+
+  it("FR-032: a defect in version is answered local_failed naming it once, then surfaced", function()
+    with_broken_process(function()
+      answers_defect(function(cb)
+        require("lookout.shell.gh").version(world.tmpdir("no-repo"), TIMEOUTS, cb)
+      end, "version")
+    end)
+  end)
+
+  it("FR-032: a defect in auth_status_for is answered local_failed{op = auth_status} once, then surfaced", function()
+    with_broken_process(function()
+      answers_defect(function(cb)
+        require("lookout.shell.gh").auth_status_for("github.com", world.tmpdir("no-repo"), TIMEOUTS, cb)
+      end, "auth_status")
+    end)
+  end)
+
+  it("FR-032: a defect raised after gh answered (an on_dropped that raises) is answered once, then surfaced", function()
+    local page = fixture("gh/threads.json")
+    page.data.repository.pullRequest.reviewThreads.nodes[3].path = 42
+    gh.scenario({ responses = { LookoutReviewThreads = { stdout = page } } })
+    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = boom }, TIMEOUTS)
+    answers_defect(function(cb)
+      p.threads(142, cb)
+    end, "LookoutReviewThreads")
+  end)
+
+  for _, case in ipairs({
+    { where = "its auth read", word = "auth", op = "auth_status" },
+    { where = "its first index page's read", word = "graphql", op = "LookoutOpenPrs" },
+  }) do
+    it(("FR-032: open_prs answers a defect in %s once, then surfaces it"):format(case.where), function()
+      gh.scenario({ responses = { LookoutOpenPrs = { stdout = fixture("gh/index_page_2.json"), repeats = true } } })
+      with_unreadable_output(case.word, function()
+        answers_defect(function(cb)
+          port().open_prs(5, cb)
+        end, case.op)
+      end)
+    end)
+  end
+
+  it("FR-032: open_prs answers a defect in the flow that joins its reads once, then surfaces it", function()
+    local page = fixture("gh/index_page_2.json")
+    page.data.repository.pullRequests.nodes[1].number = "x"
+    gh.scenario({ responses = { LookoutOpenPrs = { stdout = page, repeats = true } } })
+    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = boom }, TIMEOUTS)
+    answers_defect(function(cb)
+      p.open_prs(5, cb)
+    end, "LookoutOpenPrs")
+  end)
+
+  it("FR-032: open_prs answers once when both reads it runs side by side break, surfacing each defect", function()
+    with_broken_process(function()
+      answers_defect(function(cb)
+        port().open_prs(5, cb)
+      end, "auth_status", 2)
+    end)
+  end)
+
+  it("FR-032: a caller that raises on its answer is surfaced, and answered no second time", function()
+    gh.scenario({ responses = { LookoutViewer = viewer_answer("octocat") } })
+    local seen = outcome(port().viewer, boom)
+    eq({ { ok = true, value = "octocat" } }, seen.answers)
+    eq(1, #seen.surfaced)
+    truthy(seen.surfaced[1]:find("boom", 1, true), seen.surfaced[1])
   end)
 end)

@@ -637,3 +637,160 @@ describe("hunks.parse properties", function()
     end)
   end)
 end)
+
+-- hunks.from_lines: the one hunk derivation from two versions of lines (FR-011, AD-4). The three
+-- hunk-rebuilding loops that from_lines and drift.changes replaced (orchestrator/branch_review's `hunks`,
+-- core/inline's `changes`, orchestrator/overlay's `changes`) live on below as oracles, in this file only.
+
+local drift = require("lookout.core.drift")
+local gen = require("support.gen")
+
+---branch_review's former `hunks`, verbatim.
+local function branch_review_loop(base, head)
+  local function start(before, count)
+    return count == 0 and before or before + 1
+  end
+  local d = drift.compute(base, head)
+  local found, last_old, last_new = {}, 0, 0
+  local function keep(old, new)
+    local old_count, new_count = old - last_old - 1, new - last_new - 1
+    if old_count > 0 or new_count > 0 then
+      found[#found + 1] = {
+        old_start = start(last_old, old_count),
+        old_count = old_count,
+        new_start = start(last_new, new_count),
+        new_count = new_count,
+        old_lines = vim.list_slice(base, last_old + 1, old - 1),
+        new_lines = vim.list_slice(head, last_new + 1, new - 1),
+      }
+    end
+    last_old, last_new = old, new
+  end
+  for n = 1, #base do
+    local t = drift.translate_line(d, n)
+    if t.kind == "same" or t.kind == "moved" then
+      keep(n, t.line)
+    end
+  end
+  keep(#base + 1, #head + 1)
+  return found
+end
+
+---inline's former `changes`, verbatim.
+local function inline_loop(base, head)
+  local d = drift.compute(base, head)
+  local found, last_old, last_new = {}, 0, 0
+  local function keep(old, new)
+    if old > last_old + 1 or new > last_new + 1 then
+      found[#found + 1] = {
+        old_before = last_old,
+        old_count = old - last_old - 1,
+        new_before = last_new,
+        new_count = new - last_new - 1,
+      }
+    end
+    last_old, last_new = old, new
+  end
+  for n = 1, #base do
+    local t = drift.translate_line(d, n)
+    if t.kind == "same" or t.kind == "moved" then
+      keep(n, t.line)
+    end
+  end
+  keep(#base + 1, #head + 1)
+  return found
+end
+
+---overlay's former `changes`, verbatim.
+local function overlay_loop(old, new)
+  local d = drift.compute(old, new)
+  local image, imaged = {}, {}
+  for i = 1, #old do
+    local t = drift.translate_line(d, i)
+    if t.kind == "same" or t.kind == "moved" then
+      image[i], imaged[t.line] = t.line, true
+    end
+  end
+  local out, i, j = {}, 1, 1
+  while i <= #old or j <= #new do
+    if image[i] and image[i] == j then
+      i, j = i + 1, j + 1
+    else
+      local old_first, new_first = i, j
+      while i <= #old and not image[i] do
+        i = i + 1
+      end
+      while j <= #new and not imaged[j] do
+        j = j + 1
+      end
+      out[#out + 1] = { old_first = old_first, old_count = i - old_first, new_first = new_first, new_count = j - new_first }
+    end
+  end
+  return out
+end
+
+---The lines before a hunk side: -U0 names the line a side with no lines follows, else its first line.
+local function before(start, count)
+  return count == 0 and start or start - 1
+end
+
+---A PrHunk as inline's change (lines before each side, and counts).
+local function as_change(h)
+  return {
+    old_before = before(h.old_start, h.old_count),
+    old_count = h.old_count,
+    new_before = before(h.new_start, h.new_count),
+    new_count = h.new_count,
+  }
+end
+
+---A PrHunk as overlay's stretch (first line of each side, and counts).
+local function as_stretch(h)
+  return {
+    old_first = before(h.old_start, h.old_count) + 1,
+    old_count = h.old_count,
+    new_first = before(h.new_start, h.new_count) + 1,
+    new_count = h.new_count,
+  }
+end
+
+describe("hunks.from_lines", function()
+  it("numbers hunks as git -U0 does, each side holding its own lines: an edit, an insertion, deletions", function()
+    eq({
+      hunk(1, 1, 1, 1, { "a" }, { "A" }),
+      hunk(2, 0, 3, 1, {}, { "inserted" }),
+      hunk(4, 1, 4, 0, { "gone" }, {}),
+    }, hunks.from_lines({ "a", "b", "c", "gone", "d" }, { "A", "b", "inserted", "c", "d" }))
+  end)
+
+  it("answers a deletion with the line it followed: 0 at the top, the last line kept at the end", function()
+    eq({
+      hunk(1, 1, 0, 0, { "a" }, {}),
+      hunk(4, 1, 2, 0, { "d" }, {}),
+    }, hunks.from_lines({ "a", "b", "c", "d" }, { "b", "c" }))
+  end)
+
+  it("answers edge pairs: no hunk for equal or empty lines, one for all added, all deleted, a trailing deletion", function()
+    eq({}, hunks.from_lines({}, {}))
+    eq({}, hunks.from_lines({ "a", "b" }, { "a", "b" }))
+    eq({ hunk(0, 0, 1, 2, {}, { "a", "b" }) }, hunks.from_lines({}, { "a", "b" }))
+    eq({ hunk(1, 2, 0, 0, { "a", "b" }, {}) }, hunks.from_lines({ "a", "b" }, {}))
+    eq({ hunk(3, 1, 2, 0, { "c" }, {}) }, hunks.from_lines({ "a", "b", "c" }, { "a", "b" }))
+  end)
+
+  it("AS-010: derives the hunks each former loop derived (branch review, inline, overlay) on any pair of lines", function()
+    property(function(rand)
+      local base = gen.random_lines(rand, { max = 14, alphabet = gen.ALPHABETS.letters })
+      if rand(1, 2) == 1 then
+        return { base = base, head = gen.random_lines(rand, { max = 14, alphabet = gen.ALPHABETS.letters }) }
+      end
+      return { base = base, head = gen.random_edit(rand, base) }
+    end, function(case)
+      local got = hunks.from_lines(case.base, case.head)
+      eq(branch_review_loop(case.base, case.head), got, "branch review's hunks")
+      eq(inline_loop(case.base, case.head), vim.tbl_map(as_change, got), "inline's changes")
+      eq(inline_loop(case.base, case.head), drift.changes(drift.compute(case.base, case.head)), "inline's changes, as drift.changes")
+      eq(overlay_loop(case.base, case.head), vim.tbl_map(as_stretch, got), "overlay's stretches")
+    end)
+  end)
+end)

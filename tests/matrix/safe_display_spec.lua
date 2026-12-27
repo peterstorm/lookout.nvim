@@ -1010,6 +1010,7 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
       title = ("%s %d"):format(HOSTILE_TEXT, p.number),
       url = ("%s/pull/%d"):format(rw.URL, p.number),
       isDraft = false,
+      isCrossRepository = false,
       state = "OPEN",
       author = { login = p.author },
       viewerDidAuthor = p.author == rw.VIEWER,
@@ -1204,6 +1205,7 @@ describe("sibling: shell/submit_view", function()
         to_body = {
           { kind = "range", id = "d3", path = PATH, side = "LEFT", commit = SHA, range = { first = 1, last = #HOSTILE }, snapshot = HOSTILE, body = HOSTILE[7] },
         },
+        body = body,
       }
       local _, marks = record_extmarks(function()
         require("lookout.shell.submit_view").new(CONFIG).open(vim.api.nvim_get_current_tabpage(), model, { confirm = function() end, cancel = function() end })
@@ -1559,6 +1561,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
                     merged = true,
                     mergedAt = "2025-12-11T23:00:00Z",
                     isDraft = false,
+                    isCrossRepository = false,
                     author = { login = "carol" },
                     baseRefName = "main",
                     headRefName = "pr-120",

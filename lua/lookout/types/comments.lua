@@ -4,12 +4,14 @@
 -- orchestrator"; AD-1, AD-6, AD-20, AD-24, AD-27; FR-050 to FR-053, FR-105). Declarations only: no file
 -- requires this module, and implementation files never redeclare these names.
 --
--- Names used here and declared by their own contracts: lookout.Result, lookout.Callback, lookout.Token,
--- lookout.NotifyFn (types/errors.lua, CT-10); lookout.LineRange, lookout.Drift, lookout.Relocation
--- (types/mapping.lua, CT-1); lookout.Sha, lookout.RepoPath, lookout.ObjectStore (types/overlay.lua,
--- CT-2); lookout.Actor (types/target.lua, CT-4); lookout.ReviewHandle (types/review.lua, CT-5);
+-- Names used here and declared by their own contracts: lookout.Callback, lookout.NotifyFn
+-- (types/errors.lua, CT-10); lookout.LineRange, lookout.Relocation (types/mapping.lua, CT-1);
+-- lookout.Sha, lookout.RepoPath, lookout.ObjectStore (types/overlay.lua, CT-2); lookout.Actor
+-- (types/target.lua, CT-4); lookout.PrCore, lookout.ReviewTarget (types/target.lua, CT-4);
+-- lookout.ReviewHandle (types/review.lua, CT-5); lookout.DocChange (types/store.lua, CT-8);
+-- lookout.Placements (types/placements.lua, reached through the ReviewHandle);
 -- lookout.SubmitPlan, lookout.ReviewSummary, lookout.PermittedEvent, lookout.SubmitView
--- (types/submit.lua, CT-7); lookout.Config (core/config.lua).
+-- (types/submit.lua, CT-7); lookout.Config (core/config.lua); lookout.LogPort (shell/ports.lua).
 --
 -- What CT-6's acceptance tests observe (tests/acceptance/comments_spec.lua) is declared in the sections
 -- "On screen" and "The GitHub boundary" below; the rest is the cross-module surface consumers import.
@@ -40,7 +42,7 @@
 -- file as the tab showed it for that head: RIGHT, the head's file at `commit`; LEFT, the base's file
 -- GitHub diffed `commit` against (the merge base). A line draft keeps `snapshot`, the code it was
 -- written against (#snapshot == the lines it covers, FR-105), so an outdated draft can quote it without
--- reading git. Relocation is never stored: drafts.place computes it (AD-6).
+-- reading git. Relocation is never stored: core/placement computes it (AD-6).
 
 ---A file-level comment (C, or an outdated draft posted as a file-level comment).
 ---@class lookout.FileDraft
@@ -116,12 +118,20 @@
 
 ---@alias lookout.Note lookout.FileNote | lookout.LinesNote
 
+---What `notes.follow` answers: the notes to copy, the put_notes that store the moved ones, and how many are
+---outdated because how their file changed could not be read.
+---@class lookout.FollowedNotes
+---@field notes lookout.Note[]
+---@field changes lookout.DocChange[]
+---@field unread integer
+
 -- Placement (AD-6, AD-27): computed, never stored ----------------------------------------------------------
 
----A draft as the tab shows it. A line draft never reaches drawing, the panel or submission unplaced:
----its relocation from its commit to the loaded head is always attached. `anchored` and `drifted` carry
----the range it is drawn on (drifted: the lines moved, the panel marks it ↷); `outdated` lists it in the
----panel's Outdated section quoting its snapshot.
+---A draft as the tab shows it. A line draft never reaches the signs or the panel unplaced: its relocation
+---from its commit to the loaded head is always attached. `anchored` and `drifted` carry the range it is
+---drawn on (drifted: the lines moved, the panel marks it ↷); `outdated` lists it in the panel's Outdated
+---section quoting its snapshot. The submission takes no PlacedDraft: submit.plan positions the document's
+---Drafts themselves, on the PR's diff from its merge base.
 ---@alias lookout.PlacedDraft lookout.PlacedFileDraft | lookout.PlacedLineDraft
 
 ---@class lookout.PlacedFileDraft
@@ -149,7 +159,8 @@
 ---@field url string             https://<host>/<owner>/<name>/pull/<n>#discussion_r<database_id>
 
 ---Where GitHub places a thread on the PR's current diff.
----  lines:    on lines of the `side` file at the PR head (RIGHT) or base (LEFT)
+---  lines:    on lines of the `side` file at the PR head (RIGHT) or base (LEFT); the end line alone when it
+---            started on the other side
 ---  file:     a file-level thread (GitHub's subjectType FILE)
 ---  outdated: GitHub no longer places it (its `line` is null); `original` is where it was written
 ---@alias lookout.ThreadAnchor
@@ -165,16 +176,17 @@
 ---@field resolved boolean       GitHub's state as last read or answered; never set before GitHub answers
 ---@field comments lookout.ThreadComment[]
 
----A reply GitHub refused (AS-041, FR-051): its text is kept in the thread's reply area and stored like a
----draft (types/store.lua's `refused` section, keyed by `id`), so it survives restarts. `id` is the
----thread's own node id, so the store holds at most one per thread: a later refusal on the same thread
+---A reply that did not post (AS-041, FR-051): GitHub refused it, or its call failed. Its text is kept in the
+---thread's reply area and stored like a draft (types/store.lua's `refused` section, keyed by `id`), so it
+---survives the view closing and restarts. A call that failed without an answer may have posted all the same, so
+---nothing sends the text again but the user. `id` is the thread's own node id, so the store holds at most one per thread: a later refusal on the same thread
 ---replaces it (put_refused), and delete_refused names the thread. It ends when a retry posts or the
 ---user discards it with :q! in the reply area (AD-24). A refused resolve or unresolve keeps nothing, so
 ---no record of one can exist.
 ---@class lookout.RefusedReply
 ---@field id string              the refused thread's node id (PRRT_…): the record's key
 ---@field text string            the reply as typed
----@field reason string          GitHub's reason, as shown in the one message
+---@field reason string          GitHub's reason, or why the call failed, as shown in the one message
 
 -- On screen: signs (AS-038, FR-050) -------------------------------------------------------------------------
 --
@@ -192,7 +204,8 @@
 ---| "LookoutThreadResolved"
 ---| "LookoutThreadPending"
 
----One sign: its line in the file shown and what it marks.
+---One sign: its line in the version of the file shown (the pane draws it where a real file has that line now)
+---and what it marks.
 ---@class lookout.ThreadSign
 ---@field line integer
 ---@field state lookout.ThreadSignState
@@ -226,8 +239,12 @@
 --   q                                         store the text as it is and close
 --   :q!                                       delete the draft and close
 --   any other close (:close, a window command) closes, leaving the draft as last stored
--- Commenting again on a range that has a draft (same path, side and range, or the same file for C)
--- resumes that draft: the composer opens holding its text.
+-- Commenting again where a draft or note now stands (its placement is exactly the range, on the same path
+-- and side; or the same file for C) resumes it: the composer opens holding its text, and saving keeps its
+-- commit and code. The line numbers it was written with decide nothing, and an outdated one is resumed only
+-- from the panel. A note is saved onto the note the document then holds, so a move made while the composer
+-- was open stays. c on the base's side of a branch review opens nothing and says why: a note there is on
+-- the working tree. So does c, S or C whose window closed before the composer could open.
 
 ---What a comment key asks for, on the file shown where it was pressed: c on the cursor line or a visual
 ---range (the side shown), S likewise (always the head's side), C on the whole file.
@@ -236,7 +253,13 @@
 ---| { kind: "suggestion", path: lookout.RepoPath, range: lookout.LineRange }
 ---| { kind: "file", path: lookout.RepoPath, side: lookout.Side }
 
----Where the composer opens: below `line` of window `win`.
+---Where a comment key's requests go: a PR's are drafts at its pushed head; the other targets' are local notes
+---on the commit reviewed or on the working tree. Built by `compose.origin`.
+---@alias lookout.CommentOrigin
+---| { kind: "draft", pr: lookout.PrCore }
+---| { kind: "note", rev: lookout.NoteRev }
+
+---Where the composer opens: below `line` of window `win`, which is open when ComposerView.open is called.
 ---@class lookout.ComposerAnchor
 ---@field win integer
 ---@field line integer
@@ -266,23 +289,26 @@
 -- conversation rendered by threads.markdown in a buffer with filetype markdown, and a reply area (a
 -- buffer with buftype=acwrite) that holds the cursor when the view opens. Its keys (keys.views.thread):
 --   <C-s>  post the reply area's text as a reply at once (FR-051): no draft, no submission; on success
---          the reply shows in the conversation and the reply area empties
+--          the reply shows in the conversation and is cleared from the reply area
 --   <C-r>  resolve an open thread, unresolve a resolved one; the view and panel show GitHub's answer
 --   q      close the view
+-- A tab has at most one reply and one toggle in flight per thread: a further <C-s> or <C-r> posts nothing and
+-- says so in one line, the reply area as it was. An answer redraws the view only while it still shows that
+-- thread: it opens no view, closes none, and leaves what the user typed since the send.
 -- A refused reply or toggle shows one message, `result.describe(reply_refused{action, reason})`, naming
--- GitHub's reason. A refused reply's text stays in the reply area and is stored as a RefusedReply; after a
--- refused toggle Comments reads the threads again and shows the state GitHub has.
+-- GitHub's reason. The text of a reply that did not post stays in the reply area and is stored as a
+-- RefusedReply; after a refused toggle Comments reads the threads again and shows the state GitHub has.
 -- K on a line with threads shows them in a float (peek); on a line without, it calls the LSP hover
 -- (vim.lsp.buf.hover, looked up at call time).
 
----What the thread view does to its reply area when it draws a model.
----  leave:   keep what the user typed (a toggle, a refused toggle, a threads re-read)
----  empty:   clear it (a reply posted)
----  restore: set it to a kept refused reply's text (the view opened on a thread that has one, or the
----           reply just refused)
+---What the thread view does to its reply area when it draws a model. None overwrites other text typed there.
+---  leave:   keep what the user typed (a toggle, a refused toggle)
+---  posted:  the reply `text` posted: clear it, unless the area no longer holds exactly it
+---  restore: `text` is a reply that did not post (the view opened on a thread that has one, or it just
+---           failed): put it in the area, unless something else is typed there
 ---@alias lookout.ReplyArea
 ---| { kind: "leave" }
----| { kind: "empty" }
+---| { kind: "posted", text: string }
 ---| { kind: "restore", text: string }
 
 ---@class lookout.ThreadViewModel
@@ -291,12 +317,13 @@
 ---@field reply lookout.ReplyArea
 
 ---@class lookout.ThreadViewEvents
----@field send fun(text: string)     <C-s> in the reply area
+---@field send fun(text: string): boolean   <C-s> in the reply area; false: not sent, one is still in flight
 ---@field toggle_resolved fun()      <C-r>
 ---@field discard fun()              :q! in the reply area: drops a kept refused reply
 
 ---@class lookout.ThreadView
----@field show fun(tab: integer, model: lookout.ThreadViewModel, on: lookout.ThreadViewEvents)   opens the thread's view, or updates it when open
+---@field show fun(tab: integer, model: lookout.ThreadViewModel, on: lookout.ThreadViewEvents)   opens the thread's view, or redraws it when open
+---@field update fun(tab: integer, model: lookout.ThreadViewModel)                             redraws the thread's view when it is open; else nothing
 ---@field peek fun(threads: lookout.Thread[], at: lookout.ComposerAnchor)                       K: a float under the line
 
 -- The GitHub boundary (AD-8) -----------------------------------------------------------------------------------
@@ -305,13 +332,13 @@
 -- stand-in gh answers by operationName, so these names and variables are part of the contract. The
 -- answer fields listed are the ones lookout reads, and so the ones an answer must carry; an answer may
 -- carry more (GitHub's, and the fixture's: isCollapsed, resolvedBy, viewerCanReply, viewerCanResolve,
--- viewerCanUnresolve, startDiffSide, and on each comment outdated, replyTo, commit.oid and
--- originalCommit.oid), which lookout ignores.
+-- viewerCanUnresolve, and on each comment outdated, replyTo, commit.oid and originalCommit.oid), which
+-- lookout ignores.
 --   LookoutReviewThreads    read; variables { owner, name, number, after? } (CT-5's review world answers
 --                           it). data.repository.pullRequest.reviewThreads { totalCount, pageInfo, nodes },
---                           each node { id, isResolved, isOutdated, subjectType, path, diffSide, line,
---                           startLine, originalLine, originalStartLine, comments { nodes { id, databaseId,
---                           author { login }, body, createdAt, url } } }.
+--                           each node { id, isResolved, isOutdated, subjectType, path, diffSide,
+--                           startDiffSide, line, startLine, originalLine, originalStartLine, comments {
+--                           nodes { id, databaseId, author { login }, body, createdAt, url } } }.
 --   LookoutAddPullRequestReviewThreadReply (each name is GitHub's mutation, as CT-9, CT-10 and CT-12 serve it)
 --                           addPullRequestReviewThreadReply; variables { threadId, body } (body as typed,
 --                           byte-equal). data.addPullRequestReviewThreadReply.comment is the posted comment.
@@ -358,7 +385,7 @@
 ---@field gh lookout.CommentsGhPort
 ---@field view lookout.CommentsViews
 ---@field hover fun()              the LSP hover K falls back to (vim.lsp.buf.hover, looked up at call time)
----@field new_id fun(): string     a fresh random id for a draft (a refused reply takes its thread's id)
+---@field new_id fun(): string     a fresh random id for a draft, a local note or a submission record (a refused reply takes its thread's id)
 ---@field notify lookout.NotifyFn
 ---@field log lookout.LogPort      the Session's log: the cause of a submission whose outcome is unknown
 ---@field now fun(): integer
@@ -367,23 +394,26 @@
 -- The Comments orchestrator (orchestrator/comments.lua) -----------------------------------------------------------
 --
 -- One per Session, built by wiring/comments.lua and subscribed to review:on_open. Every method returns at
--- once (NFR-001); after every await it calls the tab's handle.current() and drops stale work. Drafts and
--- refused replies change only through handle.state:apply({ put_draft | delete_draft | put_refused |
--- delete_refused }); threads through handle.state:set_threads. Drafts are placed whenever the tab loads
--- a head other than a draft's commit (open, R). A saved draft, a posted reply and a posted submission
--- call handle.note_review_work() (AD-20).
+-- once (NFR-001) and does nothing to a closed tab; work that awaits runs in view flows on the tab's
+-- handle.current, which end with the tab. Edits of drafts, notes and refused replies are stored through
+-- handle.state:apply({ put_draft | delete_draft | put_note | delete_note | put_refused | delete_refused }):
+-- the user's own, and the put_notes with which y stores the notes it moved. A submission writes the document
+-- through handle.state:claim_submission and settle_submission, and a posted settle ends the drafts it sent.
+-- Threads change through handle.state:set_threads. Where drafts and notes stand comes from the handle's
+-- Placements (types/placements.lua), for the signs, for what c, S and C resume and for y; Comments reads no
+-- item drift. A saved draft, a posted reply and a posted submission call handle.note_review_work() (AD-20).
 
 ---@class lookout.CommentsOrchestrator
----@field attach fun(self: lookout.CommentsOrchestrator, h: lookout.ReviewHandle)                   on_open: read threads, place drafts, draw signs, handle panel items
----@field compose fun(self: lookout.CommentsOrchestrator, tab: integer, req: lookout.ComposeRequest, at: lookout.ComposerAnchor)   c, S, C; resumes a draft on the same range
+---@field attach fun(self: lookout.CommentsOrchestrator, h: lookout.ReviewHandle)                   on_open: read threads, draw signs where the handle's Placements stand the drafts, handle panel items
+---@field compose fun(self: lookout.CommentsOrchestrator, tab: integer, req: lookout.ComposeRequest, at: lookout.ComposerAnchor)   c, S, C; resumes the draft or note standing on that range
 ---@field edit fun(self: lookout.CommentsOrchestrator, tab: integer, draft_id: string)              <CR> on a Pending or Outdated entry
 ---@field to_file fun(self: lookout.CommentsOrchestrator, tab: integer, draft_id: string)           C on an Outdated entry
 ---@field save fun(self: lookout.CommentsOrchestrator, tab: integer, draft: lookout.Draft)
 ---@field discard fun(self: lookout.CommentsOrchestrator, tab: integer, draft_id: string)
----@field threads_at fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, line: integer): lookout.Thread[]
----@field peek fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, at: lookout.ComposerAnchor)   K; hover when no thread is on the line
+---@field threads_at fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, line: integer, in_buffer: (fun(line: integer): integer)?): lookout.Thread[]
+---@field peek fun(self: lookout.CommentsOrchestrator, tab: integer, path: lookout.RepoPath, at: lookout.ComposerAnchor, in_buffer: (fun(line: integer): integer)?)   K; hover when no thread is on the line. `in_buffer`: see threads.at_line
 ---@field open_thread fun(self: lookout.CommentsOrchestrator, tab: integer, thread_id: string)
----@field reply fun(self: lookout.CommentsOrchestrator, tab: integer, thread_id: string, text: string)
+---@field reply fun(self: lookout.CommentsOrchestrator, tab: integer, thread_id: string, text: string): boolean   false: not sent, as the tab has one in flight for the thread (said) or is closed
 ---@field toggle_resolved fun(self: lookout.CommentsOrchestrator, tab: integer, thread_id: string)
 ---@field submit fun(self: lookout.CommentsOrchestrator, tab: integer)                                s (CT-7)
 ---@field confirm fun(self: lookout.CommentsOrchestrator, tab: integer, choice: lookout.PermittedEvent, body: string)
@@ -391,32 +421,27 @@
 
 -- Pure module signatures -----------------------------------------------------------------------------------------
 
+---require("lookout.core.compose")
+---origin(target): where the target's new comments go; a kind outside ReviewTarget's raises.
+---refusal(origin, req): the line saying why no comment can be made of req there, or nil: a comment on the
+---  base's side of a branch review, whose notes are on the working tree.
+---on_file(req, shown, file): req on the lines of `file`, the ones a draft or note counts, from the buffer
+---  `shown` it was made in (nil: that buffer is the file), or nil when `file` lacks or changed one of them.
+---unanchored(origin, req): the line the user is shown then.
+---@class lookout.ComposeModule
+---@field origin fun(target: lookout.ReviewTarget): lookout.CommentOrigin
+---@field refusal fun(origin: lookout.CommentOrigin, req: lookout.ComposeRequest): string?
+---@field on_file fun(req: lookout.ComposeRequest, shown: string[]?, file: string[]): lookout.ComposeRequest?
+---@field unanchored fun(origin: lookout.CommentOrigin, req: lookout.ComposeRequest): string
+
 ---require("lookout.core.drafts")
 ---start(id, req, commit, file_lines): a fresh draft of req's kind, its snapshot taken from file_lines (the
 ---  req.side file at commit); a suggestion's replacement starts as its snapshot. A comment with a
 ---  one-line range is a `line` draft, with a longer one a `range` draft.
 ---with_text(d, lines): the composer's text back into the draft (body = lines joined by "\n", trailing
 ---  blank lines dropped; a suggestion's block lines become its replacement).
----resume(drafts, req): the draft req would edit (same path, side and range; for C the file draft of the
----  path), or nil.
----Where a stored draft or note stands against the file the tab loaded (AD-6). Tagged, so "written at the
----loaded head" and "its drift could not be read" can never be confused:
----  head:       its commit is the loaded head: the stored lines stand (anchored)
----  drift:      the drift from the file its numbers count to the loaded one
----  unreadable: that drift could not be read: a line draft or note is outdated, never placed at its
----              stored lines
----@alias lookout.DraftDrift
----| { kind: "head" }
----| { kind: "drift", drift: lookout.Drift }
----| { kind: "unreadable" }
-
----place(d, at): `at` places d against the same side's file the tab loaded (lookout.DraftDrift); the drift
----  runs from the file d's numbers count (its side at d.commit, per "Drafts" above). A RIGHT draft takes the
----  head file's drift from d.commit to the loaded head; a LEFT draft takes the base file's drift, from
----  the base d.commit was diffed against to the base the tab loaded (identity when the base did not
----  move). anchor relocation through drift (AD-6): same → anchored, moved → drifted, any changed or gone
----  line → outdated; unreadable → outdated. A file draft ignores `at`. place_all places each line draft through
----  drift_of(d.side, d.commit, d.path), so a LEFT draft never meets a head file's drift.
+---resume(placed, req): the draft req would edit, or nil: one on the same path and side whose placement is
+---  exactly req's range, never an outdated one; for C the file draft of the path. It comes back as stored.
 ---to_file(d, head): the file-level draft an outdated draft becomes: same id and path, RIGHT side,
 ---  commit = head (the head the tab loaded), body = d.body, a blank line, then the snapshot as a fenced
 ---  code block (FR-053, FR-105).
@@ -425,10 +450,7 @@
 ---@field start fun(id: string, req: lookout.ComposeRequest, commit: lookout.Sha, file_lines: string[]): lookout.Draft
 ---@field with_text fun(d: lookout.Draft, lines: string[]): lookout.Draft
 ---@field composer_model fun(d: lookout.Draft): lookout.ComposerModel
----@field resume fun(drafts: lookout.Draft[], req: lookout.ComposeRequest): lookout.Draft?
----@field relocation fun(a: lookout.LinesAnchor, at: lookout.DraftDrift): lookout.Relocation   the one placement rule: head → its own lines; drift whose old side holds them → anchor.relocate; old side lacking them or unreadable → outdated (notes.place answers through it)
----@field place fun(d: lookout.Draft, at: lookout.DraftDrift): lookout.PlacedDraft
----@field place_all fun(drafts: lookout.Draft[], drift_of: fun(side: lookout.Side, commit: lookout.Sha, path: lookout.RepoPath): lookout.DraftDrift): lookout.PlacedDraft[]
+---@field resume fun(placed: lookout.PlacedDraft[], req: lookout.ComposeRequest): lookout.Draft?
 ---@field to_file fun(d: lookout.LineDraft, head: lookout.Sha): lookout.FileDraft
 
 ---require("lookout.core.threads")
@@ -439,10 +461,18 @@
 ---@field markdown fun(t: lookout.Thread): string[]
 ---@field signs fun(threads: lookout.Thread[], drafts: lookout.PlacedDraft[], path: lookout.RepoPath): lookout.ThreadSign[]
 ---@field next_sign fun(signs: lookout.ThreadSign[], from: integer, dir: 1|-1): integer?
----@field at_line fun(threads: lookout.Thread[], path: lookout.RepoPath, line: integer): lookout.Thread[]
+---@field at_line fun(threads: lookout.Thread[], path: lookout.RepoPath, line: integer, in_buffer: (fun(line: integer): integer)?): lookout.Thread[]
 ---@field counts fun(threads: lookout.Thread[]): { open: integer, resolved: integer }
 
 ---require("lookout.core.notes") (Phase 7)
+---start(id, req, rev, file_lines): a fresh note of req on `rev`, its code taken from file_lines.
+---resume(placed, req): the note req would edit, or nil, as drafts.resume; a note has no side.
+---as_draft(n): the draft the composer shows the note as.
+---follow(notes, placed, head): the notes brought to `head`, where `placed` stands them.
+---markdown(notes): every note with its place and code, in copy order.
 ---@class lookout.NotesModule
----@field place fun(n: lookout.Note, at: lookout.DraftDrift): lookout.PlacedNote   head → anchored; unreadable → outdated (never copied or shown at its stored range)
----@field markdown fun(notes: lookout.Note[], quote: fun(path: lookout.RepoPath, range: lookout.LineRange): string[]): string
+---@field start fun(id: string, req: lookout.ComposeRequest, rev: lookout.NoteRev, file_lines: string[]): lookout.Note
+---@field resume fun(placed: lookout.PlacedNote[], req: lookout.ComposeRequest): lookout.Note?
+---@field as_draft fun(n: lookout.Note): lookout.Draft
+---@field follow fun(notes: lookout.Note[], placed: lookout.PlacedNote[], head: lookout.Sha): lookout.FollowedNotes
+---@field markdown fun(notes: lookout.Note[]): string

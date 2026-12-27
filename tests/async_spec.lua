@@ -1,5 +1,7 @@
--- async (AD-2): sequential flows over callback ports, and generation tokens for discarding stale work.
--- Ports answer a callback exactly once with a lookout.Result; `await` suspends the flow until then.
+-- async (AD-2, AD-5): sequential flows over callback ports. A view flow ends silently at the first await
+-- whose answer arrives after its lookout.Token went stale; an effect flow runs to its end; both need an
+-- error handler. Ports answer a callback exactly once with a lookout.Result; `await` suspends the flow until
+-- then. Generations makes the tokens.
 
 local function ok(v)
   return { ok = true, value = v }
@@ -24,80 +26,824 @@ local function raises(fn, needle)
   truthy(tostring(e):find(needle, 1, true), ("expected an error containing %q, got %q"):format(needle, tostring(e)))
 end
 
-describe("async.run", function()
-  it("runs the flow at once up to its first await", function()
-    local async = require("lookout.async")
-    local trail = {}
-    async.run(function()
-      trail[#trail + 1] = "start"
-      async.await(deferred().start)
-      trail[#trail + 1] = "after"
-    end)
-    eq({ "start" }, trail)
-  end)
+---A handler for flows that must not fail: a defect fails the testcase.
+local function unexpected(msg)
+  error("unexpected defect in a flow: " .. msg, 0)
+end
 
-  it("passes a Lua error raised before any await to on_error", function()
-    local async = require("lookout.async")
-    local got
-    async.run(function()
-      error("boom before")
-    end, function(msg)
-      got = msg
-    end)
-    truthy(got and got:find("boom before", 1, true), "on_error got " .. tostring(got))
-  end)
+---A handler that records what it is given.
+local function recorder()
+  local msgs = {}
+  return msgs, function(msg)
+    msgs[#msgs + 1] = msg
+  end
+end
 
-  it("passes a Lua error raised after a resumed await to on_error", function()
-    local async = require("lookout.async")
-    local port, got = deferred(), nil
-    async.run(function()
-      async.await(port.start)
-      error("boom after")
-    end, function(msg)
-      got = msg
-    end)
-    eq(nil, got)
-    port.answer(ok(1))
-    truthy(got and got:find("boom after", 1, true), "on_error got " .. tostring(got))
-  end)
+---A token the test turns stale by hand, counting its calls.
+local function switch()
+  local s = { live = true, calls = 0 }
+  function s.token()
+    s.calls = s.calls + 1
+    return s.live
+  end
+  return s
+end
 
-  it("hands on_error a traceback of the flow", function()
-    local async = require("lookout.async")
-    local got
-    async.run(function()
-      error("traced")
-    end, function(msg)
-      got = msg
-    end)
-    truthy(got:find("stack traceback", 1, true), "on_error got " .. tostring(got))
-  end)
+---Runs `fn(queue)` with vim.schedule queueing its callbacks, so a test decides when the next tick comes.
+local function with_ticks(fn)
+  local original, queue = vim.schedule, {}
+  vim.schedule = function(cb)
+    queue[#queue + 1] = cb
+  end
+  local good, e = pcall(fn, queue)
+  vim.schedule = original
+  if not good then
+    error(e, 0)
+  end
+end
 
-  it("raises the flow's error to the caller when there is no on_error", function()
-    local async = require("lookout.async")
-    raises(function()
-      async.run(function()
-        error("unhandled")
-      end)
-    end, "unhandled")
-  end)
+---Callable, but not a function, as the LogPort is: async takes functions only.
+local CALLABLE = setmetatable({}, {
+  __call = function()
+    error("async called a table")
+  end,
+})
 
-  it("raises a resumed flow's error to the answering port when there is no on_error", function()
-    local async = require("lookout.async")
-    local port = deferred()
-    async.run(function()
-      async.await(port.start)
-      error("late unhandled")
+---Each way to start a flow that never goes stale here: what both kinds share is tested through both.
+local KINDS = {
+  view = function(fn, on_error)
+    require("lookout.async").view(function()
+      return true
+    end, fn, on_error)
+  end,
+  effect = function(fn, on_error)
+    require("lookout.async").effect(fn, on_error)
+  end,
+}
+
+describe("async", function()
+  it("AS-029: FR-030: exports two ways to start a flow, view and effect, and no run", function()
+    local exports = vim.tbl_keys(require("lookout.async"))
+    table.sort(exports)
+    eq({ "Generations", "all", "answering", "await", "effect", "lane", "on_stale", "surface", "view" }, exports)
+  end)
+end)
+
+for kind, start in vim.spairs(KINDS) do
+  describe("async." .. kind .. ", as any flow", function()
+    it("runs at once up to its first await", function()
+      local async = require("lookout.async")
+      local trail = {}
+      start(function()
+        trail[#trail + 1] = "start"
+        async.await(deferred().start)
+        trail[#trail + 1] = "after"
+      end, unexpected)
+      eq({ "start" }, trail)
     end)
-    raises(function()
+
+    it("AS-024: resumes once per answer, in the order written, and runs to its end", function()
+      local async = require("lookout.async")
+      local a, b, c, trail = deferred(), deferred(), deferred(), {}
+      start(function()
+        trail[#trail + 1] = async.await(a.start).value
+        for _, r in ipairs(async.all({ b.start, c.start })) do
+          trail[#trail + 1] = r.value
+        end
+        trail[#trail + 1] = "end"
+      end, unexpected)
+      eq({}, trail)
+      a.answer(ok("a"))
+      eq({ "a" }, trail)
+      c.answer(ok("c"))
+      eq({ "a" }, trail, "the flow waits for every answer of the all")
+      b.answer(ok("b"))
+      eq({ "a", "b", "c", "end" }, trail)
+    end)
+
+    it("AS-027: raises at the start without an error handler, and runs nothing", function()
+      local ran = false
+      for _, handler in ipairs({ false, "handler", {} }) do
+        raises(function()
+          start(function()
+            ran = true
+          end, handler or nil)
+        end, "async." .. kind .. " expects a function as its error handler")
+      end
+      eq(false, ran)
+    end)
+
+    it("raises at the start when the flow is not a function", function()
+      raises(function()
+        start("not a function", unexpected)
+      end, "async." .. kind .. " expects a function as its flow")
+    end)
+
+    it("AS-028: hands a defect to the handler with the flow's traceback, before and after an await", function()
+      local async = require("lookout.async")
+      local msgs, on_error = recorder()
+      local port = deferred()
+      start(function()
+        error("boom before")
+      end, on_error)
+      start(function()
+        async.await(port.start)
+        error("boom after")
+      end, on_error)
+      eq(1, #msgs)
+      port.answer(ok(1)) -- the port sees no raise
+      eq(2, #msgs)
+      for i, needle in ipairs({ "boom before", "boom after" }) do
+        truthy(msgs[i]:find(needle, 1, true) and msgs[i]:find("stack traceback", 1, true), msgs[i])
+      end
+    end)
+
+    it("AS-028: a port raising in its own call is the flow's defect", function()
+      local async = require("lookout.async")
+      local msgs, on_error = recorder()
+      start(function()
+        async.await(function()
+          error("port broke")
+        end)
+      end, on_error)
+      eq(1, #msgs)
+      truthy(msgs[1]:find("port broke", 1, true), msgs[1])
+    end)
+
+    it("await raises at the call for a port that is not a function, a callable table included", function()
+      local async = require("lookout.async")
+      local here = debug.getinfo(1, "S").short_src .. ":"
+      for _, case in ipairs({ { "nil", nil }, { "string", "port" }, { "table", CALLABLE } }) do
+        local msgs, on_error = recorder()
+        local resumed = false
+        start(function()
+          async.await(case[2])
+          resumed = true
+        end, on_error)
+        eq({ 1, false }, { #msgs, resumed }, case[1])
+        truthy(msgs[1]:find("async.await expects a function as its port, got " .. case[1], 1, true), msgs[1])
+        eq(1, msgs[1]:find(here, 1, true), "raised at the call site, got " .. msgs[1])
+      end
+    end)
+
+    it("await and all raise at the call for a dispose that is not a function, and start no port", function()
+      local async = require("lookout.async")
+      local here = debug.getinfo(1, "S").short_src .. ":"
+      local port = deferred()
+      for _, case in ipairs({ { "string", "dispose" }, { "table", CALLABLE } }) do
+        for name, wait in pairs({
+          await = function()
+            async.await(port.start, case[2])
+          end,
+          all = function()
+            async.all({ port.start }, case[2])
+          end,
+        }) do
+          local msgs, on_error = recorder()
+          start(wait, on_error)
+          eq({ 1, false }, { #msgs, port.cb ~= nil }, name .. " " .. case[1])
+          truthy(msgs[1]:find(("async.%s expects a function as its dispose, got %s"):format(name, case[1]), 1, true), msgs[1])
+          eq(1, msgs[1]:find(here, 1, true), "raised at the call site, got " .. msgs[1])
+        end
+      end
+    end)
+
+    it("all raises at the call for a port that is not a function, and starts none", function()
+      local async = require("lookout.async")
+      local here = debug.getinfo(1, "S").short_src .. ":"
+      local a, b = deferred(), deferred()
+      for _, case in ipairs({
+        { "a table as its list of ports, got nil", nil },
+        { "a table as its list of ports, got function", a.start },
+        { "a function as its port 1, got nil", { nil, b.start } },
+        { "a function as its port 2, got nil", { a.start, nil, b.start } },
+        { "a function as its port 2, got string", { a.start, "port" } },
+        { "a function as its port 2, got table", { a.start, CALLABLE } },
+        { "a function as its port 1, got nil", { named = a.start } },
+      }) do
+        local msgs, on_error = recorder()
+        local resumed = false
+        start(function()
+          async.all(case[2])
+          resumed = true
+        end, on_error)
+        eq({ 1, false }, { #msgs, resumed }, case[1])
+        truthy(msgs[1]:find("async.all expects " .. case[1], 1, true), msgs[1])
+        eq(1, msgs[1]:find(here, 1, true), "raised at the call site, got " .. msgs[1])
+      end
+      eq({}, { a.cb, b.cb }, "no port was started")
+    end)
+
+    it("a flow that yields by itself has a defect: the handler gets it, and nothing yielded is called", function()
+      local called = false
+      local function yielded()
+        called = true
+      end
+      for _, value in ipairs({ "a string", yielded, {}, false }) do
+        local msgs, on_error = recorder()
+        local resumed = false
+        start(function()
+          coroutine.yield(value)
+          resumed = true
+        end, on_error)
+        eq({ 1, false, false }, { #msgs, resumed, called }, "yielding a " .. type(value))
+        truthy(msgs[1]:find("yielded", 1, true) and msgs[1]:find("stack traceback", 1, true), msgs[1])
+      end
+      local msgs, on_error = recorder()
+      start(function()
+        coroutine.yield()
+      end, on_error)
+      eq(1, #msgs, "yielding nothing")
+    end)
+
+    it("a flow that yields by itself after an await reaches its handler, not the port", function()
+      local async = require("lookout.async")
+      local msgs, on_error = recorder()
+      local port = deferred()
+      start(function()
+        async.await(port.start)
+        coroutine.yield("a string")
+      end, on_error)
       port.answer(ok(1))
-    end, "late unhandled")
-  end)
+      eq(1, #msgs)
+    end)
 
-  it("refuses a flow that is not a function", function()
+    it("a second answer raises in the port and never resumes the flow again", function()
+      local async = require("lookout.async")
+      local port, resumed = deferred(), 0
+      start(function()
+        async.await(port.start)
+        resumed = resumed + 1
+        async.await(deferred().start)
+        resumed = resumed + 1
+      end, unexpected)
+      port.answer(ok(1))
+      raises(function()
+        port.answer(ok(2))
+      end, "answered twice")
+      eq(1, resumed)
+    end)
+
+    it("survives garbage collection while its port holds the callback", function()
+      local async = require("lookout.async")
+      local port, got = deferred(), nil
+      start(function()
+        got = async.await(port.start)
+      end, unexpected)
+      collectgarbage("collect")
+      collectgarbage("collect")
+      port.answer(ok("kept"))
+      eq(ok("kept"), got)
+    end)
+  end)
+end
+
+describe("async.view", function()
+  it("raises at the start when its token is not a function", function()
     local async = require("lookout.async")
     raises(function()
-      async.run("not a function")
-    end, "async.run")
+      async.view(nil, function() end, unexpected)
+    end, "async.view expects a function as its token")
+  end)
+
+  it("runs nothing when its token is already stale", function()
+    local async = require("lookout.async")
+    local ran = false
+    async.view(function()
+      return false
+    end, function()
+      ran = true
+    end, unexpected)
+    eq(false, ran)
+  end)
+
+  it("AS-023: ends silently at the await whose answer arrives after the token went stale", function()
+    local async = require("lookout.async")
+    local s, a, b, trail = switch(), deferred(), deferred(), {}
+    async.view(s.token, function()
+      trail[#trail + 1] = "start"
+      async.await(a.start)
+      trail[#trail + 1] = "a"
+      async.await(b.start)
+      trail[#trail + 1] = "b"
+    end, unexpected)
+    a.answer(ok(1))
+    s.live = false
+    b.answer(ok(2))
+    eq({ "start", "a" }, trail)
+  end)
+
+  it("AS-023: ends at a synchronous answer too, and no pcall in the flow outlives the end", function()
+    local async = require("lookout.async")
+    local s, resumed = switch(), false
+    async.view(s.token, function()
+      pcall(function()
+        async.await(function(cb)
+          s.live = false
+          cb(ok(1))
+        end)
+      end)
+      resumed = true
+    end, unexpected)
+    eq(false, resumed)
+  end)
+
+  it("AS-023: ends when the port answers synchronously and its call then makes the token stale", function()
+    local async = require("lookout.async")
+    for _, wait in ipairs({
+      function(start)
+        async.await(start)
+      end,
+      function(start)
+        async.all({ start })
+      end,
+    }) do
+      local s, resumed = switch(), false
+      async.view(s.token, function()
+        wait(function(cb)
+          cb(ok(1))
+          s.live = false
+        end)
+        resumed = true
+      end, unexpected)
+      eq(false, resumed)
+    end
+  end)
+
+  it("AS-023: a stale answer of an all ends the flow, once every port has answered", function()
+    local async = require("lookout.async")
+    local s, a, b, resumed, disposed = switch(), deferred(), deferred(), false, {}
+    async.view(s.token, function()
+      async.all({ a.start, b.start }, function(answers)
+        disposed[#disposed + 1] = answers
+      end)
+      resumed = true
+    end, unexpected)
+    b.answer(ok("b"))
+    s.live = false
+    eq({}, disposed)
+    a.answer(ok("a"))
+    eq({ { ok("a"), ok("b") } }, disposed, "dispose gets every answer, the ones that arrived in time included")
+    eq(false, resumed)
+  end)
+
+  it("AS-023: an all whose synchronous answer is stale ends only once its deferred port has answered", function()
+    local async = require("lookout.async")
+    local s, late, resumed, disposed = switch(), deferred(), false, {}
+    async.view(s.token, function()
+      async.all({
+        late.start,
+        function(cb)
+          s.live = false
+          cb(ok("now"))
+        end,
+      }, function(answers)
+        disposed[#disposed + 1] = answers
+      end)
+      resumed = true
+    end, unexpected)
+    eq({}, disposed, "the deferred port has not answered yet")
+    late.answer(ok("late"))
+    eq({ { ok("late"), ok("now") } }, disposed)
+    eq(false, resumed)
+  end)
+
+  it("asks its token once at the start, then once per awaited answer, for await and for each answer of an all", function()
+    local async = require("lookout.async")
+    local s, a, b, c = switch(), deferred(), deferred(), deferred()
+    local function now(cb)
+      cb(ok("now"))
+    end
+    local seen = {}
+    async.view(s.token, function()
+      seen.start = s.calls
+      async.await(a.start)
+      seen.await = s.calls
+      async.await(now)
+      seen.sync = s.calls
+      async.all({ b.start, now, c.start })
+      seen.all = s.calls
+      async.all({})
+      seen.none = s.calls
+    end, unexpected)
+    a.answer(ok(1))
+    eq(4, s.calls, "the all's synchronous answer was checked")
+    c.answer(ok(1))
+    eq(5, s.calls)
+    b.answer(ok(1))
+    eq({ start = 1, await = 2, sync = 3, all = 6, none = 6 }, seen)
+  end)
+
+  it("a second answer after the stale end still raises in the port", function()
+    local async = require("lookout.async")
+    local s, port, disposed = switch(), deferred(), 0
+    async.view(s.token, function()
+      async.await(port.start, function()
+        disposed = disposed + 1
+      end)
+    end, unexpected)
+    s.live = false
+    port.answer(ok(1))
+    raises(function()
+      port.answer(ok(2))
+    end, "answered twice")
+    eq(1, disposed)
+  end)
+
+  it("resumes a flow only while its token is current, for any interleaving (property)", function()
+    local async = require("lookout.async")
+    property(function(rand)
+      local case = { flows = {}, events = {} }
+      for f = 1, rand(1, 4) do
+        local widths = {}
+        for i = 1, rand(1, 4) do
+          widths[i] = rand(1, 3) -- the ports awaited together at this step
+        end
+        case.flows[f] = { key = rand(1, 3), widths = widths }
+      end
+      for i = 1, rand(1, 40) do
+        case.events[i] = rand(1, 8) == 1 and { drop = rand(1, 3) } or { flow = rand(1, #case.flows), pick = rand(1, 3) }
+      end
+      return case
+    end, function(case)
+      local gens, owner, real, model = async.Generations.new(), {}, {}, {}
+      for f, spec in ipairs(case.flows) do
+        local r = { trail = {}, open = {} }
+        real[f], model[f] = r, { step = 1, left = spec.widths[1], stale = false, trail = {} }
+        owner[spec.key] = f -- a later flow's bump makes the key's earlier flow stale
+        async.view(gens:bump(spec.key), function()
+          async.on_stale(function()
+            r.trail[#r.trail + 1] = "cleanup"
+          end)
+          for i, width in ipairs(spec.widths) do
+            local starts = {}
+            for p = 1, width do
+              local port = deferred()
+              r.open[p], starts[p] = port, port.start
+            end
+            async.all(starts, function(answers)
+              r.trail[#r.trail + 1] = "dispose " .. i .. " of " .. #answers
+            end)
+            r.trail[#r.trail + 1] = "resume " .. i
+          end
+        end, unexpected)
+      end
+      for _, e in ipairs(case.events) do
+        if e.drop then
+          gens:drop(e.drop)
+          owner[e.drop] = nil
+        elseif #real[e.flow].open > 0 then
+          local r, m, spec = real[e.flow], model[e.flow], case.flows[e.flow]
+          table.remove(r.open, (e.pick - 1) % #r.open + 1).answer(ok(1))
+          m.stale = m.stale or owner[spec.key] ~= e.flow
+          m.left = m.left - 1
+          if m.left == 0 and m.stale then
+            vim.list_extend(m.trail, { "dispose " .. m.step .. " of " .. spec.widths[m.step], "cleanup" })
+          elseif m.left == 0 then
+            m.trail[#m.trail + 1] = "resume " .. m.step
+            m.step = m.step + 1
+            m.left = spec.widths[m.step]
+          end
+        end
+        for f in ipairs(case.flows) do
+          eq(model[f].trail, real[f].trail)
+        end
+      end
+    end)
+  end)
+end)
+
+describe("async: cleanup of a stale view flow", function()
+  it("runs the await's dispose with the answer, then the registered cleanups, latest first", function()
+    local async = require("lookout.async")
+    for _, sync in ipairs({ false, true }) do
+      local s, port, trail = switch(), deferred(), {}
+      local function note(what)
+        return function(answer)
+          trail[#trail + 1] = answer and { what, answer } or what
+        end
+      end
+      async.view(s.token, function()
+        async.on_stale(note("first"))
+        async.on_stale(note("second"))
+        async.await(function(cb)
+          if sync then
+            s.live = false
+            cb(ok("pin"))
+          else
+            port.start(cb)
+          end
+        end, note("dispose"))
+      end, unexpected)
+      if not sync then
+        s.live = false
+        port.answer(ok("pin"))
+      end
+      eq({ { "dispose", ok("pin") }, "second", "first" }, trail)
+    end
+  end)
+
+  it("runs only the dispose of the await the flow ended at", function()
+    local async = require("lookout.async")
+    local s, a, b, disposed = switch(), deferred(), deferred(), {}
+    async.view(s.token, function()
+      async.await(a.start, function()
+        disposed[#disposed + 1] = "a"
+      end)
+      async.await(b.start, function()
+        disposed[#disposed + 1] = "b"
+      end)
+    end, unexpected)
+    a.answer(ok(1))
+    s.live = false
+    b.answer(ok(1))
+    eq({ "b" }, disposed)
+  end)
+
+  it("runs none when the flow reaches its end", function()
+    local async = require("lookout.async")
+    local s, port, ran = switch(), deferred(), false
+    local function cleanup()
+      ran = true
+    end
+    async.view(s.token, function()
+      async.on_stale(cleanup)
+      async.await(port.start, cleanup)
+    end, unexpected)
+    port.answer(ok(1))
+    s.live = false
+    eq(false, ran)
+  end)
+
+  it("AS-028: runs none when the flow raises: the handler gets the defect", function()
+    local async = require("lookout.async")
+    local msgs, on_error = recorder()
+    local s, port, ran = switch(), deferred(), false
+    async.view(s.token, function()
+      async.on_stale(function()
+        ran = true
+      end)
+      async.await(port.start)
+      error("the flow broke")
+    end, on_error)
+    port.answer(ok(1))
+    s.live = false
+    eq({ 1, false }, { #msgs, ran })
+    truthy(msgs[1]:find("the flow broke", 1, true), msgs[1])
+  end)
+
+  it("an unregistered cleanup does not run; unregistering again changes nothing", function()
+    local async = require("lookout.async")
+    local s, port, trail = switch(), deferred(), {}
+    async.view(s.token, function()
+      local unregister = {}
+      for i = 1, 3 do
+        unregister[i] = async.on_stale(function()
+          trail[#trail + 1] = i
+        end)
+      end
+      unregister[2]()
+      unregister[2]()
+      async.await(port.start)
+    end, unexpected)
+    s.live = false
+    port.answer(ok(1))
+    eq({ 3, 1 }, trail)
+  end)
+
+  it("a cleanup may unregister another while they run", function()
+    local async = require("lookout.async")
+    local s, port, trail = switch(), deferred(), {}
+    async.view(s.token, function()
+      local first = async.on_stale(function()
+        trail[#trail + 1] = "first"
+      end)
+      async.on_stale(function()
+        trail[#trail + 1] = "second"
+      end)
+      async.on_stale(function()
+        trail[#trail + 1] = "third"
+        first()
+      end)
+      async.await(port.start)
+    end, unexpected)
+    s.live = false
+    port.answer(ok(1))
+    eq({ "third", "second" }, trail)
+  end)
+
+  it("AS-028: hands each raise in a dispose or a cleanup to the handler, and runs the others", function()
+    local async = require("lookout.async")
+    local msgs, on_error = recorder()
+    local s, port, ran = switch(), deferred(), false
+    async.view(s.token, function()
+      async.on_stale(function()
+        ran = true
+      end)
+      async.on_stale(function()
+        error("cleanup broke")
+      end)
+      async.await(port.start, function()
+        error("dispose broke")
+      end)
+    end, on_error)
+    s.live = false
+    port.answer(ok(1))
+    eq({ 2, true }, { #msgs, ran })
+    for i, needle in ipairs({ "dispose broke", "cleanup broke" }) do
+      truthy(msgs[i]:find(needle, 1, true) and msgs[i]:find("stack traceback", 1, true), msgs[i])
+    end
+  end)
+
+  it("on_stale raises outside a view flow, and for a cleanup that is not a function", function()
+    local async = require("lookout.async")
+    raises(function()
+      async.on_stale(function() end)
+    end, "async.view")
+    local msgs, on_error = recorder()
+    async.effect(function()
+      async.on_stale(function() end)
+    end, on_error)
+    async.view(function()
+      return true
+    end, function()
+      async.on_stale("cleanup")
+    end, on_error)
+    truthy(msgs[1]:find("only inside async.view", 1, true), msgs[1])
+    truthy(msgs[2]:find("async.on_stale expects a function", 1, true), msgs[2])
+  end)
+end)
+
+describe("async.effect", function()
+  it("AS-025: runs to its end whatever happens to the token of the tab that started it", function()
+    local async = require("lookout.async")
+    local gens = async.Generations.new()
+    local port, stored, disposed = deferred(), false, false
+    async.view(gens:bump("tab"), function()
+      async.effect(function()
+        async.await(port.start, function()
+          disposed = true
+        end)
+        stored = true
+      end, unexpected)
+    end, unexpected)
+    gens:drop("tab")
+    port.answer(ok(1))
+    eq({ true, false }, { stored, disposed })
+  end)
+end)
+
+describe("async.surface", function()
+  it("AS-028: re-raises the message unchanged on the next tick, never in its caller", function()
+    local async = require("lookout.async")
+    with_ticks(function(queue)
+      async.surface("boom\nstack traceback: ...")
+      eq(1, #queue)
+      eq({ false, "boom\nstack traceback: ..." }, { pcall(queue[1]) })
+    end)
+  end)
+end)
+
+describe("async.answering", function()
+  ---Runs `body(answer)` as an effect flow answering through async.answering; what each party saw.
+  local function answered_by(body, cb)
+    local seen = { answers = {}, log = {}, surfaced = {} }
+    with_ticks(function(queue)
+      local async = require("lookout.async")
+      local answer, on_error = async.answering(function(r)
+        seen.answers[#seen.answers + 1] = r
+        if cb then
+          cb(r)
+        end
+      end, "objects.read", function(line)
+        seen.log[#seen.log + 1] = line
+      end)
+      async.effect(function()
+        body(answer)
+      end, on_error)
+      for _, tick in ipairs(queue) do
+        seen.surfaced[#seen.surfaced + 1] = select(2, pcall(tick))
+      end
+    end)
+    return seen
+  end
+
+  it("passes the flow's answer to the caller, and surfaces nothing", function()
+    eq({ answers = { ok("read") }, log = {}, surfaced = {} }, answered_by(function(answer)
+      answer(ok("read"))
+    end))
+  end)
+
+  it("AS-028: a defect before the answer is logged, answers local_failed once, and is surfaced once", function()
+    local seen = answered_by(function()
+      error("first line\nsecond line", 0)
+    end)
+    eq({ { ok = false, error = { kind = "local_failed", op = "objects.read", detail = "first line" } } }, seen.answers)
+    eq(1, #seen.surfaced)
+    truthy(seen.surfaced[1]:find("stack traceback", 1, true), seen.surfaced[1])
+    eq(seen.surfaced, seen.log)
+  end)
+
+  it("AS-028: a defect after the answer is surfaced once and answers nothing more", function()
+    local seen = answered_by(function(answer)
+      answer(ok("read"))
+      error("late")
+    end)
+    eq({ ok("read") }, seen.answers)
+    eq(1, #seen.surfaced)
+    truthy(seen.surfaced[1]:find("late", 1, true), seen.surfaced[1])
+    eq(seen.surfaced, seen.log)
+  end)
+
+  it("a flow answering twice raises at the second call, and the caller sees one answer", function()
+    local seen = answered_by(function(answer)
+      answer(ok(1))
+      answer(ok(2))
+    end)
+    eq({ ok(1) }, seen.answers)
+    eq(1, #seen.surfaced)
+    truthy(seen.surfaced[1]:find("answered twice", 1, true), seen.surfaced[1])
+  end)
+
+  it("a caller raising on the flow's answer is surfaced and not answered again", function()
+    local seen = answered_by(function(answer)
+      answer(ok(1))
+    end, function()
+      error("the caller broke")
+    end)
+    eq({ ok(1) }, seen.answers)
+    eq(1, #seen.surfaced)
+    truthy(seen.surfaced[1]:find("the caller broke", 1, true), seen.surfaced[1])
+  end)
+
+  it("a caller raising on the local_failed answer hides neither defect", function()
+    local seen = answered_by(function()
+      error("the flow broke")
+    end, function()
+      error("the caller broke")
+    end)
+    eq(1, #seen.answers)
+    local surfaced = table.concat(seen.surfaced, "\n")
+    eq(2, #seen.surfaced)
+    truthy(surfaced:find("the flow broke", 1, true) and surfaced:find("the caller broke", 1, true), surfaced)
+  end)
+
+  it("AS-028: a log that raises neither leaves the caller unanswered nor hides the flow's defect", function()
+    with_ticks(function(queue)
+      local async = require("lookout.async")
+      local answers = {}
+      local _, on_error = async.answering(function(r)
+        answers[#answers + 1] = r
+      end, "facts", function()
+        error("the log broke")
+      end)
+      async.effect(function()
+        error("the flow broke", 0)
+      end, on_error)
+      eq({ { ok = false, error = { kind = "local_failed", op = "facts", detail = "the flow broke" } } }, answers)
+      local surfaced = {}
+      for i, tick in ipairs(queue) do
+        surfaced[i] = select(2, pcall(tick))
+      end
+      eq(2, #surfaced)
+      local all = table.concat(surfaced, "\n")
+      truthy(all:find("the flow broke", 1, true) and all:find("the log broke", 1, true), all)
+    end)
+  end)
+
+  it("raises at the call for a callback, an op or a log of the wrong type", function()
+    local async = require("lookout.async")
+    local function cb() end
+    local here = debug.getinfo(1, "S").short_src .. ":"
+    for _, case in ipairs({
+      { "a function as its callback, got nil", nil, "facts" },
+      { "a function as its callback, got string", "cb", "facts" },
+      { "a string as its op, got nil", cb, nil },
+      { "a string as its op, got function", cb, cb },
+      { "a function as its log, got string", cb, "facts", "log" },
+      { "a function as its log, got table", cb, "facts", CALLABLE },
+      { "a function as its log, got boolean", cb, "facts", false },
+    }) do
+      local good, e = pcall(function()
+        async.answering(case[2], case[3], case[4])
+      end)
+      eq(false, good, case[1])
+      truthy(tostring(e):find("async.answering expects " .. case[1], 1, true), tostring(e))
+      truthy(tostring(e):find(here, 1, true), "raised at the call site, got " .. tostring(e))
+    end
+  end)
+
+  it("works without a log", function()
+    local async = require("lookout.async")
+    with_ticks(function(queue)
+      local got
+      local _, on_error = async.answering(function(r)
+        got = r
+      end, "facts")
+      on_error("broke\ntrace")
+      eq({ kind = "local_failed", op = "facts", detail = "broke" }, got.error)
+      eq(1, #queue)
+    end)
   end)
 end)
 
@@ -105,9 +851,9 @@ describe("async.await", function()
   it("returns the port's answer once it arrives", function()
     local async = require("lookout.async")
     local port, got = deferred(), nil
-    async.run(function()
+    async.effect(function()
       got = async.await(port.start)
-    end)
+    end, unexpected)
     eq(nil, got)
     port.answer(ok("value"))
     eq(ok("value"), got)
@@ -116,22 +862,22 @@ describe("async.await", function()
   it("returns at once when the port answers synchronously", function()
     local async = require("lookout.async")
     local trail = {}
-    async.run(function()
+    async.effect(function()
       local r = async.await(function(cb)
         cb(ok("now"))
       end)
       trail[#trail + 1] = r.value
-    end)
+    end, unexpected)
     eq({ "now" }, trail)
   end)
 
   it("runs awaits one after another, in the order written", function()
     local async = require("lookout.async")
     local a, b, trail = deferred(), deferred(), {}
-    async.run(function()
+    async.effect(function()
       trail[#trail + 1] = async.await(a.start).value
       trail[#trail + 1] = async.await(b.start).value
-    end)
+    end, unexpected)
     eq(nil, b.cb, "the second port starts only after the first answers")
     a.answer(ok("a"))
     eq({ "a" }, trail)
@@ -143,9 +889,9 @@ describe("async.await", function()
     local async = require("lookout.async")
     local port, got = deferred(), nil
     local failure = { ok = false, error = { kind = "local_failed", op = "x", detail = "y" } }
-    async.run(function()
+    async.effect(function()
       got = async.await(port.start)
-    end)
+    end, unexpected)
     port.answer(failure)
     eq(failure, got)
   end)
@@ -153,9 +899,9 @@ describe("async.await", function()
   it("raises on a second answer after the flow resumed", function()
     local async = require("lookout.async")
     local port = deferred()
-    async.run(function()
+    async.effect(function()
       async.await(port.start)
-    end)
+    end, unexpected)
     port.answer(ok(1))
     raises(function()
       port.answer(ok(2))
@@ -165,12 +911,12 @@ describe("async.await", function()
   it("raises on a second synchronous answer, before the flow sees either", function()
     local async = require("lookout.async")
     local raised, seen
-    async.run(function()
+    async.effect(function()
       seen = async.await(function(cb)
         cb(ok(1))
         raised = not pcall(cb, ok(2))
       end)
-    end)
+    end, unexpected)
     eq(true, raised)
     eq(ok(1), seen)
   end)
@@ -178,25 +924,25 @@ describe("async.await", function()
   it("a second answer does not resume the flow again", function()
     local async = require("lookout.async")
     local port, resumed = deferred(), 0
-    async.run(function()
+    async.effect(function()
       async.await(port.start)
       resumed = resumed + 1
-    end)
+    end, unexpected)
     port.answer(ok(1))
     pcall(port.answer, ok(2))
     eq(1, resumed)
   end)
 
-  it("raises outside async.run", function()
+  it("raises outside a flow", function()
     local async = require("lookout.async")
     raises(function()
       async.await(function(cb)
         cb(ok(1))
       end)
-    end, "async.run")
+    end, "only inside a flow (async.view or async.effect)")
   end)
 
-  it("raises inside a coroutine async.run did not start", function()
+  it("raises inside a coroutine that is not a flow", function()
     local async = require("lookout.async")
     local co = coroutine.create(function()
       async.await(function(cb)
@@ -205,19 +951,19 @@ describe("async.await", function()
     end)
     local good, e = coroutine.resume(co)
     eq(false, good)
-    truthy(tostring(e):find("async.run", 1, true), tostring(e))
+    truthy(tostring(e):find("only inside a flow", 1, true), tostring(e))
   end)
 
   it("resumes from the event loop", function()
     local async = require("lookout.async")
     local got
-    async.run(function()
+    async.effect(function()
       got = async.await(function(cb)
         vim.defer_fn(function()
           cb(ok("later"))
         end, 5)
       end)
-    end)
+    end, unexpected)
     eq(nil, got)
     await(function()
       return got
@@ -228,9 +974,9 @@ describe("async.await", function()
   it("a suspended flow survives garbage collection while its port holds the callback", function()
     local async = require("lookout.async")
     local port, got = deferred(), nil
-    async.run(function()
+    async.effect(function()
       got = async.await(port.start)
-    end)
+    end, unexpected)
     collectgarbage("collect")
     collectgarbage("collect")
     port.answer(ok("kept"))
@@ -240,12 +986,12 @@ describe("async.await", function()
   it("keeps two flows independent", function()
     local async = require("lookout.async")
     local a, b, got = deferred(), deferred(), {}
-    async.run(function()
+    async.effect(function()
       got.a = async.await(a.start).value
-    end)
-    async.run(function()
+    end, unexpected)
+    async.effect(function()
       got.b = async.await(b.start).value
-    end)
+    end, unexpected)
     b.answer(ok("b"))
     eq({ b = "b" }, got)
     a.answer(ok("a"))
@@ -257,9 +1003,9 @@ describe("async.all", function()
   it("answers in input order whatever order the ports answer in", function()
     local async = require("lookout.async")
     local ports, got = { deferred(), deferred(), deferred() }, nil
-    async.run(function()
+    async.effect(function()
       got = async.all({ ports[1].start, ports[2].start, ports[3].start })
-    end)
+    end, unexpected)
     ports[3].answer(ok(3))
     ports[1].answer(ok(1))
     eq(nil, got, "the flow waits for every answer")
@@ -270,9 +1016,9 @@ describe("async.all", function()
   it("starts every port before any answers", function()
     local async = require("lookout.async")
     local ports = { deferred(), deferred() }
-    async.run(function()
+    async.effect(function()
       async.all({ ports[1].start, ports[2].start })
-    end)
+    end, unexpected)
     truthy(ports[1].cb and ports[2].cb, "both ports were started")
   end)
 
@@ -284,27 +1030,27 @@ describe("async.all", function()
       end
     end
     local got
-    async.run(function()
+    async.effect(function()
       got = async.all({ now("x"), now("y") })
-    end)
+    end, unexpected)
     eq({ ok("x"), ok("y") }, got)
   end)
 
   it("returns an empty list for no ports", function()
     local async = require("lookout.async")
     local got
-    async.run(function()
+    async.effect(function()
       got = async.all({})
-    end)
+    end, unexpected)
     eq({}, got)
   end)
 
   it("raises when one port answers twice", function()
     local async = require("lookout.async")
     local ports = { deferred(), deferred() }
-    async.run(function()
+    async.effect(function()
       async.all({ ports[1].start, ports[2].start })
-    end)
+    end, unexpected)
     ports[1].answer(ok(1))
     raises(function()
       ports[1].answer(ok(1))
@@ -314,9 +1060,9 @@ describe("async.all", function()
   it("a doubled answer never stands in for a missing one", function()
     local async = require("lookout.async")
     local ports, got = { deferred(), deferred() }, nil
-    async.run(function()
+    async.effect(function()
       got = async.all({ ports[1].start, ports[2].start })
-    end)
+    end, unexpected)
     ports[1].answer(ok(1))
     pcall(ports[1].answer, ok(1))
     eq(nil, got)
@@ -324,11 +1070,40 @@ describe("async.all", function()
     eq({ ok(1), ok(2) }, got)
   end)
 
-  it("raises outside async.run", function()
+  it("raises outside a flow", function()
     local async = require("lookout.async")
     raises(function()
       async.all({})
-    end, "async.run")
+    end, "only inside a flow (async.view or async.effect)")
+  end)
+
+  it("a hole before the last port raises, naming the first one, and starts none (property)", function()
+    local async = require("lookout.async")
+    property(function(rand)
+      local n = rand(2, 8)
+      local holes = {}
+      for i = 1, rand(1, n - 1) do
+        holes[i] = rand(1, n - 1)
+      end
+      return { n = n, holes = holes }
+    end, function(case)
+      local starts, started = {}, 0
+      for i = 1, case.n do
+        starts[i] = function()
+          started = started + 1
+        end
+      end
+      for _, i in ipairs(case.holes) do
+        starts[i] = nil
+      end
+      local msgs, on_error = recorder()
+      async.effect(function()
+        async.all(starts)
+      end, on_error)
+      eq({ 1, 0 }, { #msgs, started })
+      local want = ("async.all expects a function as its port %d, got nil"):format(math.min(unpack(case.holes)))
+      truthy(msgs[1]:find(want, 1, true), msgs[1])
+    end)
   end)
 
   it("keeps input order for any answer order (property)", function()
@@ -346,9 +1121,9 @@ describe("async.all", function()
         ports[i] = deferred()
         starts[i] = ports[i].start
       end
-      async.run(function()
+      async.effect(function()
         got = async.all(starts)
-      end)
+      end, unexpected)
       for _, i in ipairs(case.order) do
         eq(nil, got)
         ports[i].answer(ok(i))
@@ -448,5 +1223,48 @@ describe("async.Generations", function()
         eq(live[t.key] == i, t.token(), ("token %d of key %s"):format(i, tostring(t.key)))
       end
     end)
+  end)
+end)
+
+describe("async.lane", function()
+  it("gives one turn at a time, in the order asked for, the next one inside the last one's done", function()
+    local lane, started, ends = require("lookout.async").lane(), {}, {}
+    for i = 1, 3 do
+      lane(function(done)
+        started[#started + 1], ends[i] = i, done
+      end)
+    end
+    eq({ 1 }, started)
+    ends[1]()
+    eq({ 1, 2 }, started)
+    ends[2]()
+    ends[3]()
+    lane(function(done)
+      started[#started + 1] = 4
+      done()
+    end)
+    eq({ 1, 2, 3, 4 }, started)
+  end)
+
+  it("a turn over twice raises, and starts nothing", function()
+    local lane, started, first = require("lookout.async").lane(), {}, nil
+    lane(function(done)
+      first = done
+    end)
+    lane(function()
+      started[#started + 1] = 2
+    end)
+    lane(function()
+      started[#started + 1] = 3
+    end)
+    first()
+    raises(first, "twice")
+    eq({ 2 }, started)
+  end)
+
+  it("refuses a turn that is no function", function()
+    raises(function()
+      require("lookout.async").lane()({})
+    end, "async.lane expects a function")
   end)
 end)

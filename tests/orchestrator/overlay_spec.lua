@@ -68,8 +68,10 @@ local function pr_hunks(hunks, over)
   }
 end
 
----A HunkCache answer that failed, of a kind other than object_missing (which the ObjectStore shows).
+---HunkCache answers that failed: of a kind only the log tells while the PR's marks stay, and an
+---object_missing of PR #2's head, which its asker always shows (FR-074).
 local FAILED = err({ kind = "fetch_failed", from = "remote", op = "merge_base", detail = "timeout" })
+local MISSING = err({ kind = "object_missing", sha = sha(2), pr = 2 })
 
 local function fresh(prs)
   return { kind = "fresh", index = { prs = prs, total_open = #prs, shown = #prs }, at = NOW, tried_at = NOW }
@@ -97,6 +99,7 @@ local ANSWERS = {
 ---@field draws { bufnr: integer, ov: lookout.Overlay, opts: { virt_text: boolean } }[]
 ---@field clears integer[]
 ---@field logged string[]  every line the Overlay wrote to its log port
+---@field backgrounds lookout.Error[]  every failure the Overlay passed to its background port
 ---@field hold boolean
 ---@field held fun()[]
 ---@field now integer  what ports.now answers: NOW unless the test moves it
@@ -120,6 +123,7 @@ local function world(opts)
     draws = {},
     clears = {},
     logged = {},
+    backgrounds = {},
     hold = false,
     held = {},
     now = NOW,
@@ -190,6 +194,9 @@ local function world(opts)
     end,
     log = function(line)
       w.logged[#w.logged + 1] = line
+    end,
+    background = function(e)
+      w.backgrounds[#w.backgrounds + 1] = e
     end,
   })
   function w.edit(bufnr, start, finish, replacement)
@@ -380,24 +387,16 @@ describe("overlay: entering a buffer", function()
     truthy(entries[1].text:find("+1 −1", 1, true), entries[1].text)
   end)
 
-  it("a PR whose hunks fail on its first load is left out while the others are drawn; object_missing is the ObjectStore's to show, so nothing is logged", function()
-    local answers = vim.tbl_extend("force", {}, ANSWERS, {
-      [2] = err({ kind = "object_missing", sha = sha(2), pr = 2 }),
-    })
-    local w = world({ answers = answers })
-    w.overlay:buf_enter(1)
-    eq({ [5] = { "exact:open:1" }, [6] = { "exact:open:1" }, [15] = { "exact:draft:3" } }, marks(w.last(1).ov))
-    eq("⎇ 2 PRs", w.overlay:status(1))
-    eq({}, w.logged)
-  end)
-
-  it("a PR whose hunks fail on its first load with any other kind is left out, and the log names the PR, the path, that it is left out and why", function()
-    local w = world({ answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = FAILED }) })
-    w.overlay:buf_enter(1)
-    eq({ [5] = { "exact:open:1" }, [6] = { "exact:open:1" }, [15] = { "exact:draft:3" } }, marks(w.last(1).ov))
-    eq("⎇ 2 PRs", w.overlay:status(1))
-    local why = require("lookout.core.result").describe(FAILED.error)
-    eq({ ("overlay: PR #2's hunks in %s could not be read, so it is left out of the overlay: %s"):format(PATH, why) }, w.logged)
+  it("a PR whose hunks fail on its first load is left out while the others are drawn; the log names the PR, the path and why, and background is told", function()
+    for _, failure in ipairs({ FAILED, MISSING }) do
+      local w = world({ answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = failure }) })
+      w.overlay:buf_enter(1)
+      eq({ [5] = { "exact:open:1" }, [6] = { "exact:open:1" }, [15] = { "exact:draft:3" } }, marks(w.last(1).ov))
+      eq("⎇ 2 PRs", w.overlay:status(1))
+      local why = require("lookout.core.result").describe(failure.error)
+      eq({ ("overlay: PR #2's hunks in %s could not be read, so it is left out of the overlay: %s"):format(PATH, why) }, w.logged)
+      eq({ failure.error }, w.backgrounds)
+    end
   end)
 
   it("each load whose hunks fail logs again: the HunkCache keeps no failure, so each refresh asks and fails anew", function()
@@ -484,6 +483,32 @@ describe("overlay: stale work", function()
     w.refresh(fresh({ PR1 }))
     w.edit(1, 0, 0, { "-- late" })
     w.overlay:buf_changed(1)
+    eq(1, w.drawn(1))
+  end)
+end)
+
+describe("overlay: defects", function()
+  it("AS-027: a defect in a load surfaces on the main loop, not in the HunkCache that answered it, and the next load draws", function()
+    local w = world({ state = fresh({ PR1 }) })
+    local lines = w.buffers[1].lines
+    w.hold = true
+    w.overlay:buf_enter(1)
+    w.buffers[1].lines = nil -- the snapshot taken once the hunks answer raises
+    local real, scheduled = vim.schedule, {}
+    vim.schedule = function(f)
+      scheduled[#scheduled + 1] = f
+    end
+    local fine, why = pcall(w.release)
+    vim.schedule = real
+    truthy(fine, why)
+    eq({ 1, 0 }, { #scheduled, #w.draws })
+    local returned, raised = pcall(scheduled[1])
+    eq(false, returned)
+    truthy(tostring(raised):find("stack traceback", 1, true), tostring(raised))
+
+    w.buffers[1].lines = lines
+    w.overlay:buf_enter(1)
+    w.release()
     eq(1, w.drawn(1))
   end)
 end)
@@ -676,6 +701,17 @@ describe("overlay: refreshes", function()
     eq({ 1, 2, 3 }, pr_numbers(w.overlay:touching(1)))
     eq(1, #w.logged)
     truthy(w.logged[1]:find("PR #2's hunks in " .. PATH .. " could not be read, so the marks its last load drew stay", 1, true), w.logged[1])
+    eq({}, w.backgrounds, "the marks stay: only the log tells it")
+  end)
+
+  it("FR-074: a commit missing on a refresh keeps the PR's marks and is told to background: nobody else shows it", function()
+    local w = world()
+    w.overlay:buf_enter(1)
+    w.answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = MISSING })
+    w.refresh(fresh({ PR1, PR2, PR3 }))
+    eq(ALL_THREE, marks(w.last(1).ov))
+    eq(1, #w.logged)
+    eq({ MISSING.error }, w.backgrounds)
   end)
 
   it("SC-007: kept hunks are remapped by later edits, and dropped once their PR leaves the index", function()
@@ -814,6 +850,24 @@ describe("overlay: peek", function()
     w.overlay:buf_changed(1)
     local p = assert(w.overlay:peek(1, 6, 1))
     eq({ "@@ -6,1 +5,1 @@", "-mine 5", "+LINE 5" }, p.diff)
+    eq(5, p.line)
+  end)
+
+  it("AS-012: an insertion, a deletion and a trailing addition each get their own hunk, numbered past a local edit", function()
+    local rewrite = {
+      old_start = 5,
+      old_count = 5,
+      new_start = 5,
+      new_count = 6,
+      old_lines = vim.list_slice(BASE, 5, 9),
+      new_lines = { "line 5", "NEW", "line 6", "line 8", "line 9", "TAIL" },
+    }
+    local w = world({ state = fresh({ PR1 }), answers = { [1] = pr_hunks({ rewrite }) } })
+    w.overlay:buf_enter(1)
+    w.edit(1, 0, 0, { "-- top" })
+    w.overlay:buf_changed(1)
+    local p = assert(w.overlay:peek(1, 6, 1))
+    eq({ "@@ -6,0 +6,1 @@", "+NEW", "@@ -8,1 +7,0 @@", "-line 7", "@@ -10,0 +10,1 @@", "+TAIL" }, p.diff)
     eq(5, p.line)
   end)
 

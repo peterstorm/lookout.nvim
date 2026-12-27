@@ -114,6 +114,7 @@ local function model(over)
     events = all_events(),
     inline = { line_draft("d2", 32, "draft at 32"), range_draft("d3", 45, 47, "range at 45\nsecond line") },
     to_body = { line_draft("d1", 10, "draft at 10") },
+    body = "",
   }
   for k, v in pairs(over or {}) do
     m[k] = v
@@ -130,8 +131,8 @@ local function recorder()
     confirm = function(choice, body)
       log[#log + 1] = { "confirm", choice, body }
     end,
-    cancel = function()
-      log[#log + 1] = { "cancel" }
+    cancel = function(body)
+      log[#log + 1] = { "cancel", body }
     end,
   }, log
 end
@@ -217,6 +218,15 @@ describe("submit_view.open", function()
     eq(false, vim.bo[view.summary.buf].modeline)
     eq(true, vim.b[view.summary.buf].lookout_safe)
     truthy(vim.fn.win_screenpos(view.summary.win)[1] < vim.fn.win_screenpos(view.editor.win)[1], "the summary sits above the editor")
+  end)
+
+  case("the body editor starts with the model's body, unmodified; <C-s> confirms it as it stands", function()
+    local on, log = recorder()
+    submit_view().new(config()).open(this_tab(), model({ body = "Typed before.\n\nTwice." }), on)
+    local view = the_view()
+    eq({ { "Typed before.", "", "Twice." }, false }, { lines(view.editor.buf), vim.bo[view.editor.buf].modified })
+    press("<C-s>")
+    eq("Typed before.\n\nTwice.", log[1][3])
   end)
 
   case("labels every offered event in ReviewEvent order: Comment, Approve, Request changes, Comment chosen first (AS-047)", function()
@@ -391,13 +401,13 @@ describe("submit_view keys", function()
     local view = the_view()
     type_body(view, "not sent")
     press("q")
-    eq({ { "cancel" } }, log)
+    eq({ { "cancel", "not sent" } }, log)
     await_closed(view)
     settle()
     eq(1, #log, "one cancel")
   end)
 
-  case("closing either float any other way closes the other and reports cancel once", function()
+  case("closing either float any other way closes the other and reports cancel once, with the body unless :q! discarded it", function()
     for _, how in ipairs({ "close", "quit", "quit!", "summary" }) do
       local on, log = recorder()
       submit_view().new(config()).open(this_tab(), model(), on)
@@ -412,7 +422,7 @@ describe("submit_view keys", function()
       end
       await_closed(view)
       settle()
-      eq({ { "cancel" } }, log, how)
+      eq({ { "cancel", how == "quit!" and "" or "typed" } }, log, how)
     end
   end)
 
@@ -481,6 +491,17 @@ describe("submit_view redraw and close", function()
     eq("kept body", log[1][3])
   end)
 
+  case("opened in the same tick one of its floats was closed, a new view starts with the body typed", function()
+    local sv = submit_view().new(config())
+    sv.open(this_tab(), model(), recorder())
+    local view = the_view()
+    type_body(view, "typed")
+    vim.api.nvim_win_close(view.summary.win, true)
+    sv.open(this_tab(), model(), recorder())
+    settle()
+    eq({ "typed" }, lines(the_view().editor.buf))
+  end)
+
   case("a redraw whose events no longer offer the chosen one chooses Comment", function()
     local sv = submit_view().new(config())
     sv.open(this_tab(), model(), recorder())
@@ -520,7 +541,7 @@ describe("submit_view redraw and close", function()
     truthy(rawequal(approve, log[1][2]), "the chosen Approve itself, not whatever now sits at its index")
   end)
 
-  case("opening in a tab that is no longer valid draws nothing and reports cancel once, on the next tick", function()
+  case("opening in a tab that is no longer valid draws nothing and reports cancel once with the model's body, on the next tick", function()
     local home = this_tab()
     vim.cmd("tabnew")
     local gone = this_tab()
@@ -528,14 +549,14 @@ describe("submit_view redraw and close", function()
     eq(home, this_tab())
     local wins = #vim.api.nvim_list_wins()
     local on, log = recorder()
-    submit_view().new(config()).open(gone, model(), on)
+    submit_view().new(config()).open(gone, model({ body = "typed before" }), on)
     eq({}, log, "nothing is reported while open is still running")
     eq(wins, #vim.api.nvim_list_wins(), "no float was drawn")
     await(function()
       return #log > 0
     end, nil, "the caller learns the view never opened")
     settle()
-    eq({ { "cancel" } }, log, "cancel is reported once")
+    eq({ { "cancel", "typed before" } }, log, "cancel is reported once")
   end)
 
   case("opening again in a closed tab whose view is still recorded reports cancel to each open once", function()
@@ -548,8 +569,8 @@ describe("submit_view redraw and close", function()
     local on, log = recorder()
     sv.open(gone, model(), on)
     settle()
-    eq({ { "cancel" } }, log, "the second open never drew and hears cancel once")
-    eq({ { "cancel" } }, first_log, "the first open's view closed with its tab")
+    eq({ { "cancel", "" } }, log, "the second open never drew and hears cancel once")
+    eq({ { "cancel", "" } }, first_log, "the first open's view closed with its tab")
   end)
 
   case("after the view closed, opening again starts fresh: empty body, Comment chosen", function()

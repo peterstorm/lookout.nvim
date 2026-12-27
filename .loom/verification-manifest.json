@@ -7,16 +7,106 @@
       "scope": "wave",
       "executable": "bun",
       "args": [
-        "scripts/loom-test.ts",
+        "scripts/loom-gate.ts",
+        "suite",
         "--junit",
         ".loom/completion-reports/suite.junit.xml",
         "--all"
       ],
       "cwd": ".",
-      "timeoutMs": 1800000,
+      "timeoutMs": 616848,
       "report": {
         "kind": "required-file",
         "path": ".loom/completion-reports/suite.junit.xml"
+      }
+    },
+    {
+      "id": "project:suite-seed2",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "scripts/loom-gate.ts",
+        "suite-seed2",
+        "--junit",
+        ".loom/completion-reports/suite-seed2.junit.xml",
+        "--all"
+      ],
+      "cwd": ".",
+      "timeoutMs": 624974,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/suite-seed2.junit.xml"
+      }
+    },
+    {
+      "id": "project:latency",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "scripts/loom-gate.ts",
+        "latency",
+        "--junit",
+        ".loom/completion-reports/latency.junit.xml",
+        "tests/acceptance/overlay_latency_spec.lua",
+        "tests/acceptance/review_latency_spec.lua",
+        "tests/acceptance/session_spec.lua"
+      ],
+      "cwd": ".",
+      "timeoutMs": 600000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/latency.junit.xml"
+      }
+    },
+    {
+      "id": "project:repair-regression",
+      "scope": "wave",
+      "executable": "bun",
+      "args": [
+        "scripts/loom-gate.ts",
+        "suite",
+        "--junit",
+        ".loom/completion-reports/repair-regression.junit.xml",
+        "tests/orchestrator/comments_spec.lua",
+        "tests/orchestrator/review_dispatch_spec.lua",
+        "tests/orchestrator/review_pick_spec.lua",
+        "tests/wiring/review_wiring_spec.lua",
+        "tests/acceptance/integrations_spec.lua",
+        "tests/core/gh_parse_spec.lua",
+        "tests/core/gh_query_spec.lua",
+        "tests/core/renames_spec.lua",
+        "tests/orchestrator/placements_spec.lua",
+        "tests/orchestrator/review_state_spec.lua",
+        "tests/matrix/left_positions_spec.lua",
+        "tests/matrix/submit_events_spec.lua",
+        "tests/matrix/stale_work_spec.lua",
+        "tests/shell/object_buf_spec.lua",
+        "tests/async_spec.lua",
+        "tests/init_spec.lua",
+        "tests/orchestrator/object_store_spec.lua",
+        "tests/orchestrator/checkouts_spec.lua",
+        "tests/acceptance/overlay_spec.lua",
+        "tests/orchestrator/session_spec.lua",
+        "tests/matrix/background_notice_spec.lua",
+        "tests/core/inline_spec.lua",
+        "tests/core/threads_spec.lua",
+        "tests/core/review_spec.lua",
+        "tests/shell/file_pane_spec.lua",
+        "tests/acceptance/comments_spec.lua",
+        "tests/acceptance/review_keys_spec.lua",
+        "tests/acceptance/history_spec.lua",
+        "tests/core/refs_spec.lua",
+        "tests/core/gitcmd_spec.lua",
+        "tests/shell/review_keys_spec.lua",
+        "tests/shell/git_spec.lua",
+        "tests/orchestrator/reviewed_spec.lua",
+        "tests/health_spec.lua"
+      ],
+      "cwd": ".",
+      "timeoutMs": 400000,
+      "report": {
+        "kind": "required-file",
+        "path": ".loom/completion-reports/repair-regression.junit.xml"
       }
     }
   ],

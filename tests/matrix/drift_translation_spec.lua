@@ -1,18 +1,33 @@
--- Owned rule (FR-053, SC-001): every line translation through local or head changes uses drift.
--- Owner: lua/lookout/core/drift.lua, the only caller of vim.text.diff / vim.diff.
--- Siblings (one describe each when a row drives them): core/mapping.lua, core/anchor.lua,
--- core/drafts.lua, core/notes.lua, core/inline.lua (pairing, word spans), orchestrator/review.lua (gF),
--- orchestrator/branch_review.lua (viewed marks, notes). Each sibling row drives the SCRIPTS below
--- through its own entry point and checks it agrees with drift.translate_range.
--- Rows here: the owner; core/mapping; core/anchor; core/drafts (place, a line, range and suggestion
--- draft, and through setup: drafts written with the composer on each script's head, a push of its new
--- lines and R in the review panel, AS-045 / AS-046); core/notes (place); core/inline (added and deleted
--- lines, the pairing of a change's lines and their word spans, against drift and drift.word_spans);
--- orchestrator/branch_review (diff, relocations, place, and on_change relocating a note through the
--- drift from the lines it last saw); orchestrator/review (gF, through setup in the CT-5 review world).
+-- Three owned rules:
+--   1. (FR-053, SC-001, INV-2) Every line translation through local or head changes uses drift.
+--      Owner: lua/lookout/core/drift.lua, the only caller of vim.text.diff / vim.diff.
+--   2. (FR-011, INV-3) Every derivation of hunks from two versions of lines goes through drift.changes: as
+--      hunks.from_lines, built on it, or read directly (core/inline.lua).
+--      Owner: lua/lookout/core/drift.lua (changes), and lua/lookout/core/hunks.lua (from_lines).
+--   3. (FR-010, INV-1) Every stored line draft and line note, working-tree notes included, is placed by one
+--      rule, built on drift.translate_range. Owner: lua/lookout/core/placement.lua.
+-- Siblings (one describe each when a row drives them): core/mapping.lua, core/placement.lua,
+-- core/inline.lua (pairing, word spans, its changes), orchestrator/review.lua (gF, placing),
+-- orchestrator/comments.lua (placing), orchestrator/branch_review.lua (diff, on_change's notes),
+-- orchestrator/overlay.lua (marks, peek). Each sibling row drives the SCRIPTS below through its own entry
+-- point and checks it agrees with drift.translate_range, or for a hunk derivation with hunks.from_lines.
+-- Rows here: the owner (translate_range, changes, from_lines); core/mapping; core/placement (relocate; a
+-- line, range and suggestion draft and a commit note through their item drift; place_drafts; a working-tree
+-- note's worktree_relocations and place_worktree_note; and through setup: drafts written with the composer
+-- on each script's head, a push of its new lines and R in the review panel, AS-045 / AS-046); core/inline
+-- (added and deleted lines, the pairing of a change's lines and their word spans, against drift and
+-- drift.word_spans; its deletions and additions are from_lines'); orchestrator/branch_review
+-- (diff is from_lines', and on_change relocating a note through the drift from the lines it last saw);
+-- orchestrator/overlay (marks where drift puts a PR hunk's lines; the peek's diff is from_lines');
+-- orchestrator/review (gF, through setup in the CT-5 review world).
 -- Not covered: branch_review's viewed marks, which take no translation (a mark names a blob, and Review
 -- compares blobs). The catch-all holds each sibling to drift: no file but core/drift.lua reaches
--- vim.text.diff or vim.diff.
+-- vim.text.diff or vim.diff; drift.translate_line is called only by core/inline.lua (what the
+-- pane draws and where it and gF put the cursor);
+-- relocate, relocation and place_* are defined only in core/placement.lua, and core/notes.lua requires no
+-- core/drafts; and no hunk-rebuilding loop remains: no file but core/drift.lua builds a change record, and
+-- no file but core/hunks.lua builds (or renumbers) a hunk record, except core/relay_item.lua, whose
+-- all_added is a root commit's diff: one version of the file, so nothing is derived from two.
 
 local driver = require("support.driver")
 local scan = require("support.source_scan")
@@ -114,182 +129,6 @@ local function reaches_diff(source)
   return false
 end
 
-describe("owner: core/drift", function()
-  for _, script in ipairs(SCRIPTS) do
-    it(script.name .. ": drift.translate_range answers each range", function()
-      local drift = require("lookout.core.drift")
-      local d = drift.compute(script.old, script.new)
-      for _, case in ipairs(script.cases) do
-        eq(case.want, drift.translate_range(d, case.range), vim.inspect(case.range))
-      end
-    end)
-  end
-end)
-
----The PR hunk modifying old lines r of a script.
-local function hunk_over(old, r)
-  return {
-    old_start = r.first,
-    old_count = r.last - r.first + 1,
-    new_start = r.first,
-    new_count = 1,
-    old_lines = vim.list_slice(old, r.first, r.last),
-    new_lines = { "pr" },
-  }
-end
-
-describe("sibling: core/mapping", function()
-  -- same/moved → exact on the range; changed → nearby on it; gone → nearby on the line the deleted
-  -- lines followed, clamped onto line 1. A buffer always has a line, so an emptied file is no case.
-  local MAPPED = { same = "exact", moved = "exact", changed = "nearby" }
-  for _, script in ipairs(SCRIPTS) do
-    if #script.new > 0 then
-      it(script.name .. ": map_hunk agrees with drift.translate_range", function()
-        local drift = require("lookout.core.drift")
-        local mapping = require("lookout.core.mapping")
-        local d = drift.compute(script.old, script.new)
-        for _, case in ipairs(script.cases) do
-          local w = case.want
-          local want = MAPPED[w.kind] and { kind = MAPPED[w.kind], range = w.range }
-            or { kind = "nearby", range = R(math.max(w.near, 1), math.max(w.near, 1)) }
-          eq(want, mapping.map_hunk(hunk_over(script.old, case.range), d), vim.inspect(case.range))
-        end
-      end)
-
-      it(script.name .. ": a pure addition marks the last line drift puts in place of the line it follows", function()
-        local drift = require("lookout.core.drift")
-        local mapping = require("lookout.core.mapping")
-        local d = drift.compute(script.old, script.new)
-        for k = 0, #script.old do
-          local addition = { old_start = k, old_count = 0, new_start = k + 1, new_count = 1, old_lines = {}, new_lines = { "pr" } }
-          local t = k > 0 and drift.translate_range(d, R(k, k))
-          local after = not t and 0 or t.range and t.range.last or t.near
-          eq({ kind = "insert", after = after }, mapping.map_hunk(addition, d), "after line " .. k)
-        end
-      end)
-    end
-  end
-end)
-
----What anchor relocation makes of a translation (AD-6): same → anchored, moved → drifted, both on the
----range drift gives; any changed or gone line → outdated.
----@param t lookout.Translation
----@return lookout.Relocation
-local function relocated(t)
-  local kind = ({ same = "anchored", moved = "drifted" })[t.kind]
-  return kind and { kind = kind, range = t.range } or { kind = "outdated" }
-end
-
-describe("sibling: core/anchor", function()
-  for _, script in ipairs(SCRIPTS) do
-    it(script.name .. ": relocate agrees with drift.translate_range", function()
-      local drift = require("lookout.core.drift")
-      local anchor = require("lookout.core.anchor")
-      local d = drift.compute(script.old, script.new)
-      for _, case in ipairs(script.cases) do
-        eq(relocated(case.want), anchor.relocate(anchor.capture(script.old, case.range), d), vim.inspect(case.range))
-      end
-    end)
-  end
-end)
-
-local SHA = ("c"):rep(40)
-
----A line draft of `kind` on `r` of `old`, written at SHA: `line` and `range` drafts take r as it is, a
----suggestion proposes its own lines back.
----@param kind "line"|"range"|"suggestion"
----@param old string[]
----@param r lookout.LineRange
----@return lookout.LineDraft
-local function draft_on(kind, old, r)
-  local d = { kind = kind, id = "d1", path = "drift/f.txt", side = "RIGHT", commit = SHA, snapshot = vim.list_slice(old, r.first, r.last), body = "b" }
-  if kind == "line" then
-    d.line = r.first
-  else
-    d.range = r
-  end
-  if kind == "suggestion" then
-    d.replacement = vim.list_slice(d.snapshot)
-  end
-  return d
-end
-
-describe("sibling: core/drafts", function()
-  for _, script in ipairs(SCRIPTS) do
-    it(script.name .. ": place agrees with drift.translate_range for a comment and a suggestion on each range", function()
-      local drift = require("lookout.core.drift")
-      local drafts = require("lookout.core.drafts")
-      local d = drift.compute(script.old, script.new)
-      for _, case in ipairs(script.cases) do
-        local r = case.range
-        local want = relocated(drift.translate_range(d, r))
-        eq(relocated(case.want), want, "the script's own answer, " .. vim.inspect(r))
-        for _, kind in ipairs({ r.first == r.last and "line" or "range", "suggestion" }) do
-          local draft = draft_on(kind, script.old, r)
-          eq({ kind = "lines", draft = draft, relocation = want }, drafts.place(draft, { kind = "drift", drift = d }), kind .. " " .. vim.inspect(r))
-        end
-      end
-    end)
-  end
-
-  it("a draft written at the loaded head stands on its own lines; one whose drift could not be read is outdated", function()
-    local drafts = require("lookout.core.drafts")
-    local old = SCRIPTS[1].old
-    for _, r in ipairs({ R(1, 1), R(2, 4) }) do
-      local draft = draft_on(r.first == r.last and "line" or "range", old, r)
-      eq({ kind = "anchored", range = r }, drafts.place(draft, { kind = "head" }).relocation)
-      eq({ kind = "outdated" }, drafts.place(draft, { kind = "unreadable" }).relocation)
-    end
-  end)
-
-  it("place_all hands each line draft the drift of its own side, commit and path", function()
-    local drift = require("lookout.core.drift")
-    local drafts = require("lookout.core.drafts")
-    local script = SCRIPTS[2] -- lines inserted above
-    local d = drift.compute(script.old, script.new)
-    local line = draft_on("line", script.old, R(1, 1))
-    local file = { kind = "file", id = "f1", path = "drift/f.txt", side = "RIGHT", commit = SHA, body = "whole file" }
-    local asked = {}
-    local placed = drafts.place_all({ line, file }, function(side, commit, path)
-      asked[#asked + 1] = { side, commit, path }
-      return { kind = "drift", drift = d }
-    end)
-    eq({ { "RIGHT", SHA, "drift/f.txt" } }, asked, "one drift asked for, the line draft's")
-    eq({ kind = "drifted", range = R(3, 3) }, placed[1].relocation)
-    eq({ kind = "file", draft = file }, placed[2])
-  end)
-end)
-
-describe("sibling: core/notes", function()
-  for _, script in ipairs(SCRIPTS) do
-    it(script.name .. ": place agrees with drift.translate_range", function()
-      local drift = require("lookout.core.drift")
-      local notes = require("lookout.core.notes")
-      local d = drift.compute(script.old, script.new)
-      for _, case in ipairs(script.cases) do
-        local r = case.range
-        local note = { kind = "lines", id = "n1", path = "drift/f.txt", rev = { kind = "commit", sha = SHA }, range = r, snapshot = vim.list_slice(script.old, r.first, r.last), body = "b" }
-        eq({ kind = "lines", note = note, relocation = relocated(case.want) }, notes.place(note, { kind = "drift", drift = d }), vim.inspect(r))
-      end
-    end)
-  end
-end)
-
----Scripts whose changes rewrite lines in place, so core/inline pairs base and head lines and marks the
----changed words.
-local WORD_SCRIPTS = {
-  {
-    name = "words rewritten in two lines",
-    old = { "local a = 1", "local b = 2", "return a + b" },
-    new = { "local a = 10", "local bb = 2", "return a + b" },
-  },
-  {
-    name = "more head lines than base lines in a change",
-    old = { "x", "call(one)", "y" },
-    new = { "x", "call(two)", "call(three)", "y" },
-  },
-}
-
 ---What drift answers for base -> head: the numbers of the head lines no kept base line lands on (added),
 ---and the base lines drift does not keep (deleted), in order.
 ---@param old string[]
@@ -316,6 +155,229 @@ local function from_drift(old, new)
   end
   return added, deleted
 end
+
+---The lines before a -U0 hunk side: a side with no lines names the line it follows, else its first line.
+---@param start integer
+---@param count integer
+---@return integer
+local function lines_before(start, count)
+  return count == 0 and start or start - 1
+end
+
+describe("owner: core/drift", function()
+  for _, script in ipairs(SCRIPTS) do
+    it(script.name .. ": drift.translate_range answers each range", function()
+      local drift = require("lookout.core.drift")
+      local d = drift.compute(script.old, script.new)
+      for _, case in ipairs(script.cases) do
+        eq(case.want, drift.translate_range(d, case.range), vim.inspect(case.range))
+      end
+    end)
+
+    it(script.name .. ": drift.changes holds exactly the old lines translate_range does not keep", function()
+      local drift = require("lookout.core.drift")
+      local d = drift.compute(script.old, script.new)
+      local inside = {}
+      for _, c in ipairs(drift.changes(d)) do
+        for n = c.old_before + 1, c.old_before + c.old_count do
+          inside[n] = true
+        end
+      end
+      for n = 1, #script.old do
+        local t = drift.translate_range(d, R(n, n))
+        eq(t.kind ~= "same" and t.kind ~= "moved", inside[n] == true, "line " .. n)
+      end
+    end)
+
+    it(script.name .. ": hunks.from_lines removes exactly the lines drift does not keep and adds the ones it brings in, each side numbered", function()
+      local hunks = require("lookout.core.hunks")
+      local added, removed = from_drift(script.old, script.new)
+      local brought = vim.tbl_map(function(k)
+        return script.new[k]
+      end, added)
+      local old_lines, new_lines = {}, {}
+      for _, h in ipairs(hunks.from_lines(script.old, script.new)) do
+        vim.list_extend(old_lines, h.old_lines)
+        vim.list_extend(new_lines, h.new_lines)
+        local old_before, new_before = lines_before(h.old_start, h.old_count), lines_before(h.new_start, h.new_count)
+        eq(h.old_lines, vim.list_slice(script.old, old_before + 1, old_before + h.old_count), "old side numbered")
+        eq(h.new_lines, vim.list_slice(script.new, new_before + 1, new_before + h.new_count), "new side numbered")
+      end
+      eq(removed, old_lines)
+      eq(brought, new_lines)
+    end)
+  end
+end)
+
+---The PR hunk modifying old lines r of a script.
+local function hunk_over(old, r)
+  return {
+    old_start = r.first,
+    old_count = r.last - r.first + 1,
+    new_start = r.first,
+    new_count = 1,
+    old_lines = vim.list_slice(old, r.first, r.last),
+    new_lines = { "pr" },
+  }
+end
+
+local MAPPED = { same = "exact", moved = "exact", changed = "nearby" }
+
+---Where a PR hunk's old lines map, from drift's translation of them: same/moved → exact on the range;
+---changed → nearby on it; gone → nearby on the line the deleted lines followed, clamped onto line 1.
+---@param t lookout.Translation
+---@return lookout.Mapping
+local function mapped(t)
+  return MAPPED[t.kind] and { kind = MAPPED[t.kind], range = t.range }
+    or { kind = "nearby", range = R(math.max(t.near, 1), math.max(t.near, 1)) }
+end
+
+describe("sibling: core/mapping", function()
+  -- A buffer always has a line, so an emptied file is no case.
+  for _, script in ipairs(SCRIPTS) do
+    if #script.new > 0 then
+      it(script.name .. ": map_hunk agrees with drift.translate_range", function()
+        local drift = require("lookout.core.drift")
+        local mapping = require("lookout.core.mapping")
+        local d = drift.compute(script.old, script.new)
+        for _, case in ipairs(script.cases) do
+          eq(mapped(case.want), mapping.map_hunk(hunk_over(script.old, case.range), d), vim.inspect(case.range))
+        end
+      end)
+
+      it(script.name .. ": a pure addition marks the last line drift puts in place of the line it follows", function()
+        local drift = require("lookout.core.drift")
+        local mapping = require("lookout.core.mapping")
+        local d = drift.compute(script.old, script.new)
+        for k = 0, #script.old do
+          local addition = { old_start = k, old_count = 0, new_start = k + 1, new_count = 1, old_lines = {}, new_lines = { "pr" } }
+          local t = k > 0 and drift.translate_range(d, R(k, k))
+          local after = not t and 0 or t.range and t.range.last or t.near
+          eq({ kind = "insert", after = after }, mapping.map_hunk(addition, d), "after line " .. k)
+        end
+      end)
+    end
+  end
+end)
+
+---What anchor relocation makes of a translation (AD-6): same → anchored, moved → drifted, both on the
+---range drift gives; any changed or gone line → outdated.
+---@param t lookout.Translation
+---@return lookout.Relocation
+local function relocated(t)
+  local kind = ({ same = "anchored", moved = "drifted" })[t.kind]
+  return kind and { kind = kind, range = t.range } or { kind = "outdated", cause = "changed" }
+end
+
+describe("sibling: core/placement (anchors)", function()
+  for _, script in ipairs(SCRIPTS) do
+    it(script.name .. ": relocate agrees with drift.translate_range", function()
+      local drift = require("lookout.core.drift")
+      local placement = require("lookout.core.placement")
+      local d = drift.compute(script.old, script.new)
+      for _, case in ipairs(script.cases) do
+        eq(relocated(case.want), placement.relocate(placement.capture(script.old, case.range), d), vim.inspect(case.range))
+      end
+    end)
+  end
+end)
+
+local SHA = ("c"):rep(40)
+
+---A line draft of `kind` on `r` of `old`, written at SHA: `line` and `range` drafts take r as it is, a
+---suggestion proposes its own lines back.
+---@param kind "line"|"range"|"suggestion"
+---@param old string[]
+---@param r lookout.LineRange
+---@return lookout.LineDraft
+local function draft_on(kind, old, r)
+  local d = { kind = kind, id = "d1", path = "drift/f.txt", side = "RIGHT", commit = SHA, snapshot = vim.list_slice(old, r.first, r.last), body = "b" }
+  if kind == "line" then
+    d.line = r.first
+  else
+    d.range = r
+  end
+  if kind == "suggestion" then
+    d.replacement = vim.list_slice(d.snapshot)
+  end
+  return d
+end
+
+describe("sibling: core/placement (drafts)", function()
+  for _, script in ipairs(SCRIPTS) do
+    it(script.name .. ": place_line_draft agrees with drift.translate_range for a comment and a suggestion on each range", function()
+      local drift = require("lookout.core.drift")
+      local placement = require("lookout.core.placement")
+      local d = drift.compute(script.old, script.new)
+      for _, case in ipairs(script.cases) do
+        local r = case.range
+        local want = relocated(drift.translate_range(d, r))
+        eq(relocated(case.want), want, "the script's own answer, " .. vim.inspect(r))
+        for _, kind in ipairs({ r.first == r.last and "line" or "range", "suggestion" }) do
+          local draft = draft_on(kind, script.old, r)
+          eq({ kind = "lines", draft = draft, relocation = want }, placement.place_line_draft(draft, { kind = "drift", drift = d }), kind .. " " .. vim.inspect(r))
+        end
+      end
+    end)
+  end
+
+  it("a draft written at the loaded head stands on its own lines; one whose drift could not be read is outdated", function()
+    local placement = require("lookout.core.placement")
+    local old = SCRIPTS[1].old
+    for _, r in ipairs({ R(1, 1), R(2, 4) }) do
+      local draft = draft_on(r.first == r.last and "line" or "range", old, r)
+      eq({ kind = "anchored", range = r }, placement.place_line_draft(draft, { kind = "head" }).relocation)
+      eq({ kind = "outdated", cause = "unreadable" }, placement.place_line_draft(draft, { kind = "unreadable" }).relocation)
+    end
+  end)
+
+  it("place_drafts hands each line draft the drift of its own side, commit and path", function()
+    local drift = require("lookout.core.drift")
+    local placement = require("lookout.core.placement")
+    local script = SCRIPTS[2] -- lines inserted above
+    local d = drift.compute(script.old, script.new)
+    local line = draft_on("line", script.old, R(1, 1))
+    local file = { kind = "file", id = "f1", path = "drift/f.txt", side = "RIGHT", commit = SHA, body = "whole file" }
+    local asked = {}
+    local placed = placement.place_drafts({ line, file }, function(side, commit, path)
+      asked[#asked + 1] = { side, commit, path }
+      return { kind = "drift", drift = d }
+    end)
+    eq({ { "RIGHT", SHA, "drift/f.txt" } }, asked, "one drift asked for, the line draft's")
+    eq({ kind = "drifted", range = R(3, 3) }, placed[1].relocation)
+    eq({ kind = "file", draft = file }, placed[2])
+  end)
+end)
+
+describe("sibling: core/placement (notes)", function()
+  for _, script in ipairs(SCRIPTS) do
+    it(script.name .. ": place_line_note agrees with drift.translate_range", function()
+      local drift = require("lookout.core.drift")
+      local placement = require("lookout.core.placement")
+      local d = drift.compute(script.old, script.new)
+      for _, case in ipairs(script.cases) do
+        local r = case.range
+        local note = { kind = "lines", id = "n1", path = "drift/f.txt", rev = { kind = "commit", sha = SHA }, range = r, snapshot = vim.list_slice(script.old, r.first, r.last), body = "b" }
+        eq({ kind = "lines", note = note, relocation = relocated(case.want) }, placement.place_line_note(note, { kind = "drift", drift = d }), vim.inspect(r))
+      end
+    end)
+  end
+end)
+
+---Scripts whose changes rewrite lines in place, so core/inline pairs base and head lines and marks the
+---changed words.
+local WORD_SCRIPTS = {
+  {
+    name = "words rewritten in two lines",
+    old = { "local a = 1", "local b = 2", "return a + b" },
+    new = { "local a = 10", "local bb = 2", "return a + b" },
+  },
+  {
+    name = "more head lines than base lines in a change",
+    old = { "x", "call(one)", "y" },
+    new = { "x", "call(two)", "call(three)", "y" },
+  },
+}
 
 describe("sibling: core/inline", function()
   local scripts = vim.list_extend(vim.list_slice(SCRIPTS), WORD_SCRIPTS)
@@ -351,6 +413,24 @@ describe("sibling: core/inline", function()
       end
       eq(words, r.words, "each paired head line's changed words")
     end)
+
+    it(script.name .. ": render draws hunks.from_lines' hunks: each one's base lines above the head line after it, its head lines added", function()
+      local hunks = require("lookout.core.hunks")
+      local inline = require("lookout.core.inline")
+      local virt_lines, added = {}, {}
+      for _, h in ipairs(hunks.from_lines(script.old, script.new)) do
+        local new_before = lines_before(h.new_start, h.new_count)
+        if h.old_count > 0 then
+          virt_lines[#virt_lines + 1] = { above = new_before + 1, lines = h.old_lines }
+        end
+        for k = 1, h.new_count do
+          added[#added + 1] = new_before + k
+        end
+      end
+      local r = inline.render(script.old, script.new)
+      eq(virt_lines, r.virt_lines)
+      eq(added, r.added)
+    end)
   end
 
   it("the word scripts pair lines and mark words, so the rows above test the pairing", function()
@@ -360,68 +440,73 @@ describe("sibling: core/inline", function()
   end)
 end)
 
-describe("sibling: orchestrator/branch_review", function()
-  local PATH = "drift/f.txt"
-  local result = require("lookout.core.result")
+local NOTE_PATH = "drift/f.txt"
 
-  ---A worktree lines note on `r` of `old`.
-  local function note_on(id, old, r)
-    return { kind = "lines", id = id, path = PATH, rev = { kind = "worktree" }, range = r, snapshot = vim.list_slice(old, r.first, r.last), body = id }
+---A worktree lines note on `r` of `old`.
+local function note_on(id, old, r)
+  return { kind = "lines", id = id, path = NOTE_PATH, rev = { kind = "worktree" }, range = r, snapshot = vim.list_slice(old, r.first, r.last), body = id }
+end
+
+---A review document holding a note on each of the script's ranges, and the notes by id.
+local function doc_of(script)
+  local doc, by_id = { notes = {} }, {}
+  for i, case in ipairs(script.cases) do
+    local id = ("n%d"):format(i)
+    by_id[id] = note_on(id, script.old, case.range)
+    doc.notes[id] = { rev = "r1", at = 0, deleted = false, value = by_id[id] }
   end
+  return doc, by_id
+end
 
-  ---A review document holding a note on each of the script's ranges, and the notes by id.
-  local function doc_of(script)
-    local doc, by_id = { notes = {} }, {}
-    for i, case in ipairs(script.cases) do
+---The put_notes drift asks for: each note drift moves, at drift's range, in id order.
+local function moves(script, by_id)
+  local drift = require("lookout.core.drift")
+  local d = drift.compute(script.old, script.new)
+  local out = {}
+  for i, case in ipairs(script.cases) do
+    local t = drift.translate_range(d, case.range)
+    if t.kind == "moved" then
       local id = ("n%d"):format(i)
-      by_id[id] = note_on(id, script.old, case.range)
-      doc.notes[id] = { rev = "r1", at = 0, deleted = false, value = by_id[id] }
+      out[#out + 1] = { kind = "put_note", note = vim.tbl_extend("force", by_id[id], { range = t.range }) }
     end
-    return doc, by_id
   end
+  return out
+end
 
-  ---The put_notes drift asks for: each note drift moves, at drift's range, in id order.
-  local function moves(script, by_id)
-    local drift = require("lookout.core.drift")
-    local d = drift.compute(script.old, script.new)
-    local out = {}
-    for i, case in ipairs(script.cases) do
-      local t = drift.translate_range(d, case.range)
-      if t.kind == "moved" then
-        local id = ("n%d"):format(i)
-        out[#out + 1] = { kind = "put_note", note = vim.tbl_extend("force", by_id[id], { range = t.range }) }
-      end
-    end
-    return out
-  end
-
+describe("sibling: core/placement (working-tree notes)", function()
   for _, script in ipairs(SCRIPTS) do
-    it(script.name .. ": diff's hunks remove exactly the lines drift does not keep, and add the ones it brings in", function()
-      local branch_review = require("lookout.orchestrator.branch_review")
-      local added, removed = from_drift(script.old, script.new)
-      local brought = vim.tbl_map(function(k)
-        return script.new[k]
-      end, added)
-      local diff = branch_review.diff(PATH, script.old, script.new)
-      local old_lines, new_lines = {}, {}
-      for _, h in ipairs(diff.hunks) do
-        vim.list_extend(old_lines, h.old_lines)
-        vim.list_extend(new_lines, h.new_lines)
-        if h.old_count > 0 then
-          eq(h.old_lines, vim.list_slice(script.old, h.old_start, h.old_start + h.old_count - 1), "old side numbered")
-        end
-        if h.new_count > 0 then
-          eq(h.new_lines, vim.list_slice(script.new, h.new_start, h.new_start + h.new_count - 1), "new side numbered")
-        end
-      end
-      eq(removed, old_lines)
-      eq(brought, new_lines)
+    it(script.name .. ": worktree_relocations moves each note drift moves, to drift's range, and no other, the old lines seen or not", function()
+      local placement = require("lookout.core.placement")
+      local doc, by_id = doc_of(script)
+      eq(moves(script, by_id), placement.worktree_relocations(doc, NOTE_PATH, nil, script.new))
+      eq(moves(script, by_id), placement.worktree_relocations(doc, NOTE_PATH, script.old, script.new))
     end)
 
-    it(script.name .. ": relocations moves each note drift moves, to drift's range, and no other", function()
+    it(script.name .. ": place_worktree_note stands a relocated note on drift's range, and an unmoved one where it was; changed or gone, outdated", function()
+      local drift = require("lookout.core.drift")
+      local placement = require("lookout.core.placement")
+      local d = drift.compute(script.old, script.new)
+      for i, case in ipairs(script.cases) do
+        local t = drift.translate_range(d, case.range)
+        local n = note_on(("n%d"):format(i), script.old, case.range)
+        if t.kind == "moved" then
+          n.range = t.range -- where worktree_relocations puts it
+        end
+        eq(relocated(t), placement.place_worktree_note(n, script.new, case.range).relocation, vim.inspect(case.range))
+      end
+    end)
+  end
+end)
+
+describe("sibling: orchestrator/branch_review", function()
+  local PATH = NOTE_PATH
+  local result = require("lookout.core.result")
+
+  for _, script in ipairs(SCRIPTS) do
+    it(script.name .. ": diff's hunks are hunks.from_lines' from the merge base to the buffer", function()
       local branch_review = require("lookout.orchestrator.branch_review")
-      local doc, by_id = doc_of(script)
-      eq(moves(script, by_id), branch_review.relocations(doc, PATH, script.new))
+      local hunks = require("lookout.core.hunks")
+      eq(hunks.from_lines(script.old, script.new), branch_review.diff(PATH, script.old, script.new).hunks)
     end)
 
     it(script.name .. ": on_change, having seen the old lines, relocates notes through the drift to the new ones", function()
@@ -447,28 +532,127 @@ describe("sibling: orchestrator/branch_review", function()
       eq({ ok = true, value = { diff = branch_review.diff(PATH, script.old, script.old), changes = {} } }, answers[1], "nothing moved yet")
       eq({ ok = true, value = { diff = branch_review.diff(PATH, script.old, script.new), changes = moves(script, by_id) } }, answers[2])
     end)
+  end
+end)
 
-    it(script.name .. ": place stands a relocated note on drift's range, and an unmoved one where it was; changed or gone, outdated", function()
-      local drift = require("lookout.core.drift")
-      local branch_review = require("lookout.orchestrator.branch_review")
-      local d = drift.compute(script.old, script.new)
-      for i, case in ipairs(script.cases) do
-        local t = drift.translate_range(d, case.range)
-        local n = note_on(("n%d"):format(i), script.old, case.range)
-        if t.kind == "moved" then
-          n.range = t.range -- where relocations put it
+-- orchestrator/overlay through Overlay.new over plain fakes: one PR (#1) whose hunk in the file is the
+-- given one over the given merge-base lines, and one buffer holding the given lines.
+describe("sibling: orchestrator/overlay", function()
+  local PATH = "drift/f.txt"
+  local NOW = 1765411200
+  local config = require("lookout.core.config")
+  local results = require("support.results")
+
+  ---The Overlay entered on a buffer of `lines`, and what it drew there.
+  ---@param base string[]
+  ---@param lines string[]
+  ---@param h lookout.PrHunk
+  ---@return lookout.OverlayOrchestrator, lookout.Overlay
+  local function overlay_on(base, lines, h)
+    local pr = {
+      number = 1,
+      title = "t",
+      author = { kind = "user", login = "u" },
+      is_draft = false,
+      head_ref = "feature",
+      head_oid = results.sha(1),
+      base_ref = "main",
+      updated_at = NOW,
+      review_requested = false,
+      viewer_is_author = false,
+      files = { { path = PATH, additions = h.new_count, deletions = h.old_count } },
+      files_truncated = false,
+    }
+    local session = {}
+    function session:index_state()
+      return { kind = "fresh", index = { prs = { pr }, total_open = 1, shown = 1 }, at = NOW, tried_at = NOW }
+    end
+    function session:facts()
+      return {
+        head = { kind = "branch", name = "main", oid = results.sha(50) },
+        default_branch = "main",
+        github = { reason = "origin", repo = { host = "github.com", owner = "o", name = "r" }, fetch = { kind = "remote", remote = "origin" } },
+      }
+    end
+    function session:on_refreshed()
+      return function() end
+    end
+    local cache = {}
+    function cache:hunks(_, _, cb)
+      cb(results.ok({ merge_base = results.sha(100), diff = { path = PATH, status = "M", binary = false, hunks = { h } }, base_lines = base }))
+    end
+    local drawn
+    local overlay = require("lookout.orchestrator.overlay").new(session, cache, {
+      view = {
+        draw = function(_, ov)
+          drawn = ov
+        end,
+        clear = function() end,
+      },
+      snapshot = function(bufnr)
+        return { bufnr = bufnr, path = PATH, lines = vim.list_slice(lines), changedtick = 1 }
+      end,
+      config = assert(config.parse({}).value),
+      now = function()
+        return NOW
+      end,
+      labels = function()
+        return true
+      end,
+      log = function() end,
+    })
+    overlay:buf_enter(1)
+    return overlay, assert(drawn, "the overlay drew the buffer")
+  end
+
+  for _, script in ipairs(SCRIPTS) do
+    if #script.new > 0 then
+      it(script.name .. ": marks a PR hunk's lines where drift.translate_range puts them", function()
+        for _, case in ipairs(script.cases) do
+          local m = mapped(case.want)
+          local want = {}
+          for line = m.range.first, m.range.last do
+            want[#want + 1] = { line = line, kind = m.kind, pr = 1, style = "open" }
+          end
+          local _, drawn = overlay_on(script.old, script.new, hunk_over(script.old, case.range))
+          eq(want, drawn.marks, vim.inspect(case.range))
         end
-        eq(relocated(t), branch_review.place(n, script.new, case.range).relocation, vim.inspect(case.range))
+      end)
+    end
+
+    it(script.name .. ": the peek diffs the PR's version against the buffer by hunks.from_lines, numbered past a line above", function()
+      local hunks = require("lookout.core.hunks")
+      -- the PR rewrites the whole file to the script's new lines; the buffer is its old lines under a new
+      -- first line, so the old side is numbered one line down
+      local rewrite = {
+        old_start = 1,
+        old_count = #script.old,
+        new_start = #script.new == 0 and 0 or 1,
+        new_count = #script.new,
+        old_lines = script.old,
+        new_lines = script.new,
+      }
+      local overlay = overlay_on(script.old, vim.list_extend({ "-- top" }, script.old), rewrite)
+      local want = {}
+      for _, h in ipairs(hunks.from_lines(script.old, script.new)) do
+        want[#want + 1] = ("@@ -%d,%d +%d,%d @@"):format(h.old_start + 1, h.old_count, h.new_start, h.new_count)
+        for _, l in ipairs(h.old_lines) do
+          want[#want + 1] = "-" .. l
+        end
+        for _, l in ipairs(h.new_lines) do
+          want[#want + 1] = "+" .. l
+        end
       end
+      eq(want, assert(overlay:peek(1, 2, 1)).diff)
     end)
   end
 end)
 
--- core/drafts through setup (AS-045, AS-046): each script's old lines are a file of PR #142's head; a
+-- core/placement through setup (AS-045, AS-046): each script's old lines are a file of PR #142's head; a
 -- draft is written with the composer on each of its ranges; a push makes the file the script's new lines
 -- and R in the panel reloads the review. Each draft whose lines drift keeps stays pending on drift's
 -- range (↷ when moved); each whose lines changed or went is outdated, quoting the code it was written on.
-describe("sibling: core/drafts through setup (orchestrator/comments placing drafts at R)", function()
+describe("sibling: core/placement through setup (Review and Comments placing drafts at R)", function()
   local world = require("support.world")
   local rw = require("acceptance.support.review_world")
   local cw = require("acceptance.support.comments_world")
@@ -716,5 +900,133 @@ describe("catch-all", function()
       return rel ~= owner and reaches_diff(scan.read(rel))
     end, files)
     eq({}, offenders)
+  end)
+
+  it("drift.translate_line is called only by core/inline.lua (the pane's marks and line, and gF's)", function()
+    local owner, pane = "lua/lookout/core/drift.lua", "lua/lookout/core/inline.lua"
+    local function calls(src)
+      return scan.code_hits(src, { "%f[%w_]translate_line%f[^%w_]" })
+    end
+    truthy(#calls(scan.read(pane)) > 0, pane .. " no longer translates lines through drift")
+    eq({}, scan.offenders(scan.shipped_lua(), { [owner] = true, [pane] = true }, calls))
+  end)
+
+  ---Patterns for a definition of the function `name` (a Lua pattern): `function name(`,
+  ---`function M.name(`, `name = function` and `["name"] = function`.
+  ---@param name string
+  ---@return string[]
+  local function defined(name)
+    return {
+      "%f[%w_]function%s+[%w_.:]-%f[%w_]" .. name .. "%f[^%w_]%s*%(",
+      "%f[%w_]" .. name .. "%s*=%s*function%f[^%w_]",
+      "%[%s*[\"']" .. name .. "[\"']%s*%]%s*=%s*function%f[^%w_]",
+    }
+  end
+
+  ---The placement rule's functions (INV-1).
+  local PLACEMENT_DEFINITIONS = {}
+  for _, name in ipairs({ "relocate", "relocation", "place_[%w_]+" }) do
+    vim.list_extend(PLACEMENT_DEFINITIONS, defined(name))
+  end
+
+  it("recognises each way of defining a placement function, and not a call, a field or another name", function()
+    for _, hit in ipairs({
+      "function M.relocate(a, d)",
+      "local function relocation(a, at)",
+      "function placement:place_line_note(n)",
+      "M.place_drafts = function(drafts)",
+      "{ place_file_note = function(n) end }",
+      "M['relocate'] = function() end",
+    }) do
+      truthy(#scan.code_hits(hit, PLACEMENT_DEFINITIONS) > 0, "missed: " .. hit)
+    end
+    for _, miss in ipairs({
+      "placement.relocate(a, d)",
+      "local r = placement.place_line_note(n, at)",
+      "{ kind = 'lines', relocation = M.relocation(a, at) }",
+      "local function apply_relocations(t)",
+      "local function relocated(t)",
+      "local function in_place_of(t)",
+      "-- function M.relocate(a, d)",
+    }) do
+      eq({}, scan.code_hits(miss, PLACEMENT_DEFINITIONS), "false alarm: " .. miss)
+    end
+  end)
+
+  it("INV-1: relocate, relocation and place_* are defined only in core/placement.lua", function()
+    local owner = "lua/lookout/core/placement.lua"
+    local function defines(src)
+      return scan.code_hits(src, PLACEMENT_DEFINITIONS)
+    end
+    for _, name in ipairs({
+      "relocate", "relocation", "place_file_draft", "place_line_draft", "place_drafts",
+      "place_file_note", "place_line_note", "place_worktree_note",
+    }) do
+      eq(1, #scan.code_hits(scan.read(owner), defined(name)), owner .. " defines " .. name)
+    end
+    -- core/store_merge.lua's place_of names the path and line a lost item's message quotes: it places nothing.
+    local offenders = vim.tbl_filter(function(hit)
+      return not hit:find("^lua/lookout/core/store_merge%.lua line %d+: function place_of%($")
+    end, scan.offenders(scan.shipped_lua(), { [owner] = true }, defines))
+    eq({}, offenders)
+  end)
+
+  it("INV-1: core/notes.lua requires no core/drafts", function()
+    local patterns = scan.require_patterns("lookout.core.drafts")
+    truthy(#scan.code_hits(scan.read("lua/lookout/orchestrator/comments.lua"), patterns) > 0, "the scan finds a require of core/drafts")
+    eq({}, scan.code_hits(scan.read("lua/lookout/core/notes.lua"), patterns))
+  end)
+
+  ---Patterns for any of `fields` written in a table constructor.
+  ---@param fields string[]
+  ---@return string[]
+  local function built(fields)
+    return vim.tbl_map(function(field)
+      return "[{,;]%s*" .. field .. "%s*=%f[^=]"
+    end, fields)
+  end
+
+  ---The fields of a change record: drift's old_before/new_before, the overlay's former old_first/new_first.
+  local CHANGE_FIELDS = built({ "old_before", "new_before", "old_first", "new_first" })
+
+  ---The fields that number a hunk record (lookout.PrHunk), as branch_review's former loop built them.
+  local HUNK_FIELDS = built({ "old_start", "new_start" })
+
+  it("recognises a change record being built, and not one being read", function()
+    for _, hit in ipairs({ "x = { old_before = 1 }", "{ a = 1, new_before = j }", "{\n  old_first = i;" }) do
+      truthy(#scan.code_hits(hit, CHANGE_FIELDS) > 0, "missed: " .. hit)
+    end
+    for _, miss in ipairs({ "c.old_before == 0", "{ c.old_before + 1 }", "local old_first = i", "-- { old_before = 1 }", "{ old_before == 1 }" }) do
+      eq({}, scan.code_hits(miss, CHANGE_FIELDS), "false alarm: " .. miss)
+    end
+  end)
+
+  it("no hunk-rebuilding loop remains: no file but core/drift.lua builds a change record", function()
+    local owner = "lua/lookout/core/drift.lua"
+    local function builds(src)
+      return scan.code_hits(src, CHANGE_FIELDS)
+    end
+    truthy(#builds(scan.read(owner)) > 0, owner .. " no longer builds its changes")
+    eq({}, scan.offenders(scan.shipped_lua(), { [owner] = true }, builds))
+  end)
+
+  it("recognises a hunk record being built or renumbered, and not one being read", function()
+    for _, hit in ipairs({ "{ old_start = 1 }", "tbl_extend('force', c, { old_start = b + c.old_start })", "{\n  new_start = j," }) do
+      truthy(#scan.code_hits(hit, HUNK_FIELDS) > 0, "missed: " .. hit)
+    end
+    for _, miss in ipairs({ "h.old_start == 0", "{ h.new_start - 1 }", "local old_start = 1", "-- { new_start = 1 }" }) do
+      eq({}, scan.code_hits(miss, HUNK_FIELDS), "false alarm: " .. miss)
+    end
+  end)
+
+  -- core/relay_item.lua is exempt: its all_added is a root commit's diff. A root commit has no earlier
+  -- version of the file, so there are no two versions to derive hunks from.
+  it("no hunk is derived or renumbered outside core/hunks.lua: no other file builds a hunk record", function()
+    local owner = "lua/lookout/core/hunks.lua"
+    local function builds(src)
+      return scan.code_hits(src, HUNK_FIELDS)
+    end
+    truthy(#builds(scan.read(owner)) > 0, owner .. " no longer builds its hunks")
+    eq({}, scan.offenders(scan.shipped_lua(), { [owner] = true, ["lua/lookout/core/relay_item.lua"] = true }, builds))
   end)
 end)

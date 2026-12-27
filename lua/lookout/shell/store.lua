@@ -1,7 +1,8 @@
 -- shell/store: the StorePort (types/store.lua, CT-8; AD-4, AD-5, AD-26). The only module that writes
--- files or takes a lock (tests/matrix/store_writes_spec.lua). It locks, reads, parses through
--- core/store_parse, calls the pure core (review_doc.claim/settle, store_merge.merge/lost), writes by
--- tmp + fsync + rename and answers; every rule about what a document holds lives in the core.
+-- files or takes a lock (tests/matrix/store_writes_spec.lua). It locks, reads, decodes, parses through
+-- core/store_parse (parse_review_doc, parse_commit_prs, parse_saved), calls the pure core
+-- (review_doc.claim/settle, store_merge.adopt/merge/overlay), writes by tmp + fsync + rename and
+-- answers; every rule about what a document or a saved-revs file holds lives in the core.
 --
 -- Files, all under <common dir>/lookout/:
 --   reviews/<repo key>/<review key>.json   one per review, shared by every worktree
@@ -9,7 +10,8 @@
 --                                          for up to 2 s; never deleted, never broken: the kernel frees it
 --                                          when the descriptor closes or the holder dies
 --   <file>.<pid>.<hrtime>.tmp              a write in progress, renamed over <file>; never read
---   commit-prs/<repo key>.json             the commit-to-PR cache (FR-104), merged as a union
+--   commit-prs/<repo key>.json             the commit-to-PR cache (FR-104), merged as a union, a commit's
+--                                          lists joined by core/history.join_prs
 --   saved/<repo key>/<writer>/<review key>.json
 --                                          this writer's saved revs (lookout.SavedRevs): what `lost`
 --                                          compares the stored document with, kept on disk so a
@@ -23,8 +25,14 @@
 -- never overwritten: each write to it answers local_failed naming it and the cause. A load of one that is
 -- not this review's document announces that refusal as one line, local_failed{op = "store.load"} through
 -- result.describe (FR-101), once until a load finds the file readable or refused for another cause. It
--- goes through on_lost, the one notification channel StoreOpts gives the store (types/store.lua). A
--- saved-revs file that is not JSON or holds a malformed section or rev is read for what it
+-- goes through on_lost, the one notification channel StoreOpts gives the store (types/store.lua).
+--
+-- A draft or note store_parse drops from a writable review file is left out of the next write to it, so
+-- on_lost also gets one line naming the file (store_parse.describe_unread), once until a read finds the
+-- file with every draft and note readable: from a load while the file can still be copied, from the write
+-- that erased them when that write was the first to find them.
+--
+-- A saved-revs file that is not JSON or holds a malformed section or rev is read for what it
 -- holds; its drops go to on_dropped, and on_lost announces once, as one local_failed{op =
 -- "store.saved_revs"} line naming the file, that lost-edit detection (NFR-023) is weakened for that
 -- review; the load then rewrites the file whole, so a later read has nothing to announce. A saved-revs
@@ -34,6 +42,7 @@
 -- checkout) keep their saved revs apart in memory; the last to write the file wins, which can repeat or
 -- miss a lost-edit line, never an edit.
 
+local history_core = require("lookout.core.history")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 local review_doc = require("lookout.core.review_doc")
@@ -48,9 +57,6 @@ local LOCK_RETRY_MS = 20
 local FILE_MODE = 420 -- 0644
 local DIR_MODE = 493 -- 0755
 local LUANIL = { luanil = { object = true, array = true } }
-
----@type lookout.StoreSection[]
-local SECTIONS = { "drafts", "viewed", "notes", "refused", "submissions" }
 
 -- The lock: flock(2) through LuaJIT ffi ------------------------------------------------------------------------
 
@@ -235,61 +241,6 @@ local function with_lock(path, body, cb)
   attempt()
 end
 
--- Saved revs (NFR-023) -----------------------------------------------------------------------------------------
-
----A saved-revs file, decoded: each section's string id -> string rev entries; anything else is
----reported in `dropped` and left out. A file that is not JSON drops every section, naming the error.
----@param ok boolean     whether the bytes decoded
----@param decoded any    the decoded value, or the decoder's error
----@return lookout.SavedRevs saved
----@return lookout.Dropped[] dropped
-local function parse_saved(ok, decoded)
-  local saved, dropped = {}, {}
-  local whole = (not ok and ("is not JSON: " .. tostring(decoded)))
-    or (type(decoded) ~= "table" and "is not a table of saved revs")
-    or nil
-  local sections = whole and {} or decoded
-  for _, section in ipairs(SECTIONS) do
-    saved[section] = {}
-    local node = sections[section]
-    if whole or (node ~= nil and type(node) ~= "table") then
-      dropped[#dropped + 1] = { kind = "section", section = section, reason = whole or "is not a table of saved revs" }
-    end
-    for id, rev in pairs(type(node) == "table" and node or {}) do
-      if type(id) == "string" and type(rev) == "string" then
-        saved[section][id] = rev
-      else
-        dropped[#dropped + 1] = { kind = "item", section = section, id = tostring(id), reason = "is not a saved rev" }
-      end
-    end
-  end
-  return saved, dropped
-end
-
----`saved` with every entry of `more` laid over it.
----@param saved lookout.SavedRevs
----@param more lookout.SavedRevs
----@return lookout.SavedRevs
-local function overlay(saved, more)
-  local out = {}
-  for _, section in ipairs(SECTIONS) do
-    out[section] = vim.tbl_extend("force", {}, saved[section] or {}, more[section] or {})
-  end
-  return out
-end
-
----The rev each lost entry's winner is stored under: what the writer adopts, so it reports each once.
----@param entries lookout.LostEntry[]
----@return lookout.SavedRevs
-local function winners(entries)
-  local out = {}
-  for _, e in ipairs(entries) do
-    out[e.section] = out[e.section] or {}
-    out[e.section][e.id] = e.item.rev
-  end
-  return out
-end
-
 -- The store -----------------------------------------------------------------------------------------------------
 
 ---@param opts lookout.StoreOpts
@@ -310,6 +261,9 @@ function M.new(opts)
   ---key string -> the refusal last announced for its review file; nil once a load found it readable
   ---@type table<string, string>
   local announced_by_key = {}
+  ---review file -> whether its unread drafts and notes were announced; nil once a read found none
+  ---@type table<string, true>
+  local unread_said = {}
 
   local function stamp()
     return { now = opts.now(), rev_ids = { opts.rev_id() } }
@@ -323,10 +277,10 @@ function M.new(opts)
     end
   end
 
-  ---The review file read: its Loaded and, when that is readonly, the refusal every write to it answers,
-  ---built where the reason is decided.
+  ---The review file read: its Loaded and, when a write to it is allowed, what that write leaves out, else
+  ---the refusal every write to it answers, built where the reason is decided.
   ---@alias lookout.store.Read
-  ---| { loaded: { kind: "writable", doc: lookout.ReviewDoc } }
+  ---| { loaded: { kind: "writable", doc: lookout.ReviewDoc }, dropped: lookout.Dropped[] }
   ---| { loaded: { kind: "readonly", doc: lookout.ReviewDoc, reason: "unparseable" | "newer_schema" }, refusal: string }
 
   ---@param key lookout.ReviewKey
@@ -351,7 +305,7 @@ function M.new(opts)
     if not bytes.ok then
       return bytes
     elseif bytes.value == nil then
-      return result.ok({ loaded = { kind = "writable", doc = review_doc.empty(key) } })
+      return result.ok({ loaded = { kind = "writable", doc = review_doc.empty(key) }, dropped = {} })
     end
     local decoded_ok, decoded = decode(bytes.value)
     if not decoded_ok then
@@ -360,21 +314,37 @@ function M.new(opts)
     local parsed = store_parse.parse_review_doc(decoded)
     if not parsed.ok then
       return unparseable(key, path, parsed.error.detail)
-    elseif not vim.deep_equal(parsed.value.doc.key, key) then
-      return unparseable(key, path, "it holds the review " .. repo.key_string(parsed.value.doc.key))
     end
-    report_dropped(path, parsed.value.dropped)
-    if parsed.value.kind == "newer" then
+    local file = parsed.value --[[@as lookout.ParsedDoc]]
+    if not vim.deep_equal(file.doc.key, key) then
+      return unparseable(key, path, "it holds the review " .. repo.key_string(file.doc.key))
+    end
+    report_dropped(path, file.dropped)
+    if file.kind == "newer" then
       return result.ok({
-        loaded = { kind = "readonly", doc = parsed.value.doc, reason = "newer_schema" },
-        refusal = ("%s was written by a newer lookout (schema %d); it is read-only here"):format(path, parsed.value.schema),
+        loaded = { kind = "readonly", doc = file.doc, reason = "newer_schema" },
+        refusal = ("%s was written by a newer lookout (schema %d); it is read-only here"):format(path, file.schema),
       })
     end
-    return result.ok({ loaded = { kind = "writable", doc = parsed.value.doc } })
+    return result.ok({ loaded = { kind = "writable", doc = file.doc }, dropped = file.dropped })
   end
 
-  ---The review file's document when it may be written, else local_failed{op} with its refusal.
-  ---@return lookout.Result  Result<lookout.ReviewDoc>
+  ---Announces, once until a read finds none, the drafts and notes a read of the writable review file at
+  ---`path` dropped. `erased`: the write that followed the read left them out.
+  ---@param path string
+  ---@param dropped lookout.Dropped[]
+  ---@param erased boolean
+  local function announce_unread(path, dropped, erased)
+    local line = store_parse.describe_unread(path, dropped, erased)
+    if line and not unread_said[path] then
+      opts.on_lost({ line })
+    end
+    unread_said[path] = line and true or nil
+  end
+
+  ---The review file's document and what its read dropped when it may be written, else local_failed{op}
+  ---with its refusal.
+  ---@return lookout.Result  Result<{ doc: lookout.ReviewDoc, dropped: lookout.Dropped[] }>
   local function writable_doc(op, key, path)
     local read = read_doc(key, path)
     if not read.ok then
@@ -382,7 +352,7 @@ function M.new(opts)
     elseif read.value.loaded.kind == "readonly" then
       return failed(op, read.value.refusal)
     end
-    return result.ok(read.value.loaded.doc)
+    return result.ok({ doc = read.value.loaded.doc, dropped = read.value.dropped })
   end
 
   ---@param ks string
@@ -402,9 +372,9 @@ function M.new(opts)
     if not bytes.ok then
       return bytes
     end
-    local saved, dropped = parse_saved(true, {}) -- no file holds no revs
+    local saved, dropped = store_parse.parse_saved(true, {}) -- no file holds no revs
     if bytes.value ~= nil then
-      saved, dropped = parse_saved(decode(bytes.value))
+      saved, dropped = store_parse.parse_saved(decode(bytes.value))
     end
     report_dropped(path, dropped)
     if #dropped > 0 then -- read once per review per store: saved_by_key answers every later call
@@ -458,12 +428,11 @@ function M.new(opts)
       if not fresh.ok then
         return fresh
       end
-      local doc, answer = edit(fresh.value)
-      if doc then
-        local written = write_json(op, path, doc)
-        if not written.ok then
-          return written
-        end
+      local doc, answer = edit(fresh.value.doc)
+      local written = doc and write_json(op, path, doc)
+      announce_unread(path, fresh.value.dropped, written ~= nil and written.ok)
+      if written and not written.ok then
+        return written
       end
       return result.ok(answer)
     end, cb)
@@ -490,16 +459,19 @@ function M.new(opts)
       return cb(read)
     end
     announce_unparseable(ks, read.value)
+    if read.value.dropped then
+      announce_unread(path, read.value.dropped, false)
+    end
     local saved = saved_of(ks)
     if not saved.ok then
       return cb(saved)
     end
-    local lost = store_merge.lost(saved.value, read.value.loaded.doc)
-    local kept = remember(ks, overlay(saved.value, winners(lost)), lost)
+    local adopted = store_merge.adopt(saved.value, read.value.loaded.doc)
+    local kept = remember(ks, adopted.saved, adopted.lost)
     if not kept.ok then
       return cb(kept)
     end
-    cb(result.ok({ loaded = read.value.loaded, lost = lost }))
+    cb(result.ok({ loaded = read.value.loaded, lost = adopted.lost }))
   end
 
   function port.save(key, base, mine, cb)
@@ -513,17 +485,18 @@ function M.new(opts)
       if not saved.ok then
         return saved
       end
-      local lost = store_merge.lost(saved.value, theirs.value)
-      local adopted = overlay(saved.value, winners(lost))
-      local merged = store_merge.merge(base, mine, theirs.value, opts.now())
+      local adopted = store_merge.adopt(saved.value, theirs.value.doc)
+      local merged = store_merge.merge(base, mine, theirs.value.doc, opts.now())
       local written = write_json("store.save", path, merged.doc)
-      local kept = remember(ks, written.ok and overlay(adopted, merged.saved) or adopted, lost)
+      announce_unread(path, theirs.value.dropped, written.ok)
+      local revs = written.ok and store_merge.overlay(adopted.saved, merged.saved) or adopted.saved
+      local kept = remember(ks, revs, adopted.lost)
       if not written.ok then
         return written
       elseif not kept.ok then
         return kept
       end
-      return result.ok({ doc = merged.doc, conflicts = merged.conflicts, lost = lost })
+      return result.ok({ doc = merged.doc, conflicts = merged.conflicts, lost = adopted.lost })
     end, cb)
   end
 
@@ -559,8 +532,9 @@ function M.new(opts)
     if not parsed.ok then
       return failed(op, not_a_file(cache_path, "commit-prs", parsed.error.detail))
     end
-    report_dropped(cache_path, parsed.value.dropped)
-    return result.ok(parsed.value.entries)
+    local cache = parsed.value --[[@as { entries: table<lookout.Sha, lookout.PrRef[]>, dropped: lookout.Dropped[] }]]
+    report_dropped(cache_path, cache.dropped)
+    return result.ok(cache.entries)
   end
 
   function port.commit_prs_get(sha, cb)
@@ -576,10 +550,13 @@ function M.new(opts)
       local entries = cache_entries("commit_prs.put")
       if not entries.ok then
         return entries
-      elseif entries.value[sha] then
-        return result.ok(nil) -- a commit's PRs never change: the first list stored stays
       end
-      local union = vim.tbl_extend("force", {}, entries.value, { [sha] = prs })
+      local stored = entries.value[sha]
+      local joined = history_core.join_prs(stored or {}, prs)
+      if vim.deep_equal(stored, joined) then
+        return result.ok(nil)
+      end
+      local union = vim.tbl_extend("force", {}, entries.value, { [sha] = joined })
       return write_json("commit_prs.put", cache_path, { schema = 1, entries = union })
     end, cb)
   end

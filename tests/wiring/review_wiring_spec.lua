@@ -5,8 +5,9 @@
 -- the tab-scoped :Review commands (worktree, close) acting on the review that owns the current tab (and
 -- answering one line in a tab that holds none), a review tab closed with :tabclose ending its review, gF
 -- opening a new tab, FocusGained reloading the review document, the buf_changed slot reaching a branch
--- review, :Review pick and the default target waiting for the index, private checkouts cleaned up on the
--- Session's refresh (whatever first met the Session) and the ones kept dirty listed through health_deps,
+-- review, :Review pick and the default target waiting for the index (and what the latter opens when it cannot
+-- be read), the marks on a real file that moved on from the PR's head, private checkouts cleaned up on the
+-- Session's refresh (whatever first met the Session) and the ones kept listed through health_deps,
 -- and init's answer to a :Review in a directory whose repository is not chosen.
 --
 -- Triggers are Neovim's own dispatchers (nvim_cmd, nvim_feedkeys "mx", nvim_exec_autocmds), through
@@ -350,11 +351,36 @@ describe("review wiring: private checkouts kept dirty (FR-106)", function()
     close_pr(w)
     refresh(seen)
     local kept = wait_for("the dirty checkout listed", function()
-      local dirs = deps.kept_checkouts(session)
-      return #dirs > 0 and dirs
+      local list = deps.kept_checkouts(session)
+      return #list > 0 and list
     end, WAIT * 2)
-    eq({ vim.uv.fs_realpath(wt.path) }, vim.tbl_map(vim.uv.fs_realpath, kept))
+    eq({ { kind = "uncommitted", dir = vim.uv.fs_realpath(wt.path) } }, kept)
     truthy(private_worktree(w) ~= nil, "kept on disk")
+  end)
+
+  case("FR-106: one with a file you edited in the review and did not write is kept, so `:w` still can; it is listed for that", function()
+    local w = start()
+    local seen = record_refreshes()
+    local buf
+    local wt = private_checkout_left(w, seen, function(dir)
+      buf = vim.fn.bufadd(dir .. "/src/auth.lua")
+      vim.fn.bufload(buf)
+      vim.api.nvim_buf_set_lines(buf, -1, -1, true, { "-- not written yet" })
+    end)
+    local deps = assert(require("lookout").health_deps())
+    local session = assert(deps.session_for(vim.fn.getcwd()))
+    close_pr(w)
+    refresh(seen)
+    local kept = wait_for("the checkout listed", function()
+      local list = deps.kept_checkouts(session)
+      return #list > 0 and list
+    end, WAIT * 2)
+    eq({ { kind = "unsaved", dir = vim.uv.fs_realpath(wt.path) } }, kept)
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent write")
+    end)
+    local lines = vim.fn.readfile(wt.path .. "/src/auth.lua")
+    eq("-- not written yet", lines[#lines])
   end)
 
   case("FR-106: a dirty private checkout of a closed PR left on disk is listed after the first refresh of a Session met only by FocusGained", function()
@@ -371,10 +397,10 @@ describe("review wiring: private checkouts kept dirty (FR-106)", function()
     local deps = assert(require("lookout").health_deps())
     local session = assert(deps.session_for(vim.fn.getcwd()))
     local kept = wait_for("the dirty checkout listed", function()
-      local dirs = deps.kept_checkouts(session)
-      return #dirs > 0 and dirs
+      local list = deps.kept_checkouts(session)
+      return #list > 0 and list
     end, WAIT * 2)
-    eq({ vim.uv.fs_realpath(wt.path) }, vim.tbl_map(vim.uv.fs_realpath, kept))
+    eq({ { kind = "uncommitted", dir = vim.uv.fs_realpath(wt.path) } }, kept)
   end)
 end)
 
@@ -528,6 +554,46 @@ describe("review wiring: the catch-up", function()
   end)
 end)
 
+describe("group.default-target-says: :Review alone when gh cannot read the open PRs", function()
+  case("opens the branch review from git alone and says in one line that the PRs could not be read, and why", function()
+    start({
+      checkout = {},
+      serve = { responses = { [rw.OPS.index] = { { stderr = "error connecting to api.github.com\n", exit = 1, repeats = true } } } },
+    })
+    review()
+    wait_for("the branch's review", function()
+      return rw.panel() ~= nil and rw.find(rw.panel_lines(), "^feature/auth") ~= nil and files_header() ~= nil
+    end, WAIT * 2, messages)
+    local said = vim.tbl_filter(function(m)
+      return m:find("the open PRs could not be read", 1, true) ~= nil
+    end, messages())
+    eq(1, #said, vim.inspect(messages()))
+    truthy(said[1]:find("api.github.com", 1, true) and said[1]:find(":Review <number>", 1, true), said[1])
+  end)
+end)
+
+-- A checked-out PR's real files -------------------------------------------------------------------------------------
+
+describe("review wiring: a real file that moved on from the PR's head", function()
+  case("the PR's added lines are marked where they are now, one a local commit changed is not, and the commit's own lines are not", function()
+    local mine = { "-- mine 1", "-- mine 2", "-- mine 3" }
+    local now = vim.list_extend(vim.list_slice(mine), HEAD)
+    local samesite
+    for i, line in ipairs(now) do
+      if line == 'local samesite = "strict"' then
+        samesite, now[i] = i, 'local samesite = "lax"'
+      end
+    end
+    start({ checkout = { local_commits = { { files = { [AUTH] = now } } } } })
+    rd.open_review("142")
+    local _, buf = shown(AUTH, now)
+    local marked = vim.tbl_filter(function(line)
+      return rw.line_highlighted(buf, line, "DiffAdd")
+    end, { 1, 2, 3, 4, 5, samesite })
+    eq({ 4, 5 }, marked, "the PR's first two lines, below the three of mine")
+  end)
+end)
+
 -- The visual twins of the comment keys -----------------------------------------------------------------------------
 
 ---The buffer-local Visual-mode mapping lookout made for `lhs` in `buf`, or nil.
@@ -568,6 +634,86 @@ describe("review wiring: the comment keys on a visual range", function()
     end)
     eq(nil, visual_map(buf, "<leader>rc"), "<leader>rc unmapped with the review")
     eq(nil, visual_map(buf, "<leader>rS"), "<leader>rS unmapped with the review")
+  end)
+end)
+
+-- What a review leaves in the user's Neovim -----------------------------------------------------------------------
+
+describe("review wiring: the buffers a review shares", function()
+  ---Every extmark of lookout's namespaces in `buf`.
+  local function lookout_marks(buf)
+    local n = 0
+    for name, ns in pairs(vim.api.nvim_get_namespaces()) do
+      if name:find("^lookout") then
+        n = n + #vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {})
+      end
+    end
+    return n
+  end
+
+  for how, close in pairs({
+    [":Review close"] = function()
+      review("close")
+    end,
+    [":tabclose"] = function()
+      vim.api.nvim_cmd({ cmd = "tabclose" }, {})
+    end,
+  }) do
+    case(("AS-033: %s leaves no highlight, deleted line, sign, fold or window option of the review in the checked-out file"):format(how), function()
+      local w = start({ checkout = {} })
+      local signcolumn = vim.wo.signcolumn
+      open_review()
+      local _, buf = open_file(AUTH, HEAD)
+      eq(w:path(AUTH), rw.buf_path(buf), "the real file")
+      truthy(lookout_marks(buf) > 0, "drawn while the review shows it")
+      close()
+      wait_for("no review panel", function()
+        return rw.panel() == nil
+      end)
+      settle(300)
+      eq(0, lookout_marks(buf))
+      vim.api.nvim_win_set_buf(0, buf)
+      eq({ signcolumn, -1 }, { vim.wo.signcolumn, vim.fn.foldclosed(1) })
+    end)
+  end
+
+  case("AS-033: two worktrees' reviews of one PR share its buffers, and each tab's keys stay its own when the other closes", function()
+    local w = start()
+    local wt = assert(vim.uv.fs_realpath(w.repo:add_worktree("second", "main").dir))
+    require("lookout").setup(w:setup_opts({ repos = { [wt] = rw.SLUG } }))
+    local first = open_review("142")
+    local _, buf = shown(AUTH, HEAD)
+    vim.cmd("$tabnew")
+    vim.cmd.tcd(vim.fn.fnameescape(wt))
+    local second = open_review("142")
+    truthy(second ~= first, "a second review tab")
+    local _, again = shown(AUTH, HEAD)
+    eq(buf, again, "one buffer for both tabs")
+
+    local function next_file_moves(tab, other)
+      vim.api.nvim_set_current_tabpage(tab)
+      local win = shown(AUTH, HEAD)
+      vim.api.nvim_set_current_win(win)
+      press("]f")
+      wait_for("the pane of the pressed tab to move on", function()
+        local _, now = rw.pane()
+        return now ~= nil and now ~= buf
+      end)
+      if other then
+        vim.api.nvim_set_current_tabpage(other)
+        shown(AUTH, HEAD) -- the other tab's pane did not move
+      end
+    end
+    next_file_moves(first, second)
+    vim.api.nvim_set_current_tabpage(first)
+    open_file(AUTH, HEAD)
+    vim.api.nvim_set_current_tabpage(second)
+    review("close")
+    wait_for("the second review closed", function()
+      return not vim.api.nvim_tabpage_is_valid(second)
+    end)
+    truthy(lookout_marks(buf) > 0, "the first tab's marks stay")
+    next_file_moves(first)
   end)
 end)
 

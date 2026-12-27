@@ -13,12 +13,12 @@
 --               HunkCache for each one's hunks in the file at once; maps them onto the buffer's lines as
 --               they are when the hunks answer, unsaved edits included; draws. A PR whose hunks fail
 --               keeps the hunks the buffer's last load of the same path drew for it (SC-007), and is left
---               out when there is none: object_missing is the ObjectStore's to show (FR-074), and any
---               other failure is written to ports.log with its reason, the PR, the path and whether its
---               marks stay or are left out, so an incomplete overlay can be traced (:Lookout log); the
---               ports hold no notifier, as a load runs on every refresh. A buffer that became another file while
---               its hunks loaded is loaded again under its new path; one that is no repository file any
---               more is cleared.
+--               out when there is none. Each failure is written to ports.log with its reason, the PR, the
+--               path and whether its marks stay or are left out, so an incomplete overlay can be traced
+--               (:Lookout log). One that leaves the PR out, and every object_missing (FR-074: its asker
+--               shows it), also goes to ports.background, once per kind per session, as a load runs on
+--               every refresh. A buffer that became another file while its hunks loaded is loaded again
+--               under its new path; one that is no repository file any more is cleared.
 --   buf_changed remaps the loaded hunks onto the buffer's new lines by drift alone: no git, no gh (FR-009).
 --               A buffer that became another file (or none) since its load is cleared and its model
 --               forgotten, still asking nothing: it stays entered, so the next refresh loads its new path.
@@ -34,8 +34,9 @@
 --               a line, the peek float's model (AS-012, AS-013) and the picker's entries, each with its
 --               preview precomputed (AD-11).
 --
--- Each load holds a lookout.Token of its bufnr (async.Generations): entering again, leaving and each
--- refresh make the earlier token answer false, so only the latest load of an entered buffer draws.
+-- Each load is a view flow (async.view) on a lookout.Token of its bufnr (async.Generations): entering again,
+-- leaving and each refresh end the earlier load, so only the latest load of an entered buffer draws. A raise
+-- in one is a defect: it surfaces on the main loop (async.surface).
 --
 -- The viewer's own PRs are styled from PrSummary.viewer_is_author, which the index carries (gh reads it
 -- for the viewer gh is logged in as); the overlay has no login of its own to compare authors with.
@@ -43,10 +44,12 @@
 
 local async = require("lookout.async")
 local drift = require("lookout.core.drift")
+local hunks_core = require("lookout.core.hunks")
 local mapping = require("lookout.core.mapping")
 local overlay_core = require("lookout.core.overlay")
 local result = require("lookout.core.result")
 local target = require("lookout.core.target")
+local time = require("lookout.core.time")
 local urls = require("lookout.core.urls")
 
 local M = {}
@@ -159,19 +162,29 @@ local function sources(cands, answers, kept)
   return out
 end
 
----A log line for each failed answer other than object_missing (the ObjectStore's to show, FR-074):
----which PR's hunks in which path could not be read, why, and what the buffer draws for it instead.
+---A failed answer, to tell: its log line, and the error `background` shows (nil: only the log tells it).
+---@class lookout.overlay_orch.Failure
+---@field line string
+---@field notice lookout.Error?
+
+---What each failed answer tells: which PR's hunks in which path could not be read, why, and what the buffer
+---draws for it instead. Marks of the last load that stay are told in the log alone, but for an
+---object_missing, which its asker always shows (FR-074).
 ---@param cands lookout.overlay_orch.Candidate[]
 ---@param answers lookout.Result<lookout.PrHunks>[]  in the order of `cands`
 ---@param kept table<integer, lookout.overlay_orch.Source>  by PR number (kept_sources)
----@return string[]
+---@return lookout.overlay_orch.Failure[]
 local function failures(cands, answers, kept)
   local out = {}
   for i, c in ipairs(cands) do
     local a = answers[i]
-    if not a.ok and a.error.kind ~= "object_missing" then
-      local instead = kept[c.pr.number] and "the marks its last load drew stay" or "it is left out of the overlay"
-      out[#out + 1] = ("overlay: PR #%d's hunks in %s could not be read, so %s: %s"):format(c.pr.number, asked_path(c), instead, result.describe(a.error))
+    if not a.ok then
+      local stays = kept[c.pr.number] ~= nil
+      local instead = stays and "the marks its last load drew stay" or "it is left out of the overlay"
+      out[#out + 1] = {
+        line = ("overlay: PR #%d's hunks in %s could not be read, so %s: %s"):format(c.pr.number, asked_path(c), instead, result.describe(a.error)),
+        notice = (not stays or a.error.kind == "object_missing") and a.error or nil,
+      }
     end
   end
   return out
@@ -223,51 +236,28 @@ local function touches_at(l, line)
   return out
 end
 
----A unified hunk header over 1-based first lines; a count of 0 names the line before, as git does.
----@return string
-local function header(old_first, old_count, new_first, new_count)
-  return HEADER:format(
-    old_count == 0 and old_first - 1 or old_first,
-    old_count,
-    new_count == 0 and new_first - 1 or new_first,
-    new_count
-  )
-end
-
----The stretches where `old` and `new` differ, through drift (the one diff in lookout): a line drift
----keeps (same or moved) pairs with its image, and the lines between two kept pairs are one change.
----@param old string[]
----@param new string[]
----@return { old_first: integer, old_count: integer, new_first: integer, new_count: integer }[]
-local function changes(old, new)
-  local d = drift.compute(old, new)
-  local image, imaged = {}, {} ---@type table<integer, integer>, table<integer, true>
-  for i = 1, #old do
-    local t = drift.translate_line(d, i)
-    if t.kind == "same" or t.kind == "moved" then
-      image[i], imaged[t.line] = t.line, true
+---Hunks as unified-diff lines: each one's header, then its old lines as `-`, its new lines as `+`. The
+---headers name lines `old_by` and `new_by` further down than the hunks do (0 for the hunks' own numbers).
+---@param hunks lookout.PrHunk[]
+---@param old_by integer
+---@param new_by integer
+---@return string[]
+local function unified(hunks, old_by, new_by)
+  local out = {}
+  for _, h in ipairs(hunks) do
+    out[#out + 1] = HEADER:format(old_by + h.old_start, h.old_count, new_by + h.new_start, h.new_count)
+    for _, l in ipairs(h.old_lines) do
+      out[#out + 1] = "-" .. l
     end
-  end
-  local out, i, j = {}, 1, 1
-  while i <= #old or j <= #new do
-    if image[i] and image[i] == j then
-      i, j = i + 1, j + 1
-    else
-      local old_first, new_first = i, j
-      while i <= #old and not image[i] do
-        i = i + 1
-      end
-      while j <= #new and not imaged[j] do
-        j = j + 1
-      end
-      out[#out + 1] = { old_first = old_first, old_count = i - old_first, new_first = new_first, new_count = j - new_first }
+    for _, l in ipairs(h.new_lines) do
+      out[#out + 1] = "+" .. l
     end
   end
   return out
 end
 
----The PR's version of a placed hunk diffed against the buffer lines in its place (AS-012): headers name
----buffer lines on the old side and the PR head's lines on the new side.
+---The PR's version of a placed hunk diffed against the buffer lines in its place (AS-012), by
+---hunks.from_lines: headers name buffer lines on the old side and the PR head's lines on the new side.
 ---@param p lookout.overlay_orch.Placed
 ---@param lines string[]
 ---@return string[]
@@ -278,17 +268,7 @@ local function against(p, lines)
     before, current = m.range.first - 1, vim.list_slice(lines, m.range.first, m.range.last)
   end
   local pr_before = h.new_count == 0 and h.new_start or h.new_start - 1 -- git names the line before
-  local out = {}
-  for _, c in ipairs(changes(current, h.new_lines)) do
-    out[#out + 1] = header(before + c.old_first, c.old_count, pr_before + c.new_first, c.new_count)
-    for k = c.old_first, c.old_first + c.old_count - 1 do
-      out[#out + 1] = "-" .. current[k]
-    end
-    for k = c.new_first, c.new_first + c.new_count - 1 do
-      out[#out + 1] = "+" .. h.new_lines[k]
-    end
-  end
-  return out
+  return unified(hunks_core.from_lines(current, h.new_lines), before, pr_before)
 end
 
 ---The PR head's line a buffer line in a placed hunk stands for: where `o` opens the review.
@@ -303,39 +283,6 @@ local function pr_line(p, line)
     return h.new_start
   end
   return h.new_start + math.min(line - m.range.first, h.new_count - 1)
-end
-
----A PR's hunks in the file as the diff from the merge base to its head (AS-014's preview).
----@param hunks lookout.PrHunk[]
----@return string[]
-local function preview(hunks)
-  local out = {}
-  for _, h in ipairs(hunks) do
-    out[#out + 1] = HEADER:format(h.old_start, h.old_count, h.new_start, h.new_count)
-    for _, l in ipairs(h.old_lines) do
-      out[#out + 1] = "-" .. l
-    end
-    for _, l in ipairs(h.new_lines) do
-      out[#out + 1] = "+" .. l
-    end
-  end
-  return out
-end
-
----How long ago `at` was: `just now` under a minute (or ahead of `now`), then minutes, hours, days.
----@param now integer
----@param at integer
----@return string
-local function age(now, at)
-  local s = now - at
-  if s < 60 then
-    return "just now"
-  elseif s < 3600 then
-    return ("%dm ago"):format(math.floor(s / 60))
-  elseif s < 86400 then
-    return ("%dh ago"):format(math.floor(s / 3600))
-  end
-  return ("%dd ago"):format(math.floor(s / 86400))
 end
 
 ---@param actor lookout.Actor
@@ -371,7 +318,7 @@ local function peek_of(l, line, i, repo, now)
     pr = pr,
     index = i,
     count = #on,
-    title = ("#%d %s · %s · %s"):format(pr.number, pr.title, who(pr.author), age(now, pr.updated_at)),
+    title = ("#%d %s · %s · %s"):format(pr.number, pr.title, who(pr.author), time.ago(now, pr.updated_at)),
     diff = diff,
     url = urls.pr(repo, pr.number),
     line = pr_line(here[1], line),
@@ -395,21 +342,12 @@ local function entry(s, now)
   local pr = c.pr
   return {
     pr = pr,
-    text = ("#%d %s · %s · %s · +%d −%d"):format(pr.number, pr.title, who(pr.author), age(now, pr.updated_at), additions, deletions),
-    preview = preview(hunks),
+    text = ("#%d %s · %s · %s · +%d −%d"):format(pr.number, pr.title, who(pr.author), time.ago(now, pr.updated_at), additions, deletions),
+    preview = unified(hunks, 0, 0), -- the PR's hunks in the file, merge base to head (AS-014)
   }
 end
 
 -- Shell ---------------------------------------------------------------------------------------------
-
----A raise in a load flow is a defect: re-raised on the main loop, so it surfaces without unwinding
----through the HunkCache callback that resumed the flow.
----@param msg string
-local function surface(msg)
-  vim.schedule(function()
-    error(msg, 0)
-  end)
-end
 
 ---@param session lookout.Session
 ---@param hunks lookout.HunkCache
@@ -417,6 +355,7 @@ end
 ---@return lookout.OverlayOrchestrator
 function M.new(session, hunks, ports)
   local view, snapshot, config, now, labels, log = ports.view, ports.snapshot, ports.config, ports.now, ports.labels, ports.log
+  local background = ports.background
   local gens = async.Generations.new()
   local entered = {} ---@type table<integer, true>
   local loaded = {} ---@type table<integer, lookout.overlay_orch.Loaded>
@@ -454,26 +393,26 @@ function M.new(session, hunks, ports)
     end
     local path, prs = snap.path, state.index.prs
     local cands = candidates(prs, checked_out(session:facts(), prs), path, config.include_drafts)
-    async.run(function()
+    async.view(token, function()
       local answers = async.all(vim.tbl_map(function(c)
         return function(cb)
           hunks:hunks(c.pr, asked_path(c), cb)
         end
       end, cands))
-      if not token() then
-        return
-      end
       local current = snapshot(bufnr)
       if current and current.path == path then
         local kept = kept_sources(loaded[bufnr], path)
-        for _, line in ipairs(failures(cands, answers, kept)) do
-          log(line)
+        for _, failure in ipairs(failures(cands, answers, kept)) do
+          log(failure.line)
+          if failure.notice then
+            background(failure.notice)
+          end
         end
         draw(bufnr, load_onto(path, sources(cands, answers, kept), current.lines))
       else
         load(bufnr) -- it became another file, or none, while its hunks loaded
       end
-    end, surface)
+    end, async.surface)
   end
 
   session:on_refreshed(function()

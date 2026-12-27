@@ -1,6 +1,7 @@
 -- core/store_parse: the trust boundary for stored files (AD-8 "Data parsing", AD-26). Pure. A review
 -- file or the commit-prs cache, decoded with luanil (a JSON null reads as an absent field), enters as
--- `any` and leaves as typed values (types/store.lua, CT-8), or as local_failed{op = "store.load"}.
+-- `any` and leaves as typed values (types/store.lua, CT-8), or as local_failed{op = "store.load"}. A
+-- writer's saved-revs file (`parse_saved`) leaves as lookout.SavedRevs and its drops, never refused whole.
 --
 -- Laws:
 --   * It never raises, whatever it is given, and never changes its input: every answer is a Result
@@ -19,9 +20,11 @@ local result = require("lookout.core.result")
 local review_doc = require("lookout.core.review_doc")
 local review_event = require("lookout.core.review_event")
 local sha256 = require("lookout.core.sha256")
+local store_merge = require("lookout.core.store_merge")
 local text = require("lookout.core.text")
 
 local M = {}
+---@cast M lookout.StoreParseModule
 
 ---The sections whose bad items are dropped alone, in the order their drops are reported. A bad
 ---submission record makes the whole file unparseable instead (AD-5).
@@ -442,6 +445,38 @@ function M.describe_dropped(path, d)
   return ("store %s dropped %s %s: %s"):format(path, d.section, d.id, d.reason)
 end
 
+---The sections a warning names, with what it calls one item: they hold text the user wrote for a review.
+---@type { section: lookout.StoreSection, one: string }[]
+local WRITTEN = { { section = "drafts", one = "draft" }, { section = "notes", one = "note" } }
+
+---The one line telling the user that drafts or notes in the review file at `path` could not be read, so
+---that they can copy the file before the next write leaves them out, or (`erased`) that a write just did.
+---Nil when `dropped` names none.
+---@param path string
+---@param dropped lookout.Dropped[]
+---@param erased boolean
+---@return string?
+function M.describe_unread(path, dropped, erased)
+  local what = {}
+  for _, w in ipairs(WRITTEN) do
+    local count, whole = 0, false
+    for _, d in ipairs(dropped) do
+      if d.section == w.section then
+        count, whole = count + 1, whole or d.kind == "section"
+      end
+    end
+    if count > 0 then
+      what[#what + 1] = whole and ("its whole %s section"):format(w.section) or ("%d %s"):format(count, count == 1 and w.one or w.section)
+    end
+  end
+  if #what == 0 then
+    return nil
+  end
+  local line = erased and "lookout: could not read %s in %s; a write to that file just erased what it could not read (:Lookout log says why)"
+    or "lookout: cannot read %s in %s; the next write to that file erases what it cannot read, so copy the file first (:Lookout log says why)"
+  return line:format(table.concat(what, " and "), text.single_line(text.sanitize(path)))
+end
+
 ---The parsed items of a review document's section, each bad one reported in `dropped`.
 ---@param section lookout.StoreSection
 ---@param node any
@@ -585,6 +620,39 @@ function M.parse_commit_prs(decoded)
   local dropped = {}
   local entries = section_of("entries", decoded.entries, entry, dropped)
   return result.ok({ entries = entries, dropped = dropped })
+end
+
+-- A writer's saved revs (NFR-023) ------------------------------------------------------------------------------
+
+---A saved-revs file, decoded (shell/store.lua's saved/<repo key>/<writer>/<review key>.json): each
+---section's string id -> string rev entries, every section present; anything else is reported in
+---`dropped` and left out, so a corrupt file still yields what it holds. Bytes that are not JSON drop every
+---section, naming the decoder's error. Never raises and never changes its input.
+---@param ok boolean     whether the bytes decoded
+---@param decoded any    the decoded value, or the decoder's error
+---@return lookout.SavedRevs saved
+---@return lookout.Dropped[] dropped
+function M.parse_saved(ok, decoded)
+  local saved, dropped = {}, {}
+  local whole = (not ok and ("is not JSON: " .. tostring(decoded)))
+    or (type(decoded) ~= "table" and "is not a table of saved revs")
+    or nil
+  local sections = whole and {} or decoded
+  for _, section in ipairs(store_merge.SECTIONS) do
+    saved[section] = {}
+    local node = sections[section]
+    if whole or (node ~= nil and type(node) ~= "table") then
+      dropped[#dropped + 1] = { kind = "section", section = section, reason = whole or "is not a table of saved revs" }
+    end
+    for id, rev in pairs(type(node) == "table" and node or {}) do
+      if type(id) == "string" and type(rev) == "string" then
+        saved[section][id] = rev
+      else
+        dropped[#dropped + 1] = { kind = "item", section = section, id = tostring(id), reason = "is not a saved rev" }
+      end
+    end
+  end
+  return saved, dropped
 end
 
 return M

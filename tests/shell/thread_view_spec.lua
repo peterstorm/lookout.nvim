@@ -85,6 +85,7 @@ local function recorder(tag)
   return {
     send = function(text)
       log[#log + 1] = { "send", text, tag }
+      return true
     end,
     toggle_resolved = function()
       log[#log + 1] = { "toggle", tag }
@@ -365,6 +366,44 @@ describe("thread view keys", function()
   end)
 end)
 
+describe("thread_view.update", function()
+  case("redraws the open view of its thread, its events kept", function()
+    local view = thread_view()
+    local on, log = recorder()
+    local reply = show(view, model(), on)
+    press("ccsent<Esc>")
+    view.update(vim.api.nvim_get_current_tabpage(), model(thread({ resolved = true }), { kind = "posted", text = "sent" }))
+    eq({ "src/auth.lua:40 ✓ resolved", { "" }, 2 }, { title_of(assert(conversation()).win), lines(reply), #floats() })
+    press("<C-r>")
+    eq({ { "toggle" } }, log)
+  end)
+
+  case("opens nothing: no view open, one just closed, or a closed tab", function()
+    local view = thread_view()
+    local tab = vim.api.nvim_get_current_tabpage()
+    view.update(tab, model())
+    eq({}, floats())
+    show(view, model(), recorder())
+    vim.api.nvim_win_close(assert(conversation()).win, true)
+    view.update(tab, model())
+    await_closed("the closed view stays closed")
+    vim.cmd("tabnew")
+    local gone = vim.api.nvim_get_current_tabpage()
+    vim.cmd("tabclose")
+    view.update(gone, model())
+    eq({}, floats())
+  end)
+
+  case("leaves the view of another thread, and what is typed in it, alone", function()
+    local view = thread_view()
+    show(view, model(), recorder())
+    local reply = show(view, model(thread({ id = "PRRT_other", path = "src/db.lua" })), recorder())
+    press("cctyped<Esc>")
+    view.update(vim.api.nvim_get_current_tabpage(), model(nil, { kind = "restore", text = "refused" }))
+    eq({ "src/db.lua:40 ● open", { "typed" } }, { title_of(assert(conversation()).win), lines(reply) })
+  end)
+end)
+
 describe("thread_view.show on an open view", function()
   case("updates the same thread in place: conversation, title, and the reply area as the model says", function()
     local view = thread_view()
@@ -387,11 +426,32 @@ describe("thread_view.show on an open view", function()
     eq({}, first_log, "the old handlers are dropped")
     eq({ { "toggle", "second" } }, second_log)
 
-    view.show(vim.api.nvim_get_current_tabpage(), model(t, { kind = "empty" }), second_on)
-    eq({ "" }, lines(reply), "empty clears it")
+    view.show(vim.api.nvim_get_current_tabpage(), model(t, { kind = "posted", text = "typed" }), second_on)
+    eq({ "" }, lines(reply), "posted clears it")
     eq(false, vim.bo[reply].modified)
     view.show(vim.api.nvim_get_current_tabpage(), model(t, { kind = "restore", text = "kept" }), second_on)
     eq({ "kept" }, lines(reply), "restore sets the kept text")
+  end)
+
+  case("neither posted nor restore touches other text typed in the reply area", function()
+    local view = thread_view()
+    local reply = show(view, model(), recorder())
+    press("ccsent, and more<Esc>")
+    for _, area in ipairs({ { kind = "posted", text = "sent" }, { kind = "restore", text = "sent" } }) do
+      view.show(vim.api.nvim_get_current_tabpage(), model(nil, area), recorder())
+      eq({ { "sent, and more" }, true }, { lines(reply), vim.bo[reply].modified }, area.kind)
+    end
+  end)
+
+  case("a send that was not taken leaves the reply area modified, its text kept", function()
+    local on = recorder()
+    on.send = function()
+      return false
+    end
+    local reply = show(thread_view(), model(), on)
+    press("ccone more<Esc>")
+    press("<C-s>")
+    eq({ { "one more" }, true }, { lines(reply), vim.bo[reply].modified })
   end)
 
   case("replaces the view when another thread is shown: its reply area starts empty", function()

@@ -2,8 +2,8 @@
 -- (round-2 review, s22 architecture-tech-lead-2: one 1900-line spec split by Review's entry points over
 -- this one shared world): Review.new over in-memory collaborators, a fake ObjectStore whose reads answer
 -- from tables (every need recorded; orchestrator.support.object_store), fake Targets, Reviewed, Checkouts,
--- Session, BranchReview and Interdiff, a recording view and key port, and the real ReviewState over an
--- in-memory StorePort. Every fake answers synchronously unless a test holds it, so each call has finished
+-- Session, BranchReview and Interdiff, a recording view and key port, the real Placements, and the real
+-- ReviewState over an in-memory StorePort. Every fake answers synchronously unless a test holds it, so each call has finished
 -- by the time it returns. A spec takes the names it uses from
 -- `local W = require("orchestrator.support.review_world")`.
 
@@ -260,6 +260,7 @@ local function fake_view()
     draws = 0,
     log = {}, -- every panel draw ({ what = "panel", lines, cursor }) and file shown ({ what = "file", file }), in order
     shown = {}, -- { tab, file, layout, line }
+    pane_line = 1, -- the pane's cursor line: a test moves it as the user would; showing a file does as the pane does
     gotos = {},
     snapshots = {},
     panel_bufs = {},
@@ -293,12 +294,14 @@ local function fake_view()
     if v.refuse then
       error(v.refuse, 0)
     end
+    local was = v.shown[#v.shown]
+    if line or not (was and was.tab == tab and was.file.path == file.path) then
+      v.pane_line = line or 1
+    end
     v.shown[#v.shown + 1] = { tab = tab, file = file, layout = layout, line = line }
     v.log[#v.log + 1] = { what = "file", tab = tab, file = file }
-    return { head = buf(), base = layout == "split" and buf() or nil }
-  end
-  function v.cursor()
-    return v.cursor_at
+    local _, stops = inline.translate(file.render, file.lines, file.lines)
+    return { head = buf(), base = layout == "split" and buf() or nil, line = v.pane_line, stops = stops }
   end
   function v.goto_worktree(abs, line)
     v.gotos[#v.gotos + 1] = { abs = abs, line = line }
@@ -328,7 +331,7 @@ end
 ---(a lockfile: generated); two commits C1, C2.
 local function world()
   local g = gate()
-  local w = { g = g, notes = {}, urls = {}, picks = {}, keys_asked = {}, states = {}, refreshes = {} }
+  local w = { g = g, notes = {}, urls = {}, picks = {}, keys_asked = {}, states = {}, refreshes = {}, disk = {} }
   w.objects = fake_objects(g)
   w.targets = fake_targets(w.objects)
   w.targets.answers.default = ok(pr_target())
@@ -399,7 +402,7 @@ local function world()
     w.released[#w.released + 1] = pr
     cb(ok(nil))
   end
-  function w.checkouts:kept_dirty()
+  function w.checkouts:kept()
     return {}
   end
 
@@ -436,6 +439,7 @@ local function world()
       return st
     end,
     checkouts = w.checkouts,
+    placements = require("lookout.orchestrator.placements").new,
     branch = w.branch,
     interdiff = w.interdiff,
   }
@@ -466,6 +470,11 @@ local function world()
     keys = w.keys,
     open_url = function(url)
       w.urls[#w.urls + 1] = url
+      return nil, w.no_opener -- vim.ui.open's error, when a test says there is none
+    end,
+    read_file = function(abs, cb)
+      local bytes = w.disk[abs]
+      cb(bytes and ok(bytes) or err({ kind = "local_failed", op = "files.read", detail = abs .. ": ENOENT" }))
     end,
     notify = function(msg, level)
       w.notes[#w.notes + 1] = { msg = msg, level = level }

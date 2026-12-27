@@ -1,7 +1,7 @@
 # ADR-0002: Coroutine async over callback ports, with generation tokens
 
 ## Status
-Accepted (2026-12-14)
+Accepted (2026-12-14). Superseded in part by [ADR-0028](0028-view-and-effect-flows.md) (staleness and error handling)
 
 ## Context
 Every slow lookout operation is a chain of asynchronous steps over `git` and `gh`. A Session refresh reads repository facts, then the PR index, then syncs changed heads. Opening a review tab resolves the target, reads the reviewed ref, loads files and computes an interdiff. A submission claims a record, posts, then settles. Each chain has 3 to 6 steps, and ordering is part of correctness: the submission record has to be claimed before GitHub is mutated (ADR-0005). NFR-001 requires the editor never to block, so none of these steps can run synchronously.

@@ -10,9 +10,12 @@
 -- another is decided again on each side) and after the pane shows a file (User LookoutReviewChanged
 -- "file"):
 --   * the review tab's pane, either side (ReviewParts.pane.place names its path and GitHub's side, which
---     relay_side(side), the one pure mapping, names as relay's base or head): a real file
---     sends relay's ref; a read-only file its origin and diff. Not in a narrowed view, whose object
---     buffers show another commit than the target's.
+--     core/relay_item.relay_side, the one pure mapping, names as relay's base or head): a saved real
+--     file sends relay's ref to the file the buffer holds, named as relay names files (real paths,
+--     relative under Neovim's cwd, absolute elsewhere, as in a private checkout), an unsaved one its
+--     lines as text; a read-only file its origin, naming the commit shown, and diff. Not in a
+--     narrowed view, whose object buffers show another commit than the target's. A view narrowed to the
+--     target's own head keeps them; its base side names that view's base and sends the plain lines.
 --   * a float of the review tab whose lines are the markdown of the tab's GitHub threads (the peek, K;
 --     the thread view): the thread the selection starts in, its comments attributed (NFR-012).
 --   * any other buffer that carried shadows loses them, so a real file that left its review is relay's
@@ -27,6 +30,11 @@
 -- timeouts, since relay takes what it sends at once. A failed or late read is raised as its error line:
 -- relay's key sends nothing then.
 --
+-- Every rule these choices follow is pure and lives in the core: the relay side, the overlapping hunks
+-- and the root commit's diff in core/relay_item, the threads a float shows and the selected one in
+-- core/threads, a target's kind, side commits and diff key in core/target. This module only reads
+-- (buffers, windows, the diff), builds the sources and decides which buffers carry the shadows.
+--
 -- The vim-fugitive bridge is not attached here: shell/object_buf opens fugitive's object buffers itself,
 -- and wiring/history attaches blame-to-PR in fugitive's blame buffers (shell/fugitive.attach_blame,
 -- answered by History:blame_commit).
@@ -34,7 +42,7 @@
 local need = require("lookout.core.object_need")
 local relay_item = require("lookout.core.relay_item")
 local result = require("lookout.core.result")
-local text = require("lookout.core.text")
+local review_target = require("lookout.core.target")
 local threads = require("lookout.core.threads")
 local object_buf = require("lookout.shell.object_buf")
 local relay = require("lookout.shell.relay")
@@ -45,225 +53,16 @@ local EVENT = "LookoutReviewChanged"
 ---shell/relay's shadows carry desc "lookout: " .. relay's own desc, which starts "relay: ".
 local SHADOW_DESC = "lookout: relay: "
 local SHADOW_MODES = { "n", "x" }
----What thread_view's peek puts between two threads.
-local THREAD_SEPARATOR = { "", "---", "" }
 
--- Pure -----------------------------------------------------------------------------------------------------
-
----The side relay names for each pane side: GitHub's LEFT shows the base, RIGHT the head.
----@type table<lookout.Side, lookout.RelaySide>
-local RELAY_SIDE = { LEFT = "base", RIGHT = "head" }
-
----The relay side a pane side shows. Total over lookout.Side; any other value is a programming error,
----raised.
----@param side lookout.Side
----@return lookout.RelaySide
-function M.relay_side(side)
-  return (assert(RELAY_SIDE[side], "a pane side is LEFT or RIGHT"))
-end
-
----The lines `hunk` covers on `side`, as a range to test overlap against. A hunk with no line on that side
----sits between its start line and the next one, so it covers both.
----@param hunk lookout.PrHunk
----@param side lookout.RelaySide
----@return integer first, integer last
-local function hunk_span(hunk, side)
-  local start, count
-  if side == "head" then
-    start, count = hunk.new_start, hunk.new_count
-  else
-    start, count = hunk.old_start, hunk.old_count
-  end
-  if count == 0 then
-    return math.max(start, 1), start + 1
-  end
-  return start, start + count - 1
-end
-
----git's `-U<n>` side of a hunk header: `<start>` for one line, `<start>,<count>` otherwise.
----@param start integer
----@param count integer
----@return string
-local function header_side(start, count)
-  return count == 1 and tostring(start) or ("%d,%d"):format(start, count)
-end
-
----A -U0 hunk as unified-diff lines: its `@@` header, the removed lines, then the added ones.
----@param hunk lookout.PrHunk
----@return string[]
-local function unified(hunk)
-  local out = {
-    ("@@ -%s +%s @@"):format(header_side(hunk.old_start, hunk.old_count), header_side(hunk.new_start, hunk.new_count)),
-  }
-  for _, line in ipairs(hunk.old_lines) do
-    out[#out + 1] = "-" .. line
-  end
-  for _, line in ipairs(hunk.new_lines) do
-    out[#out + 1] = "+" .. line
-  end
-  return out
-end
-
----What a read-only selection's diff block holds (lookout.RelayDiff): the hunks overlapping `range` on
----`side`, else the selected lines as unchanged context lines.
----@param hunks lookout.PrHunk[]
----@param side lookout.RelaySide
----@param range lookout.LineRange
----@param selected string[]   the buffer's lines in `range`
----@return lookout.RelayDiff
-local function relay_diff(hunks, side, range, selected)
-  local lines = {}
-  for _, hunk in ipairs(hunks) do
-    local first, last = hunk_span(hunk, side)
-    if first <= range.last and range.first <= last then
-      vim.list_extend(lines, unified(hunk))
-    end
-  end
-  if #lines > 0 then
-    return { kind = "hunks", lines = lines }
-  end
-  return {
-    kind = "unchanged",
-    lines = vim.tbl_map(function(l)
-      return " " .. l
-    end, selected),
-  }
-end
-
----A root commit's diff of a file: every line added, one hunk.
----@param lines string[]
----@return lookout.PrHunk[]
-local function all_added(lines)
-  return { { old_start = 0, old_count = 0, new_start = 1, new_count = #lines, old_lines = {}, new_lines = lines } }
-end
-
----Lines `lines` holds from `at` on equal `want`.
----@param lines string[]
----@param at integer
----@param want string[]
----@return boolean
-local function holds_at(lines, at, want)
-  return #want > 0 and vim.deep_equal(vim.list_slice(lines, at, at + #want - 1), want)
-end
-
----A thread a float shows and the float's lines it spans.
----@class lookout.wiring.integrations.ShownThread
----@field thread lookout.Thread
----@field first integer
----@field last integer
-
----The threads a float shows, in order, when its lines are exactly their markdown as it is put on screen
----(each line sanitized) joined by THREAD_SEPARATOR: the peek's several threads, the thread view's one.
----Empty when any line is no thread's.
----@param lines string[]
----@param candidates lookout.Thread[]
----@return lookout.wiring.integrations.ShownThread[]
-local function shown_threads(lines, candidates)
-  local shown, at = {}, 1
-  while at <= #lines do
-    local found
-    for _, t in ipairs(candidates) do
-      local md = vim.tbl_map(text.sanitize, threads.markdown(t))
-      if holds_at(lines, at, md) then
-        found = { thread = t, first = at, last = at + #md - 1 }
-        break
-      end
-    end
-    if not found then
-      return {}
-    end
-    shown[#shown + 1] = found
-    at = found.last + 1
-    if at <= #lines then
-      if not holds_at(lines, at, THREAD_SEPARATOR) then
-        return {}
-      end
-      at = at + #THREAD_SEPARATOR
-    end
-  end
-  return shown
-end
-
----The thread a selection starting at `line` is in: the last one starting at or above it.
----@param shown lookout.wiring.integrations.ShownThread[]   non-empty
----@param line integer
----@return lookout.Thread
-local function thread_at(shown, line)
-  local pick = shown[1]
-  for _, s in ipairs(shown) do
-    if s.first <= line then
-      pick = s
-    end
-  end
-  return pick.thread
-end
-
----The RelayThreadSelection of a thread: its opener and every reply, as GitHub returned them.
----@param t lookout.Thread
----@return lookout.RelayThreadSelection
-local function thread_selection(t)
-  local function quote(c)
-    return { author = c.author, body = c.body }
-  end
-  return {
-    kind = "thread",
-    anchor = t.anchor,
-    opener = quote(t.comments[1]),
-    replies = vim.tbl_map(quote, vim.list_slice(t.comments, 2)),
-  }
-end
-
----The ReviewTarget kinds that review a PR: each carries `pr`, and its diff runs from the merge base.
----@type table<lookout.ReviewTargetKind, true>
-local PR_KINDS = { open_pr = true, merged_pr = true, closed_pr = true }
-
----Whether `target` reviews a PR, by its kind; a kind outside lookout.ReviewTarget's closed set is a
----defect, raised.
----@param target lookout.ReviewTarget
----@return boolean
-local function is_pr(target)
-  local kind = target.kind
-  if PR_KINDS[kind] then
-    return true
-  elseif kind == "commit" or kind == "since_last_look" or kind == "branch" then
-    return false
-  end
-  error(("wiring/integrations: a ReviewTarget kind outside the closed set: %s"):format(tostring(kind)), 2)
-end
-
----The commit each side of a target shows (nil: that side is the working tree, or a root commit's missing
----base). Its diff runs from base to head, a PR's from their merge base. A narrowed view's object buffer
----shows another commit than `head`.
----@param target lookout.ReviewTarget
----@return { head: lookout.Sha?, base: lookout.Sha? }
-local function side_commits(target)
-  if is_pr(target) then
-    return { head = target.pr.head_oid, base = target.pr.base_oid }
-  elseif target.kind == "commit" then
-    return { head = target.sha, base = target.parent }
-  elseif target.kind == "since_last_look" then
-    return { head = target.to, base = target.from }
-  end
-  return { base = target.merge_base } -- a branch, diffed against the working tree
-end
-
----What a target's diff is kept under: its span. Nil for a branch's, diffed against the working tree.
----@param target lookout.ReviewTarget
----@return string?
-local function diff_key(target)
-  local sides = side_commits(target)
-  if sides.head == nil then
-    return nil
-  end
-  return (is_pr(target) and "%s...%s" or "%s..%s"):format(sides.base, sides.head)
-end
-
--- Shell ------------------------------------------------------------------------------------------------------
+---A target's whole diff and the commit its base side shows: a PR's merge base, not its base branch's tip.
+---@class lookout.wiring.integrations.SpanDiff
+---@field base lookout.Sha
+---@field files lookout.FileDiff[]
 
 ---Where a diff read is: still waiting for git, or done with its answer.
 ---@alias lookout.wiring.integrations.DiffReadState
 ---| { kind: "pending" }
----| { kind: "done", answer: lookout.Result }   Result<lookout.FileDiff[]>
+---| { kind: "done", answer: lookout.Result }   Result<lookout.wiring.integrations.SpanDiff>
 
 ---A diff read, built only by M.diff_read: `state()` tells where it is. Only the read's own answer settles
 ---it; nothing outside it can.
@@ -273,24 +72,32 @@ end
 ---Reads `target`'s whole diff (-U0) through `objects`.
 ---@param objects lookout.ObjectStore
 ---@param target lookout.ReviewTarget
----@param cb lookout.Callback<lookout.FileDiff[]>
+---@param cb lookout.Callback<lookout.wiring.integrations.SpanDiff>
 local function read_diff(objects, target, cb)
-  if is_pr(target) then
+  ---@param reads lookout.ObjectReads
+  ---@param base lookout.Sha
+  ---@param head lookout.Sha?   nil: the working tree
+  local function diff_from(reads, base, head)
+    reads.diff(base, head, {}, 0, function(files)
+      cb(files.ok and result.ok({ base = base, files = files.value }) or files)
+    end)
+  end
+  if review_target.is_pr(target) then
     local reads = objects:reads(need.pr(target.pr.number))
     return reads.merge_base(target.pr.base_oid, target.pr.head_oid, function(base)
       if not base.ok then
         return cb(base)
       end
-      reads.diff(base.value, target.pr.head_oid, {}, 0, cb)
+      diff_from(reads, base.value, target.pr.head_oid)
     end)
   end
-  local sides = side_commits(target)
+  local sides = review_target.side_commits(target)
   local base = assert(sides.base, "a root commit's diff is read from its lines")
   local wanted = need.oids({ sides.head or base, base })
   if not wanted.ok then
     return cb(wanted)
   end
-  objects:reads(wanted.value).diff(base, sides.head, {}, 0, cb)
+  diff_from(objects:reads(wanted.value), base, sides.head)
 end
 
 ---Starts reading `target`'s whole diff (-U0) through `objects`: pending until its answer comes (at once
@@ -316,6 +123,31 @@ end
 local function failed(read)
   local state = read.state()
   return state.kind == "done" and not state.answer.ok
+end
+
+---A path with its symlinks resolved, as relay resolves the files and the directory it names.
+---@param path string
+---@return string
+local function real(path)
+  return vim.uv.fs_realpath(path) or vim.fs.normalize(path)
+end
+
+---The selected lines of the real file buffer `bufnr` holds.
+---@param bufnr integer
+---@param range lookout.LineRange
+---@param selected string[]
+---@return lookout.RelayFileSelection
+local function file_selection(bufnr, range, selected)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local stat = vim.uv.fs_stat(name)
+  return {
+    kind = "file",
+    path = relay_item.display_path(real(name), real(vim.fn.getcwd())),
+    saved = not vim.bo[bufnr].modified and stat ~= nil and stat.type == "file",
+    filetype = vim.bo[bufnr].filetype,
+    range = range,
+    lines = selected,
+  }
 end
 
 ---Removes the shadows of relay's keys from `bufnr` (found by shell/relay's desc).
@@ -360,7 +192,7 @@ function M.attach(deps)
   ---@param target lookout.ReviewTarget
   ---@return lookout.wiring.integrations.DiffRead
   local function span_read(parts, target)
-    local session, key = parts.session, diff_key(target)
+    local session, key = parts.session, review_target.diff_key(target)
     local latest = kept[session]
     if key and latest and latest.key == key and not failed(latest.read) then
       return latest.read
@@ -370,15 +202,17 @@ function M.attach(deps)
     return read
   end
 
-  ---The hunks of `path` in `target`'s diff, waited for on the event loop. Raises the read's error line.
+  ---The hunks of `path` in `target`'s diff, waited for on the event loop, and the commit the diff's base
+  ---side shows (nil: a root commit has none). Raises the read's error line.
   ---@param parts lookout.ReviewParts
   ---@param target lookout.ReviewTarget
   ---@param path lookout.RepoPath
   ---@param file string[]   the file's lines: a root commit's diff
-  ---@return lookout.PrHunk[]
+  ---@return lookout.PrHunk[] hunks
+  ---@return lookout.Sha? base
   local function hunks_of(parts, target, path, file)
     if target.kind == "commit" and not target.parent then
-      return all_added(file)
+      return relay_item.all_added(file)
     end
     local read = span_read(parts, target)
     local ms = timeouts.git_ms + timeouts.fetch_ms
@@ -391,12 +225,13 @@ function M.attach(deps)
     elseif not state.answer.ok then
       error(result.describe(state.answer.error), 0)
     end
-    for _, d in ipairs(state.answer.value) do
+    local span = state.answer.value ---@type lookout.wiring.integrations.SpanDiff
+    for _, d in ipairs(span.files) do
       if d.path == path then
-        return d.hunks
+        return d.hunks, span.base
       end
     end
-    return {}
+    return {}, span.base
   end
 
   ---Whether the pane of `tab`, showing `path`, shows the target's own `side`: not a narrowed view's
@@ -407,7 +242,7 @@ function M.attach(deps)
   ---@param side lookout.RelaySide
   ---@return boolean
   local function shows_target(tab, target, path, side)
-    local commits = side_commits(target)
+    local commits = review_target.side_commits(target)
     if side == "base" and commits.base == nil then
       return false
     end
@@ -432,29 +267,39 @@ function M.attach(deps)
         error("lookout: this buffer left its review: nothing was sent", 0)
       end
       local context = relay_item.context(h.target, place.path)
-      local side = M.relay_side(place.side)
+      local side = relay_item.relay_side(place.side)
       local selected = vim.api.nvim_buf_get_lines(bufnr, range.first - 1, range.last, false)
-      if side == "head" and object_buf.object_of(bufnr) == nil then
-        return { context = context, selection = { kind = "file", range = range, lines = selected } }
+      local object = object_buf.object_of(bufnr)
+      if side == "head" and object == nil then
+        return { context = context, selection = file_selection(bufnr, range, selected) }
       end
       -- read before the wait, which may let the pane draw its file again in new buffers
       local file = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-      local hunks = hunks_of(parts, h.target, place.path, file)
+      local hunks, base = hunks_of(parts, h.target, place.path, file)
+      if side == "base" and place.base ~= base then
+        hunks = {} -- a narrowed view's own base: the target's hunks count another commit's lines
+      end
       return {
         context = context,
-        selection = { kind = "object", side = side, range = range, diff = relay_diff(hunks, side, range, selected) },
+        selection = {
+          kind = "object",
+          side = side,
+          commit = object and object.sha or place.base,
+          range = range,
+          diff = relay_item.relay_diff(hunks, side, range, selected),
+        },
       }
     end
   end
 
-  ---What a press in a float showing `shown` of `target` sends: the thread the selection starts in.
+  ---What a press in a float showing `shown` (non-empty) of `target` sends: the thread the selection starts in.
   ---@param target lookout.ReviewTarget
-  ---@param shown lookout.wiring.integrations.ShownThread[]
+  ---@param shown lookout.core.threads.ShownThread[]
   ---@return lookout.RelaySource
   local function thread_source(target, shown)
     return function(range)
-      local t = thread_at(shown, range.first)
-      return { context = relay_item.context(target, t.path), selection = thread_selection(t) }
+      local t = assert(threads.thread_at(shown, range.first), "a float with shadows shows a thread")
+      return { context = relay_item.context(target, t.path), selection = threads.thread_selection(t) }
     end
   end
 
@@ -470,17 +315,17 @@ function M.attach(deps)
     end
     local win = vim.api.nvim_get_current_win()
     if vim.api.nvim_win_get_config(win).relative ~= "" then
-      if not (is_pr(h.target) and vim.b[bufnr].lookout_safe) then
+      if not (review_target.is_pr(h.target) and vim.b[bufnr].lookout_safe) then
         return nil
       end
-      local shown = shown_threads(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), h.state:threads())
+      local shown = threads.shown_threads(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), h.state:threads())
       return #shown > 0 and thread_source(h.target, shown) or nil
     end
     local place = parts.pane.place(tab)
     if not (place and place.win == win and vim.api.nvim_win_get_buf(win) == bufnr) then
       return nil
     end
-    return shows_target(tab, h.target, place.path, M.relay_side(place.side)) and pane_source(tab, bufnr) or nil
+    return shows_target(tab, h.target, place.path, relay_item.relay_side(place.side)) and pane_source(tab, bufnr) or nil
   end
 
   ---Shadows relay's keys in the current buffer when it is a review file or thread float, else removes

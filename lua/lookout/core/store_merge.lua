@@ -1,6 +1,7 @@
 -- core/store_merge: what a save stores, and which of this session's writes another session's later
 -- save replaced (AD-4, NFR-023). Pure: shell/store.lua runs `merge` under the review-file lock on the
--- freshly parsed file and passes the clock in; it runs `lost` on every load, save and re-read.
+-- freshly parsed file and passes the clock in; it runs `adopt` on every load and save, which keeps
+-- `overlay(saved, winners(lost))` as the writer's saved revs, so each lost item is reported once.
 --
 -- Per item, `base` is the document the saving session loaded, `mine` that session's edits of it and
 -- `theirs` the file as stored now. An item only one side changed (its rev differs from base's) comes
@@ -13,43 +14,27 @@
 -- therefore appears in neither `rev` nor `prev_rev` of the winner, which is how `lost` tells a write
 -- replaced blind from one another session saw and then edited.
 
+-- The types it works in (lookout.StoreSection, lookout.SavedRevs, lookout.StoredItem, lookout.Conflict,
+-- lookout.LostEntry, lookout.MergeOutcome, lookout.Adopted) and its signature (lookout.StoreMergeModule)
+-- are declared once, in types/store.lua (CT-8).
+
+---The name tests/matrix/notify_text_spec.lua annotates its entries with: lookout.LostEntry itself.
+---@alias lookout.store_merge.LostEntry lookout.LostEntry
+
 local text = require("lookout.core.text")
 
----The sections of a review document, the closed set every entry and saved rev is filed under.
----@alias lookout.store_merge.Section "drafts"|"viewed"|"notes"|"refused"|"submissions"
-
----section -> item id -> rev: the revs a session stored, as `merge` reports them in `saved` and `lost`
----reads them back.
----@alias lookout.store_merge.SavedRevs table<lookout.store_merge.Section, table<string, string>>
-
----One stored item, the shape every section's item shares (types/store.lua types its value per section).
----@alias lookout.store_merge.StoredItem
----| { rev: string, prev_rev: string?, at: integer, deleted: false, value: table }
----| { rev: string, prev_rev: string?, at: integer, deleted: true }
-
----@class lookout.store_merge.Entry
----@field section lookout.store_merge.Section
----@field id string
-
----An item another session's save replaced over this session's write, with the item that replaced it:
----all `describe_lost` needs, and the rev (`item.rev`) the session adopts so it reports the item once.
----@class lookout.store_merge.LostEntry : lookout.store_merge.Entry
----@field item lookout.store_merge.StoredItem   the item stored in its place now
-
----@class lookout.store_merge.Outcome
----@field doc lookout.ReviewDoc                   the document to store
----@field conflicts lookout.store_merge.Entry[]   items both sides changed to different content, mine kept
----@field saved lookout.store_merge.SavedRevs     the rev of every item stored from mine, every section present
-
 local M = {}
+---@cast M lookout.StoreMergeModule
 
----Sections in the order conflicts and lost entries are listed.
----@type lookout.store_merge.Section[]
+---The sections of a review document, in the order conflicts and lost entries are listed: the one list
+---every reader of sections (store_parse.parse_saved, shell/store.lua through overlay) iterates. Read only.
+---@type lookout.StoreSection[]
 local SECTIONS = { "drafts", "viewed", "notes", "refused", "submissions" }
+M.SECTIONS = SECTIONS
 
 ---section -> what the user calls one of its items; `at` introduces its place, when it has one; a
 ---viewed mark is keyed by its path, so even its tombstone names its place.
----@type table<lookout.store_merge.Section, { name: string, at: string?, key_is_place: true? }>
+---@type table<lookout.StoreSection, { name: string, at: string?, key_is_place: true? }>
 local NOUN = {
   drafts = { name = "draft", at = " at " },
   viewed = { name = "viewed mark", at = " on ", key_is_place = true },
@@ -133,7 +118,7 @@ end
 ---@param mine lookout.ReviewDoc
 ---@param theirs lookout.ReviewDoc
 ---@param now integer
----@return lookout.store_merge.Outcome
+---@return lookout.MergeOutcome
 function M.merge(base, mine, theirs, now)
   if type(now) ~= "number" then
     error("merge needs now, the save's time in epoch seconds (got " .. type(now) .. ")", 2)
@@ -162,9 +147,9 @@ end
 ---that is neither the one this session saved nor one that names it as replaced, each with the item
 ---stored in its place. An item no longer stored (an expired tombstone) replaced nothing. A section
 ---`my_saved` lacks saved nothing.
----@param my_saved lookout.store_merge.SavedRevs
+---@param my_saved lookout.SavedRevs
 ---@param theirs lookout.ReviewDoc
----@return lookout.store_merge.LostEntry[]
+---@return lookout.LostEntry[]
 function M.lost(my_saved, theirs)
   for section in pairs(my_saved) do
     noun_of(section)
@@ -180,6 +165,43 @@ function M.lost(my_saved, theirs)
     end
   end
   return out
+end
+
+---`saved` with every entry of `more` laid over it: `more`'s rev wins an id both hold. Every section is
+---present in the answer, a key that is no section is left out, and neither input is changed.
+---@param saved lookout.SavedRevs
+---@param more lookout.SavedRevs
+---@return lookout.SavedRevs
+function M.overlay(saved, more)
+  local out = {}
+  for _, section in ipairs(SECTIONS) do
+    out[section] = vim.tbl_extend("force", {}, saved[section] or {}, more[section] or {})
+  end
+  return out
+end
+
+---The rev each lost entry's winner is stored under: what the writer adopts (laid over its saved revs),
+---so `lost` reports each item once. Only the sections of `entries` are present.
+---@param entries lookout.LostEntry[]
+---@return lookout.SavedRevs
+function M.winners(entries)
+  local out = {}
+  for _, e in ipairs(entries) do
+    out[e.section] = out[e.section] or {}
+    out[e.section][e.id] = e.item.rev
+  end
+  return out
+end
+
+---What a writer takes from the file as stored now, on every load and save: the items another session's
+---save replaced blind (`lost`), and its saved revs with each one's winner laid over them, so the next
+---`lost` against the same file names none of them again.
+---@param my_saved lookout.SavedRevs
+---@param theirs lookout.ReviewDoc
+---@return lookout.Adopted
+function M.adopt(my_saved, theirs)
+  local lost = M.lost(my_saved, theirs)
+  return { lost = lost, saved = M.overlay(my_saved, M.winners(lost)) }
 end
 
 ---Where a live draft or note sits: its path, then `:line` or `:first-last` when it is on lines.
@@ -200,7 +222,7 @@ end
 ---"lookout: your draft at path:line was replaced by a later save in another session", told from the
 ---entry's own item. A tombstone is "deleted"; it carries no value, so only a viewed mark (keyed by its
 ---path) still names its place.
----@param entry lookout.store_merge.LostEntry
+---@param entry lookout.LostEntry
 ---@return string
 function M.describe_lost(entry)
   local noun = noun_of(entry.section)

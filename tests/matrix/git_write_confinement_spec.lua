@@ -146,6 +146,7 @@ describe("git write confinement", function()
       { "delete_ref", "refs/lookout/base/1", base },
       { "worktree_add", common, dir, pushed },
       { "status_porcelain", common, dir },
+      { "off_refs", pushed },
       { "worktree_remove", common, dir },
     }
     for k, step in ipairs(steps) do
@@ -440,6 +441,11 @@ describe("sibling: shell/git.lua", function()
       end, function(v)
         eq(true, v)
       end },
+      { "on_a_ref", function(cb)
+        port.on_a_ref(head, cb)
+      end, function(v)
+        eq(true, v)
+      end },
       { "worktree_remove", function(cb)
         port.worktree_remove(dir, cb)
       end },
@@ -530,6 +536,9 @@ describe("sibling: shell/git.lua", function()
   end)
 end)
 
+local STORE_REPO = { host = "github.com", owner = "lookout", name = "matrix" }
+local REFS = require("support.refs").of(STORE_REPO)
+
 ---ObjectStore over the real adapter in a temp repository: main with a.lua, pushed; PR #1 and #2 heads
 ---in the origin only. Failures any sibling passes to `background` are kept in `noticed`.
 ---@return { r: lookout.test.Repo, base: string, heads: string[], port: lookout.GitPort, facts: lookout.RepoFacts, objects: lookout.ObjectStore, background: fun(e: lookout.Error), noticed: lookout.Error[], j: table }
@@ -541,12 +550,12 @@ local function store_world()
   w.heads = { r:pr_head(1, { files = { ["a.lua"] = "one\n" } }), r:pr_head(2, { files = { ["a.lua"] = "two\n" } }) }
   w.port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
   w.facts = value_of(fixtures.answer_of(w.port.facts, "facts"), "facts")
-  w.facts.github = { reason = "origin", repo = { host = "github.com", owner = "lookout", name = "matrix" }, fetch = { kind = "remote", remote = "origin" } }
+  w.facts.github = { reason = "origin", repo = STORE_REPO, fetch = { kind = "remote", remote = "origin" } }
   w.facts.default_branch = "main"
   function w.background(e)
     w.noticed[#w.noticed + 1] = e
   end
-  w.objects = require("lookout.orchestrator.object_store").new(w.facts, { git = w.port, background = w.background, log = function() end })
+  w.objects = require("lookout.orchestrator.object_store").new(w.facts, { git = w.port, shared = require("lookout.shell.ports").repo_share(), background = w.background, log = function() end })
   w.j = judge(r)
   return w
 end
@@ -554,13 +563,13 @@ end
 ---The git and background a sibling below the ObjectStore is built over, as wiring/review builds them:
 ---the adapter narrowed by ports.local_git.
 ---@param w table  a store_world
----@return { git: lookout.LocalGitPort, background: fun(e: lookout.Error) }
+---@return lookout.ReviewedPorts
 local function local_ports(w)
-  return { git = require("lookout.shell.ports").local_git(w.port), background = w.background }
+  return { git = require("lookout.shell.ports").local_git(w.port), repo = STORE_REPO, background = w.background }
 end
 
 describe("sibling: orchestrator/object_store.lua", function()
-  it("fetch_pr and sync_heads fetch only into refs/lookout/pr/<n> and refs/lookout/base/<n>", function()
+  it("fetch_pr and sync_heads fetch only into the PRs' pr and base refs", function()
     local w = store_world()
     local h1, h2 = w.heads[1], w.heads[2]
     local function fetch_pr(n, oids)
@@ -584,9 +593,9 @@ describe("sibling: orchestrator/object_store.lua", function()
     eq(1, count(ops, "fetch"), "one batch")
 
     local final = refs(w.r)
-    eq(pushed, final["refs/lookout/pr/1"])
-    eq(w.base, final["refs/lookout/base/1"])
-    eq(h2, final["refs/lookout/pr/2"])
+    eq(pushed, final[REFS.pr(1)])
+    eq(w.base, final[REFS.base(1)])
+    eq(h2, final[REFS.pr(2)])
     eq({}, w.noticed)
     repo.assert_unchanged(w.r)
   end)
@@ -597,7 +606,7 @@ describe("sibling: orchestrator/object_store.lua", function()
     value_of(w.j.step("objects:fetch_pr(1)", function(cb)
       w.objects:fetch_pr(1, { head = h1 }, cb)
     end), "fetch_pr")
-    fixtures.lose_locally(w.r, { "refs/lookout/pr/1" }, h1)
+    fixtures.lose_locally(w.r, { REFS.pr(1) }, h1)
     local need = require("lookout.core.object_need")
 
     local answer, ops = w.j.step("a read of PR #1's lost head", function(cb)
@@ -615,7 +624,7 @@ describe("sibling: orchestrator/object_store.lua", function()
     eq(1, count(ops, "fetch"), "one refetch")
 
     local final = refs(w.r)
-    eq(h1, final["refs/lookout/pr/1"])
+    eq(h1, final[REFS.pr(1)])
     eq(extra, final["refs/lookout/commit/" .. extra])
     eq({}, w.noticed)
     repo.assert_unchanged(w.r)
@@ -629,7 +638,7 @@ describe("sibling: orchestrator/object_store.lua", function()
         w.objects:fetch_pr(n, { head = head, base = w.base }, cb)
       end), "fetch_pr")
       value_of(w.j.step(("mark PR #%d reviewed"):format(n), function(cb)
-        w.port.update_ref("refs/lookout/reviewed/" .. n, head, nil, cb)
+        w.port.update_ref(REFS.reviewed(n), head, nil, cb)
       end), "update_ref")
     end
 
@@ -640,7 +649,7 @@ describe("sibling: orchestrator/object_store.lua", function()
     value_of(answer, "prune")
     eq(3, count(ops, "delete_ref"), "PR #2's pr, base and reviewed refs")
     local after = refs(w.r)
-    eq({ h1, w.base, h1 }, { after["refs/lookout/pr/1"], after["refs/lookout/base/1"], after["refs/lookout/reviewed/1"] }, "PR #1's refs stay")
+    eq({ h1, w.base, h1 }, { after[REFS.pr(1)], after[REFS.base(1)], after[REFS.reviewed(1)] }, "PR #1's refs stay")
     eq({}, vim.tbl_filter(function(name)
       return name:find("/2$") ~= nil
     end, changed({}, after)), "PR #2's refs are gone")
@@ -650,7 +659,7 @@ describe("sibling: orchestrator/object_store.lua", function()
     end)
     value_of(answer, "drop_reviewed")
     eq(1, count(ops, "delete_ref"))
-    eq(nil, refs(w.r)["refs/lookout/reviewed/1"])
+    eq(nil, refs(w.r)[REFS.reviewed(1)])
     answer, ops = w.j.step("objects:drop_reviewed(1) again", function(cb)
       w.objects:drop_reviewed(1, cb)
     end)
@@ -663,7 +672,7 @@ describe("sibling: orchestrator/object_store.lua", function()
 end)
 
 describe("sibling: orchestrator/reviewed.lua", function()
-  it("record writes only refs/lookout/reviewed/<n>, by compare-and-swap update-ref; read writes nothing", function()
+  it("record writes only the PR's reviewed ref, by compare-and-swap update-ref; read writes nothing", function()
     local w = store_world()
     local h1 = w.heads[1]
     local reviewed = require("lookout.orchestrator.reviewed").new(w.objects, local_ports(w))
@@ -699,8 +708,8 @@ describe("sibling: orchestrator/reviewed.lua", function()
     eq({ moved = false, now = pushed }, record(h1, h1, "a missed compare-and-swap"))
 
     local final = refs(w.r)
-    eq(pushed, final["refs/lookout/reviewed/1"])
-    eq(pushed, final["refs/lookout/pr/1"])
+    eq(pushed, final[REFS.reviewed(1)])
+    eq(pushed, final[REFS.pr(1)])
     eq({}, w.noticed)
     repo.assert_unchanged(w.r)
   end)
@@ -726,10 +735,12 @@ describe("sibling: orchestrator/checkouts.lua", function()
     end
     local checkouts = require("lookout.orchestrator.checkouts").new(session, {
       git = local_ports(w).git,
+      turns = require("lookout.async").lane(),
       notify = function(msg)
         error("checkouts notified: " .. msg)
       end,
       background = w.background,
+      unsaved_under = require("lookout.shell.buffers").unsaved_under,
       config = {},
     })
     local function step(what, start)
@@ -741,7 +752,7 @@ describe("sibling: orchestrator/checkouts.lua", function()
     local ops, made = step("create(1)", function(cb)
       checkouts:create(1, h1, cb)
     end)
-    eq({ "worktree_add" }, ops, "create adds the checkout")
+    eq({ "worktree_add", "update_ref" }, ops, "create adds the checkout and notes the head it stands at")
     local root = made.root
     truthy(vim.startswith(root, common_of(w.r) .. "/lookout/worktrees/"), "the checkout lies under the private worktrees: " .. root)
     eq(h1, vim.trim(w.r:query({ "-C", root, "rev-parse", "HEAD" })), "detached at the PR head")
@@ -761,14 +772,14 @@ describe("sibling: orchestrator/checkouts.lua", function()
       checkouts:cleanup_closed({}, cb)
     end)
     eq({}, ops, "a dirty checkout is kept")
-    eq({ root }, checkouts:kept_dirty())
+    eq({ { kind = "uncommitted", dir = root } }, checkouts:kept())
 
     w.r:query({ "-C", root, "checkout", "--", "a.lua" })
     ops = step("release(1) once clean", function(cb)
       checkouts:release(1, cb)
     end)
-    eq({ "worktree_remove" }, ops, "release removes the clean checkout")
-    eq({}, checkouts:kept_dirty())
+    eq({ "worktree_remove", "delete_ref" }, ops, "release removes the clean checkout and its note")
+    eq({}, checkouts:kept())
     eq({ vim.fn.resolve(w.r.dir) }, worktrees(w.r), "the private worktree is gone")
     eq(0, vim.fn.isdirectory(root), "its directory is removed")
     eq({}, w.noticed)
@@ -882,11 +893,11 @@ describe("sibling: orchestrator/history.lua, through setup", function()
           if #rec.specs ~= seen then
             seen, quiet_since = #rec.specs, vim.uv.now()
           end
-          return refs(r)["refs/lookout/pr/" .. rw.PR] ~= nil and vim.uv.now() - quiet_since >= QUIET_MS
+          return refs(r)[rw.REFS.pr(rw.PR)] ~= nil and vim.uv.now() - quiet_since >= QUIET_MS
         end, 3 * WAIT, "the Session's first index to settle")
       end)
       eq({ "fetch" }, writes(p.ops), "the index's sync of #142's head")
-      eq({ "refs/lookout/pr/" .. rw.PR }, p.changed)
+      eq({ rw.REFS.pr(rw.PR) }, p.changed)
 
       p = phase("blame", function()
         vim.api.nvim_win_set_cursor(0, { 3, 0 })

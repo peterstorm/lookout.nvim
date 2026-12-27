@@ -2,13 +2,19 @@
 -- AD-27). Pure. Types: lua/lookout/types/review.lua (CT-5).
 --   new            the only constructor: the reviewed head is tracked iff the target is an open PR
 --   with_ref       a newly loaded head's reviewed ref: recorded resets; an interdiff view follows the ref
---   recorded       the tab recorded at its head (the decide's and note_review_work's transition)
+--   recorded       the tab recorded at its head (the record_reviewed effect's and note_review_work's step)
+--   with_view      a view with the files read for it, the only way into another view; at_head: a narrowed
+--                  view's files at the reviewed head's blobs
 --   should_record  tracked, not recorded, ref not at the head; cas_old the CAS's old value
 --   status_of      viewed | changed | unviewed from the ReviewDoc's mark and the entry's blob
 --   next_unviewed, adjacent_file   navigation in panel order
 --   summary        "#142 · 3/7 · 1 draft"
 --   header         PanelHeader with one Byline variant per target kind
---   decide         total over (view, ref, target kind) x action -> { review, effects }
+--   decide         total over (view, ref, target kind) x action -> { review, effects }; a view key leaves
+--                  the view alone and its effect carries the one asked for
+--   apply_diff, worktree_candidates, worktree_file, worktree_merge
+--                  a working tree's files as I have them now (AS-069, FR-008): which paths, each file's
+--                  content and diff, and the span's files with them
 
 local function core()
   return require("lookout.core.review")
@@ -16,6 +22,7 @@ end
 
 local review_doc = require("lookout.core.review_doc")
 local review_keys = require("lookout.core.review_keys")
+local gen = require("support.gen")
 
 local HEAD = ("a"):rep(40)
 local BASE = ("b"):rep(40)
@@ -143,6 +150,17 @@ local function decide(r, doc, action, c)
   return core().decide(r, doc, action, c or ctx())
 end
 
+---`d`'s review once its view effect's `read` files arrived, as Review takes them; the review itself when no
+---effect asks for a view.
+local function entered(d, read)
+  for _, e in ipairs(d.effects) do
+    if e.view then
+      return core().with_view(d.review, e.view, read or files())
+    end
+  end
+  return d.review
+end
+
 local function kinds_of(effects)
   return vim.tbl_map(function(e)
     return e.kind
@@ -255,20 +273,20 @@ describe("review_core.with_ref", function()
   end)
 
   it("leaves the interdiff view when the ref is no longer behind", function()
-    local r = decide(open_review(BEHIND), EMPTY, "interdiff").review
+    local r = entered(decide(open_review(BEHIND), EMPTY, "interdiff"))
     eq("interdiff", r.view.kind)
     eq({ kind = "full" }, core().with_ref(r, { kind = "at_head" }).view)
     eq({ kind = "full" }, core().with_ref(r, { kind = "none" }).view)
   end)
 
   it("keeps an interdiff view on the new ref's baseline while it is behind", function()
-    local r = decide(open_review(BEHIND), EMPTY, "interdiff").review
+    local r = entered(decide(open_review(BEHIND), EMPTY, "interdiff"))
     local b2 = { reviewed = C1, commits = 1, rebased = true }
     eq({ kind = "interdiff", baseline = b2 }, core().with_ref(r, { kind = "behind", baseline = b2 }).view)
   end)
 
   it("keeps a narrowed or full view", function()
-    local narrowed = decide(open_review(), EMPTY, "open", ctx({ panel = { kind = "commit", sha = C1 } })).review
+    local narrowed = entered(decide(open_review(), EMPTY, "open", ctx({ panel = { kind = "commit", sha = C1 } })))
     eq({ kind = "narrowed", sha = C1 }, core().with_ref(narrowed, BEHIND).view)
     eq({ kind = "full" }, core().with_ref(open_review(), BEHIND).view)
   end)
@@ -498,7 +516,7 @@ end)
 -- decide ------------------------------------------------------------------------------------------------
 
 describe("review_core.decide: <Space> (toggle_viewed)", function()
-  it("AS-027: marks an unviewed file viewed at its blob, records, renders and opens the next unviewed file", function()
+  it("AS-027: marks an unviewed file viewed at its blob, asks to record, renders and opens the next unviewed file", function()
     local r = open_review({ kind = "none" })
     local d = decide(r, EMPTY, "toggle_viewed", on_file("src/auth.lua"))
     eq({
@@ -507,11 +525,11 @@ describe("review_core.decide: <Space> (toggle_viewed)", function()
       { kind = "render", what = "panel" },
       { kind = "open_file", path = "src/old.lua" },
     }, d.effects)
-    eq(true, d.review.reviewed.recorded)
+    eq(r, d.review, "recorded only once its mark is saved, by the effect")
   end)
 
   it("records no second time at the same head", function()
-    local r = decide(open_review(BEHIND), EMPTY, "toggle_viewed", on_file("src/auth.lua")).review
+    local r = core().recorded(open_review(BEHIND))
     local d = decide(r, EMPTY, "toggle_viewed", on_file("src/user.lua"))
     eq({ "apply", "render", "open_file" }, kinds_of(d.effects))
   end)
@@ -577,13 +595,35 @@ describe("review_core.decide: <CR> (open) and <BS> (widen)", function()
     eq({ { kind = "open_file", path = "src/auth.lua", line = 12 } }, decide(r, EMPTY, "open", ctx({ panel = { kind = "hunk", path = "src/auth.lua", line = 12 } })).effects)
   end)
 
-  it("AS-029: narrows to a commit and <BS> widens back to the whole review", function()
-    local d = decide(r, EMPTY, "open", ctx({ panel = { kind = "commit", sha = C1 } }))
-    eq({ kind = "narrowed", sha = C1 }, d.review.view)
-    eq({ { kind = "load_files" }, { kind = "render", what = "panel" } }, d.effects)
-    local w = decide(d.review, EMPTY, "widen")
-    eq({ kind = "full" }, w.review.view)
-    eq({ { kind = "load_files" }, { kind = "render", what = "panel" } }, w.effects)
+  local NARROWED = { kind = "narrowed", sha = C1 }
+  local on_commit = ctx({ panel = { kind = "commit", sha = C1 } })
+
+  it("AS-029: asks to narrow to a commit, and <BS> to widen back to the whole review", function()
+    local d = decide(r, EMPTY, "open", on_commit)
+    eq({ { kind = "load_files", view = NARROWED }, { kind = "render", what = "panel" } }, d.effects)
+    local narrowed = entered(d, { entry("src/auth.lua", "M", BLOB.auth) })
+    eq({ NARROWED, 1 }, { narrowed.view, #narrowed.files })
+    local w = decide(narrowed, EMPTY, "widen")
+    eq({ { kind = "load_files", view = { kind = "full" } }, { kind = "render", what = "panel" } }, w.effects)
+    eq({ kind = "full" }, entered(w).view)
+  end)
+
+  it("group.view-after-load: a view key leaves the review in the view whose files it has", function()
+    eq(r, decide(r, EMPTY, "open", on_commit).review)
+    eq(r, decide(r, EMPTY, "interdiff").review)
+    local narrowed = core().with_view(r, NARROWED, {})
+    eq(narrowed, decide(narrowed, EMPTY, "widen").review)
+  end)
+
+  it("group.view-after-load: while a commit's files are read, the same commit and i ask nothing more, <BS> takes it back, another commit replaces it", function()
+    local function loading(fields)
+      return ctx(vim.tbl_extend("force", { loading = NARROWED }, fields or {}))
+    end
+    eq({}, decide(r, EMPTY, "open", loading({ panel = { kind = "commit", sha = C1 } })).effects)
+    eq({}, decide(r, EMPTY, "interdiff", loading()).effects)
+    eq({ kind = "full" }, decide(r, EMPTY, "widen", loading()).effects[1].view)
+    eq({ kind = "narrowed", sha = C2 }, decide(r, EMPTY, "open", loading({ panel = { kind = "commit", sha = C2 } })).effects[1].view)
+    eq({}, decide(r, EMPTY, "interdiff", ctx({ loading = { kind = "interdiff", baseline = BASELINE } })).effects)
   end)
 
   it("<BS> on the whole review does nothing", function()
@@ -591,10 +631,8 @@ describe("review_core.decide: <CR> (open) and <BS> (widen)", function()
   end)
 
   it("<BS> leaves the interdiff", function()
-    local i = decide(r, EMPTY, "interdiff").review
-    local w = decide(i, EMPTY, "widen")
-    eq({ kind = "full" }, w.review.view)
-    eq({ { kind = "load_files" }, { kind = "render", what = "panel" } }, w.effects)
+    local w = decide(entered(decide(r, EMPTY, "interdiff")), EMPTY, "widen")
+    eq({ { kind = "load_files", view = { kind = "full" } }, { kind = "render", what = "panel" } }, w.effects)
   end)
 
   it("hands thread and draft lines to the panel-item subscribers", function()
@@ -646,19 +684,24 @@ describe("review_core.decide: i (interdiff)", function()
   it("FR-063: while behind, shows only what changed since the last review, over the PR's files", function()
     local r = open_review(BEHIND)
     local d = decide(r, EMPTY, "interdiff")
-    eq({ kind = "interdiff", baseline = BASELINE }, d.review.view)
     eq({
-      { kind = "interdiff", paths = { "gen/schema.lua", "package-lock.json", "src/auth.lua", "src/old.lua", "src/token.lua", "src/user.lua", "src/util.lua" } },
+      { kind = "interdiff", view = { kind = "interdiff", baseline = BASELINE }, paths = { "gen/schema.lua", "package-lock.json", "src/auth.lua", "src/old.lua", "src/token.lua", "src/user.lua", "src/util.lua" } },
       { kind = "render", what = "panel" },
     }, d.effects)
+  end)
+
+  it("FR-063: a renamed file is asked for under both its paths, so a rename since the last review is read as one", function()
+    local moved = vim.tbl_extend("force", entry("src/new.lua", "R", BLOB.auth), { old_path = "src/was.lua" })
+    local r = core().with_ref(core().new(TARGETS.open_pr, { entry("src/auth.lua", "M", BLOB.auth), moved }), BEHIND)
+    eq({ "src/auth.lua", "src/new.lua", "src/was.lua" }, decide(r, EMPTY, "interdiff").effects[1].paths)
   end)
 
   it("does nothing unless the ref is behind, or while narrowed or already in the interdiff", function()
     eq({}, decide(open_review({ kind = "none" }), EMPTY, "interdiff").effects)
     eq({}, decide(open_review({ kind = "at_head" }), EMPTY, "interdiff").effects)
-    local narrowed = decide(open_review(BEHIND), EMPTY, "open", ctx({ panel = { kind = "commit", sha = C1 } })).review
+    local narrowed = entered(decide(open_review(BEHIND), EMPTY, "open", ctx({ panel = { kind = "commit", sha = C1 } })))
     eq({}, decide(narrowed, EMPTY, "interdiff").effects)
-    local inter = decide(open_review(BEHIND), EMPTY, "interdiff").review
+    local inter = entered(decide(open_review(BEHIND), EMPTY, "interdiff"))
     eq({}, decide(inter, EMPTY, "interdiff").effects)
   end)
 
@@ -735,13 +778,74 @@ end)
 
 describe("review_core.with_files", function()
   it("replaces the view's files in path order, keeping the view", function()
-    local inter = decide(open_review(BEHIND), EMPTY, "interdiff").review
+    local inter = entered(decide(open_review(BEHIND), EMPTY, "interdiff"))
     local r = core().with_files(inter, { entry("src/util.lua", "M", BLOB.util), entry("src/token.lua", "A", BLOB.token) })
     eq({ "src/token.lua", "src/util.lua" }, vim.tbl_map(function(f)
       return f.path
     end, r.files))
     eq(inter.view, r.view)
     eq(7, #inter.files, "the input review unchanged")
+  end)
+end)
+
+describe("review_core.with_view", function()
+  it("takes the view and its files, in path order, and leaves the rest and the review it was given", function()
+    local r = core().recorded(open_review(BEHIND))
+    local before = vim.deepcopy(r)
+    local view = { kind = "narrowed", sha = C1 }
+    local got = core().with_view(r, view, { entry("src/util.lua", "M", BLOB.util), entry("src/auth.lua", "M", BLOB.auth) })
+    eq(view, got.view)
+    eq({ "src/auth.lua", "src/util.lua" }, vim.tbl_map(function(f)
+      return f.path
+    end, got.files))
+    eq({ r.target, r.reviewed, r.folds }, { got.target, got.reviewed, got.folds })
+    eq(before, r)
+  end)
+end)
+
+describe("review_core.at_head: a narrowed view's files at the reviewed head's blobs", function()
+  local AT_COMMIT = ("9"):rep(40)
+
+  it("a file later commits changed, deleted or brought back has the head's blob, and its other fields stay the commit's", function()
+    local whole = { entry("src/auth.lua", "M", BLOB.auth, { additions = 9 }), entry("src/gone.lua", "D", nil), entry("src/back.lua", "M", BLOB.user) }
+    local commit = { entry("src/auth.lua", "M", AT_COMMIT), entry("src/gone.lua", "M", AT_COMMIT), entry("src/back.lua", "D", nil) }
+    local before = vim.deepcopy({ commit, whole })
+    eq(
+      { entry("src/auth.lua", "M", BLOB.auth), entry("src/gone.lua", "M", nil), entry("src/back.lua", "D", BLOB.user) },
+      core().at_head(commit, whole)
+    )
+    eq(before, { commit, whole }, "changes nothing it is given")
+  end)
+
+  it("a path the whole target does not list keeps the commit's blob", function()
+    eq({ entry("src/reverted.lua", "M", AT_COMMIT) }, core().at_head({ entry("src/reverted.lua", "M", AT_COMMIT) }, {}))
+  end)
+
+  it("property: a mark made in a narrowed view reads the same in the whole target's view, for every file it lists", function()
+    property(function(rand)
+      local commit = vim.tbl_filter(function()
+        return rand(1, 2) == 1
+      end, files())
+      return vim.tbl_map(function(f)
+        f.blob = rand(1, 3) > 1 and AT_COMMIT or f.blob
+        return f
+      end, commit)
+    end, function(commit)
+      local r = open_review({ kind = "at_head" })
+      local narrowed = core().with_view(r, { kind = "narrowed", sha = C1 }, core().at_head(commit, r.files))
+      local doc = EMPTY
+      for _, f in ipairs(narrowed.files) do
+        eq("unviewed", core().status_of(narrowed, doc, f))
+        doc = with_changes(doc, decide(narrowed, doc, "toggle_viewed", on_file(f.path)).effects[1].changes)
+      end
+      for _, f in ipairs(narrowed.files) do
+        eq("viewed", core().status_of(narrowed, doc, f), f.path)
+      end
+      for _, f in ipairs(r.files) do
+        local marked = doc.viewed[f.path] ~= nil
+        eq(marked and "viewed" or "unviewed", core().status_of(r, doc, f), f.path)
+      end
+    end)
   end)
 end)
 
@@ -835,7 +939,9 @@ describe("review_core properties", function()
           for _, e in ipairs(d.effects) do
             truthy(EFFECT_KINDS[e.kind], "an effect outside ReviewEffect: " .. vim.inspect(e))
           end
-          r = d.review
+          eq(r.view, d.review.view, step.action .. " changed the view before its files were read")
+          eq(r.files, d.review.files, step.action)
+          r = entered(d)
         end
         assert_review(r)
       end
@@ -848,7 +954,7 @@ describe("review_core properties", function()
       for _, step in ipairs(c.steps) do
         if step.action then
           local given, r_before, doc_before = r, vim.deepcopy(r), vim.deepcopy(doc)
-          r = core().decide(r, doc, step.action, step.ctx).review
+          r = entered(core().decide(r, doc, step.action, step.ctx))
           eq(r_before, given, step.action .. " changed the review it was given")
           eq(doc_before, doc, step.action .. " changed the document")
         end
@@ -861,7 +967,7 @@ describe("review_core properties", function()
       local r, doc = start_case(c), doc_with(c.viewed)
       for _, step in ipairs(c.steps) do
         if step.action then
-          r = core().decide(r, doc, step.action, step.ctx).review
+          r = entered(core().decide(r, doc, step.action, step.ctx))
         elseif r.reviewed.kind == "tracked" then
           r = core().with_ref(r, step.ref)
         end
@@ -872,6 +978,7 @@ describe("review_core properties", function()
       local transitions = {
         new = core().new(r.target, given),
         with_files = core().with_files(r, given),
+        with_view = core().with_view(r, { kind = "full" }, given),
         with_ref = tracked and core().with_ref(r, BEHIND) or nil,
         recorded = tracked and core().recorded(r) or nil,
       }
@@ -909,7 +1016,7 @@ describe("review_core properties", function()
       for _, step in ipairs(c.steps) do
         if step.action then
           local before = r
-          r = core().decide(r, doc, step.action, step.ctx).review
+          r = entered(core().decide(r, doc, step.action, step.ctx))
           if r.view.kind == "interdiff" and before.view.kind ~= "interdiff" then
             eq("open_pr", r.target.kind)
             eq("behind", before.reviewed.ref.kind)
@@ -937,15 +1044,280 @@ describe("review_core properties", function()
           local n = #vim.tbl_filter(function(e)
             return e.kind == "record_reviewed"
           end, d.effects)
+          r = entered(d)
           if n > 0 then
             truthy(was, "recorded although should_record was false")
             eq("toggle_viewed", step.action)
-            eq(true, d.review.reviewed.recorded)
+            r = core().recorded(r) -- the effect ran
           end
           records = records + n
           truthy(records <= 1, "a second record_reviewed at one head")
-          r = d.review
         end
+      end
+    end)
+  end)
+end)
+
+-- The working tree as I have it now (AS-069, FR-008) --------------------------------------------------------
+
+local function hunk(old_start, old_lines, new_start, new_lines)
+  return {
+    old_start = old_start,
+    old_count = #old_lines,
+    new_start = new_start,
+    new_count = #new_lines,
+    old_lines = old_lines,
+    new_lines = new_lines,
+  }
+end
+
+local function file_diff(path, status, hunks)
+  return { path = path, status = status, binary = false, hunks = hunks }
+end
+
+local function change(path, status, previous_path)
+  return { path = path, status = status, previous_path = previous_path }
+end
+
+local SKIP = { kind = "skip" }
+local THREE = { "one", "two", "three" }
+local TWO_EDITED = file_diff("src/a.lua", "M", { hunk(2, { "two" }, 2, { "TWO" }) })
+
+describe("review_core.apply_diff", function()
+  it("lays a zero-context diff's new side over its old side: a change, an insertion after a line, a deletion", function()
+    eq({ "one", "TWO", "three" }, core().apply_diff(THREE, TWO_EDITED))
+    eq({ "one", "new", "two", "three" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(1, {}, 2, { "new" }) })))
+    eq({ "zero", "one", "two", "three" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(0, {}, 1, { "zero" }) })))
+    eq({ "one", "three" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(2, { "two" }, 1, {}) })))
+    eq({ "ONE", "two", "THREE", "four" }, core().apply_diff(THREE, file_diff("p", "M", { hunk(1, { "one" }, 1, { "ONE" }), hunk(3, { "three" }, 3, { "THREE", "four" }) })))
+  end)
+
+  it("no diff answers the base's lines, and a new file is its diff's new side", function()
+    eq(THREE, core().apply_diff(THREE, nil))
+    eq({ "a", "b" }, core().apply_diff({}, file_diff("p", "A", { hunk(0, {}, 1, { "a", "b" }) })))
+  end)
+end)
+
+---A change git reports present, as a candidate.
+local function reported(c)
+  return { kind = "reported", change = c }
+end
+
+---A loaded buffer's file git does not report, as a candidate: "M".
+local function unreported(path)
+  return { kind = "unreported", change = change(path, "M") }
+end
+
+local A = reported(change("src/a.lua", "M"))
+
+describe("review_core.worktree_candidates", function()
+  it("every change but a deletion, reported, in git's order; then each loaded file git does not report, unreported, in path order", function()
+    local changes = { change("src/b.lua", "M"), change("src/gone.lua", "D"), change("src/a.lua", "A") }
+    local got = core().worktree_candidates(changes, { "src/z.lua", "src/b.lua", "src/c.lua", "src/z.lua" })
+    eq({ reported(change("src/b.lua", "M")), reported(change("src/a.lua", "A")), unreported("src/c.lua"), unreported("src/z.lua") }, got)
+  end)
+
+  it("a loaded buffer of a deleted file or of a rename's old path is no candidate: git reported both paths", function()
+    local changes = { change("src/gone.lua", "D"), change("src/new.lua", "R", "src/old.lua") }
+    eq({ reported(change("src/new.lua", "R", "src/old.lua")) }, core().worktree_candidates(changes, { "src/gone.lua", "src/old.lua", "src/new.lua" }))
+  end)
+
+  it("changes nothing it is given", function()
+    local changes, loaded = { change("src/b.lua", "M"), change("src/gone.lua", "D") }, { "src/z.lua", "src/c.lua" }
+    local before = vim.deepcopy({ changes, loaded })
+    core().worktree_candidates(changes, loaded)
+    eq(before, { changes, loaded })
+  end)
+end)
+
+---A loaded buffer whose diff from the merge base is `diff`, asked for at most once.
+local function buffer(lines, diff)
+  local asked = 0
+  return {
+    lines = lines,
+    diff = function()
+      asked = asked + 1
+      assert(asked == 1, "a buffer's diff is asked for twice")
+      return diff
+    end,
+  }
+end
+
+---A loaded buffer the rule must never diff, since the answer needs no diff of it: its lines are the file on
+---disk (git's diff, or its reporting no change, already answers), or its path is no file git tracks.
+local function never_diffed(lines)
+  return {
+    lines = lines,
+    diff = function()
+      error("a buffer was diffed again that needed no diff")
+    end,
+  }
+end
+
+describe("review_core.worktree_file", function()
+  it("a reported file with no buffer loaded is the file on disk: the base with git's diff laid over it", function()
+    eq({ kind = "file", candidate = A, content = { "one", "TWO", "three" }, diff = TWO_EDITED }, core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED }))
+  end)
+
+  it("a reported file whose buffer holds the file's own lines keeps git's diff, and the buffer is not diffed again", function()
+    local got = core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED, buffer = never_diffed({ "one", "TWO", "three" }) })
+    eq({ kind = "file", candidate = A, content = { "one", "TWO", "three" }, diff = TWO_EDITED }, got)
+  end)
+
+  it("AS-069: a reported file whose buffer holds unsaved edits is the buffer's lines and their diff from the merge base", function()
+    local edited = { "one", "TWO", "three", "four" }
+    local diff = file_diff("src/a.lua", "M", { hunk(2, { "two" }, 2, { "TWO" }), hunk(3, {}, 4, { "four" }) })
+    eq({ kind = "file", candidate = A, content = edited, diff = diff }, core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED, buffer = buffer(edited, diff) }))
+  end)
+
+  it("AS-069: a reported file whose buffer's edits undo git's diff is kept, the buffer's lines with their empty diff: git listed it", function()
+    local none = file_diff("src/a.lua", "M", {})
+    eq({ kind = "file", candidate = A, content = THREE, diff = none }, core().worktree_file({ candidate = A, base = THREE, disk_diff = TWO_EDITED, buffer = buffer(vim.deepcopy(THREE), none) }))
+  end)
+
+  it("a new path (no base) is its diff's new side", function()
+    local n = reported(change("src/n.lua", "A"))
+    local added = file_diff("src/n.lua", "A", { hunk(0, {}, 1, { "n1", "n2" }) })
+    eq({ kind = "file", candidate = n, content = { "n1", "n2" }, diff = added }, core().worktree_file({ candidate = n, base = nil, disk_diff = added }))
+  end)
+
+  it("a reported file with no change left is still a file: git listed it", function()
+    eq({ kind = "file", candidate = A, content = THREE }, core().worktree_file({ candidate = A, base = THREE, buffer = never_diffed(THREE) }))
+  end)
+
+  it("a file emptied on disk is the empty file whether its buffer is loaded or not: a buffer always has a line", function()
+    local gone = file_diff("src/a.lua", "M", { hunk(1, THREE, 0, {}) })
+    local want = { kind = "file", candidate = A, content = {}, diff = gone }
+    eq(want, core().worktree_file({ candidate = A, base = THREE, disk_diff = gone }))
+    eq(want, core().worktree_file({ candidate = A, base = THREE, disk_diff = gone, buffer = never_diffed({ "" }) }))
+  end)
+
+  it("a binary file is the bytes on disk, which its lines are not: named so, its loaded buffer never diffed", function()
+    local binary = vim.tbl_extend("force", file_diff("img/a.png", "M", {}), { binary = true })
+    local c = reported(change("img/a.png", "M"))
+    local want = { kind = "binary", candidate = c, content = { "\137PNG" }, diff = binary }
+    eq(want, core().worktree_file({ candidate = c, base = { "\137PNG" }, disk_diff = binary }))
+    eq(want, core().worktree_file({ candidate = c, base = { "\137PNG" }, disk_diff = binary, buffer = never_diffed({ "\137PNG", "more" }) }))
+  end)
+
+  it("AS-069: a file changed only in a loaded buffer's unsaved edits is the buffer's lines and their diff", function()
+    local c = unreported("src/c.lua")
+    local lines, diff = { "c1", "C2", "c3" }, file_diff("src/c.lua", "M", { hunk(2, { "c2" }, 2, { "C2", "c3" }) })
+    eq({ kind = "file", candidate = c, content = lines, diff = diff }, core().worktree_file({ candidate = c, base = { "c1", "c2" }, buffer = buffer(lines, diff) }))
+  end)
+
+  it("AS-069: a loaded buffer git does not report whose lines are the merge base's is skipped, and not diffed again", function()
+    eq(SKIP, core().worktree_file({ candidate = unreported("src/c.lua"), base = { "c1", "c2" }, buffer = never_diffed({ "c1", "c2" }) }))
+  end)
+
+  it("AS-069: a loaded buffer git does not report whose diff from the merge base is empty is skipped", function()
+    eq(SKIP, core().worktree_file({ candidate = unreported("src/empty.lua"), base = {}, buffer = buffer({ "" }, file_diff("src/empty.lua", "M", {})) }))
+  end)
+
+  it("AS-069: a loaded buffer of a path the merge base lacks and git does not report is no file git tracks: skipped, and not diffed", function()
+    eq(SKIP, core().worktree_file({ candidate = unreported("src/z.lua"), base = nil, buffer = never_diffed({ "zzz" }) }))
+  end)
+end)
+
+describe("review_core.worktree_merge", function()
+  it("each file's content, blob and diff by its candidate's path, in any order; an unreported file joins the changes in path order, a skipped one is left out", function()
+    local changes = { change("src/a.lua", "M"), change("src/gone.lua", "D") }
+    local gone = file_diff("src/gone.lua", "D", { hunk(1, { "x" }, 0, {}) })
+    local diffs = { ["src/a.lua"] = TWO_EDITED, ["src/gone.lua"] = gone }
+    local c_diff = file_diff("src/c.lua", "M", { hunk(2, { "c2" }, 2, { "C2" }) })
+    local d_diff = file_diff("src/d.lua", "M", { hunk(1, { "d1" }, 1, { "D1" }) })
+    local files = {
+      { kind = "file", candidate = unreported("src/d.lua"), content = { "D1" }, diff = d_diff, blob = BLOB.user },
+      SKIP,
+      { kind = "file", candidate = unreported("src/c.lua"), content = { "c1", "C2" }, diff = c_diff, blob = BLOB.token },
+      { kind = "binary", candidate = A, content = { "one", "TWO", "three" }, diff = TWO_EDITED, blob = BLOB.auth },
+    }
+    local before = vim.deepcopy({ changes, diffs, files })
+    eq({
+      changes = { change("src/a.lua", "M"), change("src/gone.lua", "D"), change("src/c.lua", "M"), change("src/d.lua", "M") },
+      blobs = { ["src/a.lua"] = BLOB.auth, ["src/c.lua"] = BLOB.token, ["src/d.lua"] = BLOB.user },
+      contents = { ["src/a.lua"] = { "one", "TWO", "three" }, ["src/c.lua"] = { "c1", "C2" }, ["src/d.lua"] = { "D1" } },
+      diffs = { ["src/a.lua"] = TWO_EDITED, ["src/gone.lua"] = gone, ["src/c.lua"] = c_diff, ["src/d.lua"] = d_diff },
+    }, core().worktree_merge(changes, diffs, files))
+    eq(before, { changes, diffs, files }, "changes nothing it is given")
+  end)
+
+  it("with every answer skipped, the span's files are git's own, in new tables", function()
+    local changes, diffs = { change("src/a.lua", "M") }, { ["src/a.lua"] = TWO_EDITED }
+    local got = core().worktree_merge(changes, diffs, { SKIP, SKIP })
+    eq({ changes = changes, blobs = {}, contents = {}, diffs = diffs }, got)
+    truthy(got.changes ~= changes and got.diffs ~= diffs, "the given tables are not handed back")
+  end)
+end)
+
+describe("review_core worktree properties", function()
+  local PATHS = { "a", "b", "c", "d", "e", "f" }
+
+  ---Distinct paths, each a change (a deletion, a rename from a path no other change names, a modification
+  ---or an addition) or no change. Each path, and each rename's old path, is loaded or not, so a path that
+  ---is no change is either only loaded or in neither list.
+  local function gen_tree(rand)
+    local changes, loaded = {}, {}
+    for _, p in ipairs(PATHS) do
+      local roll = rand(1, 5)
+      if roll == 1 then
+        changes[#changes + 1] = change(p, "D")
+      elseif roll == 2 then
+        changes[#changes + 1] = change(p, "R", "old/" .. p)
+      elseif roll == 3 then
+        changes[#changes + 1] = change(p, rand(1, 2) == 1 and "M" or "A")
+      end
+      if rand(1, 2) == 1 then
+        loaded[#loaded + 1] = p
+      end
+      if roll == 2 and rand(1, 2) == 1 then
+        loaded[#loaded + 1] = "old/" .. p
+      end
+    end
+    return { changes = changes, loaded = loaded }
+  end
+
+  it("a deleted file is never a candidate; every other change is, reported; every loaded path git did not report is, once, unreported", function()
+    property(gen_tree, function(t)
+      local got = core().worktree_candidates(t.changes, t.loaded)
+      local reported_paths, seen = {}, {}
+      for _, c in ipairs(t.changes) do
+        reported_paths[c.path], reported_paths[c.previous_path or c.path] = true, true
+      end
+      for _, c in ipairs(got) do
+        local path = c.change.path
+        truthy(c.change.status ~= "D", "a deletion is a candidate: " .. path)
+        truthy(not seen[path], "a candidate twice: " .. path)
+        seen[path] = true
+        eq(reported_paths[path] and "reported" or "unreported", c.kind, path)
+      end
+      for _, p in ipairs(t.loaded) do
+        truthy(reported_paths[p] or seen[p], "a loaded path git did not report is no candidate: " .. p)
+      end
+      for _, c in ipairs(t.changes) do
+        eq(c.status ~= "D", seen[c.path] == true, c.path)
+      end
+    end)
+  end)
+
+  it("a reported file is always kept as the buffer's lines; an unreported one only when its buffer differs from the merge base; an unedited buffer is not diffed again", function()
+    property(function(rand)
+      return { base = gen.random_lines(rand, { max = 8 }), unreported = rand(1, 2) == 1, edit = rand(1, 3) }
+    end, function(c)
+      local candidate = c.unreported and unreported("p") or reported(change("p", "M"))
+      local lines, diff, loaded = vim.deepcopy(c.base), nil, nil
+      if c.edit == 1 then
+        loaded = never_diffed(lines)
+      else
+        lines[#lines + 1] = "edited"
+        diff = file_diff("p", "M", c.edit == 2 and { hunk(#c.base, {}, #lines, { "edited" }) } or {})
+        loaded = buffer(lines, diff)
+      end
+      local got = core().worktree_file({ candidate = candidate, base = c.base, buffer = loaded })
+      if c.unreported and c.edit ~= 2 then
+        eq(SKIP, got)
+      else
+        eq({ kind = "file", candidate = candidate, content = lines, diff = diff }, got)
       end
     end)
   end)

@@ -25,8 +25,8 @@
 -- LookoutPrDetail below) carries the chosen repository (lookout.RepoChoice's repo) as the variables
 -- `owner` and `name`; FR-076's choice is observable in those variables alone.
 --   * LookoutPrDetail: one PR, variables { owner, name, number }. The answer is GitHub's
---     data.repository.pullRequest { number, title, body, url, isDraft, state ("OPEN" | "MERGED" |
---     "CLOSED"), merged, mergedAt, mergedBy { login }, closed, closedAt, author { login },
+--     data.repository.pullRequest { number, title, body, url, isDraft, isCrossRepository, state ("OPEN" |
+--     "MERGED" | "CLOSED"), merged, mergedAt, mergedBy { login }, closed, closedAt, author { login },
 --     viewerDidAuthor, baseRefName, baseRefOid, headRefName, headRefOid, updatedAt,
 --     commits(last: 1) { nodes { commit { oid, statusCheckRollup { state } } } },
 --     timelineItems(last: 1, itemTypes: CLOSED_EVENT) { nodes { actor { login }, createdAt } } }
@@ -180,6 +180,8 @@
 ---@field author lookout.Actor
 ---@field url string               the PR's GitHub URL (core/urls.lua builds links; this one is display only)
 ---@field is_draft boolean
+---@field cross_repository boolean GitHub's isCrossRepository: the head branch is in another repository (a fork), so
+---                                a local branch of the same name need not be it
 ---@field base_ref string          the base branch name (display only; never argv)
 ---@field base_oid lookout.Sha
 ---@field head_ref string          the head branch name (display and the current-branch match only; never argv)
@@ -267,8 +269,16 @@
 ---| lookout.SinceLastLookTarget
 ---| lookout.BranchTarget
 
+---The commit each side of a ReviewTarget shows, by which sides are commits. Its diff runs from base to
+---head, a PR's from their merge base.
+---@alias lookout.TargetSides
+---| { kind: "both", head: lookout.Sha, base: lookout.Sha }        -- a PR, a catch-up, a commit with a parent
+---| { kind: "root", head: lookout.Sha, base: nil }               -- a root commit: nothing before it
+---| { kind: "worktree", head: nil, base: lookout.Sha }           -- a branch: its merge base against the working tree
+
 ---What `:Review` with no argument reviews (FR-021), in this order: the open PR whose head branch is the
----current branch (the most recently updated when several are); else, on the default branch, a catch-up
+---current branch (the most recently updated when several are; a PR from another repository only when HEAD
+---is its head commit, since a fork's branch may have the name of mine); else, on the default branch, a catch-up
 ---on it; else a branch review, a detached HEAD included. A branch with no commit yet has nothing to
 ---review: `:Review` opens nothing and shows local_failed{ op = "review.default" } naming the branch.
 ---@alias lookout.DefaultTarget
@@ -312,8 +322,8 @@
 
 ---What the default target reads from the Session that owns this Targets (FR-021): the chosen
 ---repository's default branch, and the open PRs its index lists. open_prs answers {} when the index
----holds none (empty, failing or off), so `:Review` falls to a catch-up or a branch review. Setup binds
----both to that Session.
+---holds none (empty, failing or off), so `:Review` falls to a catch-up or a branch review; Review refreshes
+---the index first, and says when it could not be read. Setup binds both to that Session.
 ---@class lookout.TargetsSessionPort
 ---@field default_branch fun(): string           Session:facts().default_branch
 ---@field open_prs fun(): lookout.PrSummary[]    the PRs of Session:index_state()'s index, or {}
@@ -345,6 +355,7 @@
 ---@field parse fun(args: string, repo: lookout.GitHubRepo): lookout.ReviewCommand                 -- "#N" or 1 to 6 digits -> pr; a PR URL of `repo` -> pr; 7+ hex -> commit
 ---@field choose_default fun(head: lookout.HeadState, default_branch: string, open_prs: lookout.PrSummary[]): lookout.DefaultTarget
 ---@field of_detail fun(d: lookout.PrDetail, mode: lookout.PrMode?): lookout.PrTarget             -- the variant follows d.state; mode is used for an open PR only (nil: snapshot)
+---@field side_commits fun(t: lookout.ReviewTarget): lookout.TargetSides
 ---@field pick_list fun(index: lookout.PrIndex, viewer: string): lookout.PickList
 ---@field hidden_line fun(count: lookout.OpenPrCount): string?                                    -- the one renderer of `showing <shown> of <total_open> open PRs`, nil unless total_open > shown; the pick header and health.lua (FR-155) both show it
 

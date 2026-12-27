@@ -36,8 +36,10 @@ works as `gh` does. lookout writes only under `refs/lookout/`, under
 `<git common dir>/lookout/` and in its private worktrees. It never checks
 out, stashes or resets, and never touches your index or your branches.
 
-The repository is the one of Neovim's current directory |getcwd()|; every
-worktree of a repository shares one session, one PR index and one state.
+The repository is the one of Neovim's current directory |getcwd()|. Each of
+its worktrees has a session of its own, with its own branch, files and PR
+index; all of them share the reviews' stored state, the fetched PRs and the
+private worktrees.
 
 ==============================================================================
 2. SETUP                                                      *lookout-setup*
@@ -92,17 +94,20 @@ the buffer, unsaved edits included, and follow your edits
 
 Refresh ~
 The open-PR index is one paged GraphQL query; only PR heads that moved since
-the last refresh are fetched, into `refs/lookout/pr/<n>`. It refreshes:
+the last refresh are fetched, under `refs/lookout/pr/`. It refreshes:
 - when Neovim gains focus,
 - when you enter a buffer, once `ttl_s` seconds passed since the last try,
 - on |:Review-refresh| (and `R` in a review panel).
 One refresh runs at a time; a trigger during one joins it. A failed refresh
 keeps the last good index, and the statusline reads `⎇ 3 PRs · stale 9m`. A
-background failure is announced once per kind per Neovim session. When
-GitHub's rate limit is spent no trigger calls GitHub until it resets;
-|:Review-refresh| then says when. No GitHub remote, no `gh`, or a directory
-outside git switches the overlay off quietly for that repository:
-|:Review-refresh| tries again, and |:checkhealth| lookout says why.
+background failure is announced once per kind per Neovim session. A PR whose
+changes in a file cannot be read keeps the marks it had there, or is left out
+when it had none, which is announced the same way; |lookout-log| names the PR,
+the file and why each time. When GitHub's rate limit is spent no trigger
+calls GitHub until it resets; |:Review-refresh| then says when. No GitHub
+remote, no `gh`, or a directory outside git switches the overlay off quietly
+for that repository: |:Review-refresh| tries again, and |:checkhealth|
+lookout says why.
 
 Keys ~
 Global Normal-mode keys, each remappable or `false` (|lookout-keys|):
@@ -142,8 +147,9 @@ change against your lines. It takes the cursor. Its keys are
 :Review [{target}]
     Opens a review tab (|lookout-review|) of {target} in the current
     directory's repository. Without {target}:
-    - on a branch with an open PR, that PR (lookout first waits for the PR
-      index when it has none yet);
+    - on a branch with an open PR, that PR. A PR from a fork counts only
+      when its head is checked out: a branch of the same name may be
+      something else;
     - on the default branch, what landed since your last look
       (|lookout-catch-up|);
     - on any other branch or a detached HEAD, the branch against its merge
@@ -151,8 +157,16 @@ change against your lines. It takes the cursor. Its keys are
       buffer is its lines, unsaved edits included, and a file changed only
       in a buffer is listed too. The review follows your edits.
     An unborn branch has nothing to review and says so.
+    The default branch is the one your clone recorded for the remote
+    (`refs/remotes/origin/HEAD`). A remote added by hand records none:
+    lookout then takes `main` and says so once per session.
+    `git remote set-head origin --auto` records the real one.
+    When lookout holds no PR index (none was read yet, or every try failed)
+    it refreshes first. If the open PRs still cannot be read, the review of
+    the branch opens all the same (it needs no network) and one line says
+    that they could not be read and why; `:Review {number}` opens a PR.
 
-:Review {number}                                           *:Review-number*
+:Review {number}                                          *:Review-number*
 :Review #{number}
 :Review {url}
     The PR, open, merged or closed. A URL must be a PR page of this
@@ -175,7 +189,9 @@ change against your lines. It takes the cursor. Its keys are
     a detached worktree at the PR head, under
     `<git common dir>/lookout/worktrees/`, with real, editable files. An
     existing checkout is reused as it stands, your edits and commits in it
-    untouched. Says so when the tab reviews no open PR.
+    untouched; one whose directory you deleted is made again, at your
+    commits if you had made any there. Says so when the tab reviews no open
+    PR.
 
 :Review refresh                                           *:Review-refresh*
     Refreshes the PR index now. Works while the repository's overlay is
@@ -186,7 +202,8 @@ change against your lines. It takes the cursor. Its keys are
     the tab reviewed. Same as `D` in a catch-up's panel.
 
 :Review close                                               *:Review-close*
-    Closes the current review tab. |:tabclose| ends a review as well.
+    Closes the current review tab. |:tabclose| ends a review as well. A real
+    file it showed keeps your edits and none of the review's marks or folds.
 
 Any other argument shows the accepted forms in one line.
 
@@ -198,7 +215,8 @@ Any other argument shows the accepted forms in one line.
     (|lookout-dropped|), a GitHub record it could not read, your reviews
     older than the newest 100 that were not read, and each part of a diff
     lookout could not show (a section naming no file, a hunk cut short, an
-    `@@` line that is no hunk header, a line outside any hunk). Nothing is
+    `@@` line that is no hunk header, a line outside any hunk), an object
+    that is missing, a PR the overlay could not read. Nothing is
     written to disk and no token, body or source line is recorded.
     `q` (`keys.views.log.close`) closes it.
 
@@ -265,12 +283,17 @@ left; the cursor line and open folds carry across.
 The file is
 - your real file, when you review a PR whose branch you have checked out, a
   private checkout (|:Review-worktree|), a branch or a catch-up: LSP,
-  editing and `:w` work as usual;
+  editing and `:w` work as usual. The branch of a PR from a fork is that
+  PR's only when it holds all its commits. Where your file has moved on
+  from the PR's head, each mark follows its line, and a mark on a line you
+  changed is not drawn. A thread's or draft's sign always is: on a line you
+  changed or deleted, where that line was;
 - otherwise a read-only buffer of the git object (`lookout://…`, or a
   `fugitive://` buffer with vim-fugitive, |lookout-fugitive|).
 
 An object missing locally (after a force-push, say) is fetched once and
-read again before lookout gives up with `object_missing`.
+read again before lookout gives up with `object_missing`: one line at each
+key or command that needs it, once per session for the overlay.
 
 ==============================================================================
 6. REVIEW KEYS                                          *lookout-review-keys*
@@ -312,7 +335,8 @@ In the panel only:
   `<Space>`  `toggle_viewed`   toggle viewed, then go to the next unviewed
   `s`        `submit`          submit the review (PRs, |lookout-submit|)
   `R`        `refresh`         refresh the index, the PR, its threads and
-                             the review state
+                             the review state; files that could not be
+                             read are read again
   `i`        `interdiff`       what changed since your last review (open
                              PRs, |lookout-interdiff|)
   `D`        `caught_up`       mark the catch-up done (catch-ups)
@@ -340,8 +364,8 @@ setup with a message naming both.
 
                                                            *lookout-composer*
 `c`, `S` and `C` open the composer under the line, titled with the place and
-showing the code it is about. Commenting again on the same lines resumes
-that draft.
+showing the code it is about. Commenting again on the lines a draft or note
+now stands on resumes it; an outdated one opens from the panel (`<CR>`).
 
   `<C-s>` or `:w`   `keys.views.composer.save`: save; the float stays open
   `q`             keep the text and close
@@ -353,9 +377,23 @@ edits in a branch review), the draft follows it (shown `↷` moved) or, when
 its lines were rewritten, lands in Outdated with the code it was written
 on. A draft is never placed on different code.
 
+                                                           *lookout-outdated*
+To follow a draft or note, lookout reads how its file changed since the
+commit it was written at. When that cannot be read (the commit is gone after
+a force-push, say), the drafts and notes that need it land in Outdated too,
+and one warning per file and commit says how many, and why:
+>
+    lookout: 2 drafts and 1 note on <path> written at <sha7> are outdated,
+    as how that file changed since could not be read (<why>); R reads it
+    again
+<
+It names only the kinds affected (`1 draft on … is outdated`) and shows once
+until `R` in the panel, or Neovim regaining focus, reads the change again.
+
 On a commit, a branch or a catch-up there is no PR to post to: the same keys
 write local notes, kept the same way. `y` in the panel copies every note as
-markdown, each with its `path:line` and quoted code.
+markdown, each with its `path:line` and quoted code. In a branch review a
+note is on the working tree, so `c` on the base's side is refused.
 
                                                             *lookout-threads*
 GitHub's review threads show as signs (`●` open, `✓` resolved, `✎` your
@@ -369,8 +407,10 @@ the thread view: the conversation, and a reply area below it.
   `q`             `close`
   `:q!`           in the reply area: discard the reply
 
-A reply GitHub refuses keeps its text, stored until it posts or you discard
-it.
+One reply per thread is sent at a time: another `<C-s>` before GitHub has
+answered posts nothing and says so, and keeps what you typed. A reply that
+does not post (GitHub refuses it, or the call fails) keeps its text, stored
+until it posts or you discard it.
 
                                                              *lookout-submit*
 `s` opens the submit view: a summary of the drafts and an editor for the
@@ -378,7 +418,11 @@ review body. `keys.views.submit`:
 
   `<Tab>`   `next_event`: Comment, Approve or Request changes
   `<C-s>`   `confirm`: post everything as one review
-  `q`       `cancel`
+  `q`       `cancel`; the body is kept for the next `s`
+  `:q!`     in the editor: cancel and discard the body
+
+The review body you typed is kept while the review tab is open, whatever
+stops the submission, until a review holding it is posted.
 
 Only Comment is offered on your own PR and on merged or closed PRs. A draft
 GitHub cannot place on the diff goes into the review body as `path:line`
@@ -392,6 +436,8 @@ connection) the record stays: the next `s` first asks GitHub for your
 reviews on the PR and, finding the one sent, settles it without posting.
 If none is found it waits until the earlier request is surely over
 (`timeouts.submit_ms` rounded up, plus 30 seconds) and then posts once.
+Each submission ends with one message: posted, rejected and why, not known
+yet, or not sent because another session changed the drafts or was first.
 
 ==============================================================================
 8. HISTORY: BLAME, CATCH-UP, INTERDIFF                      *lookout-history*
@@ -418,7 +464,7 @@ lookout says so.
                                                           *lookout-interdiff*
 lookout remembers, per open PR, the head you last did review work at: the
 first time you mark a file viewed, save a draft, post a reply or submit at
-a head, `refs/lookout/reviewed/<n>` moves to it. Opening or reading records
+a head, its reviewed ref (|lookout-refs|) moves to it. Opening or reading records
 nothing. When the PR has moved on since, the panel shows
 `↻ N commits since your last look [i]`, and `i` shows only what changed
 between the two heads, over the PR's files. When the PR was rebased the
@@ -648,8 +694,10 @@ In fugitive's `:Git blame` buffers (filetype `fugitiveblame`) the blame
 key (`keys.blame_pr`, `<leader>rb`) is mapped to the buffer. It answers in
 the peek float as |lookout-blame| does, for the commit the cursor line
 names: the PR merged into the default branch that brought it, else the
-commit itself. A line naming no commit shows that it is not committed. A
-blame fugitive ran in another repository than the current directory's is
+commit itself. Only git's zero id shows that a line is not committed; a
+line that names no commit, as a boundary commit's under `:Git blame -b`, is
+a failed blame, one error line naming the line. A blame fugitive ran in
+another repository than the current directory's, a submodule's included, is
 refused with one error line naming both. `keys.blame_pr = false` maps the
 key in neither place. |lookout-blame| itself needs no fugitive.
 
@@ -659,15 +707,22 @@ In a review tab's files and thread floats, relay's own draft, ask and
 basket keys (whatever you mapped them to) send PR-aware items; lookout adds
 no key of its own and relay is not changed. A Visual selection sends its
 lines; Normal mode the whole buffer.
-- A real file sends a reference (`src/auth.ts:40-62`).
+- A real file sends a reference (`src/auth.ts:40-62`) to the file under
+  review, named as relay names files: relative to Neovim's directory when
+  under it, absolute otherwise. A PR's file in lookout's private checkout is
+  that checkout's, never your own checkout's file of the same name.
+- A real file with unsaved changes, or no longer on disk, sends the selected
+  lines as text under `src/auth.ts:40-62 (unsaved)`: a reference would name
+  other lines.
 - A read-only file, either side, sends text with its origin,
   `#142:src/auth.ts:40-62 (head <sha>)` (or `(base <sha>)`) for a PR, else
-  `<short sha>:<path>:<range>`, then a fenced `diff` block. The block holds
-  the hunks of the target's diff (git's, no context lines, renames found)
-  that overlap the selected lines on their side; when no hunk overlaps,
-  the selected lines themselves as unchanged context lines; for a root
-  commit, the whole file as one added hunk. The diff is read at the first
-  send in a review and kept for the next ones (a branch's base side,
+  `<short sha>:<path>:<range>`, then a fenced `diff` block. The commit is
+  the one whose lines you see: a PR's base side is its merge base. The
+  block holds the hunks of the target's diff (git's, no context lines,
+  renames found) that overlap the selected lines on their side; when no
+  hunk overlaps, the selected lines themselves as unchanged context lines;
+  for a root commit, the whole file as one added hunk. The diff is read at
+  the first send in a review and kept for the next ones (a branch's base side,
   diffed against the working tree, is read at each send). The send waits
   for it at most `timeouts.git_ms` plus `timeouts.fetch_ms`; a failed or
   late read is one error line and nothing is sent.
@@ -710,17 +765,30 @@ repository shares it:
   `lookout/worktrees/<repo>-<n>`           private checkouts
 
                                                           *lookout-checkouts*
-A private checkout is removed when its PR is closed and it is clean, after
-any review tab of it closed. One with uncommitted changes is kept and
-listed by |:checkhealth| lookout.
+A private checkout is removed when its PR is closed, after any review tab
+of it closed, unless that would lose work: one with uncommitted changes, with
+a file you edited in this Neovim and did not write, or standing on commits of
+yours that no branch, tag or remote branch holds, is kept, and
+|:checkhealth| lookout lists it and says how to keep the work.
 
                                                                *lookout-refs*
-Refs: `refs/lookout/pr/<n>` and `refs/lookout/base/<n>` (PR heads and
-bases, deleted once the PR leaves the index), `refs/lookout/commit/<oid>`
-(objects fetched by id), `refs/lookout/reviewed/<n>` (|lookout-interdiff|)
-and `refs/lookout/last-look/<branch>` (|lookout-catch-up|). The reviewed
-and last-look refs move by compare-and-swap, so two Neovims never undo each
-other's move.
+Refs, under `refs/lookout/`; `<repo>` names the GitHub repository, so
+worktrees that review different ones (|lookout-repos|) never share a PR's:
+
+  `pr/<repo>/<n>`, `base/<repo>/<n>`   PR heads and bases, deleted once the
+                                   PR leaves the index
+  `reviewed/<repo>/<n>`              your last reviewed head
+                                   (|lookout-interdiff|)
+  `checkout/<repo>/<n>`              the PR's head its private checkout was
+                                   last seen at, deleted with the checkout
+  `rescued/<repo>/<n>`               your commits of a private checkout whose
+                                   directory you deleted, until it is made
+                                   again
+  `commit/<oid>`                     objects fetched by id
+  `last-look/<branch>`               |lookout-catch-up|
+
+The reviewed and last-look refs move by compare-and-swap, so two Neovims
+never undo each other's move.
 
 Saving reads the file again under its lock and merges item by item, so two
 Neovims on one review keep each other's items as long as both can parse
@@ -735,12 +803,18 @@ Stored items that fail parsing are lost ~
 Every read parses each stored draft, viewed mark, note and refused reply
 on its own, and drops one that fails (a hand edit, or a field another
 lookout build writes and this one rejects); a section that is not an
-object is dropped whole. The rest of the file is used. A drop is one line
-in |lookout-log| and shows no message. The next write by any session that
-dropped the item (a save, or a submission's claim or settle) rebuilds the
-file from what parsed, so the item is erased from disk for good, and the
-session that wrote it is not told. lookout keeps no copy of a dropped
-item; whether it should is an open decision.
+object is dropped whole. The rest of the file is used. Every drop is one
+line in |lookout-log|. The next write by any session that dropped the item
+(a save, or a submission's claim or settle) rebuilds the file from what
+parsed, so the item is erased from disk for good, and the session that
+wrote it is not told.
+
+When a draft or a note is dropped, lookout says so once per file, naming
+the file, so you can copy it before the next write. When the drop is first
+found by the write itself, the message says the item was erased. It is
+said again only after lookout has read the file with every draft and note
+intact. A dropped viewed mark or refused reply is in the log only. lookout
+keeps no copy of a dropped item.
 
                                                                 *lookout-nfs*
 Locking ~
@@ -768,7 +842,7 @@ any file you open.
 - the GitHub repository in use and how it was chosen (`origin`'s
   repository, the one `origin` was forked from, or |lookout-repos|), the
   state of its open-PR index, how many open PRs `max_prs` leaves out, and
-  the private checkouts kept because they have uncommitted changes;
+  the private checkouts kept because removing them would lose work;
 - Neovim (0.10 or later), git (2.40 or later for generated files) and
   LuaJIT `ffi`;
 - the integrations (|lookout-integrations|). Each is optional: one not
@@ -807,15 +881,16 @@ Every failure is one line naming what failed. The kinds:
   submit_rejected      GitHub refused the review; nothing was posted
   submit_unknown       no answer: the review may have posted, and the next
                        `s` checks first. A cause other than GitHub's
-                       silence (`gh` missing, logged out) is named after
-                       the line and written to |lookout-log|
+                       silence (`gh` missing, logged out, no network) is
+                       named after the line and written to |lookout-log|
   worktree_failed      the private checkout could not be made
   reply_refused        GitHub refused a reply or a resolve
   local_failed         a local operation failed: a save, a ref move, a
                        lock wait over 2 seconds, a git command, or a
                        saved-revs file read only in part (an edit another
                        session replaced while this one was closed may then
-                       go unreported, see |lookout-state|)
+                       go unreported, see |lookout-state|); or the default
+                       branch had to be guessed (|:Review|)
 lookout never retries on its own, except one refetch of a missing object and
 the check before resubmitting.
 

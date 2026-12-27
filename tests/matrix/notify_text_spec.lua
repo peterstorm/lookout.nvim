@@ -11,6 +11,12 @@
 --   describe_lost core/store_merge.describe_lost of a lost draft, note, viewed mark, unsent reply, review
 --                submission and deleted draft, every path and id HOSTILE, is one clean line that keeps
 --                the place's words.
+--   unreadable_items  core/notice.unreadable_items, the one line for drafts and notes outdated because an
+--                item drift could not be read (FR-021): its exact wording for 0, 1 and several of each kind;
+--                with a HOSTILE path and every error kind HOSTILE it is one clean line that keeps their
+--                words, and notify.line shows it unchanged. orchestrator/placements says it: over a fake
+--                ObjectStore whose reads fail with a HOSTILE reason, a file of a HOSTILE path gives one
+--                clean line at WARN. doc/lookout.txt quotes the line as the code words it (FR-027).
 --   init         through the real setup (init.lua attaching every installed wiring module):
 --                an invalid config naming a hostile option shows one clean line; a GitHub error full of
 --                controls reaches the screen as one clean line through FocusGained's automatic refresh
@@ -36,6 +42,7 @@ local gh = require("support.gh")
 local repo = require("support.repo")
 local scan = require("support.source_scan")
 local world = require("support.world")
+local notice = require("lookout.core.notice")
 local result = require("lookout.core.result")
 local store_merge = require("lookout.core.store_merge")
 
@@ -163,24 +170,24 @@ describe("owner: shell/notify.line", function()
   end)
 end)
 
-describe("row: core/result.describe", function()
-  ---One error of each of the 13 kinds, every string field HOSTILE.
-  local ALL_KINDS = {
-    { kind = "not_git_repo", cwd = HOSTILE },
-    { kind = "no_github_remote", remotes = { HOSTILE, "origin\r" } },
-    { kind = "gh_missing" },
-    { kind = "gh_unauthenticated", host = HOSTILE },
-    { kind = "rate_limited", reset_at = 1765411200 },
-    { kind = "fetch_failed", from = "github", op = HOSTILE, detail = HOSTILE },
-    { kind = "pr_not_found", number = 999 },
-    { kind = "object_missing", sha = HOSTILE, pr = 3 },
-    { kind = "submit_rejected", per_thread = { { draft_id = "d1", reason = HOSTILE }, { draft_id = "d2", reason = "\r\nsecond\0" } }, reason = HOSTILE },
-    { kind = "submit_unknown", pr = 4, retry_after = 1765411260 },
-    { kind = "worktree_failed", detail = HOSTILE },
-    { kind = "reply_refused", action = "reply", reason = HOSTILE },
-    { kind = "local_failed", op = HOSTILE, detail = HOSTILE },
-  }
+---One error of each of the 13 kinds, every string field HOSTILE.
+local ALL_KINDS = {
+  { kind = "not_git_repo", cwd = HOSTILE },
+  { kind = "no_github_remote", remotes = { HOSTILE, "origin\r" } },
+  { kind = "gh_missing" },
+  { kind = "gh_unauthenticated", host = HOSTILE },
+  { kind = "rate_limited", reset_at = 1765411200 },
+  { kind = "fetch_failed", from = "github", op = HOSTILE, detail = HOSTILE },
+  { kind = "pr_not_found", number = 999 },
+  { kind = "object_missing", sha = HOSTILE, pr = 3 },
+  { kind = "submit_rejected", per_thread = { { draft_id = "d1", reason = HOSTILE }, { draft_id = "d2", reason = "\r\nsecond\0" } }, reason = HOSTILE },
+  { kind = "submit_unknown", pr = 4, retry_after = 1765411260 },
+  { kind = "worktree_failed", detail = HOSTILE },
+  { kind = "reply_refused", action = "reply", reason = HOSTILE },
+  { kind = "local_failed", op = HOSTILE, detail = HOSTILE },
+}
 
+describe("row: core/result.describe", function()
   it("covers the 13 kinds of the closed set", function()
     local kinds = {}
     for _, e in ipairs(ALL_KINDS) do
@@ -275,6 +282,98 @@ describe("row: core/store_merge.describe_lost", function()
       truthy(line:find(KEPT, 1, true), line)
       truthy(line:find(place, 1, true), line)
     end
+  end)
+end)
+
+describe("row: core/notice.unreadable_items", function()
+  local COMMIT = "1a2b3c4" .. ("d"):rep(33)
+  local WHY = { kind = "local_failed", op = "show", detail = "bad object" }
+
+  ---@return string
+  local function line_of(drafts, notes, path, e)
+    return notice.unreadable_items({ path = path or "src/a.lua", commit = COMMIT, drafts = drafts, notes = notes, error = e or WHY })
+  end
+
+  it("FR-021: names only the kinds affected, drafts first, singular for one, and is/are by the whole count", function()
+    for _, c in ipairs({
+      { 1, 0, "1 draft", "is" },
+      { 0, 1, "1 note", "is" },
+      { 2, 0, "2 drafts", "are" },
+      { 0, 3, "3 notes", "are" },
+      { 1, 1, "1 draft and 1 note", "are" },
+      { 1, 2, "1 draft and 2 notes", "are" },
+      { 2, 1, "2 drafts and 1 note", "are" },
+      { 2, 2, "2 drafts and 2 notes", "are" },
+    }) do
+      eq(
+        ("lookout: %s on src/a.lua written at 1a2b3c4 %s outdated, as how that file changed since could not be read (local operation show failed: bad object); R reads it again"):format(c[3], c[4]),
+        line_of(c[1], c[2])
+      )
+    end
+  end)
+
+  it("raises when it names no item: a defect, never a line", function()
+    eq(false, (pcall(line_of, 0, 0)))
+  end)
+
+  it("a hostile path and a hostile reason of every kind give one clean line that keeps the path's words, shown unchanged", function()
+    local notify = fresh_notify()
+    local lines = vim.tbl_map(function(e)
+      return line_of(2, 1, HOSTILE, e)
+    end, ALL_KINDS)
+    for i, line in ipairs(lines) do
+      local kind = ALL_KINDS[i].kind
+      eq(nil, unclean(line), kind)
+      truthy(vim.startswith(line, "lookout: 2 drafts and 1 note on " .. KEPT), line)
+      truthy(vim.endswith(line, "); R reads it again"), line)
+      eq(nil, line:find("  ", 1, true), kind .. " collapses whitespace: " .. line)
+      notify.line(line, vim.log.levels.WARN)
+    end
+    eq(lines, vim.tbl_map(function(n)
+      return n.msg
+    end, notified))
+  end)
+
+  it("orchestrator/placements says it once, as one clean line, for a hostile path whose reads fail with a hostile reason", function()
+    local fx = require("core.support.review_doc")
+    local review_doc = require("lookout.core.review_doc")
+    local draft, note = fx.line_draft("d", HOSTILE), fx.lines_note("n", HOSTILE)
+    draft.side, draft.commit = "RIGHT", COMMIT
+    note.rev = { kind = "commit", sha = COMMIT }
+    local doc = review_doc.apply(
+      review_doc.empty(fx.KEY),
+      { { kind = "put_draft", draft = draft }, { kind = "put_note", note = note } },
+      { now = 1, rev_ids = fx.fresh_revs("p", 2) }
+    )
+    local failure = { kind = "local_failed", op = "show", detail = HOSTILE }
+    local placements = require("lookout.orchestrator.placements").new({
+      objects = require("orchestrator.support.object_store").new({ answers = { show = { ok = false, error = failure } } }),
+      state = {
+        loaded = function()
+          return { doc = doc }
+        end,
+      },
+      token = function()
+        return true
+      end,
+      notify = fresh_notify().line,
+      content_of = function() end,
+    })
+    placements:loaded({ kind = "commits", base = ("a"):rep(40), head = ("b"):rep(40) })
+    local answered = 0
+    for _ = 1, 2 do
+      placements:placed(function()
+        answered = answered + 1
+      end)
+    end
+    eq(2, answered)
+    eq({ { msg = line_of(1, 1, HOSTILE, failure), level = vim.log.levels.WARN } }, notified)
+  end)
+
+  it("FR-027: :help quotes the line as the code words it, its path, commit and reason as <path>, <sha7> and <why>", function()
+    local help = scan.read("doc/lookout.txt"):gsub("%s+", " ")
+    local line = notice.unreadable_items({ path = "<path>", commit = "<sha7>", drafts = 2, notes = 1, error = WHY }):gsub("%(.+%)", "(<why>)")
+    truthy(help:find(line, 1, true), "doc/lookout.txt does not quote: " .. line)
   end)
 end)
 

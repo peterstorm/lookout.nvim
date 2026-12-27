@@ -33,8 +33,8 @@ Colours tell open, draft and your own PRs apart. The PR of the branch you have c
 left out: the overlay shows the *other* PRs touching your code. Unsaved edits are followed as
 you type.
 
-The PR index is one GraphQL query; only PR heads that moved are fetched (into
-`refs/lookout/pr/<n>`). It refreshes when Neovim gains focus, when you enter a buffer once
+The PR index is one GraphQL query; only PR heads that moved are fetched (under
+`refs/lookout/pr/`). It refreshes when Neovim gains focus, when you enter a buffer once
 `ttl_s` has passed, and on `:Review refresh`. A failed refresh keeps the last good data and the
 statusline says `· stale 9m`; each kind of background failure is announced once per session.
 No GitHub remote, or no `gh`, switches the overlay off quietly; `:checkhealth lookout` says why.
@@ -132,12 +132,13 @@ In editable files (checked-out PRs, private checkouts, branch reviews and catch-
 On a PR, `c`, `S` and `C` open a composer float: `<C-s>` or `:w` saves the draft, `q` keeps it
 and closes, `:q!` discards it. Drafts are anchored to the PR's pushed head and stored on disk
 until you submit; when the code under one changes they follow it, or land in the panel's
-Outdated section with the code they were written on, never on different code. A thread opens
-in a thread view: type a reply, `<C-s>` (or `:w`) posts it, `<C-r>` toggles resolved, `q`
-closes.
+Outdated section with the code they were written on, never on different code. Commenting on
+the lines a draft now stands on resumes it. A thread opens in a thread view: type a reply,
+`<C-s>` (or `:w`) posts it, `<C-r>` toggles resolved, `q` closes.
 
 `s` opens the submit view: `<Tab>` chooses Comment, Approve or Request changes (only Comment on
-your own PR and on merged or closed ones), `<C-s>` posts everything as one review, `q` cancels.
+your own PR and on merged or closed ones), `<C-s>` posts everything as one review, `q` cancels
+and keeps the body you typed for the next `s`.
 Drafts GitHub cannot place on the diff go into the review body, quoted with their code, and the
 view lists them before you confirm. Submission is exactly once: when GitHub gives no answer,
 the next `s` first asks GitHub whether the review arrived and never posts it twice.
@@ -167,8 +168,8 @@ nothing. An invalid option is named in one message and lookout runs with the def
 
 `:checkhealth lookout` shows what is reachable, each problem with how to fix it: setup, `gh` and
 the account logged in to the repository's host, the GitHub repository in use and how it was
-chosen, its open-PR index (and how many PRs `max_prs` leaves out), private checkouts kept for
-uncommitted changes, Neovim, git and LuaJIT `ffi`, the last failed run of each kind, and the
+chosen, its open-PR index (and how many PRs `max_prs` leaves out), private checkouts kept because
+removing them would lose work, Neovim, git and LuaJIT `ffi`, the last failed run of each kind, and the
 optional integrations:
 
 - **relay.nvim**: active, not active, or failed to load (a warning). When active, the relay keys
@@ -254,13 +255,16 @@ vim.api.nvim_create_autocmd("User", {
   loaded Telescope is picked up); otherwise `vim.ui.select` with a preview float.
 - **vim-fugitive**: read-only files are fugitive's own `fugitive://` buffers, so `:Gdiffsplit`
   and `:GBrowse` work in them. In `:Git blame` buffers the blame key (`keys.blame_pr`) shows
-  the PR that brought the line's commit, else the commit; a blame of another repository than
-  the current directory's is refused with one error line.
+  the PR that brought the line's commit, else the commit; a line naming no commit and a blame
+  of another repository than the current directory's (a submodule's included) are each refused
+  with one error line.
 - **relay.nvim**: relay's own keys, in a review tab's files and thread floats, send PR-aware
   items, each followed by a line naming the PR (or commit, branch, catch-up), its base, its
   head and the `git diff` (a commit's `git show`) that shows the change. A real file sends a
-  reference. A read-only file sends its lines' origin and a fenced diff: the hunks of the
-  review's diff that overlap the selection, else the selected lines as unchanged context, and
+  reference to the file under review (relative to Neovim's directory, absolute outside it, as
+  relay names files), or its lines as text while it has unsaved changes. A read-only file sends
+  its lines' origin, naming the commit you see (a PR's base side: the merge base), and a fenced
+  diff: the hunks of the review's diff that overlap the selection, else the selected lines as unchanged context, and
   for a root commit the whole file as one added hunk. GitHub comments are quoted with their author. lookout adds no
   key of its own. Two accepted limits: the ask list is relay's default questions, not your
   own (relay exposes no live configuration), and a basket item from a real file goes as
@@ -278,22 +282,26 @@ lookout is announced once and the review is read-only.
 
 **A stored item that fails parsing is lost.** Every read parses each draft, viewed mark, note
 and refused reply on its own. One that fails (a hand edit, or a field another lookout build
-writes and this one rejects) is dropped at load: the rest of the file is used, the drop is one
-line in `:Lookout log`, and no message is shown. The next write by any session that dropped it
-rebuilds the file from what parsed, so the item is erased from disk for good, and the session
-that wrote it is not told. Whether lookout should keep dropped items is an open decision
+writes and this one rejects) is dropped at load: the rest of the file is used and the drop is one
+line in `:Lookout log`. The next write by any session that dropped it rebuilds the file from what
+parsed, so the item is erased from disk for good, and the session that wrote it is not told. For a
+draft or a note lookout says so once per file, naming the file, so you can copy it before that write
 ([ADR-0026](docs/adr/0026-stored-files-parsed-at-boundary.md)).
 
-Refs: `refs/lookout/pr/<n>`, `base/<n>`, `commit/<oid>`, `reviewed/<n>` (your last reviewed head,
-for `i`) and `last-look/<branch>` (for catch-ups). Private checkouts live under
-`<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has
-uncommitted changes (`:checkhealth lookout` lists those). Real files in private checkouts
-follow your `'modeline'` setting like any file you open; every buffer lookout makes itself has
-modelines off.
+Refs, under `refs/lookout/`: `pr/<repo>/<n>`, `base/<repo>/<n>`, `reviewed/<repo>/<n>` (your last
+reviewed head, for `i`), `checkout/<repo>/<n>` (the PR head a private checkout was last seen at),
+`rescued/<repo>/<n>` (your commits of a private checkout that could not be made again),
+`commit/<oid>` and `last-look/<branch>` (for catch-ups). `<repo>` names the GitHub repository, so
+worktrees that review different ones never share a PR's. Private checkouts live under
+`<git common dir>/lookout/worktrees/`; one is removed when its PR closes, unless it has uncommitted
+or unsaved changes, or commits that no branch, tag or remote branch holds (`:checkhealth lookout`
+lists those). Real files in private checkouts follow your `'modeline'` setting like any file you open;
+every buffer lookout makes itself has modelines off.
 
 ## Development
 
 `nvim -l tests/run.lua --all` runs the suite with no dependencies beyond git; optional plugins
 come pinned from `tests/deps.lock` (`scripts/fetch-test-deps.sh`). `LOOKOUT_SEED` varies the
-property inputs. `bun test scripts/` tests the two scripts: Loom's runner (`scripts/loom-test.ts`)
+property inputs. `nvim -l scripts/typecheck.lua` runs LuaLS over `lua/` and fails on a diagnostic that
+`scripts/typecheck-baseline.txt` does not count (Neovim 0.10.4 and the LuaLS version CI pins). `bun test scripts/` tests the two scripts: Loom's runner (`scripts/loom-test.ts`)
 and the dependency fetcher, both run as processes against a stub `nvim` or local repositories. Design: [`docs/plans/2026-12-11-lookout-design.md`](docs/plans/2026-12-11-lookout-design.md).

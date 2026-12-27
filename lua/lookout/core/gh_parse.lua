@@ -4,8 +4,12 @@
 -- leaves as typed values: the PR index (types/overlay.lua), PR detail with its PrState, Actor and
 -- ChecksState (types/target.lua), review threads (types/comments.lua), my reviews (ReviewSummary,
 -- core/submit.lua's header), the PRs of a commit (types/history.lua), the viewer and the fork parent.
--- `actor` is the one parser of a GitHub account node into an Actor, for every answer that names one.
--- A failed gh run is classified into the closed error set by `failure` (AD-7, AD-13).
+-- `actor` is the one parser of a GitHub account node into an Actor, for every answer that names one, and
+-- `thread_comment` the one parser of a comment, read from a thread or just posted by a reply.
+-- `logged_in_as` reads the account `gh auth status` reports for a host. A failed gh run is classified
+-- into the closed error set by `failure` (AD-7, AD-13). The reading helpers `decode`, `at`, `is_name`,
+-- `is_integer` and `clean` are exported for shell/gh.lua and core/gh_mutation.lua, and the closed set
+-- `REVIEW_STATES` for core/gh_mutation.lua, so every reader of gh's answers reads them one way.
 --
 -- Laws every parser keeps:
 --   * It never raises on any stdout: every answer is a Result. A whole answer without its data is
@@ -80,7 +84,7 @@ local OP = {
 
 local DETAIL_MAX = 300
 
--- Reading decoded JSON ----------------------------------------------------------------------------------
+-- Reading decoded JSON (shared with shell/gh.lua and core/gh_mutation.lua) ----------------------------------
 
 ---@param stdout any
 ---@return any  nil when stdout is not JSON
@@ -114,15 +118,30 @@ end
 
 ---@param v any
 ---@return boolean
+local function is_name(v)
+  return type(v) == "string" and v ~= ""
+end
+
+---@param v any
+---@return boolean
 local function is_integer(v)
   return type(v) == "number" and v == math.floor(v) and v > -math.huge and v < math.huge
 end
+
+---GitHub's text, one line without control characters (core/text), at any length.
+---@param s string
+---@return string
+local function clean(s)
+  return text.single_line(text.sanitize(s))
+end
+
+M.decode, M.at, M.is_name, M.is_integer, M.clean = decode, at, is_name, is_integer, clean
 
 ---GitHub text made safe for one log or notification line, at most DETAIL_MAX bytes.
 ---@param s string
 ---@return string
 local function one_line(s)
-  local line = text.single_line(text.sanitize(s))
+  local line = clean(s)
   if #line <= DETAIL_MAX then
     return line
   end
@@ -148,7 +167,7 @@ function F.string(v)
 end
 
 function F.name(v)
-  return type(v) == "string" and v ~= "", v
+  return is_name(v), v
 end
 
 function F.boolean(v)
@@ -202,7 +221,7 @@ local function login_of(v)
   if type(v) ~= "string" then
     return nil
   end
-  local login = text.single_line(text.sanitize(v))
+  local login = clean(v)
   return login:find("^[%w][%w_.%-%[%]]*$") and login or nil
 end
 
@@ -291,7 +310,7 @@ end
 ---@return string?
 local function first_message(errors)
   local message = at(errors, 1, "message")
-  return type(message) == "string" and message ~= "" and message or nil
+  return is_name(message) and message or nil
 end
 
 ---Why an answer holds no `what`: GitHub's NOT_FOUND for a PR read, else its first error message.
@@ -316,7 +335,7 @@ local function next_cursor(connection)
     return true, nil
   end
   local cursor = at(connection, "pageInfo", "endCursor")
-  return type(cursor) == "string" and cursor ~= "", cursor
+  return is_name(cursor), cursor
 end
 
 ---@generic T
@@ -335,6 +354,7 @@ local SUMMARY = {
   { "title", "title", F.string },
   { "author", "author", F.actor },
   { "is_draft", "isDraft", F.boolean },
+  { "cross_repository", "isCrossRepository", F.boolean },
   { "head_ref", "headRefName", F.name },
   { "head_oid", "headRefOid", F.sha },
   { "base_ref", "baseRefName", F.name },
@@ -487,6 +507,7 @@ local CORE = {
   { "author", "author", F.actor },
   { "url", "url", F.name },
   { "is_draft", "isDraft", F.boolean },
+  { "cross_repository", "isCrossRepository", F.boolean },
   { "base_ref", "baseRefName", F.name },
   { "base_oid", "baseRefOid", F.sha },
   { "head_ref", "headRefName", F.name },
@@ -607,10 +628,18 @@ local COMMENT = {
   { "url", "url", F.name },
 }
 
+---The ThreadComment a GitHub comment node holds; nil and the reason when a field is missing or malformed.
+---@param node any
+---@return lookout.ThreadComment?, string?
+function M.thread_comment(node)
+  return record(node, COMMENT)
+end
+
 local SIDES = { LEFT = true, RIGHT = true }
 
 ---Where GitHub places the thread: a file-level thread; lines of one side; or outdated (GitHub's `line`
----is null), where it was written.
+---is null), where it was written. A thread can start on the other diff side than it ends on (startDiffSide):
+---its start then counts lines of the other file, so it stands on its end line alone.
 ---@param node table
 ---@return lookout.ThreadAnchor?, string?
 local function anchor(node)
@@ -620,15 +649,24 @@ local function anchor(node)
   elseif subject ~= "LINE" then
     return nil, "subjectType is missing or malformed"
   end
+  local start_side = node.startDiffSide
+  if start_side ~= nil and not SIDES[start_side] then
+    return nil, "startDiffSide is malformed"
+  end
+  local crosses = start_side ~= nil and start_side ~= node.diffSide
+  ---@return lookout.Result<lookout.LineRange>
+  local function lines(first, last)
+    return path.line_range({ first = not crosses and first or last, last = last })
+  end
   local line = node.line
   if line == nil then
-    local original = path.line_range({ first = node.originalStartLine or node.originalLine, last = node.originalLine })
+    local original = lines(node.originalStartLine, node.originalLine)
     if original.ok then
       return { kind = "outdated", original = original.value }
     end
     return nil, "originalLine or originalStartLine is missing or malformed"
   end
-  local range = path.line_range({ first = node.startLine or line, last = line })
+  local range = lines(node.startLine, line)
   if range.ok and SIDES[node.diffSide] then
     return { kind = "lines", side = node.diffSide, range = range.value }
   end
@@ -643,7 +681,7 @@ end
 local function comments(nodes, dropped)
   local out = {}
   for i, node in ipairs(list(nodes)) do
-    local comment, why = record(node, COMMENT)
+    local comment, why = M.thread_comment(node)
     if comment then
       out[#out + 1] = comment
     elseif i == 1 then
@@ -710,8 +748,10 @@ end
 
 -- My reviews (AD-5) ----------------------------------------------------------------------------------------------
 
----GitHub's PullRequestReviewState.
-local REVIEW_STATES = { PENDING = true, COMMENTED = true, APPROVED = true, CHANGES_REQUESTED = true, DISMISSED = true }
+---GitHub's PullRequestReviewState (lookout.GhReviewState): the one set every reader of a review holds its
+---state to, core/gh_mutation.lua's posted_review included.
+---@type table<lookout.GhReviewState, true>
+M.REVIEW_STATES = { PENDING = true, COMMENTED = true, APPROVED = true, CHANGES_REQUESTED = true, DISMISSED = true }
 
 ---@type lookout.GhSpec
 local REVIEW = {
@@ -728,7 +768,7 @@ local REVIEW = {
     "state",
     "state",
     function(v)
-      return REVIEW_STATES[v] == true, v
+      return M.REVIEW_STATES[v] == true, v
     end,
   },
   { "body", "body", F.string },
@@ -819,7 +859,7 @@ function M.commit_prs(stdout)
     local pr, why = record(node, PR_REF)
     local state = pr and pr_ref_state(node)
     if state then
-      pr.title, pr.state = text.single_line(text.sanitize(pr.title)), state
+      pr.title, pr.state = clean(pr.title), state
       prs[#prs + 1] = pr
     else
       drop(dropped, "pr_ref", at(node, "number"), why or "state or mergedAt is missing or malformed")
@@ -861,6 +901,28 @@ function M.fork_parent(stdout)
   return result.err(fetch_failed(OP.fork_parent, "parent.owner.login or parent.name is missing or malformed"))
 end
 
+-- gh auth status -----------------------------------------------------------------------------------------------------
+
+---The account `gh auth status` reports for `host`: the active one when gh holds several, else the first
+---named; nil when it names none it can read. gh prints `Logged in to <host> account <login>` (older: `as <login>`).
+---@param output string  stdout and stderr: older gh writes the report to stderr
+---@param host string
+---@return string?
+function M.logged_in_as(output, host)
+  local lead = "Logged in to " .. vim.pesc(host)
+  local login_pat = "([%w][%w_.%-%[%]]*)"
+  local first, last, active
+  for line in output:gmatch("[^\n]+") do
+    local login = line:match(lead .. " account " .. login_pat) or line:match(lead .. " as " .. login_pat)
+    if login then
+      first, last = first or login, login
+    elseif last and not active and line:find("Active account: true", 1, true) then
+      active = last
+    end
+  end
+  return active or first
+end
+
 -- A failed gh run (AD-7, AD-13) ------------------------------------------------------------------------------------
 
 ---`gh api rate_limit`: the GraphQL limit's reset time, as the rate_limited error it completes.
@@ -878,9 +940,9 @@ end
 ---@return string?
 local function first_line(s)
   for line in s:gmatch("[^\n]+") do
-    local clean = one_line(line)
-    if clean ~= "" then
-      return clean
+    local shown = one_line(line)
+    if shown ~= "" then
+      return shown
     end
   end
 end

@@ -216,6 +216,28 @@ describe("stand-in gh", function()
     end, gh.calls()))
   end)
 
+  it("reads only newline-terminated log lines: a call still being appended counts once its line is complete", function()
+    local paths = gh.scenario({ responses = {} })
+    local complete = vim.json.encode({ argv = { "auth", "status" }, key = "auth status", at_ms = 1 })
+    local appended = vim.json.encode({ argv = { "repo", "view" }, key = "repo view", at_ms = 2 })
+    local fd = assert(io.open(paths.log, "wb"))
+    fd:write(complete .. "\n" .. appended:sub(1, 20))
+    fd:close()
+    eq({ "auth status" }, vim.tbl_map(function(c)
+      return c.key
+    end, gh.calls()))
+    eq(1, gh.count("auth status"))
+    eq(0, gh.count("repo view"))
+
+    fd = assert(io.open(paths.log, "ab"))
+    fd:write(appended:sub(21) .. "\n")
+    fd:close()
+    eq(1, gh.count("repo view"))
+    eq({ "auth status", "repo view" }, vim.tbl_map(function(c)
+      return c.key
+    end, gh.calls()))
+  end)
+
   it("fails loudly without a scenario", function()
     gh.clear()
     local r = run_gh({ "auth", "status" })

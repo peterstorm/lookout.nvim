@@ -65,8 +65,8 @@
 -- (AD-8); the stand-in gh answers by operationName, so these names are part of the contract.
 --   * LookoutOpenPrs: the open-PR index, paged by the cursor variable `after`. The answer is GitHub's
 --     data.repository.pullRequests { totalCount, pageInfo { hasNextPage, endCursor }, nodes }, each node
---     { number, title, url, isDraft, author { login }, headRefName, headRefOid, baseRefName, baseRefOid,
---     updatedAt, viewerDidAuthor, files { totalCount, pageInfo, nodes { path, additions, deletions,
+--     { number, title, url, isDraft, isCrossRepository, author { login }, headRefName, headRefOid,
+--     baseRefName, baseRefOid, updatedAt, viewerDidAuthor, files { totalCount, pageInfo, nodes { path, additions, deletions,
 --     changeType } } }. A RENAMED file names only its new path, as GitHub does.
 --   * LookoutViewer: data.viewer.login.
 --   * A rate-limited GraphQL call exits non-zero with errors[].type == "RATE_LIMITED" in its JSON answer;
@@ -90,6 +90,7 @@
 ---@field title string
 ---@field author lookout.Actor
 ---@field is_draft boolean
+---@field cross_repository boolean GitHub's isCrossRepository: the head branch is in another repository (a fork), so a local branch of the same name need not be it
 ---@field head_ref string          the PR's branch name (display and FR-006's comparison only; never argv)
 ---@field head_oid lookout.Sha
 ---@field base_ref string
@@ -224,7 +225,8 @@
 
 ---@class lookout.WorktreeEntry
 ---@field dir string
----@field head lookout.Sha?  nil: no commit checked out
+---@field head lookout.Sha?   nil: no commit checked out
+---@field prunable boolean    git still lists it, but its work tree is gone from the disk
 
 ---The full git adapter (shell/git.lua). Only the ObjectStore and shell/ports.lua hold one.
 ---@class lookout.GitPort
@@ -248,11 +250,13 @@
 ---@field worktree_remove fun(dir: string, cb: lookout.Callback<nil>)
 ---@field worktree_list fun(cb: lookout.Callback<lookout.WorktreeEntry[]>)
 ---@field is_clean fun(dir: string, cb: lookout.Callback<boolean>)
+---@field on_a_ref fun(oid: lookout.Sha, cb: lookout.Callback<boolean>)   whether a branch, a tag, a remote-tracking or a lookout ref holds the commit
 ---@field hash_object fun(text: string, cb: lookout.Callback<lookout.Sha>)
 
 ---Every module but the ObjectStore: no commit, tree or blob content and no fetch (AD-22).
 ---@class lookout.LocalGitPort
 ---@field facts fun(cb: lookout.Callback<lookout.GitFacts>)  what git alone reports; Session.for_dir adds the repository choice
+---@field delete_ref fun(ref: string, old: lookout.Sha, cb: lookout.Callback<nil>)
 ---@field read_ref fun(ref: string, cb: lookout.Callback<lookout.Sha?>)
 ---@field resolve_rev fun(rev: string, cb: lookout.Callback<lookout.Sha>)
 ---@field update_ref fun(ref: string, new: lookout.Sha, old: lookout.Sha?, cb: lookout.Callback<lookout.RefUpdate>)
@@ -260,6 +264,7 @@
 ---@field worktree_remove fun(dir: string, cb: lookout.Callback<nil>)
 ---@field worktree_list fun(cb: lookout.Callback<lookout.WorktreeEntry[]>)
 ---@field is_clean fun(dir: string, cb: lookout.Callback<boolean>)
+---@field on_a_ref fun(oid: lookout.Sha, cb: lookout.Callback<boolean>)   whether a branch, a tag, a remote-tracking or a lookout ref holds the commit
 ---@field hash_object fun(text: string, cb: lookout.Callback<lookout.Sha>)
 
 -- gh ---------------------------------------------------------------------------------------------------------------
@@ -316,27 +321,51 @@
 ---@field check_attr fun(source: lookout.Sha, paths: lookout.RepoPath[], cb: lookout.Callback<table<lookout.RepoPath, boolean>>)
 ---@field blame_line fun(rev: lookout.Sha?, path: lookout.RepoPath, line: integer, with_contents: string[]?, cb: lookout.Callback<lookout.BlamePorcelain>)
 
+---What open review tabs hold: PRs, whose refs, recorded OIDs and private checkout then stay, and OIDs, whose
+---refs do. A count of holds each; absent: none. A PR is named by its pr ref (core/refs), which says of which
+---GitHub repository: the worktrees of one clone may each have chosen another.
+---@class lookout.Retained
+---@field prs table<string, integer>
+---@field oids table<lookout.Sha, integer>
+
+---Turns taken one at a time (async.lane): `start` runs when its turn comes and calls `done` once when it is over.
+---@alias lookout.Lane fun(start: fun(done: fun()))
+
+---What the Sessions of one repository's worktrees share, since they share its git common directory (ADR-0032).
+---Built by shell/ports.repo_share; setup's registry keeps one per common directory.
+---@class lookout.RepoShare
+---@field retained lookout.Retained   what any worktree's review tabs hold
+---@field fetches lookout.Lane        one git fetch at a time, so no two contend for a ref lock
+---@field checkouts lookout.Lane      one Checkouts operation at a time, so none races another over a directory
+
 ---@class lookout.ObjectStorePorts
 ---@field git lookout.GitPort
+---@field shared lookout.RepoShare
 ---@field background lookout.BackgroundFn
 ---@field log lookout.LogPort
 
+---A failure already logged and put before the user (passed to `background`, or a defect surfaced): whoever
+---is answered it only reacts to it. A plain lookout.Err is still to be shown.
+---@class lookout.ShownErr : lookout.Err
+---@field shown true
+
 ---@class lookout.ObjectStore
 ---@field fetch_pr fun(self: lookout.ObjectStore, pr: integer, oids: { head: lookout.Sha, base: lookout.Sha? }, cb: lookout.Callback<nil>)
----@field sync_heads fun(self: lookout.ObjectStore, changed: { pr: integer, head: lookout.Sha }[], cb: lookout.Callback<nil>)
----@field read_objects fun(self: lookout.ObjectStore, need: lookout.ObjectNeed, read: fun(cb: lookout.Callback<any>), cb: lookout.Callback<any>)  answers what `read` answers
+---@field sync_heads fun(self: lookout.ObjectStore, changed: { pr: integer, head: lookout.Sha }[], cb: fun(r: lookout.Result<nil> | lookout.ShownErr))  a plain Err is logged and the caller's to show; a ShownErr is a git fetch that raised
+---@field read_objects fun(self: lookout.ObjectStore, need: lookout.ObjectNeed, read: fun(cb: lookout.Callback<any>), cb: lookout.Callback<any>)  answers what `read` answers; a failure is only logged: the caller shows it
 ---@field reads fun(self: lookout.ObjectStore, need: lookout.ObjectNeed): lookout.ObjectReads
 ---@field pin fun(self: lookout.ObjectStore, need: lookout.ObjectNeed)
 ---@field unpin fun(self: lookout.ObjectStore, need: lookout.ObjectNeed)
 ---@field pinned fun(self: lookout.ObjectStore, pr: integer): boolean
----@field prune fun(self: lookout.ObjectStore, index: lookout.PrIndex, cb: lookout.Callback<nil>)
----@field drop_reviewed fun(self: lookout.ObjectStore, pr: integer, cb: lookout.Callback<nil>)
+---@field prune fun(self: lookout.ObjectStore, index: lookout.PrIndex, cb: fun(r: lookout.Result<nil> | lookout.ShownErr))
+---@field drop_reviewed fun(self: lookout.ObjectStore, pr: integer, cb: fun(r: lookout.Result<nil> | lookout.ShownErr))
 
 -- The Session and its HunkCache (AD-1, AD-18) --------------------------------------------------------------------
 
 ---What Session.for_dir is built over.
 ---@class lookout.SessionPorts
 ---@field git lookout.GitPort      reaches only the ObjectStore (the Session keeps only its facts reader)
+---@field shared lookout.RepoShare   handed to the ObjectStore
 ---@field gh lookout.SessionGhPort
 ---@field now fun(): integer       os.time, looked up at call time
 ---@field notify lookout.NotifyFn
@@ -359,7 +388,7 @@
 ---@field choice fun(self: lookout.Session): lookout.SessionChoice   total: never raises
 ---@field facts fun(self: lookout.Session): lookout.RepoFacts         raises before a repository is chosen
 ---@field index_state fun(self: lookout.Session): lookout.IndexState
----@field objects fun(self: lookout.Session): lookout.ObjectStore     raises before a repository is chosen
+---@field objects fun(self: lookout.Session): lookout.ObjectStore     raises before a repository is chosen; a read's failure is its asker's to show
 ---@field refresh fun(self: lookout.Session, reason: lookout.RefreshReason, cb: lookout.Callback<lookout.IndexState>?)  returns at once; joins a running refresh; answers the state it left
 ---@field on_refreshed fun(self: lookout.Session, fn: fun(state: lookout.IndexState)): fun()       returns unsubscribe
 
@@ -385,7 +414,8 @@
 ---@field now fun(): integer        epoch seconds, looked up at call time (peek titles, picker ages, the stale status)
 ---@field labels fun(): boolean      whether labels (virt_text) show, looked up at every draw: the one labels state, owned by
 ---                                   the wiring and shared by every Overlay (FR-005); config.virt_text only seeds it
----@field log lookout.LogPort        the Session's log: a failure the overlay does not show is written here with its reason
+---@field log lookout.LogPort        the Session's log: every failed read of a PR's hunks is written here with its reason
+---@field background lookout.BackgroundFn  told a failed read that leaves a PR out of the overlay, and every object_missing
 
 ---Every method returns at once; work for a left buffer is discarded by its lookout.Token (NFR-006).
 ---@class lookout.OverlayOrchestrator

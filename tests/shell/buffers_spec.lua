@@ -337,3 +337,35 @@ describe("buffers.debounce", function()
     eq({}, settled(d, fired))
   end)
 end)
+
+
+describe("buffers.unsaved_under", function()
+  it("is whether a loaded buffer of a file under the directory has unsaved edits, a file not written yet and a symlinked name included", function()
+    local dir, beside = tmpdir({ "src/a.lua" }), tmpdir({ "b.lua" })
+    eq(false, buffers.unsaved_under(dir), "no buffer")
+    vim.cmd.edit(vim.fn.fnameescape(dir .. "/src/a.lua"))
+    local saved = vim.api.nvim_get_current_buf()
+    eq(false, buffers.unsaved_under(dir), "nothing changed in it")
+    vim.api.nvim_buf_set_lines(saved, 0, 1, false, { "ONE" })
+    eq({ true, true, false }, { buffers.unsaved_under(dir), buffers.unsaved_under(dir .. "/"), buffers.unsaved_under(beside) })
+    vim.cmd("silent write")
+    eq(false, buffers.unsaved_under(dir), "written")
+
+    local link = vim.fn.tempname()
+    assert(vim.uv.fs_symlink(dir, link))
+    local new = buf_named(link .. "/src/new.lua")
+    eq({ true, true }, { buffers.unsaved_under(dir), buffers.unsaved_under(link) }, "through a symlink")
+    wipe(new)
+    wipe(saved)
+  end)
+
+  it("does not count a directory whose name only starts the same, nor a buffer that is no file on disk", function()
+    local dir = tmpdir({ "a.lua" })
+    local made = { buf_named(dir .. "0/a.lua"), buf_named("lookout://x/" .. dir .. "/a.lua"), buf_named(dir .. "/scratch") }
+    vim.bo[made[3]].buftype = "nofile"
+    eq(false, buffers.unsaved_under(dir))
+    for _, bufnr in ipairs(made) do
+      wipe(bufnr)
+    end
+  end)
+end)

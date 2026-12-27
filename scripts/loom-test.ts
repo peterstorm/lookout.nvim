@@ -9,6 +9,10 @@
  * (`EMPTY_REPORT`) and exits 0, never falling back to the whole suite. Otherwise it runs
  * `nvim --headless -l tests/run.lua --junit <abs path> <files...>` (or `--all`) from the root,
  * inherits stdio and exits with nvim's code. Usage errors exit 2.
+ *
+ * Loom's Change Gate runs it in a fresh worktree, which has no `tests/deps` (Git ignores it). Before a run
+ * without that directory it fetches the pinned plugins (`scripts/fetch-test-deps.sh`); when that fails the
+ * run goes on, and each spec that needs a plugin says which is missing.
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -157,6 +161,10 @@ async function main(argv: readonly string[]): Promise<number> {
     writeFileSync(plan.junit, EMPTY_REPORT);
     process.stderr.write("loom-test: no runnable spec handed; wrote an empty report\n");
     return 0;
+  }
+  if (!existsSync(resolve(ROOT, "tests/deps"))) {
+    const fetched = Bun.spawnSync([resolve(ROOT, "scripts/fetch-test-deps.sh")], { cwd: ROOT, stdio: ["ignore", 2, 2] });
+    if (!fetched.success) process.stderr.write("loom-test: could not fetch tests/deps; running without the missing plugins\n");
   }
   const child = Bun.spawn(["nvim", ...plan.args], { cwd: ROOT, stdio: ["inherit", "inherit", "inherit"] });
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);

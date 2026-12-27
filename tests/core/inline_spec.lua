@@ -131,6 +131,24 @@ describe("inline.render", function()
     }, inline.render(BASE, HEAD))
   end)
 
+  it("AS-012: draws a file with every kind of change as its former hunk-rebuilding loop did: an edit, an insertion, a moved line, deletions inside and at the end", function()
+    local inline = require("lookout.core.inline")
+    local base = { "local x = 1", "keep 1", "keep 2", "gone", "keep 3", "p", "q", "keep 4", "tail" }
+    local head = { "local x = 2", "keep 1", "inserted", "keep 2", "keep 3", "q", "p", "keep 4" }
+    eq({
+      virt_lines = {
+        { above = 1, lines = { "local x = 1" } },
+        { above = 5, lines = { "gone" } },
+        { above = 6, lines = { "p" } },
+        { above = 9, lines = { "tail" } },
+      },
+      added = { 1, 3, 7 },
+      words = { { line = 1, col = 10, end_col = 11 } },
+      folds = {},
+      hunks = { 1, 3, 5, 6, 7, 8 },
+    }, inline.render(base, head))
+  end)
+
   it("puts a deletion's lines above the line that follows it and starts its hunk there", function()
     local inline = require("lookout.core.inline")
     eq({
@@ -372,6 +390,142 @@ describe("inline.render", function()
     end, function(lines)
       local folds = #lines > 0 and { R(1, #lines) } or {}
       eq({ virt_lines = {}, added = {}, words = {}, folds = folds, hunks = {} }, inline.render(lines, lines))
+    end)
+  end)
+end)
+
+-- translate ----------------------------------------------------------------------------------------------
+
+describe("inline.translate: a render drawn on the version of the file that is really there", function()
+  local inline = require("lookout.core.inline")
+  local BASE = cat({ "a1", "old", "a3", "gone", "a5" }, numbered("k", 1, 12), { "end", "tail" })
+  local HEAD = cat({ "a1", "new 1", "new 2", "a3", "a5" }, numbered("k", 1, 12), { "end" })
+  local RENDER = inline.render(BASE, HEAD)
+
+  local function translate(to)
+    return inline.translate(RENDER, HEAD, to)
+  end
+
+  it("the version itself draws the render as it is, each change starting on its own line", function()
+    local r, stops = translate(vim.deepcopy(HEAD))
+    eq(RENDER, r)
+    eq({ 2, 5, 18 }, RENDER.hunks)
+    eq({ { line = 2, version = 2 }, { line = 5, version = 5 }, { line = 18, version = 18 } }, stops)
+  end)
+
+  it("lines the real file inserted above move every mark down", function()
+    local r, stops = translate(cat({ "mine", "mine too" }, HEAD))
+    eq({ 4, 5 }, r.added)
+    eq({ 4, 7, 21 }, vim.tbl_map(function(v)
+      return v.above
+    end, r.virt_lines), "the deletion ending the file stays below its last line")
+    eq({ 4, 7, 20 }, r.hunks)
+    eq({ { line = 4, version = 2 }, { line = 7, version = 5 }, { line = 20, version = 18 } }, stops)
+    eq({ R(RENDER.folds[1].first + 2, RENDER.folds[1].last + 2) }, r.folds)
+    for i, w in ipairs(r.words) do
+      eq({ RENDER.words[i].line + 2, RENDER.words[i].col }, { w.line, w.col })
+    end
+  end)
+
+  it("marks on a line the real file changed are dropped, and its change starts at the next added line left", function()
+    local to = vim.deepcopy(HEAD)
+    to[2] = "rewritten here"
+    local r, stops = translate(to)
+    eq({ 3 }, r.added)
+    eq({}, vim.tbl_filter(function(w)
+      return w.line == 2
+    end, r.words))
+    eq({ { line = 3, version = 3 }, { line = 5, version = 5 }, { line = 18, version = 18 } }, stops)
+    eq({ 5, 19 }, vim.tbl_map(function(v)
+      return v.above
+    end, r.virt_lines), "the lines deleted above it go with it")
+  end)
+
+  it("a change none of whose lines is left, and a deletion whose line is gone, are no stop", function()
+    local r, stops = translate(cat({ "a1", "x", "a3", "y" }, numbered("k", 1, 12), { "end" }))
+    eq({}, r.added)
+    eq({ 17 }, r.hunks)
+    eq({ { line = 17, version = 18 } }, stops)
+  end)
+
+  it("a fold leaves what the real file changed or inserted in it open", function()
+    local to = vim.deepcopy(HEAD)
+    local f = RENDER.folds[1]
+    to[f.first + 1] = "changed"
+    table.insert(to, f.first + 4, "inserted")
+    local r = translate(to)
+    eq({ R(f.first, f.first), R(f.first + 2, f.first + 3), R(f.first + 5, f.last + 1) }, r.folds)
+  end)
+
+  it("a file whose version is empty shows its deletion at the top of whatever is there, and an emptied one nothing", function()
+    local emptied = inline.render({ "one", "two" }, {})
+    local r, stops = inline.translate(emptied, {}, { "mine" })
+    eq({ { above = 1, lines = { "one", "two" } } }, r.virt_lines)
+    eq({ { line = 1, version = 1 } }, stops)
+    eq(NOTHING, (translate({})))
+  end)
+
+  it("property: every mark left is on a line the version and the real file share, in order and inside the file", function()
+    property(function(rand)
+      local case = random_case(rand)
+      return { base = case.base, head = case.head, now = edited(rand, case.head) }
+    end, function(c)
+      local render = inline.render(c.base, c.head)
+      local before = vim.deepcopy(render)
+      local r, stops = inline.translate(render, c.head, c.now)
+      eq(before, render, "the render is not changed")
+      local texts = {}
+      for _, n in ipairs(render.added) do
+        texts[c.head[n]] = true
+      end
+      for k, n in ipairs(r.added) do
+        truthy(texts[c.now[n]], "an added mark on a line the change did not add: " .. n)
+        truthy(k == 1 or r.added[k - 1] < n, "added out of order")
+      end
+      for _, w in ipairs(r.words) do
+        truthy(w.end_col <= #c.now[w.line], "a word span outside its line")
+      end
+      for _, v in ipairs(r.virt_lines) do
+        truthy(1 <= v.above and v.above <= #c.now + 1, "deleted lines outside the file")
+      end
+      for k, f in ipairs(r.folds) do
+        truthy(1 <= f.first and f.first <= f.last and f.last <= #c.now, "a fold outside the file")
+        truthy(k == 1 or r.folds[k - 1].last < f.first, "folds overlap")
+      end
+      for k, s in ipairs(stops) do
+        eq(r.hunks[k], s.line)
+        truthy(k == 1 or stops[k - 1].line < s.line, "stops out of order")
+        if #c.head > 0 then
+          eq(c.head[s.version], c.now[s.line], "a stop is one line in both")
+        end
+      end
+    end)
+  end)
+end)
+
+describe("inline.line_in: where a line of one version is in another", function()
+  it("goes with its text; one that is gone is where it was; one past the end is the last", function()
+    local line_in = require("lookout.core.inline").line_in
+    local from, to = { "a", "b", "c" }, { "new", "a", "c" }
+    eq({ 2, 3, 3 }, { line_in(from, to, 1), line_in(from, to, 3), line_in(from, to, 99) })
+    local gone = line_in(from, to, 2)
+    truthy(2 <= gone and gone <= 3, "between its neighbours: " .. gone)
+    eq({ 1, 1 }, { line_in({}, to, 7), line_in(from, {}, 2) })
+  end)
+
+  it("line_map answers each line as line_in does, inside the other version, never a later line earlier", function()
+    local m = require("lookout.core.inline")
+    property(function(rand)
+      local from = gen.random_lines(rand, { max = 20, alphabet = ASSIGNMENTS })
+      return { from = from, to = gen.random_edit(rand, from) }
+    end, function(case)
+      local at, last = m.line_map(case.from, case.to), 1
+      for line = 1, #case.from + 1 do
+        local now = at(line)
+        eq(m.line_in(case.from, case.to, line), now)
+        truthy(last <= now and now <= math.max(1, #case.to), ("line %d is at %d, after %d"):format(line, now, last))
+        last = now
+      end
     end)
   end)
 end)

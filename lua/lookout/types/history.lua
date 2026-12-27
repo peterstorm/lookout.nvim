@@ -37,7 +37,8 @@
 ---| { kind: "closed" }                  -- closed without merging
 
 ---One PR associated with a commit (`gh.commit_prs`, parsed by core/gh_parse.lua). Cached forever by
----commit in the store's commit-prs file (FR-104): a commit's PRs never change.
+---commit in the store's commit-prs file (FR-104): the PR that merged a commit into a branch never changes,
+---while the commit may gain further PRs (history_core.join_prs).
 ---@class lookout.PrRef
 ---@field number integer
 ---@field title string            sanitized, single line
@@ -66,6 +67,28 @@
 ---@field kind "pr"
 ---@field pr lookout.PrRef
 ---@field commit lookout.Sha     the line's last commit
+
+---The git directory a fugitive blame was made in, as shell/fugitive reads it (FR-051; AD-2): `raw` as
+---fugitive names it, which a refusal quotes (v1's text), and `real` its real path (vim.uv.fs_realpath, or
+---`raw` when that fails), which history_core.foreign_blame compares with the common directory. Built
+---only by shell/fugitive.
+---@class lookout.BlameDir
+---@field raw string
+---@field real string
+
+---What a line of a fugitiveblame buffer names (history_core.parse_fugitive_blame_line): the commit as
+---fugitive shows it (abbreviated), or git's zero id, a line no commit has yet.
+---@alias lookout.FugitiveBlameLine
+---| { kind: "commit", rev: string }
+---| lookout.UncommittedLine
+
+---What the blame key found on the cursor line of a fugitiveblame buffer (shell/fugitive.attach_blame).
+---commit: the line's `rev`, and `dir`, the git directory fugitive blamed in (nil when fugitive cannot
+---say); unreadable: the line does not say which commit holds it, `error` naming the line.
+---@alias lookout.FugitiveBlamePick
+---| { kind: "commit", rev: string, dir: lookout.BlameDir? }
+---| lookout.UncommittedLine
+---| { kind: "unreadable", error: lookout.Error }
 
 ---What `<leader>rb` shows for the cursor line (FR-060): the PR merged into the default branch that
 ---brought the line's last commit in, else that commit itself, else `uncommitted`. `o` in the float opens
@@ -125,9 +148,11 @@
 ---@field commit_prs fun(sha: lookout.Sha, cb: lookout.Callback<lookout.PrRef[]>)
 
 ---History's subset of lookout.StorePort (CT-8): the commit-prs cache (FR-104), kept forever by commit.
----Only an answer naming a PR merged into the default branch is stored, because a merged commit's PR
----never changes. GitHub's `{}` (a direct push, or a commit no PR has merged yet) and a still-open PR
----are asked again on the next lookup.
+---History puts only an answer naming a PR merged into the branch it asks about, because that PR never
+---changes. GitHub's `{}` (a direct push, or a commit no PR has merged yet) and a still-open PR are asked
+---again on the next lookup. A put joins the answer with the list stored for the commit
+---(history_core.join_prs, in the adapter and in a test's fake alike), so a list first stored for one branch
+---gains the PR merged into another.
 ---@class lookout.HistoryStorePort
 ---@field commit_prs_get fun(sha: lookout.Sha, cb: lookout.Callback<lookout.PrRef[]?>)   -- nil: never looked up
 ---@field commit_prs_put fun(sha: lookout.Sha, prs: lookout.PrRef[], cb: lookout.Callback<nil>)
@@ -166,8 +191,10 @@
 ---core/history.lua
 ---@class lookout.HistoryCoreModule
 ---@field parse_blame fun(porcelain: lookout.BlamePorcelain): lookout.BlameLine?   -- nil: not blame porcelain
----@field parse_fugitive_blame_line fun(line: string): string?        -- the abbreviated commit a fugitiveblame line starts with
+---@field parse_fugitive_blame_line fun(line: string): lookout.Result<lookout.FugitiveBlameLine>   -- err: local_failed{op = "blame"} naming the line
+---@field join_prs fun(stored: lookout.PrRef[], newer: lookout.PrRef[]): lookout.PrRef[]   -- by number, the newer version winning
 ---@field choose_pr fun(prs: lookout.PrRef[], default_branch: string): lookout.PrRef?   -- the PR merged into default_branch; earliest merge wins
 ---@field group fun(commits: lookout.LogCommit[], prs_by_commit: table<lookout.Sha, lookout.PrRef[]>, files_by_commit: table<lookout.Sha, lookout.FileEntry[]>, branch: string): lookout.MergedPrGroup[]   -- commits newest first (git log); groups oldest first
 ---@field recent_merges fun(log: lookout.LogCommit[], limit: integer): lookout.RecentMerge[]   -- merge commits only, newest first
 ---@field last_look_ref fun(branch: string): string                   -- "refs/lookout/last-look/<branch>"
+---@field foreign_blame fun(dir: lookout.BlameDir?, common_dir: string): lookout.Error?   -- nil: a blame of the repository whose common dir is common_dir

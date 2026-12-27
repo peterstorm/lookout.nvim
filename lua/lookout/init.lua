@@ -11,11 +11,12 @@
 --                      registered, {} while none did.
 --   overlay_status()   what wiring/overlay reports, "" until it does; review_status() likewise.
 --
--- The registry keeps one Session per git common directory (every worktree of a repository shares it),
--- found on disk from the directory (`.git`, a `gitdir:` pointer, `commondir`); a directory outside any
--- repository gets a Session of its own, which switches off quietly (not_git_repo). A `.git` pointer or a
--- `commondir` file that cannot be read or names no directory gives the directory a Session apart from
--- its repository's, and the registry writes why to that Session's log (:Lookout log). Each Session has its
+-- The registry keeps one Session per worktree, keyed by its git directory (ADR-0032): HEAD, the toplevel and
+-- the user's files are the worktree's own. The Sessions of one repository share a lookout.RepoShare, kept per
+-- git common directory. Both are found on disk from the directory (`.git`, a `gitdir:` pointer, `commondir`);
+-- a directory outside any repository gets a Session of its own, which switches off quietly (not_git_repo). A
+-- `.git` pointer or a `commondir` file that cannot be read or names no directory gives the directory a Session
+-- that shares nothing, and the registry writes why to that Session's log (:Lookout log). Each Session has its
 -- own SessionPorts (ports.session_ports, bound late to its directory and repository). deps.on_session(fn)
 -- runs fn for every Session the registry holds and for each one it makes from then on, as it makes it,
 -- whatever first asked for it (a buffer, FocusGained, a :Review command, health).
@@ -27,7 +28,7 @@
 --
 -- :Review <args> waits for the current directory's Session to answer its first repository choice, then
 -- parses the arguments with core/target (a PR URL must name the chosen repository; none is while that
--- choice failed and no refresh has chosen since) and calls the handler of the command's kind; `invalid`
+-- choice failed and no refresh has chosen since: Session:choice says so at each command) and calls the handler of the command's kind; `invalid`
 -- shows its usage line. While no repository is chosen only `refresh` (whose refresh chooses again) and
 -- `close` (a review tab's own) reach their handler: any other kind shows the choice's failure in one
 -- line, so a handler that reads the Session's facts or objects always has them.
@@ -46,6 +47,9 @@
 -- Session's catch-up (wiring/history); `catch_up` asks it at each call, so the Targets built inside the
 -- parts reach History's catch-up without either module requiring the other.
 --
+-- deps.placements is orchestrator/placements' constructor, for the wiring that builds Review: an
+-- orchestrator requires no other (AD-1), so Review is given it and builds one Placements per tab.
+--
 -- A wiring module registers (on_session, on_buf, fill, review_command, lookout_command, status,
 -- kept_checkouts, reviews.provide, reviews.on_parts, reviews.provide_catch_up) during its attach only:
 -- once every attach returned, a registration raises. A registration's error names the wiring module's
@@ -58,8 +62,8 @@
 local config = require("lookout.core.config")
 local buffers = require("lookout.shell.buffers")
 local event_order = require("lookout.core.event_order")
-local index_machine = require("lookout.core.index_machine")
 local notify = require("lookout.shell.notify")
+local placements = require("lookout.orchestrator.placements")
 local ports = require("lookout.shell.ports")
 local result = require("lookout.core.result")
 local Session = require("lookout.orchestrator.session")
@@ -108,8 +112,10 @@ local NO_REPO = { host = "", owner = "", name = "" }
 
 ---Where a comment key pressed now acts in a review tab: the file the pane shows, the side and window it
 ---was pressed in (the pane's head window when pressed in the panel) and that window's cursor line.
+---`base` is the commit the pane's base side shows.
 ---@class lookout.PanePlace
 ---@field path lookout.RepoPath
+---@field base lookout.Sha
 ---@field side lookout.Side
 ---@field win integer
 ---@field line integer
@@ -119,17 +125,14 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field signs lookout.SignsView
 ---@field jump_sign fun(tab: integer, dir: 1|-1, count: integer)   ]t / [t
 ---@field place fun(tab: integer): lookout.PanePlace?               nil: the tab's pane shows no file
-
----What a ranged key's handler gets besides the press: the Visual selection's lines, first <= last.
----@alias lookout.RangedKeyHandler fun(ctx: lookout.ReviewKeyCtx, range: lookout.LineRange)
+---@field line_map fun(tab: integer): (fun(line: integer): integer)?   where a line of the version shown is in the head window's buffer now; nil as for `place`
 
 ---One Session's review machinery, as the module that provides it builds it (deps.reviews).
 ---@class lookout.ReviewParts
 ---@field session lookout.Session
 ---@field ports lookout.LateSessionPorts
 ---@field review lookout.ReviewOrchestrator
----@field keys lookout.ReviewKeysPort                 the review tab's keys: an action's one handler
----@field ranged fun(id: lookout.ReviewActionId, handler: lookout.RangedKeyHandler)   the action's Visual-mode twin, in the file buffers its normal-mode key is mapped in
+---@field keys lookout.ReviewKeysPort                 the review tab's keys: an action's one handler, and its Visual-mode twin's
 ---@field store lookout.HistoryStorePort              the Session's one Store, as History reads its commit-prs cache
 ---@field pane lookout.ReviewPane
 
@@ -160,28 +163,23 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field review_command fun(kind: lookout.ReviewCommandKind, handler: lookout.ReviewHandler)
 ---@field lookout_command fun(name: string, handler: fun())
 ---@field status fun(kind: lookout.StatusKind, fn: fun(): string)
----@field kept_checkouts fun(fn: fun(session: lookout.Session): string[])   what health_deps().kept_checkouts answers (FR-106)
+---@field kept_checkouts fun(fn: fun(session: lookout.Session): lookout.KeptCheckout[])   what health_deps().kept_checkouts answers (FR-106)
 ---@field chosen fun(fn: fun(session: lookout.Session, ports: lookout.LateSessionPorts))   fn once the current directory's repository is chosen; a failed choice is shown instead
+---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   a review tab's (see the header)
 ---@field reviews lookout.ReviewSeam
 
 ---@class lookout.Wiring
 ---@field attach fun(deps: lookout.WiringDeps)
 
----What a registry entry knows of its Session's repository choice: for_dir has not answered yet (what
----to run once it does), or it has, with that answer; a failed answer becomes ok once a refresh chose.
----@alias lookout.init.Choice
----| { kind: "pending", waiting: fun(answer: lookout.Result<lookout.Session>)[] }
----| { kind: "settled", answer: lookout.Result<lookout.Session> }
-
 ---@class lookout.init.Entry
 ---@field session lookout.Session
 ---@field ports lookout.LateSessionPorts
----@field choice lookout.init.Choice
+---@field waiting (fun(answer: lookout.Result<lookout.Session>))[]?  what to run once for_dir answers; nil once it did: Session:choice then knows the choice
 
 ---@class lookout.init.State
 ---@field config lookout.Config
 ---@field session_for fun(dir: string): lookout.Session?, lookout.LateSessionPorts?
----@field kept_checkouts fun(session: lookout.Session): string[]
+---@field kept_checkouts fun(session: lookout.Session): lookout.KeptCheckout[]
 ---@field statuses table<lookout.StatusKind, fun(): string>
 ---@field debounce lookout.Debounce
 
@@ -216,15 +214,16 @@ local ENOENT = 2
 ---| { kind: "unreadable", why: string }
 ---| { kind: "line", line: string }
 
----Where the registry finds `dir`'s repository: outside any (no `.git` above it), its git common
----directory (a real path), or a fallback when a `.git` pointer or a `commondir` file cannot be read or
----names no directory: then `dir` is the git directory found before the failure (nil: none, so the
----directory's own real path keys its Session), and `cause` says why. A fallback splits the directory off
----the repository's shared Session, so the registry logs its cause.
----@alias lookout.init.CommonDir
+---Where the registry finds `dir`'s worktree: outside any (no `.git` above it), its git directory and the
+---common directory it shares with the repository's other worktrees (real paths; the same one in the main
+---worktree), or a fallback when a `.git` pointer or a `commondir` file cannot be read or names no directory:
+---then `dir` is the git directory found before the failure (nil: none, so the directory's own real path keys
+---its Session), and `cause` says why. A fallback's Session shares nothing with the repository's others, so the
+---registry logs its cause. `top` is the directory holding the `.git`, the worktree's top.
+---@alias lookout.init.GitDirs
 ---| { kind: "outside" }
----| { kind: "found", dir: string }
----| { kind: "fallback", dir: string?, cause: string }
+---| { kind: "found", top: string, dir: string, common: string }
+---| { kind: "fallback", top: string, dir: string?, cause: string }
 
 ---@param path string
 ---@return lookout.init.FirstLine
@@ -238,14 +237,15 @@ local function first_line(path)
   return line and { kind = "line", line = line } or { kind = "unreadable", why = path .. " is empty" }
 end
 
----The git common directory of the repository `dir` is in (see lookout.init.CommonDir).
+---The git directories of the worktree `dir` is in (see lookout.init.GitDirs).
 ---@param dir string a real path
----@return lookout.init.CommonDir
-local function common_dir(dir)
+---@return lookout.init.GitDirs
+local function git_dirs(dir)
   local dotgit = vim.fs.find(".git", { path = dir, upward = true, limit = 1 })[1]
   if not dotgit then
     return { kind = "outside" }
   end
+  local top = vim.fs.dirname(dotgit)
   local gitdir = dotgit
   if vim.fn.isdirectory(dotgit) == 0 then
     local read = first_line(dotgit)
@@ -259,72 +259,62 @@ local function common_dir(dir)
       else
         why = dotgit .. " is gone"
       end
-      return { kind = "fallback", cause = why }
+      return { kind = "fallback", top = top, cause = why }
     end
-    gitdir = absolute(pointed, vim.fs.dirname(dotgit))
+    gitdir = absolute(pointed, top)
   end
   local real_gitdir = vim.uv.fs_realpath(gitdir)
   if not real_gitdir then
-    return { kind = "fallback", cause = ("%s names git directory %s, which does not exist"):format(dotgit, gitdir) }
+    return { kind = "fallback", top = top, cause = ("%s names git directory %s, which does not exist"):format(dotgit, gitdir) }
   end
   local commondir = gitdir .. "/commondir"
   local read = first_line(commondir)
   if read.kind == "absent" then
-    return { kind = "found", dir = real_gitdir }
+    return { kind = "found", top = top, dir = real_gitdir, common = real_gitdir }
   elseif read.kind == "unreadable" then
-    return { kind = "fallback", dir = real_gitdir, cause = read.why }
+    return { kind = "fallback", top = top, dir = real_gitdir, cause = read.why }
   end
   local common = absolute(vim.trim(read.line), gitdir)
   local real_common = vim.uv.fs_realpath(common)
   if not real_common then
-    return { kind = "fallback", cause = ("%s names %s, which does not exist"):format(commondir, common) }
+    return { kind = "fallback", top = top, dir = real_gitdir, cause = ("%s names %s, which does not exist"):format(commondir, common) }
   end
-  return { kind = "found", dir = real_common }
+  return { kind = "found", top = top, dir = real_gitdir, common = real_common }
 end
 
----Settles `entry` with for_dir's answer and runs what waited on it. A failed choice is settled ok once a
----refresh chose the repository, so a PR URL of it is accepted from then on.
----@param entry lookout.init.Entry
----@param answer lookout.Result<lookout.Session>
-local function settle(entry, answer)
-  local pending = entry.choice
-  assert(pending.kind == "pending", "lookout: for_dir answered twice")
-  entry.choice = { kind = "settled", answer = answer }
-  if not answer.ok then
-    local unsubscribe
-    unsubscribe = entry.session:on_refreshed(function(s)
-      if index_machine.good_index(s) then -- a good index is read only once the repository is chosen
-        unsubscribe()
-        entry.choice = { kind = "settled", answer = result.ok(entry.session) }
-      end
-    end)
-  end
-  for _, fn in ipairs(pending.waiting) do
-    fn(answer)
-  end
-end
-
----The registry: the entry of `dir`'s repository, made on first use and then handed to `on_made`; nil
----when `dir` is no directory.
+---The registry: the entry of `dir`'s worktree, made on first use and then handed to `on_made`; nil
+---when `dir` is no directory. Its Session runs git in the worktree's top directory, whichever directory asked
+---first: that one may be inside `.git`, where git knows no worktree, or be removed later.
 ---@param cfg lookout.Config
 ---@param on_made fun(entry: lookout.init.Entry)
 ---@return fun(dir: string): lookout.init.Entry?
 local function registry(cfg, on_made)
-  local entries = {} ---@type table<string, lookout.init.Entry>
+  local entries = {} ---@type table<string, lookout.init.Entry>  by git directory
+  local shares = {} ---@type table<string, lookout.RepoShare>  by common directory
   return function(dir)
     local real = vim.uv.fs_realpath(dir)
     if not real or vim.fn.isdirectory(real) == 0 then
       return nil
     end
-    local found = common_dir(real)
+    local found = git_dirs(real)
     local key = found.kind ~= "outside" and found.dir or real
     if not entries[key] then
-      local entry = { ports = ports.session_ports(cfg), choice = { kind = "pending", waiting = {} } }
-      if found.kind == "fallback" then
-        entry.ports.log(("registry: %s, so %s has a Session apart from its repository's"):format(found.cause, key))
+      local share = found.kind == "found" and shares[found.common] or ports.repo_share()
+      if found.kind == "found" then
+        shares[found.common] = share
       end
-      entry.session = Session.for_dir(real, entry.ports, function(answer)
-        settle(entry, answer)
+      local entry = { ports = ports.session_ports(cfg, share), waiting = {} }
+      if found.kind == "fallback" then
+        entry.ports.log(
+          ("registry: %s, so %s's Session does not know what the repository's other worktrees have open"):format(found.cause, key)
+        )
+      end
+      entry.session = Session.for_dir(found.kind == "outside" and real or found.top, entry.ports, function(answer)
+        local waiting = assert(entry.waiting, "lookout: for_dir answered twice")
+        entry.waiting = nil
+        for _, fn in ipairs(waiting) do
+          fn(answer)
+        end
       end)
       entries[key] = entry
       on_made(entry)
@@ -333,16 +323,18 @@ local function registry(cfg, on_made)
   end
 end
 
----Runs `fn` with `entry`'s repository choice once its Session answered it: now, or then.
+---Runs `fn` with `entry`'s repository choice once its Session answered it: now, as the Session has it (a refresh
+---may have chosen since a failure), or then.
 ---@param entry lookout.init.Entry
 ---@param fn fun(answer: lookout.Result<lookout.Session>)
 local function when_settled(entry, fn)
-  local choice = entry.choice
-  if choice.kind == "pending" then
-    choice.waiting[#choice.waiting + 1] = fn
-  else
-    fn(choice.answer)
+  if entry.waiting then
+    entry.waiting[#entry.waiting + 1] = fn
+    return
   end
+  local choice = entry.session:choice()
+  assert(choice.kind ~= "pending", "lookout: for_dir answered with its choice pending")
+  fn(choice.kind == "failed" and result.err(choice.error) or result.ok(entry.session))
 end
 
 -- Shell: wiring ------------------------------------------------------------------------------------------------
@@ -620,6 +612,7 @@ local function build(cfg)
         end
       end)
     end,
+    placements = placements.new,
     reviews = review_seam(during_attach),
   }
 
@@ -706,7 +699,7 @@ function M.setup(opts)
   state = build(cfg)
 end
 
----The configuration, the Session registry and the private checkouts kept dirty, for health.lua; nil
+---The configuration, the Session registry and the private checkouts kept, for health.lua; nil
 ---before setup.
 ---@return lookout.HealthDeps?
 function M.health_deps()

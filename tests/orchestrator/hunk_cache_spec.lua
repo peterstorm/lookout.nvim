@@ -6,6 +6,7 @@
 
 local MODULE = "lookout.orchestrator.hunk_cache"
 
+local patch = require("support.patch")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -82,6 +83,40 @@ local function hunks_of(cache, pr, path)
   end, 5)
   eq(1, #got, "hunks answers once")
   return got[1]
+end
+
+---Runs `fn` and answers every defect it handed to async.surface.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local surfaced = {}
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    surfaced[#surfaced + 1] = msg
+  end), fn)
+  return surfaced
+end
+
+---Fails unless `surfaced` is one error naming `defect`, with a traceback.
+---@param surfaced string[]
+---@param defect string
+---@param what string
+local function surfaced_once(surfaced, defect, what)
+  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
+  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
+  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
+end
+
+---Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
+---@param got lookout.Result[]
+---@param op string
+---@param defect string
+---@param what string
+local function answered_defect(got, op, defect, what)
+  eq(1, #got, what .. ": answers " .. vim.inspect(got))
+  local e = results.error_of(got[1], what, "local_failed")
+  eq(op, e.op, what)
+  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
+  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
 end
 
 describe("hunk_cache:hunks", function()
@@ -326,30 +361,23 @@ describe("hunk_cache:hunks", function()
     eq(1, s.count("show"), "the shared merge base's lines once")
   end)
 
-  it("answers every joined waiter local_failed{hunks} when its read raises, rethrows the defect and caches nothing", function()
+  it("answers every joined waiter local_failed{hunks} when its read raises, surfaces the defect once and caches nothing", function()
     local s = fake_session()
     s.hold = true
     s.answers.diff = function()
       error("diff exploded")
     end
     local cache = require(MODULE).new(s.session)
-    local got = {}
-    for _ = 1, 2 do
+    local first, second = {}, {}
+    for _, got in ipairs({ first, second }) do
       cache:hunks(summary(7, sha(70)), PATH, function(r)
         got[#got + 1] = r
       end)
     end
-    eq({}, got, "nothing answers before the merge base does")
-    local released, msg = pcall(s.release) -- the merge base answers; the flow resumes and the diff raises
-    eq(false, released, "the defect still surfaces")
-    truthy(tostring(msg):find("diff exploded", 1, true), tostring(msg))
-    eq(2, #got, "each joined waiter answered")
-    eq(got[1], got[2])
-    eq(false, got[1].ok)
-    eq("local_failed", got[1].error.kind)
-    eq("hunks", got[1].error.op)
-    truthy(got[1].error.detail:find("diff exploded", 1, true), got[1].error.detail)
-    eq(nil, got[1].error.detail:find("\n", 1, true), "the detail is the error's first line")
+    eq({ {}, {} }, { first, second }, "nothing answers before the merge base does")
+    surfaced_once(surfaced_by(s.release), "diff exploded", "the joined read") -- the merge base answers; the diff raises
+    answered_defect(first, "hunks", "diff exploded", "the first waiter")
+    eq(first, second, "each joined waiter answered the same, once")
 
     s.hold = false
     s.answers.diff = nil
@@ -357,21 +385,46 @@ describe("hunk_cache:hunks", function()
     eq(2, s.count("merge_base"))
   end)
 
-  it("answers local_failed{hunks} before it rethrows a raise in its first read", function()
-    local s = fake_session()
-    s.answers.merge_base = function()
-      error("merge-base exploded")
+  it("a raise in any read answers local_failed{hunks} once, surfaces once, and leaves nothing in flight: the next call reads again", function()
+    for _, name in ipairs({ "merge_base", "diff_files", "diff", "show" }) do
+      local s = fake_session()
+      s.answers[name] = function()
+        error(name .. " exploded")
+      end
+      local cache = require(MODULE).new(s.session)
+      local pr = summary(7, sha(70), { { path = "src/other.lua", additions = 1, deletions = 0 } }) -- so diff_files runs
+      local got = {}
+      surfaced_once(surfaced_by(function()
+        cache:hunks(pr, PATH, function(r)
+          got[#got + 1] = r
+        end)
+      end), name .. " exploded", name)
+      answered_defect(got, "hunks", name .. " exploded", name)
+      s.answers[name] = nil
+      eq(true, hunks_of(cache, pr).ok, name .. ": the next call")
+      eq(2, s.count(name), name .. " read again")
     end
+  end)
+
+  it("a waiter that raises on its answer surfaces once, is not answered again and keeps no other from its answer", function()
+    local s = fake_session()
+    s.hold = true
     local cache = require(MODULE).new(s.session)
-    local got = {}
-    local returned, msg = pcall(cache.hunks, cache, summary(7, sha(70)), PATH, function(r)
-      got[#got + 1] = r
+    local first, second = {}, {}
+    cache:hunks(summary(7, sha(70)), PATH, function(r)
+      first[#first + 1] = r
+      error("caller defect")
     end)
-    eq(false, returned)
-    truthy(tostring(msg):find("merge-base exploded", 1, true), tostring(msg))
-    eq(1, #got)
-    eq("local_failed", got[1].error.kind)
-    eq("hunks", got[1].error.op)
+    cache:hunks(summary(7, sha(70)), PATH, function(r)
+      second[#second + 1] = r
+    end)
+    surfaced_once(surfaced_by(s.release), "caller defect", "the raising waiter")
+    eq(1, #first, "the raising waiter's answers")
+    eq(true, first[1].ok)
+    eq(first, second, "the other waiter")
+    s.hold = false
+    eq(first[1], hunks_of(cache, summary(7, sha(70))), "the answer is kept")
+    eq(1, s.count("merge_base"))
   end)
 
   it("with HEAD on an unborn branch answers local_failed and reads nothing", function()

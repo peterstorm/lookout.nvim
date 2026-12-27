@@ -94,6 +94,7 @@ describe("gh_parse.index_page", function()
       title = "Parse nested tables in config loader",
       author = { kind = "user", login = "alice" },
       is_draft = false,
+      cross_repository = false,
       head_ref = "feat/nested-tables",
       head_oid = HEAD_142,
       base_ref = "main",
@@ -127,6 +128,18 @@ describe("gh_parse.index_page", function()
     eq(nil, v.next_cursor)
     eq({ 127, 119 }, ids(v.prs))
     eq({ kind = "unknown" }, v.prs[1].author)
+  end)
+
+  it("reads whether a PR comes from another repository, and drops a PR that does not say", function()
+    local prs = value_of(gh().index_page(stdout_of("gh/index_page_2.json"), VIEWER)).value.prs
+    eq({ true, false }, { prs[1].cross_repository, prs[2].cross_repository })
+    for _, bad in ipairs({ vim.NIL, "true", 1 }) do
+      local d = fixture("gh/index_page_2.json")
+      d.data.repository.pullRequests.nodes[1].isCrossRepository = bad
+      local page = value_of(gh().index_page(vim.json.encode(d), VIEWER))
+      eq({ 119 }, ids(page.value.prs), vim.inspect(bad))
+      eq({ { record = "pr", id = "#127", reason = "isCrossRepository is missing or malformed" } }, page.dropped)
+    end
   end)
 
   it("FR-024: a review is requested only of the viewer, by reviewRequests or viewerLatestReviewRequest, login case ignored", function()
@@ -355,6 +368,7 @@ describe("gh_parse.pr_detail", function()
         author = { kind = "user", login = "alice" },
         url = "https://github.com/acme/widgets/pull/142",
         is_draft = false,
+        cross_repository = false,
         base_ref = "main",
         base_oid = BASE_142,
         head_ref = "feat/nested-tables",
@@ -378,6 +392,17 @@ describe("gh_parse.pr_detail", function()
     eq({ kind = "closed", closed_by = { kind = "user", login = "bob" }, closed_at = 1796983351 }, d.state)
     eq("failing", d.core.checks)
     eq(137, d.core.number)
+  end)
+
+  it("reads whether the PR comes from another repository; an answer that does not say is fetch_failed", function()
+    eq(true, value_of(gh().pr_detail(stdout_of("gh/pr_detail_closed.json"), 137)).value.core.cross_repository)
+    for _, bad in ipairs({ vim.NIL, "true", 1 }) do
+      local e = error_of(gh().pr_detail(detail_with(function(pr)
+        pr.isCrossRepository = bad
+      end), 142))
+      eq("fetch_failed", e.kind, vim.inspect(bad))
+      truthy(e.detail:find("isCrossRepository", 1, true), e.detail)
+    end
   end)
 
   it("reads a closed PR without a ClosedEvent as closed by unknown at closedAt", function()
@@ -559,6 +584,32 @@ describe("gh_parse.threads_page", function()
     eq({ "thread", "thread" }, dropped_records(parsed.dropped))
   end)
 
+  it("keeps a thread started on the other diff side on its end line alone, whichever start line is the greater", function()
+    -- its start is a line of the other side's file, so it counts nothing on this one
+    for _, start in ipairs({ 20, 3 }) do
+      local stdout = threads_with(function(nodes)
+        nodes[2].startLine, nodes[2].startDiffSide = start, "LEFT"
+        nodes[3].originalStartLine, nodes[3].startDiffSide = start + 80, "LEFT"
+        nodes[4].startLine, nodes[4].startDiffSide = start, "RIGHT"
+      end)
+      local parsed = value_of(gh().threads_page(stdout))
+      eq({}, parsed.dropped, "start " .. start)
+      local threads = parsed.value.threads
+      eq({ kind = "lines", side = "RIGHT", range = { first = 14, last = 14 } }, threads[2].anchor)
+      eq({ kind = "outdated", original = { first = 88, last = 88 } }, threads[3].anchor)
+      eq({ kind = "lines", side = "LEFT", range = { first = 7, last = 7 } }, threads[4].anchor)
+    end
+  end)
+
+  it("drops a thread whose startDiffSide is no diff side", function()
+    for _, bad in ipairs({ "MIDDLE", 1, true }) do
+      local parsed = value_of(gh().threads_page(threads_with(function(nodes)
+        nodes[2].startDiffSide = bad
+      end)))
+      eq({ { record = "thread", id = "PRRT_kwDOHx7Yk85a000002", reason = "startDiffSide is malformed" } }, parsed.dropped, vim.inspect(bad))
+    end
+  end)
+
   it("reports a thread GitHub cut at its first comments as dropped comments, never as whole", function()
     local stdout = threads_with(function(nodes)
       nodes[1].comments.totalCount = 140
@@ -632,6 +683,15 @@ describe("gh_parse.my_reviews", function()
   it("keeps only the login's reviews, case ignored", function()
     eq(3, #value_of(gh().my_reviews(stdout_of("gh/my_reviews.json"), "BOB")).value)
     eq({}, value_of(gh().my_reviews(stdout_of("gh/my_reviews.json"), "alice")).value)
+  end)
+
+  it("REVIEW_STATES is GitHub's PullRequestReviewState, and a review in any of them is kept", function()
+    eq({ PENDING = true, COMMENTED = true, APPROVED = true, CHANGES_REQUESTED = true, DISMISSED = true }, gh().REVIEW_STATES)
+    for state in pairs(gh().REVIEW_STATES) do
+      local d = fixture("gh/my_reviews.json")
+      d.data.repository.pullRequest.reviews.nodes[1].state = state
+      eq(state, value_of(gh().my_reviews(vim.json.encode(d), "bob")).value[1].state)
+    end
   end)
 
   it("drops a review in a state outside GitHub's set", function()
@@ -799,6 +859,95 @@ describe("gh_parse.viewer and fork_parent", function()
     local e = error_of(gh().fork_parent('{"parent":{"name":"","owner":{"login":"acme"}}}'))
     eq("fork_parent", e.op)
     eq("fetch_failed", error_of(gh().fork_parent('"acme/widgets"')).kind)
+  end)
+end)
+
+-- gh auth status (moved from shell/gh.lua, AD-2) ---------------------------------------------------------------------
+
+describe("gh_parse.logged_in_as", function()
+  it("reads the account in gh's current report (`account <login>`) and its older one (`as <login>`)", function()
+    eq("octocat", gh().logged_in_as("github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n", HOST))
+    eq("hubot", gh().logged_in_as("github.com\n  ✓ Logged in to github.com as hubot (oauth_token)\n", HOST))
+  end)
+
+  it("names the active account when gh holds several for the host, else the first named", function()
+    local function report(active_first, active_second)
+      return table.concat({
+        "github.com",
+        "  ✓ Logged in to github.com account first (keyring)",
+        "  - Active account: " .. tostring(active_first),
+        "",
+        "  ✓ Logged in to github.com account second (keyring)",
+        "  - Active account: " .. tostring(active_second),
+        "",
+      }, "\n")
+    end
+    eq("second", gh().logged_in_as(report(false, true), HOST))
+    eq("first", gh().logged_in_as(report(true, false), HOST))
+    eq("first", gh().logged_in_as(report(false, false), HOST))
+  end)
+
+  it("reads only the host asked about, its name matched literally", function()
+    local out = "ghe.example.com\n  ✓ Logged in to ghe.example.com account enterprise (keyring)\n  - Active account: true\n"
+      .. "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n"
+    eq("enterprise", gh().logged_in_as(out, "ghe.example.com"))
+    eq("octocat", gh().logged_in_as(out, HOST))
+    eq(nil, gh().logged_in_as("  ✓ Logged in to gheXexample.com account mallory (keyring)\n", "ghe.example.com"))
+  end)
+
+  it("reads a login in GitHub's shape and stops at the first character outside it", function()
+    eq("octo-cat.bot[1]", gh().logged_in_as("  ✓ Logged in to github.com account octo-cat.bot[1] (keyring)\n", HOST))
+    eq("dana_", gh().logged_in_as("  ✓ Logged in to github.com account dana_\27[2J\n", HOST))
+  end)
+
+  it("answers nil when the report names no account it can read for the host", function()
+    for _, out in ipairs({
+      "",
+      "github.com\n  - Git operations protocol: https\n",
+      "You are not logged into any GitHub hosts. To log in, run: gh auth login\n",
+      "  ✓ Logged in to github.com account -dash (keyring)\n",
+      "  - Active account: true\n",
+    }) do
+      eq(nil, gh().logged_in_as(out, HOST), out)
+    end
+  end)
+end)
+
+-- Reading helpers the gh shell and core/gh_mutation share (moved from shell/gh.lua, AD-2) ---------------------------
+
+describe("gh_parse reading helpers", function()
+  it("decode reads JSON with a null field absent and a null in a list kept; nil for anything not JSON", function()
+    eq({ a = { b = 1 } }, gh().decode('{"a":{"b":1},"c":null}'))
+    eq({ 1, vim.NIL, 3 }, gh().decode("[1,null,3]"))
+    for _, bad in ipairs({ "", "not json", "{", "false", 42, vim.NIL }) do
+      eq(nil, gh().decode(bad), vim.inspect(bad))
+    end
+  end)
+
+  it("at reads a path through tables, nil where a step is not one", function()
+    local v = { data = { review = { id = "PRR_1" }, list = { "x" } } }
+    eq("PRR_1", gh().at(v, "data", "review", "id"))
+    eq("x", gh().at(v, "data", "list", 1))
+    eq(v, gh().at(v))
+    eq(nil, gh().at(v, "data", "review", "id", "more"))
+    eq(nil, gh().at(nil, "data"))
+    eq(nil, gh().at(vim.NIL, "data"))
+  end)
+
+  it("is_name holds only a non-empty string; is_integer only a finite whole number", function()
+    eq({ true, false, false, false }, { gh().is_name("a"), gh().is_name(""), gh().is_name(1), gh().is_name(nil) })
+    for _, yes in ipairs({ 0, -3, 1100, 2 ^ 53 }) do
+      eq(true, gh().is_integer(yes), tostring(yes))
+    end
+    for _, no in ipairs({ 1.5, math.huge, -math.huge, 0 / 0, "1", vim.NIL }) do
+      eq(false, gh().is_integer(no), tostring(no))
+    end
+  end)
+
+  it("clean makes GitHub's text one line without control characters, at any length", function()
+    eq("refused because[2J locked", gh().clean("refused\nbecause\27[2J\tlocked\r\n"))
+    local long = ("x"):rep(1000)
+    eq(long, gh().clean(long))
   end)
 end)
 

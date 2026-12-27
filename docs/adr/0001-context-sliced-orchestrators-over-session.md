@@ -1,7 +1,7 @@
 # ADR-0001: Context-sliced orchestrators over a per-repository Session
 
 ## Status
-Accepted (2026-12-14)
+Accepted (2026-12-14). Amended 2026-12-26: there is one Session per worktree, not per git common directory ([ADR-0032](0032-one-session-per-worktree.md)).
 
 ## Context
 lookout.nvim has four editor-facing features: the overlay (open PRs' hunks marked on the buffers you edit), the review tab, comments and submission, and history (blame to PR, catch-up, merged code, branch review), plus optional relay and fugitive integrations. All of them read the same repository state: the open-PR index from `gh` and its freshness (LC-2), and git objects of PRs that may be missing locally and need fetching. Every worktree of a repository shares those refs and objects. Fetches into `refs/lookout/*` must not race (ADR-0023), and background failures must notify once per kind across features (ADR-0013).
@@ -23,10 +23,10 @@ Counted together, the features need about 30 ports: git, gh, the store, views, p
    - Cons: shared state goes through explicit references and injected functions; a composition root has to wire them; module boundaries need a static test of their own (see Consequences).
 
 ## Decision
-**Four orchestrators (overlay, review, comments, history), each over its own Ports table, share by reference one Session per git common directory and that Session's ObjectStore. No orchestrator requires another. The composition root wires them through per-context wiring modules.**
+**Four orchestrators (overlay, review, comments, history), each over its own Ports table, share by reference one Session per worktree and that Session's ObjectStore. No orchestrator requires another. The composition root wires them through per-context wiring modules.**
 
 - **Session** (`lua/lookout/orchestrator/session.lua`, `Session.for_dir(cwd, ports, cb)`) holds the repository choice and facts, the PR index under LC-2 (`core/index_machine.lua`, ADR-0018), single-flight refresh, the TTL and rate gate, and the `refreshed` event. It builds the **ObjectStore** (`orchestrator/object_store.lua`, `session:objects()`), which is the only holder of the full `GitPort` and handles every object read and fetch (ADR-0022, ADR-0023). From `ports.git` the Session keeps only the `facts` reader. **HunkCache** (`orchestrator/hunk_cache.lua`, one per Session) serves the overlay its PR hunks through `objects:reads`.
-- **Orchestrators and their ports** (`lua/lookout/types/*.lua`): `Overlay.new(session, hunks, OverlayPorts)` (6 fields), `Review.new(ReviewDeps, ReviewPorts)` (8), `Comments.new(objects, CommentsPorts)` (8), `History.new(objects, HistoryPorts)` (8). Ports other than the Session's and the ObjectStore's carry `LocalGitPort`: no object content and no fetch. The Session receives the full `GitPort` only to build the ObjectStore over it, and keeps only its `facts` reader (ADR-0022).
+- **Orchestrators and their ports** (`lua/lookout/types/*.lua`): `Overlay.new(session, hunks, OverlayPorts)` (7 fields), `Review.new(ReviewDeps, ReviewPorts)` (9), `Comments.new(objects, CommentsPorts)` (8), `History.new(objects, HistoryPorts)` (8). Ports other than the Session's and the ObjectStore's carry `LocalGitPort`: no object content and no fetch. The Session receives the full `GitPort` only to build the ObjectStore over it, and keeps only its `facts` reader (ADR-0022).
 - **Review's collaborators** are passed in through `ReviewDeps`, draw nothing, and are called only by Review: `targets.lua` (`TargetsPorts`, 5 fields), `reviewed.lua`, `review_state.lua`, `checkouts.lua`, `branch_review.lua`, `interdiff.lua` (ADR-0020, ADR-0024, ADR-0025).
 - **Module graph.** Orchestrators require only `lookout.core.*`, `lookout.types`, `lookout.async` and their own parts. The only orchestrator-to-orchestrator requires are `session → object_store` and `review → branch_review`. None requires `lookout.shell.*`. `tests/architecture/dependency_spec.lua` holds this rule over the static require graph.
 - **Three published functions, injected:**
@@ -35,7 +35,7 @@ Counted together, the features need about 30 ports: git, gh, the store, views, p
   - History's `catch_up` reaches `TargetsPorts.catch_up`.
 
   The last two go through `WiringDeps.reviews` (`lookout.ReviewSeam` in `init.lua`): `provide`/`parts` for each Session's `ReviewParts`, `on_parts` for later wiring, and `provide_catch_up`/`catch_up`, which is looked up at each call.
-- **Composition root.** `lua/lookout/init.lua` `setup` parses config, keeps the Session registry keyed by git common directory, builds the real ports (`shell/ports.session_ports`), and calls `attach(deps)` on each module in `WIRING`: `lua/lookout/wiring/{overlay,review,comments,history,integrations}.lua`, in that order. A wiring module owns its context's commands, keymaps, autocmd handlers and User events. Registrations raise once every attach has returned.
+- **Composition root.** `lua/lookout/init.lua` `setup` parses config, keeps the Session registry keyed by the worktree's git directory, builds the real ports (`shell/ports.session_ports`), and calls `attach(deps)` on each module in `WIRING`: `lua/lookout/wiring/{overlay,review,comments,history,integrations}.lua`, in that order. A wiring module owns its context's commands, keymaps, autocmd handlers and User events. Registrations raise once every attach has returned.
 - **Shared autocmd order** is pure data in `core/event_order.lua`:
   - `buf_changed` (debounced `TextChanged`/`TextChangedI`): `overlay`, then `review`.
   - `focus_gained`: `session_refresh`, then `review_reload`.
@@ -46,7 +46,7 @@ Counted together, the features need about 30 ports: git, gh, the store, views, p
 
 **Positive:**
 - Each policy is tested alone against small fakes: `tests/orchestrator/{session,object_store,hunk_cache,overlay,review,comments,history,targets,...}_spec.lua`. CT-15 and CT-16 judge the Session before `setup` exists (ADR-0015, ADR-0016).
-- Every worktree of a repository shares one Session, one ObjectStore and one fetch queue, so refresh, fetch and notice rules hold across features.
+- The features of a worktree share one Session, one ObjectStore and one fetch queue, so refresh, fetch and notice rules hold across them. The worktrees of a repository share what must agree between them (ADR-0032).
 - Phases added a wiring module and one `WIRING` line each. `tests/init_spec.lua` checks that modules not yet installed are skipped.
 - Handler order is a tested value (`tests/core/event_order_spec.lua`), not a side effect of attach order.
 - The static scan in `tests/core/purity_spec.lua` keeps the shell and the orchestrators out of `lookout.core`.

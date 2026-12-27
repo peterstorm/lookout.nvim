@@ -7,7 +7,7 @@
 --
 -- One contract replaces the per-spec copies (round-2 review, SUP rows of s13 and s15). Each old call maps
 -- to the call below with the same draws from `rand`, so a seed still produces the same cases:
---   random_lines(rand, max)       notes_spec, anchor_spec:     random_lines(rand, { min = 1, max = max })
+--   random_lines(rand, max)       placement_spec:              random_lines(rand, { min = 1, max = max })
 --                                 inline_spec, file_pane_spec: random_lines(rand, { max = max,
 --                                                                alphabet = gen.ALPHABETS.assignments })
 --                                 drift_spec:                  random_lines(rand, { max = max,
@@ -17,7 +17,7 @@
 --   random_lines(rand, min, max)  mapping_spec:                random_lines(rand, { min = min, max = max })
 --                                 drafts_spec:                 random_lines(rand, { min = min, max = max,
 --                                                                alphabet = gen.ALPHABETS.words })
---   random_edit(rand, lines)      notes_spec, anchor_spec:     random_edit(rand, lines)
+--   random_edit(rand, lines)      placement_spec:              random_edit(rand, lines)
 --                                 mapping_spec:                random_edit(rand, lines, { non_empty = true })
 --                                 drafts_spec:                 random_edit(rand, lines, { rewrite = "rewritten " })
 --                                 branch_review_spec:          random_edit(rand, lines, { numbered_inserts = true,

@@ -1,7 +1,8 @@
 -- shell/git: the GitPort adapter (AD-8, AD-22, NFR-022, FR-074's classification half) over the real git,
 -- behind the logging shim (tests/support/bin/git), in temp repositories whose bare origin carries
--- refs/pull/<n>/head. Every call goes through the port `git.new(dir, timeouts, on_dropped)` builds, answers its
--- callback once with a lookout.Result, and runs only argv that core/gitcmd builds.
+-- refs/pull/<n>/head. A case of the port builds it with `git.new(dir, timeouts, on_dropped)`; one of version,
+-- which needs no repository, calls the module. Every call answers its callback once with a lookout.Result
+-- and runs only argv that core/gitcmd builds.
 --
 -- The world (one template, copied per testcase):
 --   * work, branch main: `base` adds src/app.lua (10 lines), gen.lua and lock.json (their
@@ -11,10 +12,17 @@
 --   * origin: PR #1's head on `tip`, changing src/app.lua's line 5, at refs/pull/1/head. The working
 --     repository lacks it until the adapter fetches it, so a read naming it is a missing object.
 --
--- Output git never prints (for the decoders' refusals) comes from a stand-in executable the shim runs
--- in place of the real git (`with_git_answering`); a refusal git does print comes from the real git,
--- told by its own test switch that the repository belongs to another user, or from a repository whose
--- format it does not know.
+-- How git's output and exits are read (framing, CRLF, NUL fields, renames and copies, unborn and detached
+-- HEAD, version reports, a commit probe's exit, malformed output) is core/git_parse's, decided from plain
+-- strings in tests/core/git_parse_spec.lua (AD-2). This spec covers what only a process shows: the exits
+-- real git gives, timeouts, object_missing probes, and each method's effect on a real repository.
+--
+-- Output git never prints (a diff section naming no path) comes from a stand-in executable the shim runs in
+-- place of the real git (`with_git_answering`). A slow git comes from the shim delaying the real git
+-- (`world.slow_git`) or, for version, from a stand-in (`with_git_running`). A refusal git does print comes
+-- from the real git, told by its own test switch that the repository belongs to another user, or from a
+-- repository whose format it does not know. A defect, which no git can cause, is raised in place of a
+-- function the flow calls (support.patch).
 
 local world = require("support.world")
 local repo = require("support.repo")
@@ -208,16 +216,7 @@ describe("shell/git facts", function()
     eq({ origin = "main" }, facts.remote_heads, "remote_heads")
   end)
 
-  it("answers a detached HEAD with its commit", function()
-    local w = new_world()
-    w.r:checkout(w.base)
-    local facts = ok_of(function(cb)
-      port(w.r.dir).facts(cb)
-    end, "facts")
-    eq({ kind = "detached", oid = w.base }, facts.head)
-  end)
-
-  it("answers an unborn branch by name, with no remotes and no remote HEADs", function()
+  it("answers a repository with no commit and no remote: git's exit 1 from those reads is no failure", function()
     local r = repo.new({ initial = false })
     r:git({ "remote", "remove", "origin" })
     local facts = ok_of(function(cb)
@@ -286,15 +285,6 @@ describe("shell/git facts", function()
     end, "local_failed", "facts in a repository of an unknown format")
     eq("facts", e.op)
     carries_exit(e, "facts")
-  end)
-
-  it("answers a remote with several URLs once, with its first, the one git fetches from", function()
-    local w = new_world()
-    w.r:git({ "remote", "set-url", "--add", "origin", w.r.root .. "/mirror.git" })
-    local facts = ok_of(function(cb)
-      port(w.r.dir).facts(cb)
-    end, "facts")
-    eq({ { name = "origin", url = w.r.origin }, { name = "up.stream", url = w.r.root .. "/up.stream.git" } }, facts.remotes)
   end)
 end)
 
@@ -485,35 +475,6 @@ describe("shell/git object reads", function()
     }, changed_files(w.r.dir, w.base, w.tip))
   end)
 
-  it("diff_files answers a copy with its source, and a type change and an unmerged path as modified", function()
-    local r = repo.new()
-    local twenty = table.concat(vim.fn.range(1, 20), "\n") .. "\n"
-    local base = r:commit({ ["a.txt"] = twenty, ["t.txt"] = "x\n", ["c.txt"] = "c\n" }, "base")
-    r:write({ ["a.txt"] = (twenty:gsub("\n5\n", "\nfive\n", 1)), ["b.txt"] = twenty, ["t.txt"] = false })
-    assert(vim.uv.fs_symlink("a.txt", r:path("t.txt")))
-    r:git({ "add", "-A" })
-    local copied = r:commit({}, "copy a.txt, t.txt a symlink")
-    eq({
-      { path = "a.txt", status = "M", blob = stored(r, copied, "a.txt") },
-      { path = "b.txt", previous_path = "a.txt", status = "C", blob = stored(r, copied, "b.txt") },
-      { path = "t.txt", status = "M", blob = stored(r, copied, "t.txt") },
-    }, changed_files(r.dir, base, copied), "C, and T as M, each with its blob at head")
-    r:branch("side")
-    r:commit({ ["c.txt"] = "main\n" }, "main's c")
-    local main = r:rev("main")
-    r:checkout("side")
-    r:commit({ ["c.txt"] = "side\n" }, "side's c")
-    r:checkout("main")
-    r:git({ "merge", "--no-edit", "side" }, { allow_failure = true })
-    local unmerged = ok_of(function(cb)
-      port(r.dir).diff_files(main, nil, cb)
-    end, "diff_files during a conflict")
-    truthy(#unmerged > 0, "the unmerged path is listed")
-    for _, change in ipairs(unmerged) do
-      eq({ path = "c.txt", status = "M" }, change, "U as M")
-    end
-  end)
-
   it("diff_files names the blob git stores for a file without a final newline, with CRLF endings and binary", function()
     local r = repo.new()
     local base = r:commit({ ["crlf.txt"] = "one\r\n", ["kept.txt"] = "kept\n" }, "base")
@@ -620,31 +581,6 @@ describe("shell/git object reads", function()
     eq({ w.tip, w.base }, vim.tbl_map(function(c)
       return c.sha
     end, all))
-  end)
-
-  it("log answers each commit's body as git's %b prints it, \"\" when the message has none, across a range", function()
-    local w = new_world()
-    local notes = w.r:commit(
-      { ["notes.txt"] = "notes\n" },
-      "Add notes\n\nThe first line of the body.\nThe second line.\n\nA second paragraph, after a blank line."
-    )
-    local quiet = w.r:commit({ ["notes.txt"] = "notes, again\n" }, "Touch notes")
-    local commits = ok_of(function(cb)
-      port(w.r.dir).log(w.base .. ".." .. quiet, {}, cb)
-    end, "log")
-    eq({ quiet, notes, w.tip }, vim.tbl_map(function(c)
-      return c.sha
-    end, commits))
-    eq({ "Touch notes", "Add notes", "tip of main" }, vim.tbl_map(function(c)
-      return c.subject
-    end, commits))
-    eq({ "", "The first line of the body.\nThe second line.\n\nA second paragraph, after a blank line.\n", "" },
-      vim.tbl_map(function(c)
-        return c.body
-      end, commits))
-    eq({ { notes }, { w.tip }, { w.base } }, vim.tbl_map(function(c)
-      return c.parents
-    end, commits), "the body field does not shift the next commit's fields")
   end)
 
   it("blame_line answers git's porcelain for one line, at a commit or over given contents", function()
@@ -755,41 +691,6 @@ end)
 -- refusals before and after git ----------------------------------------------------------------------------
 
 describe("shell/git refusals", function()
-  it("answers local_failed for git output that does not parse into the method's answer", function()
-    local dir = world.tmpdir("fake-git-cwd")
-    local SHA = ("ab"):rep(20)
-    local RAW = (":100644 100644 %s %s"):format(SHA, ("cd"):rep(20)) -- a raw record's header, before its status
-    local cases = {
-      { op = "facts", stdout = "relative/top\n/common\n", call = function(git, cb) git.facts(cb) end },
-      { op = "diff_files", stdout = RAW .. " X\0a.txt\0", call = function(git, cb) git.diff_files(SHA, SHA, cb) end },
-      { op = "diff_files", stdout = RAW .. " R100\0old.txt\0", call = function(git, cb) git.diff_files(SHA, SHA, cb) end },
-      { op = "diff_files", stdout = RAW .. " M\0/abs.txt\0", call = function(git, cb) git.diff_files(SHA, SHA, cb) end },
-      -- the format before the blob: a name-status record names no object id
-      { op = "diff_files", stdout = "M\0a.txt\0", call = function(git, cb) git.diff_files(SHA, SHA, cb) end },
-      { op = "diff_files", stdout = ":100644 100644 " .. SHA .. " not-an-id M\0a.txt\0", call = function(git, cb) git.diff_files(SHA, SHA, cb) end },
-      { op = "log", stdout = SHA .. "\0\0", call = function(git, cb) git.log(SHA, {}, cb) end },
-      { op = "log", stdout = SHA .. "\0\0soon\0Lookout Test\0subject\0body\n\0", call = function(git, cb) git.log(SHA, {}, cb) end },
-      { op = "log", stdout = SHA .. "\0not-a-parent\0" .. "1\0Lookout Test\0subject\0\0", call = function(git, cb) git.log(SHA, {}, cb) end },
-      -- five fields, the format before the body: the record is short its body
-      { op = "log", stdout = SHA .. "\0\0" .. "1\0Lookout Test\0subject\0", call = function(git, cb) git.log(SHA, {}, cb) end },
-      { op = "rev_list_count", stdout = "many\n", call = function(git, cb) git.rev_list_count(SHA, SHA, cb) end },
-      { op = "merge_base", stdout = "not-an-id\n", call = function(git, cb) git.merge_base(SHA, SHA, cb) end },
-      { op = "hash_object", stdout = "not-an-id\n", call = function(git, cb) git.hash_object("x\n", cb) end },
-      { op = "list_refs", stdout = "nonsense\n", call = function(git, cb) git.list_refs("refs/lookout/", cb) end },
-      { op = "worktree_list", stdout = "HEAD " .. SHA .. "\0", call = function(git, cb) git.worktree_list(cb) end },
-    }
-    for i, case in ipairs(cases) do
-      local what = ("%s answering %s"):format(case.op, vim.inspect(case.stdout))
-      with_git_answering(case.stdout, function()
-        local e = failed_of(function(cb)
-          case.call(port(dir), cb)
-        end, "local_failed", what)
-        eq(case.op, e.op, what .. " (case " .. i .. ")")
-        truthy(vim.startswith(e.detail, "unexpected git output: "), what .. ": detail " .. e.detail)
-      end)
-    end
-  end)
-
   it("diff leaves out a section naming no path, answers the rest, and reports it to on_dropped, never its body", function()
     local SHA = ("ab"):rep(20)
     local reported = {}
@@ -875,7 +776,7 @@ describe("shell/git private worktrees", function()
     local listed = ok_of(function(cb)
       git.worktree_list(cb)
     end, "worktree_list")
-    eq({ { dir = real(w.r.dir), head = w.tip }, { dir = dir, head = w.base } }, listed)
+    eq({ { dir = real(w.r.dir), head = w.tip, prunable = false }, { dir = dir, head = w.base, prunable = false } }, listed)
     eq(true, ok_of(function(cb)
       git.is_clean(dir, cb)
     end, "is_clean"))
@@ -897,11 +798,52 @@ describe("shell/git private worktrees", function()
     eq(0, vim.fn.isdirectory(dir), "removed")
   end)
 
-  it("lists an unborn worktree with no head", function()
-    local r = repo.new({ initial = false })
-    eq({ { dir = real(r.dir) } }, ok_of(function(cb)
-      port(r.dir).worktree_list(cb)
-    end, "worktree_list"))
+  it("on_a_ref: a commit only a worktree's HEAD holds is on none; a branch, a tag, a remote-tracking or a lookout ref counts, and so does being an ancestor", function()
+    local w = new_world()
+    local git = port(w.r.dir)
+    local dir = w.common .. "/lookout/worktrees/github.com_o_n-1"
+    local function on_a_ref(oid)
+      return ok_of(function(cb)
+        git.on_a_ref(oid, cb)
+      end, "on_a_ref " .. oid)
+    end
+    eq({ true, true }, { on_a_ref(w.tip), on_a_ref(w.base) }, "main and its parent")
+    local mine = w.r:commit_on(w.base, { ["mine.lua"] = "x\n" }, "mine", { where = "work" })
+    ok_of(function(cb)
+      git.worktree_add(dir, mine, cb)
+    end, "worktree_add")
+    eq(false, on_a_ref(mine), "held by the detached HEAD alone")
+    for _, ref in ipairs({ "refs/heads/topic", "refs/tags/v1", "refs/remotes/origin/topic", "refs/lookout/checkout/k/1" }) do
+      w.r:query({ "update-ref", ref, mine })
+      eq(true, on_a_ref(mine), ref)
+      w.r:query({ "update-ref", "-d", ref })
+    end
+    w.r:query({ "update-ref", "refs/lookout/rescued/k/1", mine })
+    eq(false, on_a_ref(mine), "a rescued ref is lookout's stopgap: the commit is still on none of the user's")
+    eq({ kind = "object_missing", sha = w.pr }, failed_of(function(cb)
+      git.on_a_ref(w.pr, cb)
+    end, "object_missing", "on_a_ref of a commit the repository lacks"))
+    ok_of(function(cb)
+      git.worktree_remove(dir, cb)
+    end, "worktree_remove")
+  end)
+
+  it("lists a worktree whose directory was deleted as prunable, refuses to add there, and removes the entry", function()
+    local w = new_world()
+    local git = port(w.r.dir)
+    local dir = w.common .. "/lookout/worktrees/github.com_o_n-1"
+    local function add(cb)
+      git.worktree_add(dir, w.base, cb)
+    end
+    ok_of(add, "worktree_add")
+    vim.fn.delete(dir, "rf")
+    eq({ dir = dir, head = w.base, prunable = true }, ok_of(git.worktree_list, "worktree_list")[2])
+    failed_of(add, "worktree_failed", "worktree_add where a missing worktree is still listed")
+    ok_of(function(cb)
+      git.worktree_remove(dir, cb)
+    end, "worktree_remove")
+    eq(1, #ok_of(git.worktree_list, "worktree_list"), "the entry is gone")
+    ok_of(add, "worktree_add again")
   end)
 
   it("FR-074: worktree_add at a commit the repository lacks answers object_missing; elsewhere gitcmd refuses", function()
@@ -966,34 +908,13 @@ describe("shell/git version", function()
     eq(TIMEOUTS.git_ms, logged[#logged].timeout_ms, "armed with git_ms")
   end)
 
-  it("reads major.minor.patch from git's report in its vendor forms, as a vim.Version that compares", function()
-    for report, expected in pairs({
-      ["git version 2.39.5\n"] = "2.39.5",
-      ["git version 2.39.3 (Apple Git-146)\n"] = "2.39.3",
-      ["git version 2.45.1.windows.1\n"] = "2.45.1",
-      ["git version 2.40.0.rc1\n"] = "2.40.0",
-    }) do
-      with_git_answering(report, function()
-        local v = ok(version_of(), report)
-        eq(expected, version_text(v, report), report)
-        truthy(v >= vim.version.parse("2.39.3") and v < vim.version.parse("2.45.2"), "compares as a version: " .. report)
-      end)
-    end
+  it("answers local_failed{op = version}, never an ok with no version, for a report vim.version cannot read", function()
+    with_git_answering("git version 2.040.0\n", function()
+      eq("version", failed(version_of(), "local_failed", "a leading zero").op)
+    end)
   end)
 
-  it("answers local_failed{op = version} for a report naming no version, a failing exit, and a timeout", function()
-    for _, report in ipairs({ "", "git version\n", "version 2.40.0\n", "git version two\n", "git version 2.40\n" }) do
-      with_git_answering(report, function()
-        local e = failed(version_of(), "local_failed", vim.inspect(report))
-        eq("version", e.op, vim.inspect(report))
-        truthy(vim.startswith(e.detail, "unexpected git output: "), "detail " .. e.detail)
-      end)
-    end
-    with_git_running("echo 'fatal: broken' >&2\nexit 3", function()
-      local e = failed(version_of(), "local_failed", "a failing exit")
-      eq("version", e.op)
-      eq("git exited 3: fatal: broken", e.detail)
-    end)
+  it("answers local_failed{op = version} naming the timeout for a git past git_ms", function()
     with_git_running("exec sleep 2", function()
       local t0 = vim.uv.hrtime()
       local e = failed(version_of(nil, { git_ms = 200 }), "local_failed", "a slow git")
@@ -1079,6 +1000,7 @@ describe("shell/git contract", function()
       function(cb) git.check_attr(w.pr, { "gen.lua" }, cb) end,
       function(cb) git.worktree_add(dir, w.pr, cb) end,
       function(cb) git.is_clean(dir, cb) end,
+      function(cb) git.on_a_ref(w.pr, cb) end,
       function(cb) git.worktree_list(cb) end,
       function(cb) git.worktree_remove(dir, cb) end,
       function(cb) git.hash_object("x\n", cb) end,
@@ -1093,5 +1015,181 @@ describe("shell/git contract", function()
     for _, c in ipairs(calls_run) do
       truthy(gitcmd.classify(c.argv) ~= nil, "an argv gitcmd does not build: " .. vim.inspect(c.argv))
     end
+  end)
+end)
+
+-- defects ------------------------------------------------------------------------------------------------
+
+local patch = require("support.patch")
+
+local function boom()
+  error("boom", 0)
+end
+
+---Every answer `start`'s callback was given and every defect handed to async.surface, once it answered and
+---any second answer had its time to arrive.
+---@param start fun(cb: fun(r: lookout.Result))
+---@param what string
+---@param on_answer fun(r: lookout.Result)?  what the caller does with each answer
+---@return { answers: lookout.Result[], surfaced: string[] }
+local function outcome(start, what, on_answer)
+  local seen = { answers = {}, surfaced = {} }
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    seen.surfaced[#seen.surfaced + 1] = msg
+  end), function()
+    start(function(r)
+      seen.answers[#seen.answers + 1] = r
+      if on_answer then
+        on_answer(r)
+      end
+    end)
+    await(function()
+      return #seen.answers > 0
+    end, WAIT, what)
+    vim.wait(40, function()
+      return false
+    end, 5)
+  end)
+  return seen
+end
+
+---`start` answered local_failed{op} with "boom" once, and surfaced that defect once, with its traceback.
+---@param start fun(cb: fun(r: lookout.Result))
+---@param op string
+local function answers_defect(start, op)
+  local seen = outcome(start, op)
+  eq({ { ok = false, error = { kind = "local_failed", op = op, detail = "boom" } } }, seen.answers, op)
+  eq(1, #seen.surfaced, op .. ": surfaced " .. vim.inspect(seen.surfaced))
+  truthy(seen.surfaced[1]:find("boom", 1, true) and seen.surfaced[1]:find("stack traceback", 1, true), seen.surfaced[1])
+end
+
+local SOME_SHA = ("ab"):rep(20)
+local SOME_WORKTREE = "/tmp/lookout/worktrees/x-1"
+
+---A call of each port method that reaches git, by the method's name, which is also its op.
+---@type table<string, fun(git: lookout.GitPort, cb: fun(r: lookout.Result))>
+local CALLS = {
+  facts = function(git, cb) git.facts(cb) end,
+  fetch = function(git, cb) git.fetch("origin", { { oid = SOME_SHA, ref = "refs/lookout/pr/1" } }, cb) end,
+  delete_ref = function(git, cb) git.delete_ref(REVIEWED, SOME_SHA, cb) end,
+  update_ref = function(git, cb) git.update_ref(REVIEWED, SOME_SHA, nil, cb) end,
+  read_ref = function(git, cb) git.read_ref(REVIEWED, cb) end,
+  resolve_rev = function(git, cb) git.resolve_rev("main", cb) end,
+  list_refs = function(git, cb) git.list_refs("refs/lookout/", cb) end,
+  merge_base = function(git, cb) git.merge_base(SOME_SHA, SOME_SHA, cb) end,
+  diff = function(git, cb) git.diff(SOME_SHA, SOME_SHA, {}, 0, cb) end,
+  diff_files = function(git, cb) git.diff_files(SOME_SHA, SOME_SHA, cb) end,
+  show = function(git, cb) git.show(SOME_SHA, "a.lua", cb) end,
+  rev_list_count = function(git, cb) git.rev_list_count(SOME_SHA, SOME_SHA, cb) end,
+  is_ancestor = function(git, cb) git.is_ancestor(SOME_SHA, SOME_SHA, cb) end,
+  log = function(git, cb) git.log(SOME_SHA, { first_parent = true }, cb) end,
+  blame_line = function(git, cb) git.blame_line(SOME_SHA, "a.lua", 1, nil, cb) end,
+  check_attr = function(git, cb) git.check_attr(SOME_SHA, { "a.lua" }, cb) end,
+  worktree_add = function(git, cb) git.worktree_add(SOME_WORKTREE, SOME_SHA, cb) end,
+  worktree_remove = function(git, cb) git.worktree_remove(SOME_WORKTREE, cb) end,
+  worktree_list = function(git, cb) git.worktree_list(cb) end,
+  is_clean = function(git, cb) git.is_clean(SOME_WORKTREE, cb) end,
+  on_a_ref = function(git, cb) git.on_a_ref(SOME_SHA, cb) end,
+  hash_object = function(git, cb) git.hash_object("x\n", cb) end,
+}
+
+---@param t table<string, any>
+---@return string[]
+local function sorted_keys(t)
+  local keys = vim.tbl_keys(t)
+  table.sort(keys)
+  return keys
+end
+
+---Runs `fn` with process.run raising.
+---@param fn fun()
+local function with_broken_process(fn)
+  patch.with_patched(patch.field(require("lookout.shell.process"), "run", boom), fn)
+end
+
+---Runs `fn` with process answering each run whose argv holds `word` with an ok output that raises when
+---read, in a tick of its own as a real answer comes; every other run is process's own.
+---@param word string
+---@param fn fun()
+local function with_unreadable_output(word, fn)
+  local process = require("lookout.shell.process")
+  local run = process.run
+  patch.with_patched(patch.field(process, "run", function(spec, cb)
+    if not vim.list_contains(spec.argv, word) then
+      return run(spec, cb)
+    end
+    vim.schedule(function()
+      cb({ ok = true, value = setmetatable({}, { __index = boom }) })
+    end)
+  end), fn)
+end
+
+describe("shell/git defects", function()
+  for _, op in ipairs(sorted_keys(CALLS)) do
+    it(("FR-032: a defect in %s is answered local_failed naming it once, then surfaced"):format(op), function()
+      local git = port(world.tmpdir("defect"))
+      with_broken_process(function()
+        answers_defect(function(cb)
+          CALLS[op](git, cb)
+        end, op)
+      end)
+    end)
+  end
+
+  it("FR-032: a defect in version is answered local_failed naming it once, then surfaced", function()
+    with_broken_process(function()
+      answers_defect(function(cb)
+        require("lookout.shell.git").version(world.tmpdir("defect"), TIMEOUTS, cb)
+      end, "version")
+    end)
+  end)
+
+  it("the defect cases above call every method of the port", function()
+    eq(sorted_keys(port(world.tmpdir("defect"))), sorted_keys(CALLS))
+  end)
+
+  it("FR-032: a defect raised after git answered (an on_dropped that raises) is answered once, then surfaced", function()
+    local git = port(world.tmpdir("fake-git-cwd"), nil, boom)
+    with_git_answering('diff --git "unclosed\n', function()
+      answers_defect(function(cb)
+        CALLS.diff(git, cb)
+      end, "diff")
+    end)
+  end)
+
+  it("FR-032: a defect while process's answer is read is answered too: it never leaves the flow waiting", function()
+    local git = port(world.tmpdir("defect"))
+    with_unreadable_output("show", function()
+      answers_defect(function(cb)
+        CALLS.show(git, cb)
+      end, "show")
+    end)
+  end)
+
+  it("FR-032: a defect while one of facts' joined reads is read is answered once, then surfaced", function()
+    local git = port(new_world().r.dir)
+    with_unreadable_output("symbolic-ref", function()
+      answers_defect(git.facts, "facts")
+    end)
+  end)
+
+  it("NFR-022: facts answers local_failed naming the timeout when one of its joined reads passes git_ms", function()
+    local w = new_world()
+    world.slow_git({ config = 1000 })
+    local e = failed_of(port(w.r.dir, { fetch_ms = 3000, git_ms = 200 }).facts, "local_failed", "facts past git_ms")
+    world.slow_git(nil)
+    eq({ "facts", "timed out after 200 ms" }, { e.op, e.detail })
+  end)
+
+  it("FR-032: a caller that raises on its answer is surfaced, and answered no second time", function()
+    local git = port(world.tmpdir("fake-git-cwd"))
+    with_git_answering("", function()
+      local seen = outcome(git.worktree_list, "worktree_list", boom)
+      eq({ true }, vim.tbl_map(function(r)
+        return r.ok
+      end, seen.answers))
+      eq(1, #seen.surfaced)
+      truthy(seen.surfaced[1]:find("boom", 1, true), seen.surfaced[1])
+    end)
   end)
 end)

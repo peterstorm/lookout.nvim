@@ -1,6 +1,7 @@
 -- tests/support/gen.lua: random lines and random edits for property specs. Each mapping in the module's
 -- header is pinned here against the copy it replaces (verbatim below): the same seed, the same case.
 local gen = require("support.gen")
+local raises_precondition = require("core.support.contract").raises_precondition
 
 ---An independent deterministic rand(m, n) (an LCG), so two generators can be fed the same draws.
 local function lcg(seed)
@@ -15,7 +16,7 @@ end
 
 local old = {}
 
-function old.notes_lines(rand, max_len) -- notes_spec, anchor_spec
+function old.placement_lines(rand, max_len) -- placement_spec
   local lines = {}
   for i = 1, rand(1, max_len) do
     lines[i] = ({ "a", "b", "end", "", "}" })[rand(1, 5)]
@@ -64,7 +65,7 @@ function old.branch_lines(rand, max_len) -- branch_review_spec
   return lines
 end
 
-function old.notes_edit(rand, lines) -- notes_spec, anchor_spec
+function old.placement_edit(rand, lines) -- placement_spec
   local out = {}
   for _, line in ipairs(lines) do
     local roll = rand(1, 10)
@@ -135,7 +136,7 @@ end
 
 local A = gen.ALPHABETS
 local LINES = {
-  { "notes/anchor", old.notes_lines, function(rand, n)
+  { "placement", old.placement_lines,function(rand, n)
     return gen.random_lines(rand, { min = 1, max = n })
   end },
   { "inline/file_pane", old.inline_lines, function(rand, n)
@@ -157,7 +158,7 @@ local RANGED = {
   end },
 }
 local EDITS = {
-  { "notes/anchor", old.notes_edit, function(rand, lines)
+  { "placement", old.placement_edit,function(rand, lines)
     return gen.random_edit(rand, lines)
   end },
   { "mapping", old.mapping_edit, function(rand, lines)
@@ -222,8 +223,8 @@ describe("support.gen contract", function()
   end)
 
   it("random_lines refuses a call without opts.max (the old positional forms)", function()
-    truthy(not pcall(gen.random_lines, lcg(1), 5))
-    truthy(not pcall(gen.random_lines, lcg(1), { min = 1 }))
+    raises_precondition("random_lines", gen.random_lines, lcg(1), 5)
+    raises_precondition("random_lines", gen.random_lines, lcg(1), { min = 1 })
   end)
 
   it("random_edit never answers an empty file with non_empty, and keeps lines in order", function()

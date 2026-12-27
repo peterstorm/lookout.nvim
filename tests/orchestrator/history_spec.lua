@@ -8,6 +8,7 @@
 
 local MODULE = "lookout.orchestrator.history"
 
+local history_core = require("lookout.core.history")
 local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
@@ -180,7 +181,7 @@ local function world()
     end,
     commit_prs_put = function(commit, prs, cb)
       if not w.fail.commit_prs_put then
-        w.cache[commit] = w.cache[commit] or prs
+        w.cache[commit] = history_core.join_prs(w.cache[commit] or {}, prs)
       end
       answer("commit_prs_put", { commit, prs }, cb, ok(nil))
     end,
@@ -237,6 +238,22 @@ local function blame(h, snap, line)
   local got, cb = collector()
   h:blame(snap, line, cb)
   return got
+end
+
+---Runs `fn` with vim.schedule collecting instead of scheduling: the errors the scheduled functions raise.
+local function surfaced(fn)
+  local real, scheduled = vim.schedule, {}
+  vim.schedule = function(f)
+    scheduled[#scheduled + 1] = f
+  end
+  local fine, why = xpcall(fn, debug.traceback)
+  vim.schedule = real
+  truthy(fine, why)
+  return vim.tbl_map(function(f)
+    local returned, e = pcall(f)
+    eq(false, returned, "only a defect is scheduled")
+    return tostring(e)
+  end, scheduled)
 end
 
 -- Blame to PR (US9, FR-060, FR-104) ------------------------------------------------------------------------
@@ -461,6 +478,40 @@ describe("blame stale work (NFR-006)", function()
   end)
 end)
 
+describe("blame at each of its awaits", function()
+  local PORTS = { "resolve_rev", "blame_line", "commit_prs_get", "commit_prs", "commit_prs_put" }
+
+  ---How many calls each port took.
+  local function counts(w)
+    local out = {}
+    for _, name in ipairs(PORTS) do
+      out[name] = count(w, name)
+    end
+    return out
+  end
+
+  for _, held in ipairs(PORTS) do
+    it(("FR-031: a blame left while %s is out ends there: no further port is asked and nobody is answered"):format(held), function()
+      for _, left in ipairs({ false, true }) do
+        local w = world()
+        w.blame["src/user.lua:3"] = ok(porcelain(sha(7), "Add login form"))
+        w.prs[sha(7)] = ok({ merged_pr(120) })
+        w.hold[held] = true
+        local h = new_history(w)
+        local got = blame(h, snapshot({ bufnr = 5 }), 3)
+        local before = counts(w)
+        eq(1, before[held])
+        if left then
+          h:buf_leave(5)
+        end
+        w.release()
+        eq(left and 0 or 1, #got, left and "left" or "control: not left")
+        eq(left and before or { resolve_rev = 1, blame_line = 1, commit_prs_get = 1, commit_prs = 1, commit_prs_put = 1 }, counts(w))
+      end
+    end)
+  end
+end)
+
 -- Blame from a commit fugitive's blame names (AS-075) ---------------------------------------------------
 
 describe("blame_commit", function()
@@ -557,6 +608,25 @@ describe("blame_commit", function()
     w.release()
     eq(0, #first)
     eq(1, #second)
+  end)
+end)
+
+-- The cached list of a commit asked about for two branches (FR-104) ----------------------------------------
+
+describe("a commit cached for another branch", function()
+  it("FR-104: gains the PR merged into the branch asked about now, which then answers without GitHub", function()
+    local w = world()
+    local commit = sha(7)
+    local backport, landed = merged_pr(125, "release/1.x", 900), merged_pr(120, "main", 500)
+    w.blame["src/user.lua:3"] = ok(porcelain(commit, "Add login form"))
+    w.cache[commit] = { backport }
+    w.prs[commit] = ok({ landed })
+    local h = new_history(w)
+    eq(120, blame(h, snapshot(), 3)[1].value.pr.number)
+    eq({ backport, landed }, w.cache[commit])
+    w.fail.commit_prs = err(GITHUB_DOWN)
+    eq(120, blame(h, snapshot(), 3)[1].value.pr.number, "answered from the cache while GitHub fails")
+    eq(1, count(w, "commit_prs"))
   end)
 end)
 
@@ -764,6 +834,53 @@ describe("catch_up", function()
     eq({ ok({ kind = "since_last_look", branch = "main", from = DIRECT, to = DIRECT, groups = {} }) }, got)
   end)
 
+  ---A world whose main has `n` direct pushes after its last-look point, each changing one file.
+  local function long_world(n)
+    local w = world()
+    w.refs["refs/lookout/last-look/main"] = FROM
+    local log, parent = {}, FROM
+    for i = 1, n do
+      local commit = sha(300 + i)
+      table.insert(log, 1, { sha = commit, parents = { parent }, subject = "push " .. i, author = "Erin", at = 300 + i })
+      w.diffs[parent .. ".." .. commit] = ok({ file_diff("src/user.lua", "M", { hunk(1, 1) }) })
+      w.changes[parent .. ".." .. commit] = ok({ change("src/user.lua", "M", USER_BLOB) })
+      parent = commit
+    end
+    w.revs["refs/heads/main"] = ok(parent)
+    w.logs[FROM .. ".." .. parent] = ok(log)
+    return w
+  end
+
+  it("reads at most 8 commits at a time, however long the range, and answers them all in order", function()
+    local w = long_world(20)
+    w.hold.commit_prs, w.hold.diff = true, true
+    local got = catch_up(new_history(w), { branch = "main" })
+    local most, rounds = 0, 0
+    while #w.held > 0 do
+      most, rounds = math.max(most, #w.held), rounds + 1
+      truthy(rounds < 100, "the catch-up ends")
+      w.release()
+    end
+    eq(8, most, "reads in flight at once")
+    eq(1, #got)
+    local subjects = vim.tbl_map(function(g)
+      return g.subject
+    end, got[1].value.groups)
+    eq(20, #subjects)
+    eq({ "push 1", "push 20" }, { subjects[1], subjects[20] })
+  end)
+
+  it("a commit that cannot be read ends the catch-up with its failure, and no further commit is started", function()
+    local w = long_world(20)
+    w.hold.commit_prs = true
+    w.fail.commit_prs = err(GITHUB_DOWN)
+    local got = catch_up(new_history(w), { branch = "main" })
+    w.release()
+    eq({ err(GITHUB_DOWN) }, got)
+    eq({}, w.held)
+    eq(8, count(w, "commit_prs"))
+  end)
+
   it("FR-104: caches a merged PR GitHub names for a commit, and the next catch-up reads it from the cache", function()
     local w = catch_up_world()
     w.refs["refs/lookout/last-look/main"] = FROM
@@ -889,6 +1006,89 @@ describe("catch_up", function()
   end)
 end)
 
+-- Defects ------------------------------------------------------------------------------------------------
+
+describe("history defects", function()
+  local function broken()
+    error("it broke")
+  end
+
+  ---A world whose catch-up of main starts at its last-look point.
+  local function looked_world()
+    local w = catch_up_world()
+    w.refs["refs/lookout/last-look/main"] = FROM
+    return w
+  end
+
+  it("AS-027: a defect in a blame surfaces on the main loop, not in the port that answered it", function()
+    local w = world()
+    w.blame["src/user.lua:3"] = ok(porcelain(sha(7), "Add login form"))
+    w.ports.default_branch = broken
+    w.hold.blame_line = true
+    local got = blame(new_history(w), snapshot(), 3)
+    local raised = surfaced(w.release)
+    eq({ 1, 0 }, { #raised, #got })
+    truthy(raised[1]:find("it broke", 1, true), raised[1])
+  end)
+
+  it("AS-027: a defect in a catch-up answers its caller local_failed{op = 'catch_up'} once and surfaces", function()
+    local w = catch_up_world()
+    w.logs[DIRECT] = ok({ { sha = MERGE, parents = { FROM, PR_COMMIT }, subject = "Merge", author = "Bob", at = 200 } })
+    w.ports.start_picker = { choose = broken }
+    local got
+    local raised = surfaced(function()
+      got = catch_up(new_history(w), { branch = "main" })
+    end)
+    eq({ 1, 1 }, { #raised, #got })
+    eq({ "local_failed", "catch_up" }, { got[1].error.kind, got[1].error.op })
+    truthy(raised[1]:find("it broke", 1, true), raised[1])
+  end)
+
+  it("AS-027: a defect while a catch-up reads one of its commits still answers its caller, once", function()
+    local w = looked_world()
+    w.prs[DIRECT] = ok({ 7 }) -- choosing among them raises; the other commit reads well
+    local got
+    local raised = surfaced(function()
+      got = catch_up(new_history(w), { branch = "main" })
+    end)
+    eq({ 1, 1 }, { #raised, #got })
+    eq({ "local_failed", "catch_up" }, { got[1].error.kind, got[1].error.op })
+  end)
+
+  it("NFR-022: a catch-up and its reads of each commit are effect flows: none can end stale, so none takes a cleanup", function()
+    local w = looked_world()
+    local async = require("lookout.async")
+    local taken = {}
+    local function probed(holder, method)
+      local port = holder[method]
+      holder[method] = function(...)
+        taken[method] = pcall(async.on_stale, function() end)
+        return port(...)
+      end
+    end
+    probed(w.ports.git, "resolve_rev") -- awaited by the catch-up itself
+    probed(w.ports.gh, "commit_prs") -- awaited by the read of one commit
+    local got = catch_up(new_history(w), { branch = "main" })
+    eq({ 1, true }, { #got, got[1].ok })
+    eq({ resolve_rev = false, commit_prs = false }, taken)
+  end)
+
+  it("a caller raising as it is answered: the raise surfaces, and it is not answered again", function()
+    local w = looked_world()
+    w.blame["src/user.lua:3"] = ok(porcelain(sha(7), "Add login form"))
+    local h, answered = new_history(w), 0
+    local function broken_caller()
+      answered = answered + 1
+      broken()
+    end
+    local raised = surfaced(function()
+      h:blame(snapshot(), 3, broken_caller)
+      h.catch_up({ branch = "main" }, broken_caller)
+    end)
+    eq({ 2, 2 }, { #raised, answered })
+  end)
+end)
+
 -- The last-look point and done (FR-062, AD-14) -----------------------------------------------------------
 
 describe("last_look and done", function()
@@ -988,6 +1188,7 @@ describe("history in a temp repository", function()
     local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 }, function() end)
     local objects = require("lookout.orchestrator.object_store").new(FACTS, {
       git = git,
+      shared = require("lookout.shell.ports").repo_share(),
       background = function() end,
       log = function() end,
     })

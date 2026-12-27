@@ -359,13 +359,14 @@ end
 ---@field response integer?  index of the response that answered
 ---@field at_ms number
 
----Every call the stand-in logged, in order.
+---Every call the stand-in logged, in order. A call counts once its line ends in "\n": the stand-in
+---appends under its lock and this reads without it, so a trailing line without one is mid-append.
 ---@return lookout.test.GhCall[]
 function M.calls()
   local path = vim.env.LOOKOUT_FAKE_GH_LOG
   local text = path and read(path) or ""
   local calls = {}
-  for line in text:gmatch("[^\n]+") do
+  for line in text:gmatch("([^\n]+)\n") do
     calls[#calls + 1] = vim.json.decode(line)
   end
   return calls

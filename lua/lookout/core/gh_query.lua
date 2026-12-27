@@ -116,7 +116,7 @@ query LookoutOpenPrs($owner: String!, $name: String!, $after: String) {
       totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
-        id number title url isDraft
+        id number title url isDraft isCrossRepository
         author { login }
         headRefName headRefOid baseRefName baseRefOid
         updatedAt viewerDidAuthor
@@ -135,7 +135,7 @@ local PR_DETAIL = [[
 query LookoutPrDetail($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      id number title body url isDraft
+      id number title body url isDraft isCrossRepository
       author { login }
       viewerDidAuthor
       baseRefName baseRefOid headRefName headRefOid
@@ -158,7 +158,7 @@ query LookoutReviewThreads($owner: String!, $name: String!, $number: Int!, $afte
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated subjectType
-          path diffSide line startLine originalLine originalStartLine
+          path diffSide startDiffSide line startLine originalLine originalStartLine
           comments(first: 100) {
             totalCount
             nodes { id databaseId author { login } body createdAt url }

@@ -16,6 +16,7 @@ local world = require("support.world")
 local budget = require("support.budget")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local disk = require("acceptance.support.disk")
 local peer = require("acceptance.support.peer")
 local rd = require("acceptance.support.review_driver")
 
@@ -262,6 +263,26 @@ describe("threads on their lines", function()
       return f ~= nil and f.safe and text:find("alice", 1, true) ~= nil and text:find("SameSite", 1, true) ~= nil
     end)
     eq(0, #world.hovers(), "the LSP hover is not called")
+  end)
+
+  it("group.moved-signs: in a checked-out file with local commits, the signs and K are on the line a thread's text moved to", function()
+    local mine = vim.list_extend({ "-- mine 1", "-- mine 2", "-- mine 3" }, HEAD)
+    start({ comments = true, checkout = { local_commits = { { files = { [AUTH] = mine }, message = "local note" } } } })
+    open_review("142")
+    local win, buf = open_file(AUTH)
+    eq("", vim.bo[buf].buftype, "precondition: the pane shows the real file")
+    wait_eq("the signs where lines 40 and 52 are now", { open = { 43 }, resolved = { 55 }, pending = {} }, pane_signs)
+    rw.focus(win, 43)
+    press("K")
+    wait_for("a lookout float showing the thread", function()
+      return rw.float_with(OPEN_TEXT) ~= nil
+    end)
+    eq(0, #world.hovers())
+    rw.focus(win, 40)
+    press("K")
+    wait_for("the LSP hover stand-in: no thread is on this line", function()
+      return #world.hovers() > 0
+    end)
   end)
 
   it("AS-039: K on a line without a thread does what the LSP hover does", function()
@@ -691,12 +712,17 @@ describe("the composer", function()
       wait_for("the peer holding the lock", function()
         return p:holding()
       end)
-      local monitor = tick_monitor()
-      local ms = timed(case.save)
-      local stored = vim.wait(WAIT + 1500, function()
-        return cw.draft(w, case.text) ~= nil
-      end, 5)
-      local gap = monitor.stop()
+      local ms, stored, gap
+      -- This case bounds the wait for the lock. Once it is free the store flushes the file and its
+      -- directory synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
+      disk.without_flush(function()
+        local monitor = tick_monitor()
+        ms = timed(case.save)
+        stored = vim.wait(WAIT + 1500, function()
+          return cw.draft(w, case.text) ~= nil
+        end, 5)
+        gap = monitor.stop()
+      end)
       truthy(ms <= limits.return_ms, ("%s returned after %.1f ms (bound %d ms)"):format(case.key, ms, limits.return_ms))
       truthy(stored, case.key .. ": the draft is stored once the lock is free")
       truthy(gap <= limits.gap_ms, ("%s: the longest gap between 10 ms timer ticks was %.1f ms (bound %d ms)"):format(case.key, gap, limits.gap_ms))

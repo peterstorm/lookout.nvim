@@ -1,7 +1,8 @@
 -- shell/fugitive: the optional vim-fugitive bridge (AD-11, FR-154) on real buffers. Object buffers are
 -- fugitive's `fugitive://<common-dir>//<sha>/<path>`, loaded through safe_buf.load_named (modelines off
 -- while they load) once Review's own read answered; a fugitiveblame buffer gets lookout's blame key,
--- which hands the commit core/history's parser reads off the cursor line to the caller. The pinned
+-- which hands the commit core/history's parser reads off the cursor line to the caller, with the git dir
+-- fugitive blamed in as it names it and as its real path (core/history.foreign_blame compares). The pinned
 -- vim-fugitive comes from tests/deps; without it, fugitive's blame buffers are stood in for by a buffer
 -- with filetype fugitiveblame. world's after-each cleanup unloads lookout, deletes its augroups and maps
 -- and removes the deps, so each testcase requires the module afresh.
@@ -16,11 +17,17 @@ local function fugitive()
   return require("lookout.shell.fugitive")
 end
 
+local UNREADABLE = { kind = "local_failed", op = "blame", detail = "no commit here" }
+
 ---The parser core/history provides, as far as these tests need one: the commit a blame line starts with.
 ---@param line string
----@return string?
+---@return lookout.Result
 local function parse(line)
-  return line:match("^%^?(%x+)%s")
+  local rev = line:match("^%^?(%x+)%s")
+  if rev then
+    return { ok = true, value = rev:find("^0+$") and { kind = "uncommitted" } or { kind = "commit", rev = rev } }
+  end
+  return { ok = false, error = UNREADABLE }
 end
 
 local press = require("support.driver").press
@@ -270,15 +277,17 @@ describe("fugitive.attach_blame", function()
     eq("edab417f", picks[1].rev)
   end)
 
-  it("a line the parser reads no commit from is a no_commit pick carrying the line", function()
+  it("the zero id is an uncommitted pick, and a line the parser cannot read an unreadable one carrying its error", function()
     local hook, picks = capturing()
     fugitive().attach_blame(hook)
-    blame_buffer({ "not a blame line" })
+    blame_buffer({ "00000000 (Not Committed Yet 2026-12-13 11:16:18 +0100 1) a", "not a blame line" })
     press("<leader>rb")
-    eq({ { kind = "no_commit", line = "not a blame line" } }, picks)
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    press("<leader>rb")
+    eq({ { kind = "uncommitted" }, { kind = "unreadable", error = UNREADABLE } }, picks)
   end)
 
-  it("a commit pick carries no git_dir when FugitiveGitDir is not defined", function()
+  it("a commit pick carries no dir when FugitiveGitDir is not defined", function()
     with_exists({ ["*FugitiveGitDir"] = 0 }, function()
       local hook, picks = capturing()
       fugitive().attach_blame(hook)
@@ -287,11 +296,11 @@ describe("fugitive.attach_blame", function()
       eq(1, #picks)
       eq("commit", picks[1].kind)
       eq("edab417f", picks[1].rev)
-      eq(nil, picks[1].git_dir)
+      eq(nil, picks[1].dir)
     end)
   end)
 
-  it("a commit pick carries no git_dir when FugitiveGitDir answers ''", function()
+  it("a commit pick carries no dir when FugitiveGitDir answers ''", function()
     local asked = {}
     with_exists({ ["*FugitiveGitDir"] = 1 }, function()
       local hook, picks = capturing()
@@ -302,13 +311,47 @@ describe("fugitive.attach_blame", function()
       eq(1, #picks)
       eq("commit", picks[1].kind)
       eq("edab417f", picks[1].rev)
-      eq(nil, picks[1].git_dir)
+      eq(nil, picks[1].dir)
     end, {
       FugitiveGitDir = function(bufnr)
         asked[#asked + 1] = bufnr
         return ""
       end,
     })
+  end)
+
+  ---Presses the blame key on BLAME_LINE with FugitiveGitDir answering `dir`: the one pick it made.
+  ---@param dir string
+  ---@return table
+  local function pick_in(dir)
+    local picks
+    with_exists({ ["*FugitiveGitDir"] = 1 }, function()
+      local hook
+      hook, picks = capturing()
+      fugitive().attach_blame(hook)
+      blame_buffer({ BLAME_LINE })
+      press("<leader>rb")
+    end, {
+      FugitiveGitDir = function()
+        return dir
+      end,
+    })
+    eq(1, #picks)
+    return picks[1]
+  end
+
+  it("a commit pick in a symlinked repository carries the dir fugitive names and its real path", function()
+    local target = world.tmpdir("fugitive-real") .. "/.git"
+    vim.fn.mkdir(target, "p")
+    local link = world.tmpdir("fugitive-link") .. "/.git"
+    assert(vim.uv.fs_symlink(target, link))
+    local pick = pick_in(link)
+    eq({ kind = "commit", rev = "edab417f", dir = { raw = link, real = assert(vim.uv.fs_realpath(target)) } }, pick)
+  end)
+
+  it("a commit pick whose dir has no real path (fs_realpath fails) carries the dir fugitive names as both", function()
+    local missing = world.tmpdir("fugitive-missing") .. "/.git"
+    eq({ kind = "commit", rev = "edab417f", dir = { raw = missing, real = missing } }, pick_in(missing))
   end)
 
   it("maps the fugitiveblame buffers that already exist when it attaches", function()
@@ -368,7 +411,7 @@ describe("fugitive.attach_blame", function()
     end))
   end)
 
-  it("in fugitive's own :Git blame buffer, hands on_pick the line's commit and the repository's git dir", function()
+  it("in fugitive's own :Git blame buffer, hands on_pick the line's commit and the repository's git dir, raw and real", function()
     local r = repo.new()
     local one = r:commit({ ["f.txt"] = "a\nb\nc\n" }, "one")
     local two = r:commit({ ["f.txt"] = "a\nB\nc\nd\n" }, "two")
@@ -398,6 +441,7 @@ describe("fugitive.attach_blame", function()
     truthy(vim.startswith(two, picks[1].rev), ("line 2 is %s's: %s"):format(two, picks[1].rev))
     truthy(vim.startswith(one, picks[2].rev), ("line 1 is %s's: %s"):format(one, picks[2].rev))
     -- by real path on both sides: fugitive may resolve the macOS /var → /private/var symlink
-    eq(vim.uv.fs_realpath(r.dir .. "/.git"), vim.uv.fs_realpath(picks[1].git_dir))
+    eq(vim.uv.fs_realpath(r.dir .. "/.git"), vim.uv.fs_realpath(picks[1].dir.raw))
+    eq(vim.uv.fs_realpath(r.dir .. "/.git"), picks[1].dir.real, "the real path, resolved by the bridge")
   end)
 end)

@@ -12,9 +12,9 @@
 --
 -- Keys, each acting on the tab it is pressed in:
 --   c (comment), S (suggest)   the cursor line of the file shown where it was pressed, or a Visual range
---                              (ReviewParts.ranged); in the panel, the pane's file at the pane's cursor
+--                              (ReviewKeysPort.ranged); in the panel, the pane's file at the pane's cursor
 --                              line. A suggestion changes the head: S on the base's side says so in one
---                              line and opens nothing
+--                              line and opens nothing (so does c there in a branch review: Comments' to say)
 --   C (file_comment)           the whole file shown; on a draft's panel entry, that draft as a file-level
 --                              draft (AS-046)
 --   ]t / [t                    the pane's next / previous thread or draft sign
@@ -106,7 +106,7 @@ function M.attach(deps)
       keys.register(id, function(ctx)
         compose(id, ctx.tab)
       end)
-      parts.ranged(id, function(ctx, range)
+      parts.keys.ranged(id, function(ctx, range)
         compose(id, ctx.tab, range)
       end)
     end
@@ -127,7 +127,8 @@ function M.attach(deps)
       if not place then
         return deps.ui.hover()
       end
-      comments:peek(ctx.tab, place.path, { win = place.win, line = place.line })
+      local in_buffer = place.side == "RIGHT" and parts.pane.line_map(ctx.tab) or nil
+      comments:peek(ctx.tab, place.path, { win = place.win, line = place.line }, in_buffer)
     end)
     keys.register("submit", function(ctx)
       comments:submit(ctx.tab)

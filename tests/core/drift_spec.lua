@@ -79,7 +79,7 @@ local function expected_range(fate, r)
   return R(fate[r.first], fate[r.last])
 end
 
----Every old line's translation: the drift's whole public answer, since a Drift is opaque.
+---Every old line's translation, read through translate_line since a Drift is opaque.
 local function each_line(drift, d)
   local out = {}
   for n = 1, d.old_len do
@@ -416,6 +416,97 @@ describe("drift.compose", function()
         eq(drift.translate_range(left, r), drift.translate_range(right, r), "associativity at " .. vim.inspect(r))
         eq(drift.translate_range(a, r), drift.translate_range(id_left, r), "left identity at " .. vim.inspect(r))
         eq(drift.translate_range(a, r), drift.translate_range(id_right, r), "right identity at " .. vim.inspect(r))
+      end
+    end)
+  end)
+end)
+
+describe("drift.changes", function()
+  ---A change: old lines old_before+1 .. old_before+old_count became new lines new_before+1 .. +new_count.
+  local function C(old_before, old_count, new_before, new_count)
+    return { old_before = old_before, old_count = old_count, new_before = new_before, new_count = new_count }
+  end
+
+  it("answers no change for equal lines, and one per edited, inserted or deleted stretch, in order", function()
+    local drift = require("lookout.core.drift")
+    eq({}, drift.changes(drift.compute({}, {})))
+    eq({}, drift.changes(drift.compute({ "a", "b" }, { "a", "b" })))
+    eq({}, drift.changes(drift.identity(3)))
+    eq({ C(1, 1, 1, 1), C(3, 0, 3, 1) }, drift.changes(drift.compute({ "a", "b", "c" }, { "a", "B", "c", "d" })))
+    eq({ C(0, 1, 0, 0), C(3, 0, 2, 2) }, drift.changes(drift.compute({ "a", "b", "c" }, { "b", "c", "x", "y" })))
+  end)
+
+  it("answers edge pairs: all added, all deleted, a trailing deletion", function()
+    local drift = require("lookout.core.drift")
+    eq({ C(0, 0, 0, 2) }, drift.changes(drift.compute({}, { "a", "b" })))
+    eq({ C(0, 2, 0, 0) }, drift.changes(drift.compute({ "a", "b" }, {})))
+    eq({ C(2, 1, 2, 0) }, drift.changes(drift.compute({ "a", "b", "c" }, { "a", "b" })))
+  end)
+
+  it("leaves out a scar: lines one drift inserted and the next removed again are no change", function()
+    local drift = require("lookout.core.drift")
+    local a = drift.compute({ "a", "b", "c" }, { "a", "x", "b", "c" })
+    local b = drift.compute({ "a", "x", "b", "c" }, { "a", "b", "c" })
+    eq({}, drift.changes(drift.compose(a, b)))
+    local edited = drift.compute({ "a", "b", "c" }, { "a", "b", "C" })
+    eq({ C(2, 1, 2, 1) }, drift.changes(drift.compose(drift.compose(a, b), edited)))
+  end)
+
+  it("answers fresh tables: changing them changes nothing of the drift", function()
+    local drift = require("lookout.core.drift")
+    local d = drift.compute({ "a", "b" }, { "a", "B" })
+    drift.changes(d)[1].old_count = 0
+    eq({ C(1, 1, 1, 1) }, drift.changes(d))
+    eq({ kind = "changed", line = 2 }, drift.translate_line(d, 2))
+  end)
+
+  it("AS-011: an unchanged line translates to where the changes put it, a changed one does not, and changes are ordered and apart", function()
+    local drift = require("lookout.core.drift")
+    property(function(rand)
+      local case = {
+        x = gen.random_lines(rand, { max = 12, alphabet = LETTERS }),
+        y = gen.random_lines(rand, { max = 12, alphabet = LETTERS }),
+      }
+      if rand(1, 2) == 1 then -- composed drifts carry scars
+        case.z = gen.random_lines(rand, { max = 12, alphabet = LETTERS })
+      end
+      return case
+    end, function(case)
+      local d = drift.compute(case.x, case.y)
+      if case.z then
+        d = drift.compose(d, drift.compute(case.y, case.z))
+      end
+      local changes = drift.changes(d)
+      local inside, dropped, brought = {}, 0, 0
+      for k, c in ipairs(changes) do
+        truthy(c.old_count > 0 or c.new_count > 0, "a scar at " .. k)
+        truthy(c.old_before >= 0 and c.old_before + c.old_count <= d.old_len, "old side out of bounds at " .. k)
+        truthy(c.new_before >= 0 and c.new_before + c.new_count <= d.new_len, "new side out of bounds at " .. k)
+        local prev = changes[k - 1]
+        if prev then
+          truthy(c.old_before > prev.old_before + prev.old_count, "no kept old line before change " .. k)
+          truthy(c.new_before > prev.new_before + prev.new_count, "no kept new line before change " .. k)
+          eq(c.old_before - prev.old_before - prev.old_count, c.new_before - prev.new_before - prev.new_count, "kept lines pair up before " .. k)
+        end
+        for n = c.old_before + 1, c.old_before + c.old_count do
+          inside[n] = true
+        end
+        dropped, brought = dropped + c.old_count, brought + c.new_count
+      end
+      eq(d.old_len - dropped, d.new_len - brought, "every kept old line has one kept new line")
+      for n = 1, d.old_len do
+        local t = drift.translate_line(d, n)
+        if inside[n] then
+          truthy(not preserved(t), "line " .. n .. " inside a change came back " .. t.kind)
+        else
+          local shift = 0
+          for _, c in ipairs(changes) do
+            if c.old_before < n then
+              shift = shift + c.new_count - c.old_count
+            end
+          end
+          eq({ kind = shift == 0 and "same" or "moved", line = n + shift }, t, "line " .. n)
+        end
       end
     end)
   end)

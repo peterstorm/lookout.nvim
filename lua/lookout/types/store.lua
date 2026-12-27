@@ -98,8 +98,8 @@
 ---One review's durable state (FR-100): drafts, viewed marks, local notes, refused thread replies and
 ---submission records. Invariants held by every document a consumer receives (core/store_parse.lua drops
 ---what breaks them, AD-26): every live item's key is review_doc.key_of(section, value); at most one
----submission item is live. The last-reviewed head is no item but the ref refs/lookout/reviewed/<n>, and
----the last-look point the ref refs/lookout/last-look/<branch> (AD-4, AD-20; both in the common directory).
+---submission item is live. The last-reviewed head is no item but the PR's reviewed ref (core/refs), and the
+---last-look point the ref refs/lookout/last-look/<branch> (AD-4, AD-20; both in the common directory).
 ---@class lookout.ReviewDoc
 ---@field schema 1
 ---@field key lookout.ReviewKey
@@ -178,6 +178,11 @@
 ---@field id string
 ---@field item lookout.StoredItem
 
+---What a writer takes from the file as stored now, on every load and save (store_merge.adopt).
+---@class lookout.Adopted
+---@field lost lookout.LostEntry[]   what the stored file replaced blind, to announce once
+---@field saved lookout.SavedRevs    the writer's saved revs from now on: overlay(my_saved, winners(lost)), every section present
+
 -- Lost edits on screen (NFR-023) ----------------------------------------------------------------------------------
 --
 -- The store reports each lost entry once per writer through StoreOpts.on_lost, which setup binds to
@@ -214,19 +219,29 @@
 -- detail = "<path> is not a lookout review file"}; one with a newer schema loads
 -- readonly{reason = "newer_schema"}. Either way every write to it answers local_failed naming the file and
 -- leaves it byte for byte as it was. Items the parser dropped are listed by `:Lookout log`, one line each
--- naming the section, the item id and the reason.
+-- naming the section, the item id and the reason. When a draft or note is among them and the file may be
+-- written, one notification names the file (store_parse.describe_unread), said again only after a read found
+-- every draft and note readable: the next write leaves the dropped ones out, so the user can copy the file
+-- first.
 --
 --   <git common dir>/lookout/commit-prs/<repo key>.json
 -- The commit-to-PR cache (FR-104): { schema: 1, entries: table<Sha, PrRef[]> }, under the same lock and
--- tmp+rename primitives, merged as a union (a commit's PRs never change).
+-- tmp+rename primitives, merged as a union, a commit's stored list and a newer one joined by PR number
+-- (core/history.join_prs).
 
 -- Pure module signatures ------------------------------------------------------------------------------------------
 
 ---require("lookout.core.store_parse"): JSON decoded with luanil, parsed into typed values (AD-26). Never
 ---raises, whatever it is given.
+---parse_saved(ok, decoded): a writer's saved-revs file (`ok`: whether its bytes decoded; `decoded`: the
+---  value, or the decoder's error), never refused whole: each section's string id -> string rev entries,
+---  every section present, and everything else reported in the drops and left out.
 ---@class lookout.StoreParseModule
 ---@field parse_review_doc fun(decoded: any): lookout.Result<lookout.ParsedDoc>   err: local_failed{op = "store.load"} for no review document
 ---@field parse_commit_prs fun(decoded: any): lookout.Result<{ entries: table<lookout.Sha, lookout.PrRef[]>, dropped: lookout.Dropped[] }>
+---@field parse_saved fun(ok: boolean, decoded: any): lookout.SavedRevs, lookout.Dropped[]
+---@field describe_dropped fun(path: string, d: lookout.Dropped): string   the one log line for a drop
+---@field describe_unread fun(path: string, dropped: lookout.Dropped[], erased: boolean): string?   the one notification for the drafts and notes a write leaves out (`erased`: has left out); nil for none
 
 ---require("lookout.core.review_doc"): the document's edits. Every function returns a new document and
 ---leaves its input as it was; an edit that changes nothing (the same value again, deleting what is gone)
@@ -250,9 +265,18 @@
 ---  Tombstones older than 30 days (now − at) are dropped.
 ---lost(my_saved, theirs): the items stored under a rev that is neither the one the writer saved nor one
 ---  naming it as prev_rev.
+---overlay(saved, more): `saved` with `more`'s entries laid over it (more wins an id both hold), every
+---  section present, keys that are no section left out, neither input changed.
+---winners(entries): the rev each lost entry's winner is stored under; only the entries' sections present.
+---adopt(my_saved, theirs): lost(my_saved, theirs), and overlay(my_saved, winners(lost)) as the writer's
+---  saved revs from now on, so each lost item is reported once.
 ---@class lookout.StoreMergeModule
+---@field SECTIONS lookout.StoreSection[]   the five sections, in the order conflicts and lost entries are listed; read only
 ---@field merge fun(base: lookout.ReviewDoc, mine: lookout.ReviewDoc, theirs: lookout.ReviewDoc, now: integer): lookout.MergeOutcome
 ---@field lost fun(my_saved: lookout.SavedRevs, theirs: lookout.ReviewDoc): lookout.LostEntry[]
+---@field overlay fun(saved: lookout.SavedRevs, more: lookout.SavedRevs): lookout.SavedRevs
+---@field winners fun(entries: lookout.LostEntry[]): lookout.SavedRevs
+---@field adopt fun(my_saved: lookout.SavedRevs, theirs: lookout.ReviewDoc): lookout.Adopted
 ---@field describe_lost fun(entry: lookout.LostEntry): string   one line, every interpolated field cleaned (AD-8)
 
 -- The store (shell/store.lua) -------------------------------------------------------------------------------------
@@ -264,7 +288,7 @@
 ---@field writer string               who this session is across restarts: setup passes the checkout's toplevel (GitFacts.toplevel)
 ---@field rev_id fun(): string        a fresh random revision id
 ---@field now fun(): integer          epoch seconds, looked up at call time
----@field on_lost fun(lines: string[])                               the store's notification lines (setup: notify.line each): one describe_lost line per newly lost item, and the once-only local_failed line for a review file that is not this review's document (store.load) or a saved-revs file read only in part (store.saved_revs)
+---@field on_lost fun(lines: string[])                               the store's notification lines (setup: notify.line each): one describe_lost line per newly lost item, the once-only local_failed line for a review file that is not this review's document (store.load) or a saved-revs file read only in part (store.saved_revs), and the once-only describe_unread line for a review file with drafts or notes the parser dropped
 ---@field on_dropped fun(path: string, dropped: lookout.Dropped[])  items the parser left out of a file (setup: the log ring)
 
 ---Durable review state and the commit-prs cache (AD-4). Every function returns at once and answers its
@@ -291,7 +315,7 @@
 -- base: the document last loaded, saved, or answered by a claim or settle. After every store answer it
 -- calls its token and drops the answer (no fan-out) once the tab is gone. A save that fails (a held lock, a
 -- readonly document) keeps the applied document in memory, so the tab still shows the edit and the next
--- apply saves it again.
+-- apply saves it again. Once closed it refuses every call but apply_owed.
 
 ---Why subscribers are called: a load, an apply's save or the document a claim or settle answered
 ---("saved"), a reload (FocusGained, R), new threads.
@@ -311,6 +335,7 @@
 ---@field reload fun(self: lookout.ReviewState, cb: lookout.Callback<lookout.Loaded>)        AD-4 trigger 3: FocusGained, R
 ---@field loaded fun(self: lookout.ReviewState): lookout.Loaded?   nil until load has answered a Loaded
 ---@field apply fun(self: lookout.ReviewState, changes: lookout.DocChange[], cb: lookout.Callback<lookout.ReviewDoc>)   review_doc.apply, then store.save; readonly → local_failed
+---@field apply_owed fun(self: lookout.ReviewState, changes: lookout.DocChange[], cb: lookout.Callback<lookout.ReviewDoc>)   apply, taken after close too: only for what the answer to a reply sent while the tab was open leaves in the document (FR-051)
 ---@field claim_submission fun(self: lookout.ReviewState, claim: lookout.SubmissionClaim, cb: lookout.Callback<lookout.ClaimOutcome>)
 ---@field settle_submission fun(self: lookout.ReviewState, s: lookout.SubmissionSettle, cb: lookout.Callback<lookout.ReviewDoc>)
 ---@field threads fun(self: lookout.ReviewState): lookout.Thread[]

@@ -1,6 +1,6 @@
 -- core/drafts: durable drafts per kind (line, range, suggestion, file), the composer's text and model,
--- resuming a draft, and placement through drift, computed and never stored (FR-052, FR-053, FR-105,
--- AD-6, AD-27). Pure: lines, drifts and ids arrive as parameters.
+-- resuming a draft, and an outdated draft as a file draft (FR-052, FR-053, FR-105, AD-27). Pure: lines and
+-- ids arrive as parameters. Where a draft stands is core/placement's (placement_spec).
 
 local COMMIT = ("a"):rep(40)
 local HEAD = ("b"):rep(40)
@@ -300,15 +300,23 @@ end)
 -- resume --------------------------------------------------------------------------------------------------
 
 describe("resume", function()
+  ---`d` where it was written, or at `relocation`; a file draft has none.
+  local function placed(d, relocation)
+    if d.kind == "file" then
+      return { kind = "file", draft = d }
+    end
+    return { kind = "lines", draft = d, relocation = relocation or { kind = "anchored", range = d.range or R(d.line, d.line) } }
+  end
+
   local function stored()
     local d = drafts()
-    return {
+    return vim.tbl_map(placed, {
       d.start("line", comment(R(2, 2)), COMMIT, FILE),
       d.start("range", comment(R(2, 4)), COMMIT, FILE),
       d.start("left", comment(R(2, 2), "LEFT"), COMMIT, FILE),
       d.start("sugg", suggestion(R(3, 4)), COMMIT, FILE),
       d.start("file", file_req(), COMMIT, FILE),
-    }
+    })
   end
 
   local function id_of(d)
@@ -321,6 +329,27 @@ describe("resume", function()
     eq("range", id_of(d.resume(all, comment(R(2, 4)))))
     eq("left", id_of(d.resume(all, comment(R(2, 2), "LEFT"))))
     eq("sugg", id_of(d.resume(all, suggestion(R(3, 4)))))
+  end)
+
+  it("a draft that moved is resumed on the lines it stands on, never at the numbers it was written with, and comes back as stored", function()
+    local d = drafts()
+    for name, req in pairs({ line = comment, sugg = suggestion }) do
+      local draft = d.start(name, req(R(2, 2)), COMMIT, FILE)
+      local all = { placed(draft, { kind = "drifted", range = R(5, 5) }) }
+      eq(nil, d.resume(all, req(R(2, 2))), name)
+      eq(draft, d.resume(all, req(R(5, 5))), name .. ": its own commit, lines and code")
+      eq(nil, d.resume(all, req(R(5, 6))), name)
+    end
+  end)
+
+  it("an outdated draft is resumed by no request on lines, whatever outdated it", function()
+    local d = drafts()
+    for _, cause in ipairs({ "changed", "unreadable" }) do
+      for name, req in pairs({ line = comment, sugg = suggestion }) do
+        local all = { placed(d.start(name, req(R(2, 2)), COMMIT, FILE), { kind = "outdated", cause = cause }) }
+        eq(nil, d.resume(all, req(R(2, 2))), name .. ", " .. cause)
+      end
+    end
   end)
 
   it("C resumes the path's file draft (AS-043)", function()
@@ -344,176 +373,6 @@ describe("resume", function()
     local d = drafts()
     raises_precondition("resume", d.resume, {}, { kind = "reply", path = PATH })
     raises_precondition("resume", d.resume, stored(), { kind = "reply", path = PATH })
-  end)
-end)
-
--- place ---------------------------------------------------------------------------------------------------
-
----The DraftDrift of a draft written at the loaded head, of a drift, and of a drift that could not be read.
-local AT_HEAD, UNREADABLE = { kind = "head" }, { kind = "unreadable" }
-local function through(dr)
-  return { kind = "drift", drift = dr }
-end
-
-describe("place", function()
-  local NEW_ABOVE = { "-- header", "-- more", unpack(FILE) }
-
-  it("a file draft is placed as a file draft whatever `at` says (FR-053)", function()
-    local d = drafts()
-    local f = d.start("f", file_req(), COMMIT, FILE)
-    for _, at in ipairs({ AT_HEAD, UNREADABLE, through(require("lookout.core.drift").compute(FILE, {})) }) do
-      eq({ kind = "file", draft = f }, d.place(f, at), vim.inspect(at))
-    end
-  end)
-
-  it("FR-053: written at the loaded head, a line draft is anchored on its own lines", function()
-    local d = drafts()
-    local line = d.start("l", comment(R(2, 2)), COMMIT, FILE)
-    local range = d.start("r", comment(R(2, 4)), COMMIT, FILE)
-    local sugg = d.start("s", suggestion(R(3, 4)), COMMIT, FILE)
-    eq({ kind = "lines", draft = line, relocation = { kind = "anchored", range = R(2, 2) } }, d.place(line, AT_HEAD))
-    eq({ kind = "lines", draft = range, relocation = { kind = "anchored", range = R(2, 4) } }, d.place(range, AT_HEAD))
-    eq({ kind = "lines", draft = sugg, relocation = { kind = "anchored", range = R(3, 4) } }, d.place(sugg, AT_HEAD))
-  end)
-
-  it("FR-053: a line draft whose drift could not be read is outdated, never anchored at its stored lines", function()
-    local d = drafts()
-    for _, draft in ipairs({
-      d.start("l", comment(R(2, 2)), COMMIT, FILE),
-      d.start("r", comment(R(2, 4), "LEFT"), COMMIT, FILE),
-      d.start("s", suggestion(R(3, 4)), COMMIT, FILE),
-    }) do
-      eq({ kind = "lines", draft = draft, relocation = { kind = "outdated" } }, d.place(draft, UNREADABLE), draft.id)
-    end
-  end)
-
-  it("unchanged lines stay anchored, moved lines drift with them (FR-053)", function()
-    local d, drift = drafts(), require("lookout.core.drift")
-    local line = d.start("l", comment(R(2, 2)), COMMIT, FILE)
-    eq({ kind = "anchored", range = R(2, 2) }, d.place(line, through(drift.compute(FILE, FILE))).relocation)
-    eq({ kind = "drifted", range = R(4, 4) }, d.place(line, through(drift.compute(FILE, NEW_ABOVE))).relocation)
-    local range = d.start("r", comment(R(2, 3)), COMMIT, FILE)
-    eq({ kind = "drifted", range = R(4, 5) }, d.place(range, through(drift.compute(FILE, NEW_ABOVE))).relocation)
-  end)
-
-  it("a draft whose lines were rewritten or deleted is outdated, never placed on different code (FR-053)", function()
-    local d, drift = drafts(), require("lookout.core.drift")
-    local range = d.start("r", comment(R(2, 3)), COMMIT, FILE)
-    local rewritten = vim.deepcopy(FILE)
-    rewritten[3] = "local v = 2"
-    eq({ kind = "outdated" }, d.place(range, through(drift.compute(FILE, rewritten))).relocation)
-    local deleted = { FILE[1], FILE[4], FILE[5], FILE[6], FILE[7] }
-    eq({ kind = "outdated" }, d.place(range, through(drift.compute(FILE, deleted))).relocation)
-    eq({ kind = "lines", draft = range, relocation = { kind = "outdated" } }, d.place(range, through(drift.compute(FILE, deleted))))
-  end)
-
-  it("FR-053: a draft whose lines lie past the drift's old side is outdated: the file its numbers count lacks them", function()
-    local d, drift = drafts(), require("lookout.core.drift")
-    local draft = d.start("r", comment(R(6, 7)), COMMIT, FILE)
-    eq({ kind = "lines", draft = draft, relocation = { kind = "outdated" } }, d.place(draft, through(drift.identity(3))))
-    eq({ kind = "outdated" }, d.place(draft, through(drift.identity(6))).relocation, "one line past is past")
-    eq({ kind = "anchored", range = R(6, 7) }, d.place(draft, through(drift.identity(7))).relocation)
-  end)
-
-  it("raises for a line draft placed without a DraftDrift, or with one outside the closed set", function()
-    local d = drafts()
-    local line = d.start("l", comment(R(2, 2)), COMMIT, FILE)
-    raises_precondition("place", d.place, line, nil)
-    raises_precondition("place", d.place, line, { kind = "readable" })
-  end)
-
-  it("agrees with drift.translate_range, and a placed draft's lines hold its snapshot (FR-053)", function()
-    local d, drift = drafts(), require("lookout.core.drift")
-    local PLACED = { same = "anchored", moved = "drifted" }
-    local seen = {}
-    property(function(rand)
-      local old = gen.random_lines(rand, { min = 1, max = 14, alphabet = WORDS })
-      local first = rand(1, #old)
-      local range = R(first, rand(first, math.min(#old, first + 4)))
-      local req = rand(1, 2) == 1 and comment(range) or suggestion(range)
-      return { old = old, new = gen.random_edit(rand, old, { rewrite = "rewritten " }), req = req }
-    end, function(c)
-      local draft = d.start("p", c.req, COMMIT, c.old)
-      local dr = drift.compute(c.old, c.new)
-      local placed = d.place(draft, through(dr))
-      local t = drift.translate_range(dr, c.req.range)
-      seen[placed.relocation.kind] = true
-      eq("lines", placed.kind)
-      eq(PLACED[t.kind] or "outdated", placed.relocation.kind, vim.inspect(t))
-      if placed.relocation.kind ~= "outdated" then
-        eq(t.range, placed.relocation.range)
-        eq(draft.snapshot, vim.list_slice(c.new, placed.relocation.range.first, placed.relocation.range.last))
-      end
-    end)
-    eq({ anchored = true, drifted = true, outdated = true }, seen)
-  end)
-
-  it("FR-053: whatever `at` says, a line draft is placed only on lines that hold its snapshot, and an unreadable one never", function()
-    local d, drift = drafts(), require("lookout.core.drift")
-    property(function(rand)
-      local old = gen.random_lines(rand, { min = 1, max = 10, alphabet = WORDS })
-      local first = rand(1, #old)
-      local range = R(first, rand(first, math.min(#old, first + 3)))
-      local new = gen.random_edit(rand, old, { rewrite = "rewritten " })
-      local roll = rand(1, 3)
-      return { old = old, new = new, range = range, roll = roll, cut = rand(0, #old) }
-    end, function(c)
-      local draft = d.start("p", comment(c.range), COMMIT, c.old)
-      -- head: the loaded file is the one written on; drift: maybe one whose old side is cut short
-      local at, loaded = AT_HEAD, c.old
-      if c.roll == 2 then
-        at, loaded = UNREADABLE, c.new
-      elseif c.roll == 3 then
-        local old = vim.list_slice(c.old, 1, c.cut)
-        at, loaded = through(drift.compute(old, c.new)), c.new
-      end
-      local placed = d.place(draft, at)
-      if at == UNREADABLE then
-        eq({ kind = "outdated" }, placed.relocation)
-      elseif placed.relocation.kind ~= "outdated" then
-        local r = placed.relocation.range
-        eq(draft.snapshot, vim.list_slice(loaded, r.first, r.last), vim.inspect(c))
-      end
-    end)
-  end)
-end)
-
--- place_all -----------------------------------------------------------------------------------------------
-
-describe("place_all", function()
-  it("places each line draft through the DraftDrift of its own side, commit and path, in order (FR-053)", function()
-    local d, drift = drafts(), require("lookout.core.drift")
-    local base = { "old 1", "old 2", "old 3" }
-    local other, lost = ("c"):rep(40), ("e"):rep(40)
-    local right = d.start("right", comment(R(2, 2)), COMMIT, FILE)
-    local left = d.start("left", comment(R(2, 2), "LEFT"), other, base)
-    local f = d.start("file", file_req(), COMMIT, FILE)
-    local sugg = d.start("sugg", suggestion(R(1, 1)), HEAD, FILE)
-    local gone = d.start("gone", comment(R(3, 3)), lost, FILE)
-    local asked = {}
-    local placed = d.place_all({ right, left, f, sugg, gone }, function(side, commit, path)
-      asked[#asked + 1] = { side, commit, path }
-      if side == "LEFT" then
-        return through(drift.compute(base, { "new 0", "old 1", "old 2", "old 3" }))
-      elseif commit == COMMIT then
-        return through(drift.compute(FILE, { "x", unpack(FILE) }))
-      end
-      return commit == HEAD and AT_HEAD or UNREADABLE
-    end)
-    eq({ { "RIGHT", COMMIT, PATH }, { "LEFT", other, PATH }, { "RIGHT", HEAD, PATH }, { "RIGHT", lost, PATH } }, asked, "a file draft asks for no drift")
-    eq({
-      { kind = "lines", draft = right, relocation = { kind = "drifted", range = R(3, 3) } },
-      { kind = "lines", draft = left, relocation = { kind = "drifted", range = R(3, 3) } },
-      { kind = "file", draft = f },
-      { kind = "lines", draft = sugg, relocation = { kind = "anchored", range = R(1, 1) } },
-      { kind = "lines", draft = gone, relocation = { kind = "outdated" } },
-    }, placed)
-  end)
-
-  it("places nothing for no drafts", function()
-    eq({}, drafts().place_all({}, function()
-      error("no drift is asked for")
-    end))
   end)
 end)
 

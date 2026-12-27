@@ -7,12 +7,15 @@
 --
 -- Names used here and declared by their own contracts: lookout.Sha, lookout.RepoPath (types/overlay.lua,
 -- CT-2); lookout.LineRange (types/mapping.lua, CT-1); lookout.Actor (types/target.lua, CT-4);
--- lookout.Side, lookout.Draft (types/comments.lua, CT-6); lookout.ReviewDoc (types/store.lua, CT-8).
+-- lookout.Side, lookout.Draft (types/comments.lua, CT-6); lookout.ReviewDoc (types/store.lua, CT-8);
+-- lookout.ReviewTarget (types/target.lua, CT-4); lookout.Result, lookout.Error (types/errors.lua);
+-- lookout.submit.Placeable (core/submit.lua).
 --
 -- What CT-7's acceptance tests observe (tests/acceptance/submit_spec.lua) is declared in the sections
 -- "On screen: the submit view" and "The GitHub boundary" below; the rest is the cross-module surface
--- consumers import. core/submit.lua (allowed_events, review_at, plan, match, settle_until) and
--- core/submit_machine.lua (transition, hydrate) are the pure modules these shapes are read and built by.
+-- consumers import. core/submit.lua (allowed_events, permitted_for, review_at, plan, match, holds_body,
+-- settle_until, record_of, replacement) and core/submit_machine.lua (transition, unmatched, hydrate) are the pure modules these
+-- shapes are read and built by.
 
 -- Events (FR-054, FR-055, NFR-013) -----------------------------------------------------------------------------
 
@@ -23,7 +26,8 @@
 ---core/submit.lua's `allowed_events(target, viewer)` is its only constructor, and `submit.is_permitted`
 ---recognises only the values it issued, unchanged. It offers Comment alone on the viewer's own PR and on a
 ---merged or closed PR, and nothing on a target that is no PR. The submit view offers only these values,
----Comments passes the chosen one on, and `submit.plan` and core/gh_mutation.lua refuse anything else.
+---Comments passes the chosen one on while `submit.permitted_for` still finds it offered (the PR may have been
+---merged since), and `submit.plan` and core/gh_mutation.lua refuse anything else.
 ---@class lookout.PermittedEvent
 ---@field event lookout.ReviewEvent
 ---@field permitted true
@@ -91,7 +95,13 @@
 ---  replace: wins only when the live record's id is `expected_id`, tombstoning it in the same write
 ---@alias lookout.SubmissionClaim
 ---| { kind: "new", record: lookout.SubmissionRecord }
----| { kind: "replace", expected_id: string, record: lookout.SubmissionRecord }
+---| lookout.ReplaceClaim
+
+---The `replace` variant of lookout.SubmissionClaim, the only one lookout.Replacement carries.
+---@class lookout.ReplaceClaim
+---@field kind "replace"
+---@field expected_id string                the live record it replaces
+---@field record lookout.SubmissionRecord   the record stored in its place
 
 ---A claim's answer. Each carries the fresh document, which ReviewState adopts.
 ---  claimed:        the record is now live; sending is next
@@ -113,12 +123,43 @@
 ---| { kind: "posted", record_id: string }
 ---| { kind: "rejected", record_id: string }
 
+-- The replace decision (AD-6, FR-035) ----------------------------------------------------------------------------------
+
+---What `submit.replacement` decides from: an unmatched submission past its settle window.
+---@class lookout.ReplacementInput
+---@field target lookout.ReviewTarget                               the target as the tab shows it now
+---@field old lookout.SubmissionRecord                              the unmatched live record
+---@field doc lookout.ReviewDoc                                     the document the drafts are read from
+---@field placeable lookout.Result<lookout.submit.Placeable>?       nil: not read yet
+---@field id string                                                 the new record's id
+---@field now integer                                               the new record's started_at, epoch seconds
+---@field submit_ms integer                                         the submit timeout
+
+---The one answer, decided in this order:
+---  unofferable:     the target no longer offers the recorded event; nothing else was looked at. The record
+---                   is settled rejected and every draft stays pending (ADR-0005)
+---  unplaceable:     the drafts cannot be planned at this PR: `submit.review_at` refused it, or the placeable
+---                   read failed. The reconcile fails with `error`
+---  needs_placeable: still offered, and `placeable` is nil: read it and ask again
+---  replace:         `claim` the new `record`, then send `plan`: the old record's drafts still live, with its
+---                   event and typed body. `claim.record` is `record`
+---@alias lookout.Replacement
+---| { kind: "unofferable" }
+---| { kind: "needs_placeable" }
+---| { kind: "unplaceable", error: lookout.Error }
+---| { kind: "replace", plan: lookout.SubmitPlan, record: lookout.SubmissionRecord, claim: lookout.ReplaceClaim }
+
 -- LC-1: the tab's submission state (core/submit_machine.lua) ----------------------------------------------------------
 --
--- Comments branches only on the step `submit_machine.transition` returns, and takes a tab's start state only
--- from `submit_machine.hydrate(live record?)`. `send` leaves only `recorded`, entered only by `record` (a won
--- `new` claim) and `replaced` (a won `replace` claim); `replacing` is entered only by `unmatched` from a
--- query started at or after the record's `settle_until`, so a premature replace cannot be expressed.
+-- Two step functions (AD-6). `submit_machine.unmatched(state, queried_at)` is LC-1's unmatched step, and
+-- only its step names the next action (lookout.UnmatchedStep); `submit_machine.transition(state, event)`
+-- takes every other event (lookout.SubmitSettledEvent) and answers a lookout.SubmitStep, whose state is
+-- never `replacing`, and raises when handed an `unmatched` event. Comments branches only on the step it
+-- took, bound to a local (never a trial transition to learn where a step went: FR-036, SC-010), and takes
+-- a tab's start state only from `submit_machine.hydrate(live record?)`. `send` leaves only `recorded`,
+-- entered only by `record` (a won `new` claim) and `replaced` (a won `replace` claim); `replacing` is
+-- entered only by the unmatched step from a query started at or after the record's `settle_until`, so a
+-- premature replace cannot be expressed.
 --
 -- The record is not copied into `unknown`. The live record's one source is the review document, which
 -- another session changes (its `replace` tombstones the record and adds its own); a copy held by the tab
@@ -140,7 +181,9 @@
 ---| "reconciling"
 ---| "replacing"
 
----@alias lookout.SubmitState
+---Every LC-1 state but `replacing`: what `transition` answers, since only the unmatched step enters
+---`replacing`.
+---@alias lookout.SettledState
 ---| { kind: "idle" }
 ---| { kind: "recorded" }                                       -- a won claim; sending is next (no I/O here)
 ---| { kind: "sent" }                                           -- addPullRequestReview in flight
@@ -148,6 +191,9 @@
 ---| { kind: "rejected" }                                       -- settle rejected, then clear
 ---| { kind: "unknown", wait_until: integer? }                  -- a live record, outcome not known
 ---| { kind: "reconciling", record: lookout.SubmissionRecord }  -- the my_reviews query in flight
+
+---@alias lookout.SubmitState
+---| lookout.SettledState
 ---| { kind: "replacing", record: lookout.SubmissionRecord }    -- the replace claim of `record` in flight
 
 ---The kinds of lookout.SubmitEvent, exactly: one per event below.
@@ -167,21 +213,36 @@
 ---| "claim_lost_record"
 ---| "claim_lost_none"
 
----LC-1's events. `claim_lost` is two events: a lost claim that met a live record goes to
----hydrate(existing) = unknown, one that met none to hydrate(nil) = idle.
----@alias lookout.SubmitEvent
+---LC-1's events but `unmatched`: the ones `transition` takes. `claim_lost` is two events: a lost claim
+---that met a live record goes to hydrate(existing) = unknown, one that met none to hydrate(nil) = idle.
+---@alias lookout.SubmitSettledEvent
 ---| { kind: "record"|"send"|"succeed"|"reject"|"lose"|"reload"|"match"|"replaced"|"reconcile_failed"|"clear" }
 ---| { kind: "retry", record: lookout.SubmissionRecord }                 -- the live record, read at the press
----| { kind: "unmatched", queried_at: integer }                          -- read just before the query started
 ---| { kind: "claim_lost_record", existing: lookout.SubmissionRecord }   -- another live record won
 ---| { kind: "claim_lost_none" }                                         -- lost, and no record is live
 
----One step: the next state, or an undeclared (state, event) pair, which does nothing (`s` pressed while a
----submission is in recorded, sent, reconciling or replacing is one). The pair names the state's and the
----event's kinds, so an illegal step reports only kinds LC-1 declares.
+---LC-1's events. `unmatched` is taken by its own step, `submit_machine.unmatched(state, queried_at)`.
+---@alias lookout.SubmitEvent
+---| lookout.SubmitSettledEvent
+---| { kind: "unmatched", queried_at: integer }                          -- read just before the query started
+
+---An undeclared (state, event) pair, which does nothing (`s` pressed while a submission is in recorded,
+---sent, reconciling or replacing is one). The pair names the state's and the event's kinds, so an illegal
+---step reports only kinds LC-1 declares.
+---@alias lookout.Illegal { ok: false, illegal: { from: lookout.SubmitStateKind, event: lookout.SubmitEventKind } }
+
+---A `transition` step: the next state, never `replacing` and never with a next action, or illegal.
 ---@alias lookout.SubmitStep
----| { ok: true, state: lookout.SubmitState }
----| { ok: false, illegal: { from: lookout.SubmitStateKind, event: lookout.SubmitEventKind } }
+---| { ok: true, state: lookout.SettledState }
+---| lookout.Illegal
+
+---The unmatched step, keyed by the next action, each tied to its state: `replace` from the record's
+---`settle_until` on (the replace claim of the record is next), `wait` before it (nothing is sent; the
+---pending line names `wait_until`); illegal from any state but reconciling.
+---@alias lookout.UnmatchedStep
+---| { ok: true, next: "replace", state: { kind: "replacing", record: lookout.SubmissionRecord } }
+---| { ok: true, next: "wait", state: { kind: "unknown", wait_until: integer } }
+---| lookout.Illegal
 
 -- GitHub's reviews (AS-051) ----------------------------------------------------------------------------------------------
 
@@ -216,21 +277,30 @@
 --                                  "  <path>:<line>[-<last>][ (LEFT)]  <first body line>" followed by its
 --                                  snapshot, each line as "    > <code>" (FR-056); a file draft "  <path>  <first body line>"
 --     Both section headers are present, with 0 when empty.
---   The body editor, a buffer with buftype=acwrite: the current window when the view opens, empty. The
---   review body is its lines joined with "\n", trailing empty lines dropped.
+--   The body editor, a buffer with buftype=acwrite: the current window when the view opens. It starts with
+--   the review body typed before and not posted yet, else empty. The review body is its lines joined with
+--   "\n", trailing empty lines dropped. The tab keeps it, however the view closes but :q!, until a review
+--   holding it is posted.
 -- Its keys (keys.views.submit), in normal mode in the body editor:
 --   <Tab>  next_event: choose the next offered event, wrapping; with one offered event it stays
 --   <C-s>  confirm: submit the chosen event with the body; the view closes
---   q      cancel: close the view; nothing is sent
+--   q      cancel: close the view; nothing is sent, and the body is kept for the next s
+--   :q!    in the body editor: close the view and discard the body
 -- `s` with a live record opens no view: it reconciles (LC-1 retry). While a submission is in recorded,
 -- sent, reconciling or replacing, `s` does nothing.
 --
--- Outcomes, as the user sees them:
---   posted:   the sent drafts leave the panel ("Pending  0 drafts" when none other is left)
---   rejected: one line, result.describe(submit_rejected{per_thread, reason?}), naming each refused
---             thread's reason; every draft stays pending
---   unknown:  one line, result.describe(submit_unknown{pr, retry_after?}); after an in-window query found
---             no match, retry_after is the record's settle_until
+-- Outcomes, as the user sees them. Each ending of a submission says one line:
+--   posted:   that it was posted; the sent drafts leave the panel ("Pending  0 drafts" when none other is
+--             left). When the record could not be settled the line says that too, and that s finishes it:
+--             the drafts stay until then
+--   rejected: result.describe(submit_rejected{per_thread, reason?}), naming each refused thread's reason;
+--             every draft stays pending
+--   unknown:  result.describe(submit_unknown{pr, retry_after?}); after an in-window query found no match,
+--             retry_after is the record's settle_until
+--   stale:    the PR no longer takes the chosen event (merged or closed since the view opened): nothing was
+--             claimed or sent, and the next s offers what it takes now, with the body
+--   lost:     a claim another session beat, nothing sent: that the drafts changed, that its submission is out
+--             (as unknown), or that it settled the record
 
 ---The label the submit view shows for an event.
 ---@alias lookout.ReviewEventLabel "Comment" | "Approve" | "Request changes"
@@ -247,11 +317,12 @@
 ---@field events lookout.NonEmptyPermittedEvents   allowed_events' answer in its order
 ---@field inline lookout.Draft[]            the drafts going inline (plan.inline's drafts, in its order)
 ---@field to_body lookout.Draft[]           plan.to_body, in body order
+---@field body string                       the body the editor starts with: typed before and not posted yet, or ""
 
 ---What the submit view reports.
 ---@class lookout.SubmitViewEvents
 ---@field confirm fun(choice: lookout.PermittedEvent, body: string)   <C-s>: one of model.events, itself (never a copy)
----@field cancel fun()                                                 q, or the view closed otherwise
+---@field cancel fun(body: string)                                     q, or the view closed otherwise: the body as typed, "" after :q!
 
 ---@class lookout.SubmitView
 ---@field open fun(tab: integer, model: lookout.SubmitViewModel, on: lookout.SubmitViewEvents)   opens the view, or redraws it when open (keeping the body and the chosen event when still offered)

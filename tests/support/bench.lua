@@ -247,6 +247,7 @@ local function default_node(pr, slug)
     title = pr.title,
     url = ("https://github.com/%s/pull/%d"):format(slug, pr.number),
     isDraft = false,
+    isCrossRepository = false,
     author = { login = pr.author },
     headRefName = pr.head_ref,
     headRefOid = pr.head_oid,

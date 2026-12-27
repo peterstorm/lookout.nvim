@@ -297,7 +297,7 @@ describe("state that persists", function()
     press("<Space>")
     wait_eq("src/auth.lua viewed", "Files  1/7 viewed", files_header)
     wait_eq("the reviewed head recorded at #142's head", w:pr().head, function()
-      return ref_in(w.root, "refs/lookout/reviewed/142")
+      return ref_in(w.root, rw.REFS.reviewed(rw.PR))
     end)
 
     local wt = second_worktree(w)
@@ -305,7 +305,7 @@ describe("state that persists", function()
     open_review("142")
     wait_eq("the viewed count in the second worktree", "Files  1/7 viewed", files_header)
     eq("viewed", assert(rw.file(rw.panel_lines(), AUTH)).status, "src/auth.lua still viewed")
-    eq(w:pr().head, ref_in(wt, "refs/lookout/reviewed/142"), "the second worktree sees the reviewed head")
+    eq(w:pr().head, ref_in(wt, rw.REFS.reviewed(rw.PR)), "the second worktree sees the reviewed head")
   end)
 
   it("FR-100: a reply GitHub refused survives a restart and is back in the thread's reply area in a second worktree", function()
@@ -610,7 +610,7 @@ end)
 -- Corrupt items and newer files (FR-100, AD-26) ------------------------------------------------------------------------
 
 describe("state another writer left", function()
-  it("FR-100: a stored draft with a non-hex commit is dropped and logged while the well-formed draft opens", function()
+  it("FR-100: a stored draft with a non-hex commit is dropped, logged and said once with the file's path while the well-formed draft opens", function()
     local w = start()
     open_review("142")
     open_file(AUTH, HEAD)
@@ -641,6 +641,18 @@ describe("state another writer left", function()
     wait_eq("only the well-formed draft", { "Pending  1 draft", "  src/auth.lua:40  well formed" }, function()
       return pending_block(tab)
     end)
+    local function said()
+      return messages_matching(function(m)
+        return m:find("cannot read 1 draft in " .. file, 1, true) ~= nil and m:find("copy the file first", 1, true) ~= nil
+      end)
+    end
+    wait_for("the line naming the file to copy", function()
+      return #said() > 0
+    end)
+    focus_gained() -- reads the file again
+    settle(200)
+    eq(1, #said(), "said once")
+    truthy(read_doc(file).drafts["lookout-bad-draft"], "the draft is still in the file to copy")
 
     vim.api.nvim_cmd({ cmd = "Lookout", args = { "log" } }, {})
     wait_for("the log listing the dropped draft", function()

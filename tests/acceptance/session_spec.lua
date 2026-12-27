@@ -126,17 +126,8 @@ end
 ---Makes the working repository's origin read as GitHub while fetching from the temp bare origin.
 local as_github = bg.as_github
 
-local function pr_ref(n)
-  return ("refs/lookout/pr/%d"):format(n)
-end
-
-local function base_ref(n)
-  return ("refs/lookout/base/%d"):format(n)
-end
-
-local function reviewed_ref(n)
-  return ("refs/lookout/reviewed/%d"):format(n)
-end
+local REFS = require("support.refs").of(SLUG)
+local pr_ref, base_ref, reviewed_ref = REFS.pr, REFS.base, REFS.reviewed
 
 local function commit_ref(sha)
   return "refs/lookout/commit/" .. sha
@@ -409,7 +400,7 @@ end
 ---Runs fn as an async flow and the loop until it returns; returns its result.
 local function run_flow(L, fn, what, ms)
   local done, result, failure = false, nil, nil
-  L.async.run(function()
+  L.async.effect(function()
     result = fn()
     done = true
   end, function(msg)
@@ -454,7 +445,7 @@ local function hunks_dispatch(L, w, session, cache_of, wrong)
   end, bench.TOUCHING)
   return function(done)
     local cache = cache_of()
-    L.async.run(function()
+    L.async.effect(function()
       local starts = {}
       for i, pr in ipairs(touching) do
         starts[i] = function(cb)
@@ -480,7 +471,7 @@ end
 -- Testcases -------------------------------------------------------------------------------------------
 
 describe("CT-15 session refresh", function()
-  it("FR-103: a second refresh after one head moved fetches exactly that OID to refs/lookout/pr/<n>", function()
+  it("FR-103: a second refresh after one head moved fetches exactly that OID to the PR's ref", function()
     local L = lookout()
     local r = behavior_world()
     local session = open_session(L, r, SLUG)
@@ -805,8 +796,9 @@ describe("CT-15 object fetching", function()
     value_of(fetched.one(), "fetch_pr(150)")
     local f = fetches()
     eq(4, #f, "three sync batches and one fetch_pr")
+    local BENCH_REFS = require("support.refs").of(BENCH_SLUG)
     local function is_fetch_pr(call)
-      return has_refspec(refspecs(call), late.head_oid, pr_ref(150)) or has_refspec(refspecs(call), late.base_oid, base_ref(150))
+      return has_refspec(refspecs(call), late.head_oid, BENCH_REFS.pr(150)) or has_refspec(refspecs(call), late.base_oid, BENCH_REFS.base(150))
     end
     truthy(not is_fetch_pr(f[1]), "a sync batch was in flight first")
     truthy(is_fetch_pr(f[2]), "fetch_pr ran right after the batch in flight: " .. vim.inspect(vim.tbl_map(function(c)
@@ -818,7 +810,7 @@ describe("CT-15 object fetching", function()
       local specs = refspecs(f[i])
       truthy(#specs <= 50, ("batch of %d refspecs"):format(#specs))
       for _, s in ipairs(specs) do
-        local n = tonumber(s.ref:match("^refs/lookout/pr/(%d+)$"))
+        local n = tonumber(s.ref:match("^refs/lookout/pr/[^/]+/(%d+)$"))
         truthy(n and w.model.prs[n].head_oid == s.oid, "a sync refspec is a PR head: " .. vim.inspect(s))
         synced[n] = true
       end
@@ -826,7 +818,7 @@ describe("CT-15 object fetching", function()
     eq(120, vim.tbl_count(synced), "every changed head synced once")
   end)
 
-  it("FR-074: a failed refetch answers object_missing{sha, pr}; one notice the first time, none for a second missing PR; other PRs' hunks answer", function()
+  it("FR-074: a failed refetch answers object_missing{sha, pr} for its asker to show, and shows nothing itself; other PRs' hunks answer", function()
     local L = lookout()
     local r = behavior_world()
     local session = open_session(L, r, SLUG)
@@ -843,14 +835,13 @@ describe("CT-15 object fetching", function()
     eq(false, first.ok)
     eq({ kind = "object_missing", sha = W.heads[1], pr = 1 }, first.error)
     eq(1, #fetches(), "one refetch before object_missing")
-    eq(1, #world.notifications(), "one notice the first time")
 
     local second = answer(function(cb)
       objects:reads(L.need.pr(2)).show(W.heads[2], FILE, cb)
     end, "show PR 2")
     eq(false, second.ok)
     eq({ kind = "object_missing", sha = W.heads[2], pr = 2 }, second.error)
-    eq(1, #world.notifications(), "no notice for a second missing PR")
+    eq({}, world.notifications())
 
     local hunks = value_of(answer(function(cb)
       L.HunkCache.new(session):hunks(summary_of(session, 3), FILE, cb)
@@ -875,7 +866,7 @@ describe("CT-15 object fetching", function()
     eq(false, res.ok)
     eq({ kind = "object_missing", sha = W.extra, pr = 1 }, res.error)
     eq(1, #fetches(), "one refetch before object_missing")
-    eq(1, #world.notifications(), "one notice")
+    eq({}, world.notifications())
   end)
 end)
 
@@ -906,7 +897,7 @@ describe("CT-15 budget share (AD-16)", function()
     eq({ 200, 200, 200 }, { #state.index.prs, state.index.total_open, state.index.shown })
     local heads = 0
     for ref, oid in pairs(lookout_refs(w.repo)) do
-      local n = tonumber(ref:match("^refs/lookout/pr/(%d+)$"))
+      local n = tonumber(ref:match("^refs/lookout/pr/[^/]+/(%d+)$"))
       if n then
         eq(w.model.prs[n].head_oid, oid)
         heads = heads + 1
@@ -966,7 +957,7 @@ describe("CT-15 budget share (AD-16)", function()
       label = "gh.pr, fetch_pr, diff_files + check_attr + log",
       budget_ms = 350,
       dispatch = function(done)
-        L.async.run(function()
+        L.async.effect(function()
           local detail = L.async.await(function(cb)
             session_ports.gh.pr(pr.number, cb)
           end)
@@ -1025,7 +1016,7 @@ describe("CT-15 budget share (AD-16)", function()
       label = "show base and head of src/big.lua",
       budget_ms = 200,
       dispatch = function(done)
-        L.async.run(function()
+        L.async.effect(function()
           local answers = L.async.all({
             function(cb)
               reads.show(pr.base_oid, bench.BIG, cb)

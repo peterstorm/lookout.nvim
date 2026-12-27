@@ -1,12 +1,9 @@
--- core/drafts: review comments not yet submitted (FR-052, FR-053, FR-105, AD-6, AD-27). Pure: ids, file
--- lines and drifts arrive as parameters. A draft is created per kind (line, range, suggestion, file),
--- resumed by the request that would edit it, and placed on the loaded head through core/anchor, which
--- translates through core/drift. Placement is computed, never stored, and takes a lookout.DraftDrift
--- (types/comments.lua): written at the loaded head, a drift, or a drift that could not be read. A line
--- draft with any changed or deleted line, or whose drift could not be read, is outdated, never placed on
--- different code or left at its stored lines.
+-- core/drafts: review comments not yet submitted (FR-052, FR-053, FR-105, AD-27). Pure: ids and file lines
+-- arrive as parameters. A draft is created per kind (line, range, suggestion, file) and resumed by the
+-- request on the lines it now stands on; an outdated one can become a file draft (to_file). Where a draft
+-- stands on the loaded head is core/placement's to decide.
 
-local anchor = require("lookout.core.anchor")
+local placement = require("lookout.core.placement")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -44,10 +41,10 @@ end
 local START = {
   comment = function(id, req, commit, file_lines)
     local at = { id = id, path = req.path, side = req.side, commit = commit }
-    return comment_on(at, anchor.capture(file_lines, req.range), "")
+    return comment_on(at, placement.capture(file_lines, req.range), "")
   end,
   suggestion = function(id, req, commit, file_lines)
-    local a = anchor.capture(file_lines, req.range)
+    local a = placement.capture(file_lines, req.range)
     return {
       kind = "suggestion",
       id = id,
@@ -162,90 +159,40 @@ end
 
 -- Resuming ------------------------------------------------------------------------------------------------
 
----@param a lookout.LineRange
----@param b lookout.LineRange
----@return boolean
-local function same_range(a, b)
-  return a.first == b.first and a.last == b.last
-end
-
 ---Whether a draft on req's path is the one req would edit, per request kind.
----@type table<string, fun(d: lookout.Draft, req: lookout.ComposeRequest): boolean>
+---@type table<string, fun(p: lookout.PlacedDraft, req: lookout.ComposeRequest): boolean>
 local EDITS = {
-  comment = function(d, req)
-    return (d.kind == "line" or d.kind == "range") and d.side == req.side and same_range(range_of(d), req.range)
+  comment = function(p, req)
+    local d = p.draft
+    return (d.kind == "line" or d.kind == "range") and d.side == req.side and placement.stands_on(p.relocation, req.range)
   end,
-  suggestion = function(d, req)
-    return d.kind == "suggestion" and same_range(d.range, req.range)
+  suggestion = function(p, req)
+    return p.draft.kind == "suggestion" and placement.stands_on(p.relocation, req.range)
   end,
-  file = function(d)
-    return d.kind == "file"
+  file = function(p)
+    return p.kind == "file"
   end,
 }
 
----The draft req would edit: a comment on the same path, side and lines; a suggestion on the same path
----and lines; for a file request, the path's file draft (whichever side it was written on). nil when
----there is none.
----@param drafts lookout.Draft[]
+---The draft req would edit: a comment on the same path and side that now stands on req's lines; a
+---suggestion on the same path that does; for a file request, the path's file draft (whichever side it was
+---written on). nil when there is none. The line numbers a draft was written with decide nothing: they count
+---the file at its own commit, and may name other code here. The draft comes back as stored, its commit and
+---code its own.
+---@param placed lookout.PlacedDraft[]  where the drafts stand on the content req's lines count
 ---@param req lookout.ComposeRequest
 ---@return lookout.Draft?
-function M.resume(drafts, req)
+function M.resume(placed, req)
   local edits = assert(EDITS[req.kind], "resume needs a comment, suggestion or file request")
-  for _, d in ipairs(drafts) do
-    if d.path == req.path and edits(d, req) then
-      return d
+  for _, p in ipairs(placed) do
+    if p.draft.path == req.path and edits(p, req) then
+      return p.draft
     end
   end
   return nil
 end
 
--- Placement (AD-6): computed, never stored ----------------------------------------------------------------
-
----Where an anchor stored against one file is on the file the tab loaded, as `at` says (AD-6): written on
----the loaded file, its own lines; through a drift whose old side holds its lines, wherever
----anchor.relocate puts them; through a drift whose old side lacks them, or one that could not be read,
----outdated. The one rule every stored draft and note is placed by: notes.place answers through it too.
----@param a lookout.LinesAnchor
----@param at lookout.DraftDrift
----@return lookout.Relocation
-function M.relocation(a, at)
-  local kind = type(at) == "table" and at.kind
-  if kind == "head" then
-    return { kind = "anchored", range = { first = a.range.first, last = a.range.last } }
-  elseif kind == "drift" then
-    return a.range.last <= at.drift.old_len and anchor.relocate(a, at.drift) or { kind = "outdated" }
-  end
-  assert(kind == "unreadable", "place needs a DraftDrift: head, drift or unreadable")
-  return { kind = "outdated" }
-end
-
----Where `d` is on the file the tab loaded. `at` runs from d's side file at d.commit to the same side's
----file loaded (lookout.DraftDrift): head when d.commit is the loaded head, unreadable when that drift
----could not be read, so a line draft goes outdated instead of standing at its stored lines. A file draft
----ignores `at`.
----@param d lookout.Draft
----@param at lookout.DraftDrift
----@return lookout.PlacedDraft
-function M.place(d, at)
-  if d.kind == "file" then
-    return { kind = "file", draft = d }
-  end
-  -- The anchor d was started on (anchor.capture); store_parse re-checks that the snapshot covers it.
-  return { kind = "lines", draft = d, relocation = M.relocation({ range = range_of(d), snapshot = d.snapshot }, at) }
-end
-
----Every draft placed, in order; each line draft through drift_of(d.side, d.commit, d.path), so a LEFT
----draft only ever meets its base file's drift. A file draft asks for none.
----@param drafts lookout.Draft[]
----@param drift_of fun(side: lookout.Side, commit: lookout.Sha, path: lookout.RepoPath): lookout.DraftDrift
----@return lookout.PlacedDraft[]
-function M.place_all(drafts, drift_of)
-  local placed = {}
-  for i, d in ipairs(drafts) do
-    placed[i] = d.kind == "file" and M.place(d) or M.place(d, drift_of(d.side, d.commit, d.path))
-  end
-  return placed
-end
+-- Outdated ------------------------------------------------------------------------------------------------
 
 ---The file-level draft an outdated draft becomes (AS-046): same id and path, RIGHT side, written at
 ---`head`, its body then a blank line then the code it was written on, fenced; just the fenced code

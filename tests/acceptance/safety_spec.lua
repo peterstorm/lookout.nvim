@@ -46,11 +46,13 @@ local gh = require("support.gh")
 local driver = require("support.driver")
 local closed = require("acceptance.support.closed_set")
 local confinement = require("acceptance.support.confinement")
+local disk = require("acceptance.support.disk")
 local nb = require("acceptance.support.nonblocking")
 
 local PR = 7
 local FILE = "src/auth.lua"
 local SLUG = "acme/widgets"
+local REFS = require("support.refs").of(SLUG)
 local HOST = "github.com"
 local GITHUB_URL = ("git@%s:%s.git"):format(HOST, SLUG)
 local GHE_HOST = "ghe.example.com"
@@ -339,7 +341,7 @@ local function responses(w, overrides)
     [OPS.my_reviews] = answer({ data = { repository = { pullRequest = { reviews = { nodes = {} } } } } }),
     [OPS.commit_prs] = answer({ data = { repository = { object = { associatedPullRequests = { nodes = {} } } } } }),
     [OPS.submit] = answer({
-      data = { addPullRequestReview = { pullRequestReview = { id = "PRR_ct10_1", state = "COMMENTED", url = PR_URL .. "#pullrequestreview-1" } } },
+      data = { addPullRequestReview = { pullRequestReview = { id = "PRR_ct10_1", state = "COMMENTED", submittedAt = "2026-12-10T15:20:00Z", url = PR_URL .. "#pullrequestreview-1" } } },
     }),
     [OPS.reply] = answer({
       data = {
@@ -853,8 +855,8 @@ describe("CT-10 repository state untouched", function()
     wait_for("LookoutRefreshed", function()
       return seen.refreshed > 0
     end)
-    wait_for("refs/lookout/pr/7 at PR #7's head", function()
-      return lookout_refs(w)["refs/lookout/pr/7"] == w.head
+    wait_for("PR #7's pr ref at its head", function()
+      return lookout_refs(w)[REFS.pr(PR)] == w.head
     end)
     wait_for("LookoutOverlayChanged (the overlay drawn)", function()
       return seen.overlay > 0
@@ -873,8 +875,8 @@ describe("CT-10 repository state untouched", function()
     local panel = open_review(seen, tostring(PR))
     cursor_to(panel, FILE)
     press("<Space>")
-    wait_for("refs/lookout/reviewed/7 at the reviewed head", function()
-      return lookout_refs(w)["refs/lookout/reviewed/7"] == w.head
+    wait_for("PR #7's reviewed ref at the reviewed head", function()
+      return lookout_refs(w)[REFS.reviewed(PR)] == w.head
     end)
     review("close")
     wait_for("the review tab to close", function()
@@ -1260,7 +1262,7 @@ describe("CT-10 timeouts end to end", function()
     setup({ timeouts = TIMEOUTS })
     review("refresh")
     wait_for("the PR head fetched by an undelayed refresh", function()
-      return seen.refreshed > 0 and lookout_refs(w)["refs/lookout/pr/7"] == w.head
+      return seen.refreshed > 0 and lookout_refs(w)[REFS.pr(PR)] == w.head
     end)
     local slow = {}
     for _, sub in ipairs({ "diff", "diff-tree", "show", "log", "check-attr", "cat-file", "merge-base", "rev-list", "ls-tree" }) do
@@ -1435,9 +1437,14 @@ describe("CT-10 GitHub only through the user's gh", function()
     local panel = open_review(seen, tostring(PR))
     rescenario(w, { [OPS.submit] = { stdout = responses(w)[OPS.submit].stdout, delay_ms = DELAY_MS, repeats = true } })
     compose_submission(panel, "Looks right.")
-    local o = observe(function()
-      press("<C-s>")
-    end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")
+    local o
+    -- This case bounds the wait for gh. The store also flushes the review file and its directory
+    -- synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
+    disk.without_flush(function()
+      o = observe(function()
+        press("<C-s>")
+      end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")
+    end)
     assert_non_blocking(o, "<C-s> (confirm the submission)")
   end)
 

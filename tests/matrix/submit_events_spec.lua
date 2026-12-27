@@ -15,12 +15,15 @@
 --              wrote offers all three, one's own, a merged and a closed PR Comment only.
 --              orchestrator/comments.lua, through setup: confirming the event chosen with <Tab> posts
 --              that event; an APPROVE record whose outcome stayed unknown, reconciled with no match past
---              its window in the tab of the PR since merged, settles rejected with one message: nothing
---              posts and its draft stays pending.
+--              its window, becomes what submit.replacement answers: on the PR still open its Approve is
+--              posted once; in the tab of the PR since merged it settles rejected with one message,
+--              nothing posts and its draft stays pending. An Approve chosen while the PR was open and
+--              confirmed once the tab read it as merged posts nothing.
 --   catch-all  outside lua/lookout/types/, the literals APPROVE, REQUEST_CHANGES and `permitted = true`
 --              appear only in core/submit.lua, and the two event names also in core/review_event.lua,
 --              the leaf vocabulary core/submit offers from and store_parse checks a record's event
---              against; `permitted = true` never appears there. Comments are not scanned; string
+--              against; `permitted = true` never appears there. permitted_for, which finds the permitted
+--              event of one chosen or recorded earlier, is defined only in core/submit.lua. Comments are not scanned; string
 --              contents are.
 
 local driver = require("support.driver")
@@ -242,7 +245,7 @@ describe("sibling: shell/submit_view", function()
   end
 
   local function model(events)
-    return { pr = 142, events = events, inline = {}, to_body = {} }
+    return { pr = 142, events = events, inline = {}, to_body = {}, body = "" }
   end
 
   for _, row in ipairs(ROWS) do
@@ -447,7 +450,58 @@ describe("through setup", function()
     eq(1, #gh.list(REVIEWS), "one review on GitHub")
   end)
 
-  it("orchestrator/comments: an APPROVE record never answered, reconciled past its window in the PR's merged tab, settles rejected: nothing posts, the draft stays", function()
+  it("orchestrator/comments: an Approve offered while the PR was open and confirmed once R read it as merged posts nothing", function()
+    local w = cw.new()
+    serve(w, "posted")
+    w:enter()
+    setup(w)
+    local tab = open_review()
+    local v = open_submit()
+    vim.api.nvim_set_current_win(v.editor)
+    driver.press("<Tab>")
+    eq("Event: Comment  [Approve]  Request changes", event_line(v))
+    local pr = w:pr()
+    pr.state, pr.merged_by, pr.merged_at = "MERGED", "bob", pr.updated_at
+    serve(w, "posted")
+    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    driver.press("R")
+    await(function()
+      return rw.find(rw.panel_lines(tab), "[Mm]erged") ~= nil
+    end, 2 * world.WAIT_MS, "the panel to show the PR merged")
+    vim.api.nvim_set_current_win(v.editor)
+    driver.press("<C-s>")
+    await(function()
+      return vim.iter(world.notifications()):any(function(n)
+        return n.msg:find("no longer takes the chosen event (approve)", 1, true) ~= nil
+      end)
+    end, nil, "the message that nothing was sent")
+    eq(0, #cw.calls(OPS.submit), "nothing posts")
+    eq(0, #gh.list(REVIEWS))
+  end)
+
+  local function records(w)
+    return cw.stored(w, function(x)
+      return type(x.settle_until) == "number" and type(x.fingerprint) == "string" and type(x.draft_revs) == "table"
+    end)
+  end
+
+  ---The answers submit.replacement gives from now on, in order.
+  ---@return string[] kinds
+  local function replacement_answers()
+    local submit = require("lookout.core.submit")
+    local real, kinds = submit.replacement, {}
+    submit.replacement = function(input)
+      local answer = real(input)
+      kinds[#kinds + 1] = answer.kind
+      return answer
+    end
+    return kinds -- the next restart loads a fresh core/submit
+  end
+
+  ---An Approve with one draft confirmed on #142 and never answered; then, after a restart and with the clock
+  ---past the record's window, `s` in the PR's new tab, `change` made to the PR meanwhile.
+  ---@param change fun(pr: table)?
+  local function reconcile_lost_approve(change)
     local T = os.time()
     world.set_time(T)
     local w = cw.new()
@@ -477,52 +531,77 @@ describe("through setup", function()
     driver.press("<Tab>")
     eq("Event: Comment  [Approve]  Request changes", event_line(v))
     driver.press("<C-s>")
-    local function records()
-      return cw.stored(w, function(x)
-        return type(x.settle_until) == "number" and type(x.fingerprint) == "string" and type(x.draft_revs) == "table"
-      end)
-    end
     local record = await(function()
-      return #cw.calls(OPS.submit) == 1 and records()[1]
+      return #cw.calls(OPS.submit) == 1 and records(w)[1]
     end, SUBMIT_MS + 2 * world.WAIT_MS, "the APPROVE record, its outcome unknown")
     eq("APPROVE", record.event)
     eq(0, #gh.list(REVIEWS), "nothing reached GitHub")
     truthy(vim.api.nvim_tabpage_is_valid(tab))
 
-    -- A restart, the PR merged meanwhile, the clock past the record's window.
+    -- A restart, the clock past the record's window.
     local env = { vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE }
     world.restart()
     world.reset()
     vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE = env[1], env[2], env[3]
     world.set_time(record.settle_until + 3600)
-    local pr = w:pr()
-    pr.state, pr.merged_by, pr.merged_at = "MERGED", "bob", pr.updated_at
+    if change then
+      change(w:pr())
+    end
     serve(w, "posted")
     w:enter()
     setup(w)
-    local merged = open_review()
+    local answers = replacement_answers()
+    local reopened = open_review()
     local before = #world.notifications()
     rw.focus(assert(rw.panel(), "no review panel"), 1)
     driver.press("s")
-    local said = await(function()
-      local shown = vim.list_slice(world.notifications(), before + 1)
-      return #shown > 0 and shown
+    return {
+      w = w,
+      tab = reopened,
+      answers = answers,
+      said = function()
+        return vim.list_slice(world.notifications(), before + 1)
+      end,
+    }
+  end
+
+  it("orchestrator/comments: an APPROVE record never answered, reconciled past its window in the PR's merged tab, settles rejected: nothing posts, the draft stays", function()
+    local r = reconcile_lost_approve(function(pr)
+      pr.state, pr.merged_by, pr.merged_at = "MERGED", "bob", pr.updated_at
+    end)
+    await(function()
+      return #r.said() > 0
     end, nil, "the reconciliation's message")
     vim.wait(300, function()
       return false
     end, 10)
-    eq(1, #vim.list_slice(world.notifications(), before + 1), "one message")
-    truthy(said[1].msg:find("no longer takes its event", 1, true), said[1].msg)
+    eq(1, #r.said(), "one message")
+    truthy(r.said()[1].msg:find("no longer takes its event", 1, true), r.said()[1].msg)
+    eq({ "unofferable" }, r.answers, "decided by submit.replacement, before anything is read")
     eq(1, #cw.calls(OPS.my_reviews), "my reviews checked once")
     eq(0, #cw.calls(OPS.submit), "nothing posts")
     eq(0, #gh.list(REVIEWS), "nothing on GitHub")
     await(function()
-      return #records() == 0
+      return #records(r.w) == 0
     end, nil, "the record settled")
-    eq(1, #cw.drafts(w), "the draft is still stored")
+    eq(1, #cw.drafts(r.w), "the draft is still stored")
     eq(nil, submit_view(), "no submit view opened")
-    local lines = rw.panel_lines(merged)
+    local lines = rw.panel_lines(r.tab)
     eq("Pending  1 draft", lines[rw.section(lines, "Pending")])
+  end)
+
+  it("orchestrator/comments: the same record in the tab of the PR still open is replaced through submit.replacement: its Approve posts once", function()
+    local r = reconcile_lost_approve()
+    await(function()
+      return #records(r.w) == 0 and #cw.drafts(r.w) == 0
+    end, nil, "the replacement posted and settled")
+    eq({ "needs_placeable", "replace" }, r.answers)
+    local calls = cw.calls(OPS.submit)
+    eq({ 1, 1 }, { #calls, #gh.list(REVIEWS) })
+    eq("APPROVE", calls[1].variables.event)
+    eq({ "lookout: the review on PR #142 was posted" }, vim.tbl_map(function(n)
+      return n.msg
+    end, r.said()))
   end)
 end)
 
@@ -565,5 +644,13 @@ describe("catch-all", function()
       return rel ~= OWNER and rel ~= VOCABULARY and not vim.startswith(rel, "lua/lookout/types/") and holds_owned_literal(scan.read(rel))
     end, files)
     eq({}, offenders)
+  end)
+
+  it("permitted_for is defined only in core/submit.lua", function()
+    local function names(src)
+      return scan.code_hits(src, { "function%s+[%w_.:]*%f[%w_]permitted_for%f[^%w_]", "%f[%w_]permitted_for%s*=[^=]" })
+    end
+    truthy(#names(scan.read(OWNER)) > 0, OWNER .. " no longer holds permitted_for")
+    eq({}, scan.offenders(scan.shipped_lua(), { [OWNER] = true }, names))
   end)
 end)
