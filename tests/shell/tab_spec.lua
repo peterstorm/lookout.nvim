@@ -5,6 +5,7 @@
 
 local patch = require("support.patch")
 local tab = require("lookout.shell.tab")
+local async = require("lookout.async") -- the copy `tab` holds: another spec in the same run may load lookout anew
 
 ---The tab's non-floating windows, left to right (then top to bottom).
 ---@param page integer
@@ -298,7 +299,7 @@ describe("tab.draw_panel", function()
         error("the user's own")
       end,
     })
-    local ok, err = pcall(patch.with_patched, patch.field(require("lookout.async"), "surface", function(msg)
+    local ok, err = pcall(patch.with_patched, patch.field(async, "surface", function(msg)
       surfaced[#surfaced + 1] = msg
     end), function()
       tab.draw_panel(page, { pline("back") })
