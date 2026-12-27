@@ -1,0 +1,262 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "totalCount": 5,
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpHOAAAABQ=="
+          },
+          "nodes": [
+            {
+              "id": "PRRT_kwDOHx7Yk85a000001",
+              "isResolved": false,
+              "isOutdated": false,
+              "isCollapsed": false,
+              "subjectType": "LINE",
+              "resolvedBy": null,
+              "viewerCanReply": true,
+              "viewerCanResolve": true,
+              "viewerCanUnresolve": false,
+              "path": "lua/widgets/config.lua",
+              "diffSide": "RIGHT",
+              "startDiffSide": null,
+              "line": 42,
+              "startLine": null,
+              "originalLine": 42,
+              "originalStartLine": null,
+              "comments": {
+                "totalCount": 2,
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOHx7Yk85u000001",
+                    "databaseId": 1876543201,
+                    "author": {
+                      "login": "bob"
+                    },
+                    "body": "This drops the `compat` flag when the table is empty.",
+                    "createdAt": "2026-12-11T10:02:31Z",
+                    "url": "https://github.com/acme/widgets/pull/142#discussion_r1876543201",
+                    "outdated": false,
+                    "replyTo": null,
+                    "commit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    },
+                    "originalCommit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    }
+                  },
+                  {
+                    "id": "PRRC_kwDOHx7Yk85u000002",
+                    "databaseId": 1876543202,
+                    "author": {
+                      "login": "alice"
+                    },
+                    "body": "Good catch, how about:\n\n```suggestion\nif next(tbl) == nil and not opts.compat then\n```",
+                    "createdAt": "2026-12-11T11:47:09Z",
+                    "url": "https://github.com/acme/widgets/pull/142#discussion_r1876543202",
+                    "outdated": false,
+                    "replyTo": {
+                      "id": "PRRC_kwDOHx7Yk85u000001"
+                    },
+                    "commit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    },
+                    "originalCommit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwDOHx7Yk85a000002",
+              "isResolved": true,
+              "isOutdated": false,
+              "isCollapsed": true,
+              "subjectType": "LINE",
+              "resolvedBy": {
+                "login": "alice"
+              },
+              "viewerCanReply": true,
+              "viewerCanResolve": false,
+              "viewerCanUnresolve": true,
+              "path": "lua/widgets/parser.lua",
+              "diffSide": "RIGHT",
+              "startDiffSide": "RIGHT",
+              "line": 14,
+              "startLine": 10,
+              "originalLine": 14,
+              "originalStartLine": 10,
+              "comments": {
+                "totalCount": 2,
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOHx7Yk85u000003",
+                    "databaseId": 1876543203,
+                    "author": {
+                      "login": "dana"
+                    },
+                    "body": "Could these five lines be one `gsub`?",
+                    "createdAt": "2026-12-10T15:20:00Z",
+                    "url": "https://github.com/acme/widgets/pull/142#discussion_r1876543203",
+                    "outdated": false,
+                    "replyTo": null,
+                    "commit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    },
+                    "originalCommit": {
+                      "oid": "dc1a596b8e219616d950d73c116fba3912b4a3d4"
+                    }
+                  },
+                  {
+                    "id": "PRRC_kwDOHx7Yk85u000004",
+                    "databaseId": 1876543204,
+                    "author": {
+                      "login": "alice"
+                    },
+                    "body": "Done in the latest push.",
+                    "createdAt": "2026-12-12T16:38:52Z",
+                    "url": "https://github.com/acme/widgets/pull/142#discussion_r1876543204",
+                    "outdated": false,
+                    "replyTo": {
+                      "id": "PRRC_kwDOHx7Yk85u000003"
+                    },
+                    "commit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    },
+                    "originalCommit": {
+                      "oid": "dc1a596b8e219616d950d73c116fba3912b4a3d4"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwDOHx7Yk85a000003",
+              "isResolved": false,
+              "isOutdated": true,
+              "isCollapsed": false,
+              "subjectType": "LINE",
+              "resolvedBy": null,
+              "viewerCanReply": true,
+              "viewerCanResolve": true,
+              "viewerCanUnresolve": false,
+              "path": "lua/widgets/render.lua",
+              "diffSide": "RIGHT",
+              "startDiffSide": null,
+              "line": null,
+              "startLine": null,
+              "originalLine": 88,
+              "originalStartLine": null,
+              "comments": {
+                "totalCount": 1,
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOHx7Yk85u000005",
+                    "databaseId": 1876543205,
+                    "author": null,
+                    "body": "Is this redraw still needed?",
+                    "createdAt": "2026-12-09T09:00:00Z",
+                    "url": "https://github.com/acme/widgets/pull/142#discussion_r1876543205",
+                    "outdated": true,
+                    "replyTo": null,
+                    "commit": {
+                      "oid": "dc1a596b8e219616d950d73c116fba3912b4a3d4"
+                    },
+                    "originalCommit": {
+                      "oid": "dc1a596b8e219616d950d73c116fba3912b4a3d4"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwDOHx7Yk85a000004",
+              "isResolved": false,
+              "isOutdated": false,
+              "isCollapsed": false,
+              "subjectType": "LINE",
+              "resolvedBy": null,
+              "viewerCanReply": true,
+              "viewerCanResolve": true,
+              "viewerCanUnresolve": false,
+              "path": "lua/widgets/legacy.lua",
+              "diffSide": "LEFT",
+              "startDiffSide": null,
+              "line": 7,
+              "startLine": null,
+              "originalLine": 7,
+              "originalStartLine": null,
+              "comments": {
+                "totalCount": 1,
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOHx7Yk85u000006",
+                    "databaseId": 1876543206,
+                    "author": {
+                      "login": "dana"
+                    },
+                    "body": "Removing this breaks `:WidgetsLegacy`; is that intended?",
+                    "createdAt": "2026-12-12T08:12:44Z",
+                    "url": "https://github.com/acme/widgets/pull/142#discussion_r1876543206",
+                    "outdated": false,
+                    "replyTo": null,
+                    "commit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    },
+                    "originalCommit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwDOHx7Yk85a000005",
+              "isResolved": false,
+              "isOutdated": false,
+              "isCollapsed": false,
+              "subjectType": "FILE",
+              "resolvedBy": null,
+              "viewerCanReply": true,
+              "viewerCanResolve": true,
+              "viewerCanUnresolve": false,
+              "path": "README.md",
+              "diffSide": "RIGHT",
+              "startDiffSide": null,
+              "line": null,
+              "startLine": null,
+              "originalLine": null,
+              "originalStartLine": null,
+              "comments": {
+                "totalCount": 1,
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDOHx7Yk85u000007",
+                    "databaseId": 1876543207,
+                    "author": {
+                      "login": "bob"
+                    },
+                    "body": "Worth a line in the changelog too.",
+                    "createdAt": "2026-12-11T10:05:00Z",
+                    "url": "https://github.com/acme/widgets/pull/142#discussion_r1876543207",
+                    "outdated": false,
+                    "replyTo": null,
+                    "commit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    },
+                    "originalCommit": {
+                      "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

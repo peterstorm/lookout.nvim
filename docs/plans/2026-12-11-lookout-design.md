@@ -84,7 +84,7 @@ lua/lookout/
 │   ├── drift.lua            line-index diff → monotone old→new line map
 │   ├── mapping.lua          map_hunk(PrHunk, Drift) → Exact | Nearby | Insert
 │   ├── overlay.lua          [PR × [Mapping]] → per-line marks (merged, ordered, stable)
-│   ├── anchor.lua           relocate(Anchor, Drift) → Anchored | Drifted | Outdated
+│   ├── placement.lua        relocate(Anchor, Drift) → Anchored | Drifted | Outdated
 │   ├── inline.lua           a file diff → virtual-line and highlight spans for inline mode
 │   ├── panel.lua            Review state → panel lines + highlight spans + an action per line
 │   ├── review.lua           immutable review state: viewed, drafts, threads, folds; pure transitions

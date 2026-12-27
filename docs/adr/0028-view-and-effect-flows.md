@@ -1,0 +1,74 @@
+# ADR-0028: Two flow kinds with the stale check inside the runtime
+
+## Status
+Accepted (2026-12-24). Supersedes [ADR-0002](0002-coroutine-async-generation-tokens.md) in part: its staleness rule and its error handling
+
+## Context
+ADR-0002 runs every multi-step operation as a coroutine flow over callback ports and marks stale work with generation tokens. It left two duties to each orchestrator: call the token after every await, and choose an error handler. It named the cost itself: "Correctness depends on discipline."
+
+Both duties fail silently. A missed check draws into a tab the user has closed, and only a stale-work test for that exact step would notice. A flow started without a handler raises into whatever port callback resumed it, and a flow that answers a caller can stop on a defect and leave the caller waiting forever.
+
+The flows also differ in what a closed tab means. Reading a file for the pane is worthless once the tab is gone. Saving a draft is not: the user's edit must reach the disk (ADR-0024). With a single `async.run`, that difference was visible only in where the checks stood.
+
+## Options Considered
+
+1. **Two flow kinds, with the check in the runtime and a required handler (chosen)**
+   - Pros: A stale view flow cannot continue past an await. The kind is stated where the flow starts. A flow without a handler cannot start.
+   - Cons: A flow can end at any await, so cleanup has to be declared before it. Steps with no await in between are not covered.
+
+2. **Keep `async.run` and enforce the checks with a source scan**
+   - Pros: No runtime change.
+   - Cons: Every await keeps its hand-written check. A scan cannot follow every alias or helper, and what it misses is a real defect.
+
+3. **A third kind, `async.port`, for flows that answer a caller**
+   - Pros: Answering the caller on a defect would be part of the kind.
+   - Cons: Such a flow is an effect flow in every other respect. A handler, `async.answering`, gives the same guarantee without another kind.
+
+4. **Two kinds, with each module writing its own handler**
+   - Pros: No shared handler to design.
+   - Cons: "Log, answer once, surface" would be repeated in every module that answers a caller, and each copy could get the "once" wrong.
+
+## Decision
+**`lua/lookout/async.lua` starts a flow in exactly two ways, `async.view` and `async.effect`. The runtime checks the token of a view flow at every await, and both kinds require an error handler.** The seed is AD-5 in `.claude/plans/2026-12-19-deepen-placement-async.md`. `async.run` is gone.
+
+- **`async.view(token, fn, on_error)`** is work for a tab or buffer. It does not start when the token is already stale. `await` and `all` call the token as each answer arrives, synchronous answers included. A stale answer never resumes the flow, which ends there silently. An `all` with a stale answer ends once its last answer is in.
+- **`async.effect(fn, on_error)`** runs to its end whatever any tab does.
+- **Which is which.**
+  - View flows: all flows of `review.lua`, `comments.lua`, `overlay.lua` and `placements.lua`, and History's blames. The submission is one too: it ends with its tab, and its live record is reconciled by the next submit (ADR-0005).
+  - Effect flows: ReviewState's save queue, the only one that belongs to a tab, and the flows that belong to no tab and answer a caller: `session.lua`, `object_store.lua`, `hunk_cache.lua`, `checkouts.lua`, `targets.lua`, `reviewed.lua`, History's catch-up, `shell/git.lua` and `shell/gh.lua`.
+  - The answer to a reply can come after its tab closed. The view flow has ended by then, so the await's `dispose` stores the text of a reply that did not post, through ReviewState's queue (`apply_owed`, ADR-0024), and says so in one line.
+  - The save queue tells its subscribers through a view flow on the tab's token, so a closed tab's edit is stored and nothing is drawn.
+- **Handlers.** `view` and `effect` raise at the call when `on_error` is not a function.
+  - `async.surface(msg)` re-raises on the next tick. View flows use it, with two exceptions. Comments' submission first ends its run, then surfaces. ReviewState's fan-out raises a subscriber's defect again at once, into the save-queue flow that called it. That flow's handler answers `local_failed` if its caller has no answer yet, and surfaces the defect.
+  - `async.answering(cb, op, log?)` returns `answer` and `on_error`, and every effect flow takes its handler from it. On a defect the handler logs it when it was given a `log`, answers `local_failed{op}` if the flow has not answered yet, and surfaces the defect. The caller is answered once; a second `answer` raises.
+- **Cleanup is declared.** `async.await(start, dispose)` and `async.all(starts, dispose)` hand the answer to `dispose` when the flow ends stale at that await. `async.on_stale(fn)` registers a cleanup for any later stale end and returns its unregister, called once the resource has an owner. Review's `open` holds its PR pin and its ReviewState this way until the tab exists.
+- **Turns.** `async.lane()` runs work that must not overlap one turn at a time, in the order asked for. It starts no flow: a turn hands its work to an effect flow, and both that flow's `answer` and its handler end the turn. `Checkouts` and the fetch queues use the lanes of `RepoShare` ([ADR-0032](0032-one-session-per-worktree.md)).
+- **Ports are functions.** `await`, `all` and `answering` refuse anything that is not a function, callable tables included, at the call. The LogPort is a callable table, so it is passed wrapped in a function. `all` checks its whole list before it starts any port, and `await` and `all` check `dispose` too. Lua cannot see a trailing nil in a list, so a caller whose port may be nil checks it where the list is built.
+
+**Token checks that stay by hand.** The runtime checks at awaits. These guard a synchronous step, where a subscriber or the user's `vim.notify` may close the tab with no await in between:
+- Comments' `tab_of`, at the start of its public methods, drops a closed tab's record.
+- Comments' `update_thread` runs right after a flow set the tab's threads or said a message. It only redraws an open view of that thread.
+- Placements' `take` checks as it starts, before each caller it answers and before each warning, because an answered caller may close the tab.
+- The state subscriber in `wiring/review.lua` checks before it fires the tab's change event.
+
+Review's key dispatch, in `orchestrator/review.lua`, also guards a synchronous step: before its flow starts it looks the tab up in `tabs`, which `close` empties. It calls no token.
+
+**Counters are not staleness.** `seq.view` and `seq.show` in `review.lua`, and `drawing` in `comments.lua`, pick the newest work inside a live tab. The token is still current there, so the flow compares the counter itself.
+
+**What stands of ADR-0002.** Coroutine flows over callback ports that answer exactly once with a `lookout.Result`; `await` and `all` ordering; `Generations` and its tokens; resumption through `shell/process.lua`; a core without an event loop; and dropping stale work instead of cancelling its process. Superseded are `async.run` with its optional handler, the rule that an orchestrator calls its token after each await, and the per-module error handling. ADR-0020, ADR-0024 and ADR-0025 described the old checks and are corrected to match.
+
+**Tests.** `tests/async_spec.lua` covers the runtime. `tests/acceptance/flow_kinds_spec.lua` (CT-2) scans the source for the kind each module uses, a token call after an await, handlers that do not come from `answering` in the modules that start only effect flows, and coroutines created outside the runtime. `tests/matrix/stale_work_spec.lua` drives view flows into closed tabs and left buffers, and a defect through every effect flow except the catch-up, which `tests/orchestrator/history_spec.lua` covers.
+
+## Consequences
+
+**Positive:**
+- A new view flow is safe at every await without its author doing anything.
+- A defect always surfaces, and a caller of an effect flow gets an answer even when the flow raises.
+- Whether work outlives its tab can be read at the line that starts it.
+
+**Negative:**
+- Synchronous steps still rely on discipline. CT-2 looks only for a token call after an await, so it neither demands nor checks the guards listed above. It also cannot see a check made after calling a helper that awaits; such a check is redundant, not wrong.
+- Choosing the wrong kind is still possible. An edit saved in a view flow would be lost with its tab.
+- `dispose` and `on_stale` cleanups run only on a stale end. A flow that raises runs none, so a defect in Review's `open` before its tab exists can leave the PR pinned.
+- `all` cannot detect a nil in the last place of its list: Lua keeps no trace of it, so the flow gets one answer fewer. A nil before another port raises.
+- An effect flow that returns without calling `answer`, or whose port never answers, still leaves its caller waiting.

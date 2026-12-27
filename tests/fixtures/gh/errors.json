@@ -1,0 +1,81 @@
+{
+  "rate_limited_graphql": {
+    "exit": 1,
+    "stdout": {
+      "data": null,
+      "errors": [
+        {
+          "type": "RATE_LIMITED",
+          "code": "graphql_rate_limit",
+          "message": "API rate limit already exceeded for user ID 4242."
+        }
+      ]
+    },
+    "stderr": "GraphQL: API rate limit already exceeded for user ID 4242.\n"
+  },
+  "rate_limited_rest": {
+    "exit": 1,
+    "stdout": {
+      "message": "API rate limit exceeded for user ID 4242. If you reach out to GitHub Support for help, please include the request ID 8F2C:3A1B:1D2E3F:4A5B6C:675A9E10.",
+      "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
+      "status": "403"
+    },
+    "stderr": "gh: API rate limit exceeded for user ID 4242. If you reach out to GitHub Support for help, please include the request ID 8F2C:3A1B:1D2E3F:4A5B6C:675A9E10. (HTTP 403)\n"
+  },
+  "rate_limit": {
+    "resources": {
+      "core": { "limit": 5000, "used": 12, "remaining": 4988, "reset": 1797096611 },
+      "graphql": { "limit": 5000, "used": 5000, "remaining": 0, "reset": 1797094200 },
+      "search": { "limit": 30, "used": 0, "remaining": 30, "reset": 1797093671 }
+    },
+    "rate": { "limit": 5000, "used": 12, "remaining": 4988, "reset": 1797096611 }
+  },
+  "secondary_rate_limited": {
+    "exit": 1,
+    "stdout": {
+      "message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again. If you reach out to GitHub Support for help, please include the request ID 8F2C:3A1B:1D2E40:4A5B6D:675A9E11.",
+      "documentation_url": "https://docs.github.com/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits",
+      "status": "403"
+    },
+    "stderr": "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)\n"
+  },
+  "unauthenticated_no_token": {
+    "exit": 4,
+    "stdout": "",
+    "stderr": "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n"
+  },
+  "unauthenticated_bad_credentials": {
+    "exit": 1,
+    "stdout": {
+      "message": "Bad credentials",
+      "documentation_url": "https://docs.github.com/rest",
+      "status": "401"
+    },
+    "stderr": "gh: Bad credentials (HTTP 401)\nTry authenticating with:  gh auth login\n"
+  },
+  "not_found": {
+    "exit": 1,
+    "stdout": {
+      "data": { "repository": { "pullRequest": null } },
+      "errors": [
+        {
+          "type": "NOT_FOUND",
+          "path": ["repository", "pullRequest"],
+          "locations": [{ "line": 3, "column": 5 }],
+          "message": "Could not resolve to a PullRequest with the number of 999."
+        }
+      ]
+    },
+    "stderr": "GraphQL: Could not resolve to a PullRequest with the number of 999. (repository.pullRequest)\n"
+  },
+  "server_error": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n"
+  },
+  "network": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n"
+  }
+}

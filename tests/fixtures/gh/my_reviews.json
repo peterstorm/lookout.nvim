@@ -1,0 +1,63 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 142,
+        "reviews": {
+          "totalCount": 3,
+          "pageInfo": {
+            "hasPreviousPage": false,
+            "startCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMi0xMFQxNToyMDowMFo="
+          },
+          "nodes": [
+            {
+              "id": "PRR_kwDOHx7Yk86A000001",
+              "author": {
+                "login": "bob"
+              },
+              "state": "COMMENTED",
+              "body": "First pass: a few nits.",
+              "submittedAt": "2026-12-10T15:20:00Z",
+              "commit": {
+                "oid": "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841"
+              },
+              "comments": {
+                "totalCount": 2
+              }
+            },
+            {
+              "id": "PRR_kwDOHx7Yk86A000003",
+              "author": {
+                "login": "bob"
+              },
+              "state": "CHANGES_REQUESTED",
+              "body": "Two blockers before this can merge.\r\n\r\nsrc/config.lua:57\r\n```\r\nlocal t = {}\r\n```\r\nThis drops the compat flag.",
+              "submittedAt": "2026-12-11T10:05:12Z",
+              "commit": {
+                "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+              },
+              "comments": {
+                "totalCount": 3
+              }
+            },
+            {
+              "id": "PRR_kwDOHx7Yk86A000004",
+              "author": {
+                "login": "bob"
+              },
+              "state": "PENDING",
+              "body": "",
+              "submittedAt": null,
+              "commit": {
+                "oid": "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
+              },
+              "comments": {
+                "totalCount": 1
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

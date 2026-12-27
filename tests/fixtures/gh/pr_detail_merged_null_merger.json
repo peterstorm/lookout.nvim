@@ -1,0 +1,50 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 128,
+        "title": "Drop legacy highlight groups",
+        "body": "The `Widgets*Legacy` groups have been deprecated since 0.4.",
+        "author": {
+          "login": "carol"
+        },
+        "url": "https://github.com/acme/widgets/pull/128",
+        "state": "MERGED",
+        "isDraft": false,
+        "isCrossRepository": false,
+        "baseRefName": "main",
+        "baseRefOid": "837ad28bf411a0fbfe795d1908b0eb6c2c3ba544",
+        "headRefName": "carol/drop-legacy-hl",
+        "headRefOid": "83c2b469b4df6b40ee7e706dd14598a2a6c97548",
+        "viewerDidAuthor": false,
+        "updatedAt": "2026-12-08T14:22:07Z",
+        "merged": true,
+        "mergedAt": "2026-12-08T14:22:05Z",
+        "mergedBy": null,
+        "closed": true,
+        "closedAt": "2026-12-08T14:22:05Z",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "83c2b469b4df6b40ee7e706dd14598a2a6c97548",
+                "statusCheckRollup": {
+                  "state": "SUCCESS"
+                }
+              }
+            }
+          ]
+        },
+        "timelineItems": {
+          "nodes": [
+            {
+              "__typename": "ClosedEvent",
+              "actor": null,
+              "createdAt": "2026-12-08T14:22:05Z"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
