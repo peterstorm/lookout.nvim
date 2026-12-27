@@ -17,7 +17,7 @@
 -- on each script's head, a push of its new lines and R in the review panel, AS-045 / AS-046); core/inline
 -- (added and deleted lines, the pairing of a change's lines and their word spans, against drift and
 -- drift.word_spans; its deletions and additions are from_lines'); orchestrator/branch_review
--- (diff is from_lines', and on_change relocating a note through the drift from the lines it last saw);
+-- (diff is from_lines', and on_change relocating a note through the drift from the lines it was placed on);
 -- orchestrator/overlay (marks where drift puts a PR hunk's lines; the peek's diff is from_lines');
 -- orchestrator/review (gF, through setup in the CT-5 review world).
 -- Not covered: branch_review's viewed marks, which take no translation (a mark names a blob, and Review
@@ -509,7 +509,7 @@ describe("sibling: orchestrator/branch_review", function()
       eq(hunks.from_lines(script.old, script.new), branch_review.diff(PATH, script.old, script.new).hunks)
     end)
 
-    it(script.name .. ": on_change, having seen the old lines, relocates notes through the drift to the new ones", function()
+    it(script.name .. ": on_change relocates notes through the drift from the lines they were placed on to the new ones", function()
       local branch_review = require("lookout.orchestrator.branch_review")
       local objects = {}
       function objects:reads()
@@ -524,7 +524,7 @@ describe("sibling: orchestrator/branch_review", function()
       local doc, by_id = doc_of(script)
       local answers = {}
       for _, lines in ipairs({ script.old, script.new }) do
-        review:on_change(target, { bufnr = 1, path = PATH, lines = lines, changedtick = 1 }, doc, function(r)
+        review:on_change(target, { path = PATH, base_path = PATH, was = script.old, now = lines }, doc, function(r)
           answers[#answers + 1] = r
         end)
       end

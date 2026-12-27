@@ -334,6 +334,21 @@ describe("file_pane inline", function()
     eq({ "5:open", "6:folded", "10:folded", "11:open", "16:open", "17:open", "20:open", "21:open" }, fold_states(win, FOLD_PROBE))
   end)
 
+  it("the same file at another version keeps the cursor on the same code, in either layout; the line asked for wins", function()
+    for _, layout in ipairs({ "inline", "split" }) do
+      local page, pane = fresh()
+      pane:show_file(page, object("src/a.lua"), layout)
+      local win = assert(tab.pane(page))
+      vim.api.nvim_win_set_cursor(win, { 18, 0 })
+      local moved = vim.list_extend({ "-- one", "-- two" }, HEAD)
+      local other = vim.tbl_extend("force", object("src/a.lua", HEAD, moved), { sha = ("e"):rep(40) })
+      eq(20, assert(pane:show_file(page, other, layout)).line, layout)
+      eq(20, cursor(assert(tab.pane(page))))
+      eq(18, assert(pane:show_file(page, object("src/a.lua"), layout)).line, "and back")
+      eq(3, assert(pane:show_file(page, other, layout, 3)).line)
+    end
+  end)
+
   it("does nothing for a tab that is not a review tab or is gone", function()
     local pane = file_pane().new(OBJECTS)
     local plain = vim.api.nvim_get_current_tabpage()
@@ -635,6 +650,27 @@ describe("file_pane leaves the user's file as it was", function()
         tab.close(page)
         eq(want, opened(head), what)
       end
+    end
+  end)
+
+  it("clear empties the pane, in either layout: the file gets back its marks-free look, its edits stay, and it can be shown again", function()
+    for _, layout in ipairs({ "inline", "split" }) do
+      local page, pane = fresh()
+      local file = worktree("src/clear.lua")
+      local head = pane:show_file(page, file, layout).head
+      vim.api.nvim_buf_set_lines(head, 0, 1, false, { "edited" })
+      local own = vim.wo[tab.pane(page)].signcolumn
+      eq("yes", own, "precondition: the pane's look")
+      pane:clear(page)
+      local wins = windows(page)
+      eq(2, #wins, "the panel and the pane: " .. layout)
+      eq({ "" }, vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(wins[2]), 0, -1, false))
+      eq({}, vim.api.nvim_buf_get_extmarks(head, -1, 0, -1, {}))
+      eq({ true, "edited" }, { vim.bo[head].modified, vim.api.nvim_buf_get_lines(head, 0, 1, false)[1] })
+      eq(nil, pane:line_map(page))
+      pane:clear(page)
+      eq(head, pane:show_file(page, file, layout).head)
+      vim.bo[head].modified = false
     end
   end)
 

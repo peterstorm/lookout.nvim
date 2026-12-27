@@ -7,7 +7,8 @@
 --     words DiffText, unchanged runs closed manual folds.
 --   * split: the base in a read-only safe_buf buffer left of the head, both in diff mode; the head keeps
 --     the render's manual folds. Switching layout, or showing the same path again, carries the cursor
---     line and which of the render's folds were open.
+--     line and which of the render's folds were open; at another version of the file (another commit's, a
+--     pushed head's) the cursor goes to the line that has the same code.
 --   * ]c / [c: the render's hunks, one stop per hunk in either layout; in the split's base window, each
 --     hunk's base side (its first deleted line, or the line after an insertion). Vim's own diff motions
 --     would stop on every changed line of one hunk wherever linematch splits it.
@@ -499,23 +500,33 @@ end
 
 -- The pane ------------------------------------------------------------------------------------------------
 
----Ends what is kept for `page`, as the review in it ended: the head loses this pane's marks and gets back the
----options its window had, whether that window still shows it or not. Call it before the tab closes, and once it
+---Forgets what `page` shows: the head loses this pane's marks and gets back the options its window had, whether
+---that window still shows it or not. Answers the window, nil when it shows another buffer or is gone.
+---@param page integer
+---@param s lookout.file_pane.Shown   the page's
+---@return integer?
+local function drop(page, s)
+  shown[page] = nil
+  let_go(s.head)
+  local win = head_window(page, s)
+  if win then
+    restore(win, s.own)
+  elseif vim.api.nvim_buf_is_valid(s.head) then
+    in_passing(s.head, function(w)
+      restore(w, s.own)
+    end)
+  end
+  return win
+end
+
+---Ends what is kept for `page`, as the review in it ended (drop). Call it before the tab closes, and once it
 ---has (`:tabclose`). Does nothing for a tab that shows nothing.
 ---@param page integer
 function M.release(page)
   local s = shown[page]
-  shown[page], signs_of[page] = nil, nil
+  signs_of[page] = nil
   if s then
-    let_go(s.head)
-    local win = head_window(page, s)
-    if win then
-      restore(win, s.own)
-    elseif vim.api.nvim_buf_is_valid(s.head) then
-      in_passing(s.head, function(w)
-        restore(w, s.own)
-      end)
-    end
+    drop(page, s)
   end
 end
 
@@ -546,9 +557,9 @@ vim.api.nvim_create_autocmd("WinClosed", {
 
 ---Shows `file` in `page`'s pane, inline or split (ReviewViewPort.show_file). The cursor goes to `line` of
 ---the version reviewed, wherever a real file has it now; without one, showing the path the pane already
----shows keeps its cursor line and the folds the user opened, in either layout, and another path starts at
----line 1 with every fold closed. The path's signs are drawn. The cursor stays in the pane when it was
----there (in either split window). Answers what the pane shows now, its cursor line and stops in the
+---shows keeps its cursor line (in another version of the file, the line with the same code) and the folds the
+---user opened, in either layout, and another path starts at line 1 with every fold closed. The path's signs are
+---drawn. The cursor stays in the pane when it was there (in either split window). Answers what the pane shows now, its cursor line and stops in the
 ---buffer's lines, or nil, doing nothing, for a tab that is gone or not a review tab.
 ---Raises when object_buf or Neovim refuses, before anything shown changes: the pane, its marks and what
 ---it keeps stay as they were, and no buffer or window this call made is left.
@@ -606,6 +617,9 @@ function FilePane:show_file(page, file, layout, line)
   shown[page] = base and { layout = "split", file = file, drawn = file.render, head = head, own = own, base = base }
     or { layout = "inline", file = file, drawn = file.render, head = head, own = own }
   if prev and prev.head ~= head then
+    if carry then
+      carry.line = inline.line_in(lines_now(prev.file, prev.head), lines_now(file, head), carry.line)
+    end
     let_go(prev.head)
   end
   local drawn, stops, place = draw(page)
@@ -635,6 +649,23 @@ function FilePane:show_file(page, file, layout, line)
     vim.api.nvim_set_current_win(win)
   end
   return { head = head, base = base and base.buf, line = at, stops = stops }
+end
+
+---Shows no file in `page`'s pane (ReviewViewPort.clear_pane): the one it showed is let go as when another is
+---shown, a split's base window closed, and an empty buffer is in the pane. A window the user opened another file in
+---keeps that. The signs of every path stay kept. Does nothing for a tab that shows nothing.
+---@param page integer
+function FilePane:clear(page)
+  forget_closed()
+  local s = shown[page]
+  if not s then
+    return
+  end
+  unsplit(page, s)
+  local win = drop(page, s)
+  if win then
+    tab.empty(win)
+  end
 end
 
 ---Keeps `signs` as `path`'s signs in `page` (SignsView.set), replacing earlier ones, and draws them now

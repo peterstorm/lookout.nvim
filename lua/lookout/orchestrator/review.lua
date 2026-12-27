@@ -32,9 +32,10 @@
 --   dispatch(tab, ...)   review_core.decide, then its effects in order, in one view flow, until one fails
 --                        or is superseded: a <Space> whose save fails records nothing and stays on its file,
 --                        and a narrow, widen or interdiff changes the view, its files and its diffs together
---                        once they are read (enter_view), or nothing at all. A key whose effects open a file
---                        claims the pane when it is pressed, so a later key's file wins over one still on
---                        its way; when they also redraw the panel (<Space>), the panel cursor is on that
+--                        once they are read (enter_view), or nothing at all; the pane follows (follow_view):
+--                        the file it had, as that view has it, else the view's first, else none. A key whose
+--                        effects open a file claims the pane when it is pressed, so a later key's file wins
+--                        over one still on its way; when they also redraw the panel (<Space>), the panel cursor is on that
 --                        file at the first redraw. gx
 --                        (browse) builds its URL here: DecideCtx has no repository; <CR> on the
 --                        target's identity or byline line is gx too, opening the target (AS-024).
@@ -42,26 +43,36 @@
 --                        that file's next change after the pane's line, wrapping to the first, so
 --                        repeated <CR> walks its changes (AS-024). The pane's line is the one Review
 --                        last put it at, or saw in a key pressed in the pane: the view port's cursor
---                        is the panel's while <CR> is pressed there, and ]c / [c never reach Review.
+--                        is the panel's while <CR> is pressed there, and ]c / [c never reach Review. A file
+--                        the pane still has from another view, this one's being read or unreadable, is opened in
+--                        this one instead: its lines are that view's.
+--                        A key pressed in the split's base window acts at the head's line the base line is, or
+--                        was; gx there opens the base's own page.
 --   refresh (R)          the Session refreshed, the PR resolved again (adopt) and the state reloaded. The
 --                        same PR at the same state, head and base keeps the review, its description taken
 --                        anew; another head, state or base, or files that could not be read, rebuilds it: a
 --                        new Review whose files are read before anything is drawn. Of two loads of one tab
---                        the later wins, whichever ends last, and of two R the later one asked.
+--                        the later wins, whichever ends last, and of two R the later one asked. When the new
+--                        one cannot be read the tab shows its header alone, an empty pane beside it: nothing of
+--                        the head before it is left to comment on. The next R shows the file it had again.
 --   close(tab)           keys detached from every buffer the tab attached, the state closed, the PR's
 --                        pin released and its private checkout offered for removal (checkouts:release),
 --                        the tab closed.
 --   worktree(tab)        Checkouts:create as the read inside objects:read_objects(need.pr(n)), then the
 --                        same tab reopened `checked out · private`; a failure is one message and the
---                        snapshot review stays.
+--                        snapshot review stays. An R taken meanwhile keeps what it brought, in that checkout; one
+--                        that found the PR no longer open ends it with a message.
 --   pick()               core/target's pick list over the Session's index, `:Review` of the choice.
 --                        Without a good index it refreshes manually first: a failed read is the
 --                        Session's one line (a quiet one is named here), never "no open PRs".
---   note_review_work     records the loaded head once per head (review_core.should_record).
+--   note_review_work     records the loaded head once per head (review_core.should_record): a record that
+--                        failed is made again by the next review work, and a reviewed head that could not be
+--                        read is read again first.
 --   buf_changed(bufnr)   a branch review's edited file: BranchReview's diff and relocations, applied
 --                        through the state, the notes placed on the new content, the panel and pane
 --                        redrawn (FR-064): a note BranchReview moved is listed moved (↷), one whose code
---                        the edit rewrote outdated.
+--                        the edit rewrote outdated. One file's edits are taken one after another, each from the
+--                        content the one before left; of those made meanwhile only the last.
 --   reload_state(tab)    state:reload (FocusGained, AD-4); the state's subscriber redraws. It and R
 --                        have the Placements forget the unreadable item drifts once, as they start, so the
 --                        next placement reads each again: in an R that rebuilds the review, the
@@ -86,7 +97,7 @@
 -- Placements: the stored drafts and notes stand on the whole target's span, whatever view is current.
 -- Review tells the tab's Placements that span each time it loads the target, before it reads the span's
 -- files, and draws the panel from what it answers. So when those files cannot be read, Placements is on the
--- new span while t.full is still the one before it (nil on a first open). A span that cannot itself be read
+-- new span while t.full is nil. A span that cannot itself be read
 -- is not told: placements stay on the one before it. The ReviewHandle offers `placed` alone, so nothing else
 -- sets the span; item drifts, their reads and their one warning are Placements' (orchestrator/placements).
 
@@ -148,8 +159,8 @@ local ACTIONS = {
 ---@field contents table<lookout.RepoPath, string[]>
 ---@field commits lookout.LogCommit[]   oldest first
 
----What the pane shows: the file, the span its lines were read over (a narrowed or widened view keeps
----showing the file it had until another is opened), and where the pane's cursor and changes are, in the
+---What the pane shows: the file, the span its lines were read over (another view's until the file of the view
+---just entered is read, or when it cannot be), and where the pane's cursor and changes are, in the
 ---pane's own lines.
 ---@class lookout.review.Shown
 ---@field file lookout.PaneFile
@@ -157,6 +168,7 @@ local ACTIONS = {
 ---@field stops lookout.PaneStop[]
 ---@field line integer   the pane's cursor line as the pane last put it there or Review saw it in a pane key
 ---@field head integer   the buffer holding its head
+---@field base integer?  the split's base buffer
 
 ---Where the tab's target files stand, and so what its panel shows: nothing while they are read (the panel
 ---appears with its files, never claiming a count it has not read), the header alone when they could not
@@ -185,6 +197,11 @@ local ACTIONS = {
 ---@field lines lookout.PanelLine[]
 ---@field attached table<integer, lookout.review.Attached>
 ---@field shown lookout.review.Shown?
+---@field opening { path: lookout.RepoPath, line: integer? }?   the file being read for the pane, over the one `shown`
+---@field was_shown lookout.RepoPath?                      the file the pane had before it was emptied
+---@field editing table<lookout.RepoPath, { next: lookout.BufferSnapshot? }>  a branch review's files whose edit is
+---                                                       being taken, each with the latest made since
+---@field recording lookout.Sha?                          the head whose record is out
 ---@field placed lookout.PlacedItems                      as the Placements last answered: what the panel lists
 ---@field items { fn: fun(action: lookout.PanelAction) }[]
 ---@field seq lookout.review.Claims
@@ -469,17 +486,17 @@ end
 ---@param path lookout.RepoPath
 ---@param root string?
 ---@param sha lookout.Sha
----@param base_sha lookout.Sha   the commit `base` was read at
+---@param from { sha: lookout.Sha, path: lookout.RepoPath }   the commit `base` was read at, and the file's path there
 ---@param base string[]
 ---@param head string[]
 ---@param deleted boolean        the head lacks the file: `head` is empty
 ---@return lookout.PaneFile
-local function pane_file(path, root, sha, base_sha, base, head, deleted)
-  local render = inline.render(base, head)
+local function pane_file(path, root, sha, from, base, head, deleted)
+  local both = { path = path, base = from.sha, base_path = from.path, lines = head, base_lines = base, render = inline.render(base, head) }
   if root then
-    return { kind = "worktree", path = path, abs = root .. "/" .. path, base = base_sha, lines = head, base_lines = base, render = render }
+    return vim.tbl_extend("error", both, { kind = "worktree", abs = root .. "/" .. path })
   end
-  return { kind = "object", path = path, sha = sha, deleted = deleted, base = base_sha, lines = head, base_lines = base, render = render }
+  return vim.tbl_extend("error", both, { kind = "object", sha = sha, deleted = deleted })
 end
 
 ---A shown working-tree file with its head now `head`: the same real file (its own path under its own
@@ -489,6 +506,12 @@ end
 ---@return lookout.PaneFile
 local function rerendered(file, head)
   return vim.tbl_extend("force", file, { lines = head, render = inline.render(file.base_lines, head) })
+end
+
+---@param path lookout.RepoPath
+---@return string
+local function not_in_worktree(path)
+  return ("lookout: %s is not in the working tree"):format(text.single_line(text.sanitize(path)))
 end
 
 ---The open PRs could not be read, so `:Review` alone cannot know my branch's: what it reviews instead may
@@ -1012,7 +1035,7 @@ function M.new(deps, ports)
     elseif not shown then
       return -- the tab is gone
     end
-    t.shown = { file = file, span = span, line = shown.line, stops = shown.stops, head = shown.head }
+    t.shown = { file = file, span = span, line = shown.line, stops = shown.stops, head = shown.head, base = shown.base }
     attach(t, shown.head, file.kind)
     attach(t, shown.base, "object")
   end
@@ -1051,8 +1074,26 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@return integer claim
   local function claim_pane(t)
-    t.seq.show = t.seq.show + 1
+    t.seq.show, t.opening = t.seq.show + 1, nil
     return t.seq.show
+  end
+
+  ---The file the pane is on: the one being read for it, else the one it shows, else the one it had.
+  ---@param t lookout.review.Tab
+  ---@return lookout.RepoPath?
+  local function pane_path(t)
+    return t.opening and t.opening.path or t.shown and t.shown.file.path or t.was_shown
+  end
+
+  ---Leaves the pane without a file, also of one still being read for it; `pane_path` remembers which it was on.
+  ---@param t lookout.review.Tab
+  local function empty_pane(t)
+    t.was_shown = pane_path(t)
+    claim_pane(t)
+    if t.shown then
+      t.shown = nil
+      view.clear_pane(t.page)
+    end
   end
 
   ---Shows `path` of the current view in the pane, at `line`. `claim` is the show a dispatch claimed when
@@ -1072,14 +1113,30 @@ function M.new(deps, ports)
       return -- a later file was asked for
     end
     local root = entry.status ~= "D" and worktree_root(t) or nil -- of the view its lines are read in
+    t.opening = { path = path, line = line }
     local got = read_lines(t, entry)
     if claim ~= t.seq.show then
       return -- a later file was asked for
-    elseif not got.ok then
+    end
+    t.opening = nil
+    if not got.ok then
       return report(got.error)
     end
     local read = got.value
-    present(t, pane_file(path, root, read.span.head or read.span.base, read.span.base, read.base, read.head, entry.status == "D"), read.span, line)
+    local from = { sha = read.span.base, path = entry.old_path or path }
+    present(t, pane_file(path, root, read.span.head or read.span.base, from, read.base, read.head, entry.status == "D"), read.span, line)
+  end
+
+  ---The pane on the view the tab is in: the file it is on, as that view has it, else the view's first; a view
+  ---with no file to open empties it. A file that cannot be read is said, and leaves the pane as it was.
+  ---@param t lookout.review.Tab
+  local function follow_view(t)
+    local path = review_core.file_in_view(t.review, pane_path(t))
+    if path then
+      show_path(t, path)
+    else
+      empty_pane(t)
+    end
   end
 
   ---What a view shows: the span its diffs run between, its files and the diff of each.
@@ -1140,6 +1197,24 @@ function M.new(deps, ports)
     })
   end
 
+  ---The reviewed head of the tab's open PR read against its loaded head; a failure is said, and leaves it unread.
+  ---Nothing is taken when `gone` says the answer came too late.
+  ---@param t lookout.review.Tab
+  ---@param gone fun(): boolean
+  local function read_reviewed(t, gone)
+    local pr = t.review.target.pr
+    local ref = async.await(function(cb)
+      reviewed:read(pr.number, pr.head_oid, cb)
+    end)
+    if gone() then
+      return
+    elseif ref.ok then
+      t.review = review_core.with_ref(t.review, ref.value)
+    else
+      report(ref.error)
+    end
+  end
+
   ---Reads what the tab's target shows and draws it: the reviewed head (open PRs), the span, the files and
   ---commits, the placements, the first file in panel order (or `at`), then the panel: an empty pane gets
   ---its file before the panel appears, so the panel never shows beside an empty pane. A pane already
@@ -1156,21 +1231,19 @@ function M.new(deps, ports)
     end
     local target = t.review.target
     if target.kind == "open_pr" then
-      local ref = async.await(function(cb)
-        reviewed:read(target.pr.number, target.pr.head_oid, cb)
-      end)
+      read_reviewed(t, overtaken)
       if overtaken() then
         return
-      elseif ref.ok then
-        t.review = review_core.with_ref(t.review, ref.value)
-      else
-        report(ref.error)
       end
     end
-    ---The files cannot be read: said once, and the panel is its header alone.
+    ---The files cannot be read: said once, and the panel is its header alone. What the target before this one
+    ---showed goes with it, the pane's file too: a comment made there would be put on this target.
     local function unreadable(e)
       report(e)
       t.listing = "unreadable"
+      t.handle.target = target
+      t.full, t.span, t.full_files, t.diffs, t.commits = nil, nil, nil, {}, {}
+      empty_pane(t)
       render_panel(t)
     end
     local span = full_span(target)
@@ -1184,6 +1257,7 @@ function M.new(deps, ports)
       return unreadable(placed_on.error)
     end
     t.placements:loaded(placed_on.value)
+    t.handle.target = target -- with the placements: until now the pane, its signs and its comments were the last one's
     local got = read_files(span.value, target.kind ~= "commit" and tip_of(target) or nil)
     if overtaken() then
       return
@@ -1198,16 +1272,16 @@ function M.new(deps, ports)
       return
     end
     t.listing = "read"
-    local first, line = review_core.adjacent_file(t.review, nil, 1), nil
-    if at and find(t.review.files, at.path) then
-      first, line = at.path, at.line
-    end
+    local first = review_core.file_in_view(t.review, at and at.path)
+    local line = at and at.path == first and at.line or nil
     local rebuilt = t.shown ~= nil -- by R (adopt): the pane holds a file, so the panel waits for none
     if rebuilt then
       render_panel(t)
     end
     if first then
       show_path(t, first, line)
+    elseif rebuilt then
+      empty_pane(t) -- the head now loaded changes no file
     end
     if not rebuilt then
       render_panel(t)
@@ -1223,7 +1297,7 @@ function M.new(deps, ports)
   end
 
   ---Takes the target run `ask` resolved (R, :Review worktree), unless a later run's was taken already. The
-  ---same PR at the same state, head and base keeps the review and redraws it, the shown file first (it is
+  ---same PR at the same state, head and base keeps the review and redraws it, the pane's file first (it is
   ---then read from the checkout the panel is about to name); while that target is still being read, its load
   ---goes on and draws it. Another head, base or state (open to merged or closed, or back), or files that
   ---could not be read, is a new Review (its reviewed head read again, AD-20; the panel it had stays until
@@ -1231,21 +1305,24 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@param ask integer
   ---@param fresh lookout.ReviewTarget
+  ---@return boolean taken
   local function adopt(t, ask, fresh)
     if ask < t.seq.adopted then
-      return
+      return false
     end
     t.seq.adopted = ask
-    local old = t.review
-    t.handle.target, t.description = fresh, description_of(fresh)
+    local old, path = t.review, pane_path(t)
+    t.description = description_of(fresh)
     local same = fresh.kind == old.target.kind
       and vim.deep_equal(target_core.side_commits(fresh), target_core.side_commits(old.target))
     if same and t.listing ~= "unreadable" then
       t.review = vim.tbl_extend("force", old, { target = fresh })
-      if t.listing == "read" and t.shown then
-        show_path(t, t.shown.file.path)
+      t.handle.target = fresh
+      if t.listing == "read" and t.shown and path then
+        show_path(t, path, t.opening and t.opening.line)
       end
-      return render_panel(t)
+      render_panel(t)
+      return true
     end
     t.listing = "reading"
     t.review = vim.tbl_extend("force", review_core.new(fresh, {}), {
@@ -1254,37 +1331,73 @@ function M.new(deps, ports)
       expanded = old.expanded,
       generated_expanded = old.generated_expanded,
     })
-    load_target(t, t.shown and { path = t.shown.file.path } or nil)
+    load_target(t, path and { path = path } or nil)
+    return true
   end
 
   -- Effects (AD-25) -------------------------------------------------------------------------------------------
 
   ---Writes the reviewed ref at the loaded head (AD-20). reviewed:record passes its failures to
   ---`background` itself.
-  ---Once per loaded head: nothing when it is recorded already or the target tracks none.
+  ---Once per loaded head: nothing when it is recorded already, its record is out, or the target tracks none. A
+  ---record that failed counts as none, so the next review work makes it again. A ref still unread is read first:
+  ---without what it holds there is nothing to compare and swap, and the ↻ line can appear after all.
   ---@param t lookout.review.Tab
   local function record(t)
-    if not review_core.should_record(t.review) then
+    local pr = t.review.target.pr
+    if not review_core.should_record(t.review) or t.recording == pr.head_oid then
       return
     end
-    local pr, old = t.review.target.pr, review_core.cas_old(t.review)
-    t.review = review_core.recorded(t.review)
-    async.await(function(cb)
-      reviewed:record(pr.number, pr.head_oid, old, cb)
-    end)
+    t.recording = pr.head_oid
+    local function gone()
+      local target = t.review.target
+      return target.kind ~= "open_pr" or target.pr.head_oid ~= pr.head_oid
+    end
+    if t.review.reviewed.ref.kind == "unread" then
+      read_reviewed(t, gone)
+      render_panel(t)
+    end
+    if not gone() and t.review.reviewed.ref.kind ~= "unread" and review_core.should_record(t.review) then
+      local old = review_core.cas_old(t.review)
+      local written = async.await(function(cb)
+        reviewed:record(pr.number, pr.head_oid, old, cb)
+      end)
+      if written.ok and not gone() then
+        t.review = review_core.recorded(t.review)
+      end
+    end
+    if t.recording == pr.head_oid then
+      t.recording = nil
+    end
   end
 
-  ---The line of the version the pane shows that `line` of its real file is, which may have moved on from it.
+  ---What the head buffer of the pane holds now: a real file may have moved on from the version it shows.
+  ---@param shown lookout.review.Shown
+  ---@return string[]
+  local function lines_now(shown)
+    local snap, version = view.snapshot(session:facts().toplevel, shown.head), shown.file.lines
+    return snap and content.of_buffer(snap.lines, version) or version
+  end
+
+  ---The line of the version the pane shows that `line` of its real file is.
   ---@param shown lookout.review.Shown
   ---@param line integer
   ---@return integer
   local function version_line(shown, line)
-    local snap, version = view.snapshot(session:facts().toplevel, shown.head), shown.file.lines
-    return snap and inline.line_in(content.of_buffer(snap.lines, version), version, line) or line
+    return inline.line_in(lines_now(shown), shown.file.lines, line)
+  end
+
+  ---The line of the pane's head buffer that `line` of the version it shows is.
+  ---@param shown lookout.review.Shown
+  ---@param line integer
+  ---@return integer
+  local function buffer_line(shown, line)
+    return shown.file.kind == "worktree" and inline.line_in(shown.file.lines, lines_now(shown), line) or line
   end
 
   ---gF: the cursor's line in the user's working tree, translated through drift from the head the file's
-  ---lines were read at: the shown file's own span (a narrowed view keeps the file it had), else the view's.
+  ---lines were read at: the shown file's own span (the view just entered may still be reading its own), else the
+  ---view's.
   ---Pressed in a real file, `line` is that file's own, which may have moved on from the head: it is the answer
   ---when gF opens that very file, and is taken back to the head's line first when it opens another checkout's.
   ---@param t lookout.review.Tab
@@ -1297,8 +1410,14 @@ function M.new(deps, ports)
     local abs = root .. "/" .. path
     local shown = t.shown and t.shown.file.path == path and t.shown or nil
     local span = shown and shown.span or t.span
+    ---@param at integer
+    local function go(at)
+      if not view.goto_worktree(abs, at) then
+        notify(not_in_worktree(path), WARN)
+      end
+    end
     if not span.head then
-      return view.goto_worktree(abs, line)
+      return go(line)
     end
     local lines = shown and shown.file.lines
     local own ---@type integer?  the line, when gF opens the file it was pressed in
@@ -1324,9 +1443,9 @@ function M.new(deps, ports)
     end
     local changed = diff.value[1]
     if changed and changed.status == "D" then
-      return notify(("lookout: %s is not in the working tree"):format(text.single_line(text.sanitize(path))), WARN)
+      return notify(not_in_worktree(path), WARN)
     end
-    view.goto_worktree(abs, own or inline.line_in(lines, review_core.apply_diff(lines, changed), line))
+    go(own or inline.line_in(lines, review_core.apply_diff(lines, changed), line))
   end
 
   ---What an interdiff view shows: Interdiff's diffs, and the target's files they change (changed_since).
@@ -1351,6 +1470,19 @@ function M.new(deps, ports)
     return result.ok({ span = span, files = changed_since(t.full_files.files, diffs), diffs = diffs })
   end
 
+  ---`target` in the checkout the tab is reviewed in, which `:Review worktree` may change while git is read.
+  ---@param t lookout.review.Tab
+  ---@param target lookout.ReviewTarget
+  ---@return lookout.Result  Result<lookout.ReviewTarget>
+  local function in_checkout_of(t, target)
+    local root = private_root(t.review.target)
+    local moded = with_checkout(target, root)
+    if root == private_root(t.review.target) then
+      return moded
+    end
+    return in_checkout_of(t, target)
+  end
+
   ---The PR of the tab as GitHub has it now, in the checkout it is reviewed in; a failure is said once.
   ---@param t lookout.review.Tab
   ---@return lookout.ReviewTarget?
@@ -1358,7 +1490,7 @@ function M.new(deps, ports)
     local again = resolve({ kind = "pr", number = t.review.target.pr.number })
     if again.ok then
       release(again.value) -- the tab keeps the one pin it holds
-      again = with_checkout(again.value, private_root(t.review.target))
+      again = in_checkout_of(t, again.value)
     end
     if again.ok then
       return again.value
@@ -1423,6 +1555,7 @@ function M.new(deps, ports)
         return read_interdiff(t, e.view.baseline, e.paths)
       end)
     end,
+    follow_view = follow_view,
     goto_worktree = function(t, e, _, ctx)
       goto_worktree(t, e.path, e.line, ctx.buf_kind)
     end,
@@ -1440,23 +1573,90 @@ function M.new(deps, ports)
     end,
   }
 
-  ---gx: the URL of the panel line, at the view's head, or of the file line under the cursor, at the commit the
-  ---pane's file was read at (a narrowed view keeps the file it had). In a real file that is the line of that
-  ---commit the cursor's line is, wherever local commits and unsaved edits moved it.
+  ---The page of a working-tree file of a branch review: the file at the branch's last commit, at the line there that
+  ---`line` of `now` is, wherever uncommitted edits moved it. Nil when it cannot be told, which is said: a read that
+  ---failed, or a file that commit does not have.
+  ---@param t lookout.review.Tab
+  ---@param path lookout.RepoPath
+  ---@param now string[]   the file's lines as I have them
+  ---@param line integer
+  ---@return string?
+  local function committed_url(t, path, now, line)
+    local r, tip = session:facts().github.repo, tip_of(t.review.target)
+    local entry = find(t.full_files and t.full_files.files or {}, path)
+    local wanted = need.oids({ tip })
+    if not wanted.ok then
+      return report(wanted.error)
+    end
+    local reads = objects:reads(wanted.value)
+    local diff = async.await(function(cb)
+      reads.diff(tip, nil, { path, entry and entry.old_path }, 0, cb) -- both paths, or git shows a rename as added
+    end)
+    if not diff.ok then
+      return report(diff.error)
+    end
+    local changed = by_path(diff.value)[path]
+    if changed and changed.status == "A" then
+      return notify(("lookout: %s is in no commit yet, so GitHub has no page for it"):format(text.single_line(text.sanitize(path))), WARN)
+    end
+    local at_tip = changed and changed.old_path or path
+    if changed and changed.binary then
+      return urls.blob(r, tip, at_tip)
+    end
+    local lines = async.await(function(cb)
+      reads.show(tip, at_tip, cb)
+    end)
+    if not lines.ok then
+      return report(lines.error)
+    end
+    return urls.blob(r, tip, at_tip, inline.line_in(content.of_buffer(now, lines.value), lines.value, line))
+  end
+
+  ---The page of the file line under the cursor in the pane: at the commit the pane's file was read at (the view just
+  ---entered may still be reading its own), in a real file at the line of that commit the cursor's is, wherever local
+  ---commits and unsaved edits moved it. In the split's base window, and for a file the head lacks, the base's page.
+  ---@param t lookout.review.Tab
+  ---@param shown lookout.review.Shown
+  ---@param ctx lookout.ReviewKeyCtx
+  ---@param base_line integer?   the base's line, when that is where gx was pressed
+  ---@return string?
+  local function pane_url(t, shown, ctx, base_line)
+    local r, file, head = session:facts().github.repo, shown.file, shown.span.head
+    if base_line or file.deleted then
+      return urls.blob(r, file.base, file.base_path, base_line)
+    elseif not head then
+      local snap = view.snapshot(t.review.target.root, shown.head)
+      return committed_url(t, file.path, snap and snap.lines or file.lines, ctx.line)
+    end
+    return urls.blob(r, head, file.path, ctx.buf_kind == "worktree" and version_line(shown, ctx.line) or ctx.line)
+  end
+
+  ---The page of a file or hunk line of the panel, at the view's head; the base's for a file the head lacks.
+  ---@param t lookout.review.Tab
+  ---@param path lookout.RepoPath
+  ---@param line integer?
+  ---@return string?
+  local function listed_url(t, path, line)
+    local r, entry, span = session:facts().github.repo, find(t.review.files, path), t.span
+    if not (entry and span) then
+      return nil -- a line of a panel whose files are gone
+    elseif entry.status == "D" then
+      return urls.blob(r, span.base, path)
+    elseif not span.head then
+      return committed_url(t, path, t.full_files and t.full_files.contents[path] or {}, line or 1)
+    end
+    return urls.blob(r, span.head, path, line)
+  end
+
+  ---gx: the page of the pane's or the panel's line.
   ---@param t lookout.review.Tab
   ---@param ctx lookout.ReviewKeyCtx
-  local function browse(t, ctx)
+  ---@param base_line integer?   the line pressed on in the split's base window
+  local function browse(t, ctx, base_line)
     local r, target = session:facts().github.repo, t.review.target
-    local at = t.span and t.span.head or tip_of(target)
     local shown, url = t.shown, nil
     if ctx.buf_kind ~= "panel" then
-      if shown then
-        local head, line = shown.span.head, ctx.line
-        if head and ctx.buf_kind == "worktree" then
-          line = version_line(shown, line)
-        end
-        url = urls.blob(r, head or tip_of(target), shown.file.path, line)
-      end
+      url = shown and pane_url(t, shown, ctx, base_line)
     else
       local a = ctx.action
       if a == nil then
@@ -1464,9 +1664,9 @@ function M.new(deps, ports)
       elseif a.kind == "commit" then
         url = urls.commit(r, a.sha)
       elseif a.kind == "file" then
-        url = urls.blob(r, at, a.path)
+        url = listed_url(t, a.path)
       elseif a.kind == "hunk" then
-        url = urls.blob(r, at, a.path, a.line)
+        url = listed_url(t, a.path, a.line)
       elseif a.kind == "thread" then
         for _, th in ipairs(t.state:threads()) do
           if th.id == a.id then
@@ -1521,6 +1721,7 @@ function M.new(deps, ports)
       placed = { drafts = {}, notes = {} },
       listing = "reading",
       items = {},
+      editing = {},
       seq = { target = 0, view = 0, show = 0, asked = 0, adopted = 0 },
     }
     t.placements = deps.placements({
@@ -1711,11 +1912,19 @@ function M.new(deps, ports)
       if not made.ok then
         return report(made.error)
       end
-      local moded = with_checkout(t.review.target, made.value.root)
-      if not moded.ok then
-        return report(moded.error)
+      local taken = false
+      while not taken do
+        if t.review.target.kind ~= "open_pr" then
+          checkouts:release(pr.number, function() end)
+          return notify(("lookout: PR #%d is no longer open, so it stays out of a private checkout"):format(pr.number), WARN)
+        end
+        local moded = with_checkout(t.review.target, made.value.root)
+        if not moded.ok then
+          return report(moded.error)
+        end
+        taken = adopt(t, ask, moded.value)
+        ask = t.seq.adopted -- an R asked later was taken meanwhile: the checkout is for what it brought
       end
-      adopt(t, ask, moded.value)
     end, async.surface)
   end
 
@@ -1735,12 +1944,21 @@ function M.new(deps, ports)
       return
     end
     local in_pane = ctx.buf_kind == "object" or ctx.buf_kind == "worktree"
+    local base_line ---@type integer?  where it was pressed in the split's base window: from here on, the head's line
     if in_pane and t.shown then
-      t.shown = vim.tbl_extend("force", t.shown, { line = ctx.line })
+      local file, at = t.shown.file, ctx.line
+      if t.shown.base and ctx.bufnr == t.shown.base then
+        base_line = ctx.line
+        ctx = vim.tbl_extend("force", ctx, { line = inline.line_in(file.base_lines, file.lines, base_line) })
+        at = buffer_line(t.shown, ctx.line)
+      end
+      t.shown = vim.tbl_extend("force", t.shown, { line = at })
     end
     local panel = ctx.buf_kind == "panel" and ctx.action or nil
     if action == "browse" or (action == "open" and panel and panel.kind == "target") then
-      return browse(t, ctx)
+      return async.view(t.live, function()
+        browse(t, ctx, base_line)
+      end, async.surface)
     end
     local d = review_core.decide(t.review, doc_of(t), action, {
       line = ctx.line,
@@ -1754,6 +1972,7 @@ function M.new(deps, ports)
       return
     end
     local shown_again = action == "open" and panel and panel.kind == "file" and t.shown and t.shown.file.path == panel.path
+      and t.shown.span == t.span -- else its stops are lines of the view it was opened in
     local effects = shown_again and to_next_change(d.effects, t.shown) or d.effects
     local opens, redraws = opening(effects)
     local claim ---@type integer?
@@ -1802,10 +2021,11 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@param snap lookout.BufferSnapshot
   local function branch_changed(t, snap)
-    if not t.full_files then
+    local loaded = t.full_files
+    if not loaded then
       return -- the branch's files never loaded: no file of it is shown
     end
-    local was, known = t.full_files.diffs[snap.path], t.full_files.contents[snap.path]
+    local was, known, entry = loaded.diffs[snap.path], loaded.contents[snap.path], find(loaded.files, snap.path)
     local file = was and was.binary and { kind = "binary", content = known }
       or { kind = "file", content = content.of_buffer(snap.lines, known) }
     local got = async.all({
@@ -1813,7 +2033,8 @@ function M.new(deps, ports)
         if file.kind == "binary" then
           return cb(result.ok({ diff = was, changes = {} }))
         end
-        deps.branch:on_change(t.review.target, snap, doc_of(t), cb)
+        local edit = { path = snap.path, base_path = entry and entry.old_path or snap.path, was = known, now = snap.lines }
+        deps.branch:on_change(t.review.target, edit, doc_of(t), cb)
       end,
       function(cb)
         hash_now(t.review.target.root, snap.path, file, cb)
@@ -1851,6 +2072,33 @@ function M.new(deps, ports)
     end
   end
 
+  ---Takes the edit `snap` holds once the earlier one of its file, still being read, is taken: that one's
+  ---relocations are what this one's start from. A later edit takes the place of one still waiting.
+  ---@param t lookout.review.Tab
+  ---@param snap lookout.BufferSnapshot
+  local function take_edit(t, snap)
+    local path = assert(snap.path, "review: an edit is of a file of the working tree")
+    local running = t.editing[path]
+    if running then
+      running.next = snap
+      return
+    end
+    running = {}
+    t.editing[path] = running
+    async.view(t.live, function()
+      local at = snap ---@type lookout.BufferSnapshot?
+      while at do
+        running.next = nil
+        branch_changed(t, at)
+        at = running.next
+      end
+      t.editing[path] = nil
+    end, function(raised)
+      t.editing[path] = nil
+      async.surface(raised)
+    end)
+  end
+
   function self:buf_changed(bufnr)
     if not deps.branch then
       return
@@ -1861,9 +2109,7 @@ function M.new(deps, ports)
       if target.kind == "branch" and a and a.buf_kind == "worktree" then
         local snap = view.snapshot(target.root, bufnr)
         if snap and snap.path then
-          async.view(t.live, function()
-            branch_changed(t, snap)
-          end, async.surface)
+          take_edit(t, snap)
         end
       end
     end

@@ -202,13 +202,13 @@ local function in_path_order(files)
 end
 
 ---The only constructor: the full view, inline, every section at its default, and the reviewed head
----tracked iff the target is an open PR. A tracked head starts at `none` until reviewed:read answers
+---tracked iff the target is an open PR. A tracked head is `unread` until reviewed:read answers
 ---(with_ref).
 ---@param target lookout.ReviewTarget
 ---@param files lookout.FileEntry[]
 ---@return lookout.Review
 function M.new(target, files)
-  local reviewed = kind_of(target).tracks and { kind = "tracked", ref = { kind = "none" }, recorded = false }
+  local reviewed = kind_of(target).tracks and { kind = "tracked", ref = { kind = "unread" }, recorded = false }
     or { kind = "untracked" }
   return {
     target = target,
@@ -225,7 +225,7 @@ end
 ---`r`'s tracked head, or a caller defect naming what asked for it.
 ---@param r lookout.Review
 ---@param what string
----@return { kind: "tracked", ref: lookout.ReviewedRef, recorded: boolean }
+---@return { kind: "tracked", ref: lookout.ReviewedRef | { kind: "unread" }, recorded: boolean }
 local function tracked(r, what)
   if r.reviewed.kind ~= "tracked" then
     error(("%s: a %s review is untracked: only an open PR has a reviewed head"):format(what, r.target.kind), 3)
@@ -248,14 +248,15 @@ function M.with_ref(r, ref)
 end
 
 ---The tab recorded at its loaded head: <Space>'s record_reviewed effect, once its mark is saved, and
----Review:note_review_work both take this step when should_record holds, so the head is recorded once.
+---Review:note_review_work both take this step once the record they made while should_record held was answered, so
+---the head is recorded once and a record that failed is made again by the next review work.
 ---@param r lookout.Review
 ---@return lookout.Review
 function M.recorded(r)
   return with(r, { reviewed = with(tracked(r, "recorded"), { recorded = true }) })
 end
 
----Whether review work now records the head: tracked, not yet recorded at this head, the ref not at it.
+---Whether review work now records the head: tracked, not yet recorded at this head, the ref not known to be at it.
 ---@param r lookout.Review
 ---@return boolean
 function M.should_record(r)
@@ -264,12 +265,15 @@ function M.should_record(r)
 end
 
 ---The compare-and-swap's old value for reviewed:record: nil (the zero OID) when there is no ref, the
----reviewed head when it is behind, the loaded head when it is there already.
+---reviewed head when it is behind, the loaded head when it is there already. Refuses a ref that is unread: what
+---it holds is not known.
 ---@param r lookout.Review
 ---@return lookout.Sha?
 function M.cas_old(r)
   local ref = tracked(r, "cas_old").ref
-  if ref.kind == "behind" then
+  if ref.kind == "unread" then
+    error("cas_old: the reviewed ref was not read", 2)
+  elseif ref.kind == "behind" then
     return ref.baseline.reviewed
   elseif ref.kind == "at_head" then
     return kind_of(r.target).head(r.target)
@@ -509,6 +513,14 @@ local function index_of(files, path)
   return nil
 end
 
+---@param r lookout.Review
+---@param path lookout.RepoPath?
+---@return lookout.FileEntry?
+local function entry_of(r, path)
+  local i = index_of(r.files, path)
+  return i and r.files[i]
+end
+
 ---The first file after `from` in panel order that is not viewed (a file changed since viewed counts),
 ---wrapping around; never `from` itself. Without `from`, or from a file outside the order, the search
 ---starts at the first file.
@@ -544,6 +556,15 @@ function M.adjacent_file(r, from, dir)
     f = order[dir == 1 and 1 or #order]
   end
   return f and f.path
+end
+
+---The file the pane shows in the current view when it had, or was asked for, `path`: that one while the view
+---lists it, else the first in panel order; nil when there is none to open.
+---@param r lookout.Review
+---@param path lookout.RepoPath?
+---@return lookout.RepoPath?
+function M.file_in_view(r, path)
+  return entry_of(r, path) and path or M.adjacent_file(r, nil, 1)
 end
 
 -- Summary and header (FR-038, AD-19) ---------------------------------------------------------------------
@@ -589,6 +610,13 @@ end
 
 local RENDER_PANEL = { kind = "render", what = "panel" }
 
+---@param r lookout.Review
+---@param reading lookout.ReviewEffect   the one that reads another view's files
+---@return lookout.Decision
+local function enter(r, reading)
+  return decision(r, { reading, RENDER_PANEL, { kind = "follow_view" } })
+end
+
 ---@param path lookout.RepoPath
 ---@param line integer?
 ---@return lookout.ReviewEffect
@@ -602,14 +630,6 @@ end
 ---@return lookout.Decision
 local function open_path(r, path)
   return decision(r, path and { open_file(path) } or nil)
-end
-
----@param r lookout.Review
----@param path lookout.RepoPath?
----@return lookout.FileEntry?
-local function entry_of(r, path)
-  local i = index_of(r.files, path)
-  return i and r.files[i]
 end
 
 ---The file and line under the cursor: a hunk line's, a file line's (its top), else the pane's.
@@ -631,7 +651,7 @@ end
 ---@param view lookout.ReviewView
 ---@return lookout.Decision
 local function load_view(r, view)
-  return decision(r, { { kind = "load_files", view = view }, RENDER_PANEL })
+  return enter(r, { kind = "load_files", view = view })
 end
 
 ---The view a key acts on: the one an earlier key asked for while its files are still read, else the
@@ -660,7 +680,7 @@ local function enter_interdiff(r, ctx)
     paths[#paths + 1] = f.old_path
   end
   local view = { kind = "interdiff", baseline = reviewed.ref.baseline }
-  return decision(r, { { kind = "interdiff", view = view, paths = paths }, RENDER_PANEL })
+  return enter(r, { kind = "interdiff", view = view, paths = paths })
 end
 
 ---@param r lookout.Review

@@ -13,8 +13,10 @@
 -- A buffer belongs to every review tab that attached it: a real worktree file can show in two, and so can an
 -- object buffer, also in tabs of two Sessions (two worktrees of one repository, ADR-0032). Its maps are the
 -- buffer's, whoever set them, so what each buffer carries is kept once for all ports (`attached`), and each
--- claim names the port that made it. The maps follow the latest attach, and a press runs for the tab it is
--- pressed in, through that tab's port. `detach` removes a tab's claim, and the maps go with the last claim.
+-- claim names the port that made it. The maps are those of the tab the buffer is used in, as its window is
+-- entered: in a tab with no claim on it (the user's own window on a reviewed file) the buffer has none, and
+-- every key there is the user's. Shown nowhere current, it has the latest attach's. A press runs for the tab it
+-- is pressed in, through that tab's port. `detach` removes a tab's claim, and the maps go with the last claim.
 -- Closing the tabpage drops that tab's claims here (TabClosed); a review that ends while its tabpage stays open detaches each buffer it attached itself
 -- (Review:close does), or the maps on a real worktree file outlive it. A wiped buffer is forgotten. A
 -- buffer-local map the user set over one of lookout's lhs is left alone: detach does not delete it, and
@@ -60,10 +62,11 @@ local FILE_KINDS = { object = true, worktree = true }
 ---@field lhs string
 ---@field fn fun()
 
----An attached buffer: its claims (latest last; the maps follow it), its maps, the lhs the user took over
+---An attached buffer: its claims (latest last), the one its maps are of, its maps, the lhs the user took over
 ---and its BufWipeout autocmd.
 ---@class lookout.review_keys.Attached
 ---@field claims lookout.review_keys.Claim[]
+---@field mapped lookout.review_keys.Claim?   nil: none, in a tab that does not review it
 ---@field maps lookout.review_keys.Map[]
 ---@field taken table<string, true>   mode and lhs where the user set a buffer-local map over lookout's
 ---@field on_wipe integer
@@ -133,30 +136,41 @@ local function without(claims, tab)
   end, claims)
 end
 
----The claim a press in `entry`'s buffer runs for: the current tab's, else the latest.
+---The current tab's claim on `entry`'s buffer: the one a press runs for.
 ---@param entry lookout.review_keys.Attached
----@return lookout.review_keys.Claim
-local function claim_pressed(entry)
+---@return lookout.review_keys.Claim?
+local function claim_here(entry)
   local here = vim.api.nvim_get_current_tabpage()
-  for _, c in ipairs(entry.claims) do
-    if c.tab == here then
-      return c
-    end
+  return vim.iter(entry.claims):find(function(c)
+    return c.tab == here
+  end)
+end
+
+---The claim `bufnr`'s maps follow: in the current window the current tab's, nil when it has none; elsewhere the
+---current tab's, else the latest.
+---@param bufnr integer
+---@param entry lookout.review_keys.Attached
+---@return lookout.review_keys.Claim?
+local function claim_mapped(bufnr, entry)
+  local here = claim_here(entry)
+  if here or bufnr == vim.api.nvim_get_current_buf() then
+    return here
   end
   return entry.claims[#entry.claims]
 end
 
----Runs a press in `bufnr` for the tab it is made in. That tab's port may have no handler for `id` when the
----maps are another port's.
+---Runs a press in `bufnr` for the tab it is made in: none when an autocommand was held back, so that the maps
+---are still another tab's. That tab's port may have no handler for `id` when the maps are another port's.
 ---@param bufnr integer
 ---@param id lookout.ReviewActionId
 local function press(bufnr, id)
-  local c = claim_pressed(attached[bufnr])
-  local handler = c.port.handlers[id]
-  if handler then
+  local c = claim_here(attached[bufnr])
+  local handler = c and c.port.handlers[id]
+  if c and handler then
     local line = vim.api.nvim_win_get_cursor(0)[1]
     handler({
       tab = c.tab,
+      bufnr = bufnr,
       buf_kind = c.buf_kind,
       line = line,
       action = c.buf_kind == "panel" and c.port.deps.panel_action(c.tab, line) or nil,
@@ -168,23 +182,27 @@ end
 ---@param bufnr integer
 ---@param id lookout.ReviewActionId
 local function press_ranged(bufnr, id)
-  local c = claim_pressed(attached[bufnr])
+  local c = claim_here(attached[bufnr])
   local a, b = vim.fn.line("v"), vim.fn.line(".") -- read while Visual mode still marks the selection
   vim.cmd("normal! \27")
-  local handler = c.port.ranged[id]
-  if handler then
+  local handler = c and c.port.ranged[id]
+  if c and handler then
     local range = { first = math.min(a, b), last = math.max(a, b) }
-    handler({ tab = c.tab, buf_kind = c.buf_kind, line = range.first }, range)
+    handler({ tab = c.tab, bufnr = bufnr, buf_kind = c.buf_kind, line = range.first }, range)
   end
 end
 
----Maps, in place of the buffer's earlier maps, every handled action of the latest claim's port and buffer
----kind that applies to its target, except at an lhs the user took over.
+---Maps, in place of the buffer's earlier maps, every handled action of the port and buffer kind of the claim the
+---maps follow (claim_mapped) that applies to its target, except at an lhs the user took over. None without one.
 ---@param bufnr integer
 ---@param entry lookout.review_keys.Attached
 local function map(bufnr, entry)
   unmap(bufnr, entry)
-  local c = entry.claims[#entry.claims]
+  local c = claim_mapped(bufnr, entry)
+  entry.mapped = c
+  if not c then
+    return
+  end
   local function bind(mode, r, run)
     if users(bufnr, entry, mode, r.lhs) then
       return
@@ -207,7 +225,7 @@ local function map(bufnr, entry)
   end
 end
 
----After the buffer's claims changed: maps for the latest claim, or, with none left, no maps and the
+---After the buffer's claims changed: its maps anew, or, with no claim left, no maps and the
 ---buffer forgotten.
 ---@param bufnr integer
 ---@param entry lookout.review_keys.Attached
@@ -220,6 +238,18 @@ local function settle(bufnr, entry)
   vim.api.nvim_del_autocmd(entry.on_wipe)
   attached[bufnr] = nil
 end
+
+-- WinEnter too: going to another tab whose current window shows the same buffer enters no buffer.
+vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, {
+  group = group,
+  callback = function()
+    local bufnr = vim.api.nvim_get_current_buf()
+    local entry = attached[bufnr]
+    if entry and claim_mapped(bufnr, entry) ~= entry.mapped then
+      map(bufnr, entry)
+    end
+  end,
+})
 
 vim.api.nvim_create_autocmd("TabClosed", {
   group = group,
@@ -258,7 +288,7 @@ function M.new(deps)
     end
     kept[id] = handler
     for bufnr, entry in pairs(attached) do
-      if entry.claims[#entry.claims].port == self then
+      if entry.mapped and entry.mapped.port == self then
         map(bufnr, entry)
       end
     end

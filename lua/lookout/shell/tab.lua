@@ -264,6 +264,16 @@ function M.panel(page)
   return find_panel(page)
 end
 
+---Shows an empty scratch buffer in `win`, a pane's, wiped once a file replaces it. The buffer it showed is hidden,
+---never abandoned with unsaved changes.
+---@param win integer
+function M.empty(win)
+  local placeholder = safe_buf.create({ kind = "scratch" }).bufnr
+  vim.api.nvim_win_call(win, function()
+    vim.cmd(("hide buffer %d"):format(placeholder))
+  end)
+end
+
 ---The pane's window: the tab's rightmost window beside the panel; when the pane is split, the bottom
 ---window of the rightmost column. When the user closed it, an empty pane is opened right of the panel
 ---again (raising, with no buffer left behind, if Neovim refuses the split). Nil when the tab is gone or

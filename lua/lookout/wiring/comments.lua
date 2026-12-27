@@ -21,8 +21,8 @@
 --   K (thread_peek)            the threads on the line, else the LSP hover; in a tab whose pane shows no
 --                              file, the hover
 --   s (submit), y (copy_notes) the tab's submission and local notes
--- A comment key in a tab whose pane shows no file does nothing. The panel's thread and draft lines are
--- Comments' own (attach subscribes them).
+-- A comment key in a tab whose pane shows no file (its window closed, or none read) says so. The panel's
+-- thread and draft lines are Comments' own (attach subscribes them).
 
 local Comments = require("lookout.orchestrator.comments")
 local threads = require("lookout.core.threads")
@@ -91,7 +91,7 @@ function M.attach(deps)
     local function compose(id, tab, range)
       local place = parts.pane.place(tab)
       if not place then
-        return
+        return deps.notify("lookout: the review shows no file to comment on: open one from the panel first", vim.log.levels.WARN)
       elseif id == "suggest" and place.side == "LEFT" then
         return deps.notify("lookout: a suggestion changes the head's lines: press S on the head's side", vim.log.levels.WARN)
       end

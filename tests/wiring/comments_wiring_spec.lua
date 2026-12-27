@@ -146,7 +146,7 @@ describe("comments wiring: the comment keys", function()
     eq(false, rw.in_float(), "no composer")
   end)
 
-  case("AS-047: c, S and C in a tab whose pane shows no file do nothing: no composer, no message, no draft", function()
+  case("AS-047: c, S and C in a tab whose pane shows no file say so: no composer, no draft", function()
     local w = start()
     open_fileless(w)
     local _, pane_buf = rw.pane()
@@ -159,7 +159,8 @@ describe("comments wiring: the comment keys", function()
       settle(150)
       eq(false, rw.in_float(), key .. " opened no composer")
     end
-    eq({}, messages())
+    local why = "lookout: the review shows no file to comment on: open one from the panel first"
+    eq({ why, why, why }, messages())
     eq({}, cw.drafts(w), "no draft stored")
   end)
 

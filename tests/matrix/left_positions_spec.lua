@@ -309,10 +309,8 @@ for _, view in ipairs(VIEWS) do
 
     it("FR-024: in " .. view.name .. ", c on the base side and s position and post LEFT drafts from the merge base", function()
       local pr = open_with_drafts()
-      enter(view)
-      local s = split_after(C1_AUTH, C2_AUTH, function() -- the view's own base side is C1's file
-        rw.focus_file(AUTH)
-        press("<CR>")
+      local s = split_after(C1_AUTH, C2_AUTH, function() -- the pane follows: the view's own base side is C1's file
+        enter(view)
       end)
       settle()
 

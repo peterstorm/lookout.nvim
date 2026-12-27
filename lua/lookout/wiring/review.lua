@@ -184,10 +184,21 @@ function M.attach(deps)
         end
         return bufs
       end,
+      clear_pane = function(tab)
+        pane:clear(tab)
+        local t = tabs[tab]
+        if t then
+          tabs[tab] = { review = t.review }
+        end
+      end,
       goto_worktree = function(abs, line)
+        if not (vim.fn.filereadable(abs) == 1 or vim.fn.bufloaded(abs) == 1) then
+          return false -- :tabedit would show an empty buffer, to be written as a new file
+        end
         vim.api.nvim_cmd({ cmd = "tabedit", args = { abs }, magic = { file = false } }, {})
         local last = vim.api.nvim_buf_line_count(0)
         vim.api.nvim_win_set_cursor(0, { math.max(1, math.min(line, last)), 0 })
+        return true
       end,
       panel_buf = function(tab)
         return select(2, tab_view.panel(tab))

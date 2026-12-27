@@ -1278,7 +1278,7 @@ local DIRECT = {
     read = function(w, cb)
       local target = { kind = "branch", head = { kind = "branch", name = "topic", oid = w.base }, base_branch = "main", merge_base = w.head, root = w.r.dir }
       local doc = require("lookout.core.review_doc").empty({ kind = "branch", branch = "topic" })
-      require("lookout.orchestrator.branch_review").new(w.session:objects()):on_change(target, { bufnr = 2001, path = FILE, lines = { "one", "two", "three" } }, doc, cb)
+      require("lookout.orchestrator.branch_review").new(w.session:objects()):on_change(target, { path = FILE, base_path = FILE, now = { "one", "two", "three" } }, doc, cb)
     end,
     answers = function(_, v)
       eq({ FILE, "M", 1 }, { v.diff.path, v.diff.status, #v.diff.hunks }, "the buffer's diff from the merge base")

@@ -4,7 +4,8 @@
 -- it fires, the statusline of the current tab, the checks highlight groups defined again on ColorScheme,
 -- the tab-scoped :Review commands (worktree, close) acting on the review that owns the current tab (and
 -- answering one line in a tab that holds none), a review tab closed with :tabclose ending its review, gF
--- opening a new tab, FocusGained reloading the review document, the buf_changed slot reaching a branch
+-- opening a new tab (and none for a file that is gone), gF and gx from the split's base window and gx in a branch
+-- review, the pane emptied when a pushed head cannot be read, lookout's keys staying in the review's tab, FocusGained reloading the review document, the buf_changed slot reaching a branch
 -- review, :Review pick and the default target waiting for the index (and what the latter opens when it cannot
 -- be read), the marks on a real file that moved on from the PR's head, private checkouts cleaned up on the
 -- Session's refresh (whatever first met the Session) and the ones kept listed through health_deps,
@@ -30,6 +31,15 @@ local review, press, wait_for, settle, fire, messages =
   driver.review, driver.press, driver.wait_for, driver.settle, driver.fire, driver.messages
 
 -- The world ----------------------------------------------------------------------------------------------------
+
+---A checked-out branch without a PR whose one commit changes line 3 of src/user.lua (start's `before`).
+---@param w review_world.World
+local function on_topic(w)
+  w.repo:git({ "checkout", "-q", "-b", "topic" })
+  local lines = rw.lines("base", "src/user.lua")
+  lines[3] = "local u3 = 33"
+  w.repo:commit({ ["src/user.lua"] = rw.text(lines) }, "topic change")
+end
 
 ---@param opts review_driver.StartOpts?   before, checkout, serve
 ---@return review_world.World
@@ -428,6 +438,130 @@ describe("review wiring: gF", function()
     end, rw.layout())
     eq(layout, kept, "the review tab and the user's tabs unchanged")
   end)
+
+  case("AS-030: in the split's base window gF opens the base line's own place in the working tree, gx the base's page", function()
+    local w = start()
+    local tab = open_review("142")
+    rw.focus(open_file(AUTH, HEAD), 32)
+    press("t")
+    local split = wait_for("the side-by-side diff", rw.split)
+    -- base lines 46-60 are head lines 48-62, and main (the working tree) is the base
+    rw.focus(split.base, 48)
+    press("gx")
+    wait_for("the base's page", function()
+      return vim.list_contains(world.opened(), ("%s/blob/%s/%s#L48"):format(rw.URL, w:pr().base, AUTH))
+    end, nil, world.opened)
+    press("gF")
+    wait_for("the working tree's src/auth.lua", function()
+      return vim.api.nvim_get_current_tabpage() ~= tab and rw.buf_path(vim.api.nvim_get_current_buf()) == w:path(AUTH)
+    end)
+    eq({ 48, "local v48 = 48" }, { vim.api.nvim_win_get_cursor(0)[1], vim.api.nvim_get_current_line() })
+  end)
+end)
+
+-- A branch review's own file -----------------------------------------------------------------------------------------
+
+describe("review wiring: a branch review's file", function()
+  local USER = "src/user.lua"
+
+  ---`:Review` on a branch that changes src/user.lua, that file in the pane.
+  ---@return review_world.World w, integer win, integer buf
+  local function branch_review()
+    local w = start({ before = on_topic })
+    review()
+    wait_for("the branch review's src/user.lua", function()
+      return rw.panel() ~= nil and rw.file(rw.panel_lines(), USER) ~= nil
+    end, WAIT * 2)
+    local win, buf = open_file(USER)
+    return w, win, buf
+  end
+
+  case("FR-037: gx opens the last commit's page at that commit's line, wherever uncommitted lines moved it", function()
+    local w, win, buf = branch_review()
+    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "-- mine 1", "-- mine 2" })
+    rw.focus(win, 7)
+    press("gx")
+    wait_for("the page", function()
+      return vim.list_contains(world.opened(), ("%s/blob/%s/%s#L5"):format(rw.URL, w.repo:rev("HEAD"), USER))
+    end, nil, world.opened)
+    vim.bo[buf].modified = false
+  end)
+
+  case("FR-037: gF on a file no longer on disk says so in one line and opens no tab", function()
+    local w, _, buf = branch_review()
+    local tabs = #vim.api.nvim_list_tabpages()
+    rw.focus_file("src/user.lua")
+    vim.api.nvim_win_set_buf(assert(rw.pane()), vim.api.nvim_create_buf(false, true))
+    vim.api.nvim_buf_delete(buf, { force = true })
+    vim.fn.delete(w:path(USER))
+    press("gF")
+    wait_for("the message", function()
+      return #messages() > 0
+    end)
+    w.repo:git({ "checkout", "--", USER }) -- the case deleted it, not lookout
+    eq({ "lookout: src/user.lua is not in the working tree" }, messages())
+    eq(tabs, #vim.api.nvim_list_tabpages())
+  end)
+
+  case("FR-037: in your own window on the reviewed file, in another tab, lookout's keys are not there", function()
+    local _, win = branch_review()
+    local review_tab = vim.api.nvim_get_current_tabpage()
+    vim.api.nvim_set_current_win(win)
+    truthy(rw.lookout_map(vim.api.nvim_win_get_buf(win), "gF"), "precondition: the review's window has them")
+    vim.cmd("tab split")
+    eq(nil, rw.lookout_map(vim.api.nvim_get_current_buf(), "gF"))
+    eq(nil, rw.lookout_map(vim.api.nvim_get_current_buf(), "]f"))
+    vim.api.nvim_set_current_tabpage(review_tab)
+    truthy(rw.lookout_map(vim.api.nvim_get_current_buf(), "gF"), "and back in the review they are")
+  end)
+end)
+
+-- R on a head that cannot be read ------------------------------------------------------------------------------------
+
+describe("review wiring: R on a pushed head whose files cannot be read", function()
+  case("empties the pane of the old head's file, and says so for a comment key; the next R shows the new head's", function()
+    local shim = world.tmpdir("failing-git")
+    local flag = shim .. "/fails"
+    local w = start({
+      before = function()
+        -- `git diff` fails while the flag file is there; everything else is the git that was on the PATH
+        local git = vim.fn.exepath("git")
+        vim.fn.writefile({
+          "#!/bin/sh",
+          ('if [ -e "%s" ]; then for a in "$@"; do if [ "$a" = diff ]; then echo "fatal: no diff today" >&2; exit 128; fi; done; fi'):format(flag),
+          ('exec "%s" "$@"'):format(git),
+        }, shim .. "/git")
+        vim.uv.fs_chmod(shim .. "/git", 493) -- 0755
+        rw.after_this_testcase(require("support.fake_git").env({ PATH = shim .. ":" .. vim.env.PATH })())
+      end,
+    })
+    open_review("142")
+    local pushed = vim.list_extend({ "-- pushed" }, HEAD)
+    w:push({ [AUTH] = pushed })
+    w:serve()
+    vim.fn.writefile({}, flag)
+    rw.focus_panel("^#142")
+    press("R")
+    wait_for("the pane without a file", function()
+      local _, buf = rw.pane()
+      return buf ~= nil and rw.buf_path(buf) == "" and vim.deep_equal({ "" }, rw.buf_lines(buf))
+    end, WAIT * 2)
+    local said = messages()
+    eq(1, #said, vim.inspect(said))
+    truthy(said[1]:find("no diff today", 1, true), said[1])
+    eq({}, rw.paths(rw.panel_lines()), "no file of the old head is listed")
+    rw.focus(assert(rw.panel()), 1)
+    press("c")
+    wait_for("the comment key's answer", function()
+      return #messages() == 2
+    end, nil, messages)
+    eq("lookout: the review shows no file to comment on: open one from the panel first", messages()[2])
+
+    vim.fn.delete(flag)
+    press("R")
+    shown(AUTH, pushed)
+    truthy(rw.file(rw.panel_lines(), AUTH), "and its files are listed")
+  end)
 end)
 
 -- FocusGained ------------------------------------------------------------------------------------------------------
@@ -482,14 +616,7 @@ end)
 
 describe("review wiring: the buf_changed slot", function()
   case("FR-064: an edit of a branch review's file updates its counts once the pause passed", function()
-    local w = start({
-      before = function(w)
-        w.repo:git({ "checkout", "-q", "-b", "topic" })
-        local lines = rw.lines("base", "src/user.lua")
-        lines[3] = "local u3 = 33"
-        w.repo:commit({ ["src/user.lua"] = rw.text(lines) }, "topic change")
-      end,
-    })
+    local w = start({ before = on_topic })
     review()
     local function user_line()
       if rw.panel() == nil then

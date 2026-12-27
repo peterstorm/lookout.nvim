@@ -36,8 +36,9 @@ local function target(root)
   }
 end
 
-local function snapshot(lines, path)
-  return { bufnr = 7, path = path or PATH, lines = lines, changedtick = 1 }
+---An edit of `path` to `lines`; `over` replaces fields (`was`, `base_path`).
+local function edit(lines, path, over)
+  return vim.tbl_extend("force", { path = path or PATH, base_path = path or PATH, now = lines }, over or {})
 end
 
 local KEY = { kind = "branch", name = "feature/notes", hash8 = "0123abcd" }
@@ -98,7 +99,7 @@ end
 local function change(branch, lines, doc, opts)
   opts = opts or {}
   local got
-  branch:on_change(opts.target or target(opts.root), snapshot(lines, opts.path), doc or doc_of({}), function(r)
+  branch:on_change(opts.target or target(opts.root), edit(lines, opts.path, opts.over), doc or doc_of({}), function(r)
     got = r
   end)
   return got
@@ -188,6 +189,14 @@ describe("diff", function()
       changed_value({ "y" }, nil, { branch = branch, target = moved }).diff.hunks, "a new merge base is read again")
   end)
 
+  it("a file renamed since the merge base is diffed from its old path there, under its path now", function()
+    local objects = fake_objects({ files = { [MERGE_BASE] = { ["src/old.lua"] = { "one", "two" } } } })
+    local branch = require(MODULE).new(objects)
+    local diff = changed_value({ "one", "TWO" }, nil, { branch = branch, over = { base_path = "src/old.lua" } }).diff
+    eq({ PATH, "M" }, { diff.path, diff.status })
+    eq({ { old_start = 2, old_count = 1, new_start = 2, new_count = 1, old_lines = { "two" }, new_lines = { "TWO" } } }, diff.hunks)
+  end)
+
   it("a failed read is not remembered: the next change reads again", function()
     local objects = fake_objects({ answers = { show = err({ kind = "local_failed", op = "show", detail = "timed out after 5000 ms" }) } })
     local branch = require(MODULE).new(objects)
@@ -202,7 +211,7 @@ describe("diff", function()
     local branch = require(MODULE).new(objects)
     local answers = {}
     for i = 1, 3 do
-      branch:on_change(target(), snapshot(numbered("t", 10, { [i] = "edit" })), doc_of({}), function(r)
+      branch:on_change(target(), edit(numbered("t", 10, { [i] = "edit" })), doc_of({}), function(r)
         answers[#answers + 1] = { i = i, first = r.value.diff.hunks[1].new_start }
       end)
     end
@@ -214,26 +223,24 @@ describe("diff", function()
 end)
 
 describe("note relocation (the rule is core/placement's worktree_relocations)", function()
-  it("relocates through the content it last saw of the file: a note on a repeated line follows the edit, not the first copy of its code", function()
+  it("relocates through the content the notes were last placed on: a note on a repeated line follows the edit, not the first copy of its code", function()
     local branch = require(MODULE).new(fake_objects({ files = { [MERGE_BASE] = { [PATH] = { "a" } } } }))
     local before = { "if a then", "end", "if b then", "end" }
     local note = lines_note("end2", before, R(4, 4))
     local doc = doc_of({ note })
-    changed_value(before, doc, { branch = branch })
     local now = vim.list_extend({ "-- header" }, vim.deepcopy(before))
     eq({ { kind = "put_note", note = vim.tbl_extend("force", note, { range = R(5, 5) }) } },
-      changed_value(now, doc, { branch = branch }).changes)
+      changed_value(now, doc, { branch = branch, over = { was = before } }).changes)
   end)
 
-  it("remembers content per working tree: another checkout's buffer of the same path is not its old side", function()
+  it("without that content finds a note by its code", function()
     local branch = require(MODULE).new(fake_objects())
     local before = { "if a then", "end", "if b then", "end" }
     local note = lines_note("end2", before, R(4, 4))
     local doc = doc_of({ note })
-    changed_value(before, doc, { branch = branch, root = "/elsewhere" })
     local now = vim.list_extend({ "-- header" }, vim.deepcopy(before))
-    -- nothing seen under /repo: found by its code, whose first copy is line 3 of the new content
-    local moved = changed_value(now, doc, { branch = branch, root = "/repo" }).changes
+    -- the first copy of its code is line 3 of the new content
+    local moved = changed_value(now, doc, { branch = branch }).changes
     eq(1, #moved)
     eq({ "end" }, vim.list_slice(now, moved[1].note.range.first, moved[1].note.range.last))
   end)
@@ -281,14 +288,12 @@ describe("the working tree as a review opens it (pure)", function()
 end)
 
 describe("preconditions", function()
-  it("raises for a target that is no branch review, or a buffer that is no file of the repository", function()
+  it("raises for a target that is no branch review", function()
     local branch = require(MODULE).new(fake_objects())
     local pr = { kind = "commit", sha = HEAD, subject = "s", message = "s", author = "a" }
-    local okk, e = pcall(branch.on_change, branch, pr, snapshot({ "x" }), doc_of({}), function() end)
+    local okk, e = pcall(branch.on_change, branch, pr, edit({ "x" }), doc_of({}), function() end)
     eq(false, okk)
     truthy(tostring(e):find("branch review", 1, true), tostring(e))
-    okk, e = pcall(branch.on_change, branch, target(), { bufnr = 1, lines = { "x" }, changedtick = 1 }, doc_of({}), function() end)
-    eq(false, okk)
-    truthy(tostring(e):find("path", 1, true), tostring(e))
+
   end)
 end)

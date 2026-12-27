@@ -262,6 +262,8 @@ local function fake_view()
     shown = {}, -- { tab, file, layout, line }
     pane_line = 1, -- the pane's cursor line: a test moves it as the user would; showing a file does as the pane does
     gotos = {},
+    absent = {}, -- abs -> true: the working tree has no such file
+    cleared = {}, -- each tab whose pane was emptied, in order
     snapshots = {},
     panel_bufs = {},
     next = 100,
@@ -303,8 +305,15 @@ local function fake_view()
     local _, stops = inline.translate(file.render, file.lines, file.lines)
     return { head = buf(), base = layout == "split" and buf() or nil, line = v.pane_line, stops = stops }
   end
+  function v.clear_pane(tab)
+    v.cleared[#v.cleared + 1] = tab
+  end
   function v.goto_worktree(abs, line)
+    if v.absent[abs] then
+      return false
+    end
     v.gotos[#v.gotos + 1] = { abs = abs, line = line }
+    return true
   end
   function v.snapshot(_, bufnr)
     return v.snapshots[bufnr]
@@ -407,8 +416,8 @@ local function world()
   end
 
   w.branch = {}
-  function w.branch:on_change(t, snapshot, doc, cb)
-    w.branch_calls[#w.branch_calls + 1] = { target = t, snapshot = snapshot, doc = doc }
+  function w.branch:on_change(t, edit, doc, cb)
+    w.branch_calls[#w.branch_calls + 1] = { target = t, edit = edit, doc = doc }
     cb(w.branch_answer)
   end
   w.interdiff = {}

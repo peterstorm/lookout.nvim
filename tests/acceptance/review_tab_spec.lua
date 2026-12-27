@@ -15,7 +15,7 @@ local HEAD = rw.lines("head", "src/auth.lua")
 -- The production-path driver (support.driver through review_driver): `:Review` through Neovim's command
 -- dispatcher, keys through Neovim's input queue with mappings applied, every wait bounded.
 local press, review, wait_for, wait_eq, settle = rd.press, rd.review, rd.wait_for, rd.wait_eq, rd.settle
-local start, panel_ready, open_review, open_file, compose = rd.start, rd.panel_ready, rd.open_review, rd.open_file, rd.compose
+local start, panel_ready, open_review, open_file, compose, wait_pane = rd.start, rd.panel_ready, rd.open_review, rd.open_file, rd.compose, rd.wait_pane
 
 local function files_header()
   local lines = rw.panel_lines()
@@ -426,17 +426,24 @@ describe("narrowing", function()
     end)
   end)
 
-  it("FR-036: a narrowed review shows the file as that commit left it", function()
+  it("FR-036: a narrowed review shows the file as that commit left it, the cursor on the same code, and <BS> the PR's again", function()
     start()
     open_review("142")
+    local head_win = wait_pane("src/auth.lua", HEAD)
+    rw.focus(head_win, 47)
     expand_commits()
     rw.focus_panel("Harden session cookie")
     press("<CR>")
     wait_eq("the narrowed files", { "src/auth.lua" }, function()
       return rw.paths(rw.panel_lines())
     end)
-    local _, buf = open_file("src/auth.lua", rw.lines("c1", "src/auth.lua"))
-    eq(rw.lines("c1", "src/auth.lua"), rw.buf_lines(buf))
+    local c1 = rw.lines("c1", "src/auth.lua")
+    local win = wait_pane("src/auth.lua", c1)
+    local at = vim.api.nvim_win_get_cursor(win)[1]
+    eq(HEAD[47], c1[at], "on the code it was on")
+    rw.focus(assert(rw.panel()), 1)
+    press("<BS>")
+    wait_pane("src/auth.lua", HEAD)
   end)
 end)
 

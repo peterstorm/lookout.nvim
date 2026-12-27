@@ -101,6 +101,7 @@ describe("Review:open", function()
       sha = HEAD,
       deleted = false,
       base = MB,
+      base_path = "src/a.lua",
       lines = { "one", "TWO", "three" },
       base_lines = { "one", "two", "three" },
       render = inline.render({ "one", "two", "three" }, { "one", "TWO", "three" }),
@@ -601,9 +602,8 @@ describe("Review's placements", function()
     lists(w, tab, "src/a.lua:5 ↷  d")
     eq(2, show_reads(w, C1))
 
-    -- C2's parent is C1, but narrowing and widening open no file, so any show of C1 from here on would be
-    -- a drift read
     w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+    eq(3, show_reads(w, C1), "C2's parent is C1: the pane's file is read there once, as the base")
     lists(w, tab, "Narrowed")
     lists(w, tab, "src/a.lua:5 ↷  d")
     local handle = w.review:handle(tab)

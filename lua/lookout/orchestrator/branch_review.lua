@@ -2,17 +2,16 @@
 -- (FR-064, AS-069, FR-107, AD-25). Draws nothing and holds no token: it answers Review, which applies
 -- the changes, renders and checks its own tab token (stale-work exempt).
 --
--- on_change(target, snapshot, doc, cb) answers, for the snapshot's file:
---   * diff: from the target's merge base to the buffer's lines, unsaved edits included (zero context
---     lines, as git's -U0: hunks.from_lines, AD-4). The merge-base content is the one git read, through
---     objects:reads (FR-074); it never changes for a merge base, so each (merge base, path) is read once
---     and later changes of that file read nothing. Changes made while the read is out share it and are answered in the order
---     they were made. A path the merge base lacks is added ("A"): the merge base's `show` fails and the
+-- on_change(target, edit, doc, cb) answers, for the edited file:
+--   * diff: from the target's merge base, the file at its path there, to the buffer's lines, unsaved edits
+--     included (zero context lines, as git's -U0: hunks.from_lines, AD-4). The merge-base content is the
+--     one git read, through objects:reads (FR-074); it never changes for a merge base, so each (merge base,
+--     path) is read once and later changes of that file read nothing. Changes made while the read is out
+--     share it and are answered in the order they were made. A path the merge base lacks is added ("A"): the merge base's `show` fails and the
 --     working tree's `git diff <merge base> -- <path>` reports it added; any other failed read is answered
---     as its error. The diff names the snapshot's path only: a file renamed since the merge base is
---     answered as added, as git answers a one-path diff.
---   * changes: placement.worktree_relocations' put_notes for that file, from the content last seen for it
---     (per working tree and path; kept here) to the snapshot's: each live worktree lines note whose code
+--     as its error. The diff names the file's path now.
+--   * changes: placement.worktree_relocations' put_notes for that file, from the content its notes were last
+--     placed on (`edit.was`, the caller's) to the buffer's: each live worktree lines note whose code
 --     moved, at its new range. A note whose code was rewritten or deleted gets no change (outdated, FR-053).
 --
 -- Viewed marks get no change. A mark names the blob the file was viewed at, and Review's file entry
@@ -52,7 +51,6 @@ end
 function M.new(objects)
   local branch = {}
   local bases = {} ---@type table<string, lookout.branch_review.Base>  "<merge base>\0<path>"
-  local seen = {} ---@type table<string, string[]>                      "<root>\0<path>" -> lines
 
   ---The file at the merge base (nil: absent there), read through the ObjectStore.
   ---@param merge_base lookout.Sha
@@ -102,18 +100,15 @@ function M.new(objects)
     end)
   end
 
-  function branch:on_change(target, snapshot, doc, cb)
+  function branch:on_change(target, edit, doc, cb)
     assert(target.kind == "branch", "branch_review.on_change needs a branch review's target")
-    local path = assert(snapshot.path, "branch_review.on_change needs a buffer with a repository path")
-    local now = vim.list_slice(snapshot.lines)
-    local key = target.root .. "\0" .. path
-    local changes = placement.worktree_relocations(doc, path, seen[key], now)
-    seen[key] = now
-    base_of(target.merge_base, path, function(base)
+    local now = vim.list_slice(edit.now)
+    local changes = placement.worktree_relocations(doc, edit.path, edit.was, now)
+    base_of(target.merge_base, edit.base_path, function(base)
       if not base.ok then
         return cb(base)
       end
-      cb(result.ok({ diff = M.diff(path, base.value, now), changes = changes }))
+      cb(result.ok({ diff = M.diff(edit.path, base.value, now), changes = changes }))
     end)
   end
 
