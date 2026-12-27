@@ -464,15 +464,17 @@ end)
 describe("review wiring: a branch review's file", function()
   local USER = "src/user.lua"
 
-  ---`:Review` on a branch that changes src/user.lua, that file in the pane.
+  ---`:Review` on a branch that changes src/user.lua, that file in the pane: the review opens its first file
+  ---itself. No key opens it again, so no read of it is under way when a case takes it from the disk.
   ---@return review_world.World w, integer win, integer buf
   local function branch_review()
     local w = start({ before = on_topic })
     review()
-    wait_for("the branch review's src/user.lua", function()
-      return rw.panel() ~= nil and rw.file(rw.panel_lines(), USER) ~= nil
+    local win, buf
+    wait_for("the branch review's src/user.lua in the pane", function()
+      win, buf = rw.pane()
+      return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. USER)
     end, WAIT * 2)
-    local win, buf = open_file(USER)
     return w, win, buf
   end
 

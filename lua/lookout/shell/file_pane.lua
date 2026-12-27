@@ -23,19 +23,27 @@
 -- signs are extmarks, so on an editable worktree file the jumps follow the user's edits as the marks do.
 --
 -- A buffer the pane stops showing, for another file or because the review ended (`release`), is left as the
--- user would have it: it loses every mark the pane drew on it, and its unsaved edits stay. Marks are the
--- buffer's, so when another review tab, of any Session, shows the same buffer they are drawn again for that
--- one: what each tab shows is kept once for all panes (`shown`). Neovim also keeps a buffer's last window
--- options and folds, and gives them to the next window that shows it, so the head's window gets back the
--- options it had, without the pane's folds, before it lets a buffer go, also when the user closes it. When the
--- user opened another file in that window, the buffer went with the pane's look: it is shown once more to give it
--- its own, in the pane as its next file is shown, or in a window opened for that alone as the review ends.
+-- user would have it: it loses every mark the pane drew on it, and its unsaved edits stay. Neovim also keeps a
+-- buffer's last window options and folds, and gives them to the next window that shows it, so the head's window
+-- gets back the options it had, without the pane's folds, before it lets a buffer go, also when the user closes
+-- it. When the user opened another file in that window, the buffer went with the pane's look: it is shown once
+-- more to give it its own, in the pane as its next file is shown, or in a window opened for that alone as the
+-- review ends.
+--
+-- The pane is one window, the one its file was last shown in. Neovim gives a window opened on a buffer the look of
+-- one that shows it: a window the user splits off the pane, or opens on its file in any tab (gF, :tabedit), would
+-- have the pane's folds and options, for good. It is the user's own, so it gets their look as it opens (undress).
+--
+-- Marks are the buffer's, not a tab's, and two review tabs, of any two Sessions, may show the same buffer: what
+-- each shows is kept once for all panes (`shown`). Of tabs only one is on screen, so the marks are that one's: it
+-- draws its own as it is entered, and a tab behind it draws none over them.
 
 local content = require("lookout.core.content")
 local inline = require("lookout.core.inline")
 local object_buf = require("lookout.shell.object_buf")
 local safe_buf = require("lookout.shell.safe_buf")
 local tab = require("lookout.shell.tab")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -64,10 +72,11 @@ local BASE_OPTIONS = { foldmethod = "manual", foldenable = true, foldlevel = 0 }
 
 ---What a tab's pane shows: the file, its render as drawn, the buffer holding its head and, in split mode
 ---only, the base's window and buffer.
----`own` is what the head's window had in place of PANE_OPTIONS when it began to show that buffer.
+---`win` is the pane, the window it was shown in; `own` what that had in place of PANE_OPTIONS when it began to show
+---that buffer.
 ---@alias lookout.file_pane.Shown
----| { layout: "inline", file: lookout.PaneFile, drawn: lookout.InlineRender, head: integer, own: table<string, any> }
----| { layout: "split", file: lookout.PaneFile, drawn: lookout.InlineRender, head: integer, own: table<string, any>, base: { win: integer, buf: integer } }
+---| { layout: "inline", file: lookout.PaneFile, drawn: lookout.InlineRender, head: integer, win: integer, own: table<string, any> }
+---| { layout: "split", file: lookout.PaneFile, drawn: lookout.InlineRender, head: integer, win: integer, own: table<string, any>, base: { win: integer, buf: integer } }
 
 ---The cursor line and the render's open folds (by range) of a path shown before.
 ---@class lookout.file_pane.Carry
@@ -102,7 +111,8 @@ local function fold_key(fold)
   return fold.first .. ":" .. fold.last
 end
 
----The window of `page` showing `s`'s head (never the base window), or nil when the user closed it.
+---The window of `page` showing `s`'s head: the pane, or when the user closed it or went to another file there,
+---another of theirs that does; nil for none.
 ---@param page integer
 ---@param s lookout.file_pane.Shown
 ---@return integer?
@@ -110,13 +120,10 @@ local function head_window(page, s)
   if not tab.is_open(page) then
     return nil
   end
-  local base = s.layout == "split" and s.base.win or nil
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(page)) do
-    if win ~= base and vim.api.nvim_win_get_buf(win) == s.head then
-      return win
-    end
-  end
-  return nil
+  local on_head = vim.tbl_filter(function(win)
+    return vim.api.nvim_win_get_buf(win) == s.head
+  end, vim.api.nvim_tabpage_list_wins(page))
+  return vim.list_contains(on_head, s.win) and s.win or on_head[1]
 end
 
 ---@param win integer
@@ -142,15 +149,30 @@ end
 ---@param win integer
 ---@param own table<string, any>
 local function restore(win, own)
+  windows.diff(win, false)
   vim.api.nvim_win_call(win, function()
-    if vim.wo.diff then
-      vim.cmd("diffoff")
-    end
     if vim.wo.foldmethod == "manual" then
       vim.cmd("normal! zE")
     end
   end)
   set_local(win, own)
+end
+
+---Gives `win` the user's look, when it is not a pane and has the look of one on its buffer.
+---@param win integer
+local function undress(win)
+  local buf, own = vim.api.nvim_win_get_buf(win), nil
+  for page, s in pairs(shown) do
+    if s.head == buf then
+      if head_window(page, s) == win then
+        return
+      end
+      own = s.own
+    end
+  end
+  if own and vim.deep_equal(own_options(win), PANE_OPTIONS) then
+    restore(win, own)
+  end
 end
 
 ---Runs `body` on a window showing `buf`, opened for it alone and closed after it: no autocommand runs, nothing is
@@ -185,13 +207,6 @@ local function clear_marks(buf)
   end
 end
 
----@param buf integer
-local function wipe(buf)
-  if vim.api.nvim_buf_is_valid(buf) then
-    vim.api.nvim_buf_delete(buf, { force = true })
-  end
-end
-
 ---The cursor line and which of `render`'s folds are open in `win`.
 ---@param win integer
 ---@param render lookout.InlineRender
@@ -212,10 +227,8 @@ end
 ---showed it).
 ---@param base { win: integer, buf: integer }
 local function close_base(base)
-  if vim.api.nvim_win_is_valid(base.win) then
-    vim.api.nvim_win_close(base.win, true)
-  end
-  wipe(base.buf)
+  windows.close(base.win)
+  windows.wipe(base.buf)
 end
 
 ---Undoes the split of `s`, if any: the base window closed, its buffer wiped, the head out of diff mode.
@@ -227,10 +240,8 @@ local function unsplit(page, s)
   end
   close_base(s.base)
   local win = head_window(page, s)
-  if win and vim.wo[win].diff then
-    vim.api.nvim_win_call(win, function()
-      vim.cmd("diffoff")
-    end)
+  if win then
+    windows.diff(win, false)
   end
 end
 
@@ -317,10 +328,10 @@ local function open_base(win, file)
     safe_buf.set_lines(buf, 0, -1, file.base_lines)
     vim.bo[buf].modifiable = false
     draw_hunks(buf, M.base_hunks(file.render, #file.base_lines))
-    return vim.api.nvim_open_win(buf, false, { split = "left", win = win })
+    return windows.open(buf, { split = "left", win = win })
   end)
   if not ok then
-    wipe(buf)
+    windows.wipe(buf)
     error(opened, 0)
   end
   return { win = opened, buf = buf }
@@ -345,18 +356,6 @@ local function load_head(objects, file)
     })
   end
   return safe_buf.load_file(file.abs)
-end
-
----Shows `buf` in `win`. The buffer the window showed before is hidden, never abandoned with unsaved
----changes.
----@param win integer
----@param buf integer
-local function show(win, buf)
-  if vim.api.nvim_win_get_buf(win) ~= buf then
-    vim.api.nvim_win_call(win, function()
-      vim.cmd(("hide buffer %d"):format(buf))
-    end)
-  end
 end
 
 -- Drawing ------------------------------------------------------------------------------------------------
@@ -437,6 +436,30 @@ local function fold(win, folds, open)
   end)
 end
 
+---Gives the pane showing `s` its look: diff mode in a split, its options, its folds with those `open` names open.
+---@param s lookout.file_pane.Shown
+---@param open table<string, true>
+local function dress(s, open)
+  if s.layout == "split" then
+    windows.diff(s.win, true)
+  end
+  set_local(s.win, PANE_OPTIONS)
+  fold(s.win, s.drawn.folds, open)
+end
+
+---Gives the base window of `s`, a split, its look: that of the pane, over the base's lines of the same folds.
+---@param s lookout.file_pane.Shown
+---@param open table<string, true>
+local function dress_base(s, open)
+  local folds, base_open = M.base_folds(s.file.render), {}
+  for i, f in ipairs(s.file.render.folds) do
+    base_open[fold_key(folds[i])] = open[fold_key(f)]
+  end
+  windows.diff(s.base.win, true)
+  set_local(s.base.win, BASE_OPTIONS)
+  fold(s.base.win, folds, base_open)
+end
+
 ---Moves `win`'s cursor to the `count`-th (default 1) distinct row of `ns`'s extmarks past the cursor
 ---line in direction `dir`, or the farthest when fewer lie that way. Answers the 1-based line, or nil,
 ---the cursor left where it is, when none does. The move is a normal-mode command in `win`, as a motion
@@ -466,10 +489,34 @@ local function jump(win, ns, dir, count)
   return line
 end
 
----Replaces every mark on the head of what `page` shows with this tab's, over the lines it holds now. Answers
----the render as drawn, its stops and the lines' places.
+---The review tabs with `buf` in a window as their pane's head, the current one first.
+---@param buf integer
+---@return integer[]
+local function tabs_showing(buf)
+  local current = vim.api.nvim_get_current_tabpage()
+  local pages = vim.tbl_filter(function(page)
+    return shown[page].head == buf and head_window(page, shown[page]) ~= nil
+  end, vim.tbl_keys(shown))
+  table.sort(pages, function(a, b)
+    if (a == current) ~= (b == current) then
+      return a == current
+    end
+    return a < b
+  end)
+  return pages
+end
+
+---Whether the marks on the head of what `page` shows are its to draw: not while the tab on screen shows it too.
 ---@param page integer
----@return lookout.InlineRender drawn
+---@return boolean
+local function draws(page)
+  local first = tabs_showing(shown[page].head)[1]
+  return first == nil or first == page or first ~= vim.api.nvim_get_current_tabpage()
+end
+
+---Replaces every mark on the head of what `page` shows with this tab's, over the lines it holds now, if they are
+---its to draw. Answers the stops of its render there and the lines' places.
+---@param page integer
 ---@return lookout.PaneStop[] stops
 ---@return fun(line: integer): integer place
 local function draw(page)
@@ -477,24 +524,24 @@ local function draw(page)
   local drawn, stops = inline.translate(s.file.render, s.file.lines, lines_now(s.file, s.head))
   local place = in_buffer(s.file, s.head)
   s.drawn = drawn
-  clear_marks(s.head)
-  draw_hunks(s.head, drawn.hunks)
-  if s.layout == "inline" then
-    draw_inline(s.head, drawn)
+  if draws(page) then
+    clear_marks(s.head)
+    draw_hunks(s.head, drawn.hunks)
+    if s.layout == "inline" then
+      draw_inline(s.head, drawn)
+    end
+    draw_signs(s.head, (signs_of[page] or {})[s.file.path] or {}, place)
   end
-  draw_signs(s.head, (signs_of[page] or {})[s.file.path] or {}, place)
-  return drawn, stops, place
+  return stops, place
 end
 
 ---After a pane stopped showing `buf`: its marks go, or are drawn for a tab whose pane still shows it.
 ---@param buf integer
 local function let_go(buf)
   clear_marks(buf)
-  for page, s in pairs(shown) do
-    if s.head == buf and head_window(page, s) then
-      draw(page)
-      return
-    end
+  local page = tabs_showing(buf)[1]
+  if page then
+    draw(page)
   end
 end
 
@@ -541,9 +588,33 @@ local function forget_closed()
   end
 end
 
+local group = vim.api.nvim_create_augroup("lookout.file_pane", { clear = true })
+
+-- WinNew: a split, and :tabedit of the same file, enter no buffer.
+vim.api.nvim_create_autocmd({ "WinNew", "BufWinEnter" }, {
+  group = group,
+  desc = "lookout: a window of the user's on the pane's file has the user's look",
+  callback = function()
+    undress(vim.api.nvim_get_current_win())
+  end,
+})
+
+vim.api.nvim_create_autocmd("TabEnter", {
+  group = group,
+  desc = "lookout: a file two review tabs show has the marks of the one on screen",
+  callback = function()
+    local page = vim.api.nvim_get_current_tabpage()
+    local s = shown[page]
+    local pages = s and tabs_showing(s.head) or {}
+    if pages[1] == page and #pages > 1 then
+      draw(page)
+    end
+  end,
+})
+
 -- A window the user closes (`:q`, `:tabclose`) hands its options and folds to its buffer as it goes.
 vim.api.nvim_create_autocmd("WinClosed", {
-  group = vim.api.nvim_create_augroup("lookout.file_pane", { clear = true }),
+  group = group,
   desc = "lookout: a closed pane window leaves its file no pane options",
   callback = function(ev)
     local win = tonumber(ev.match) --[[@as integer]]
@@ -559,10 +630,12 @@ vim.api.nvim_create_autocmd("WinClosed", {
 ---the version reviewed, wherever a real file has it now; without one, showing the path the pane already
 ---shows keeps its cursor line (in another version of the file, the line with the same code) and the folds the
 ---user opened, in either layout, and another path starts at line 1 with every fold closed. The path's signs are
----drawn. The cursor stays in the pane when it was there (in either split window). Answers what the pane shows now, its cursor line and stops in the
----buffer's lines, or nil, doing nothing, for a tab that is gone or not a review tab.
----Raises when object_buf or Neovim refuses, before anything shown changes: the pane, its marks and what
----it keeps stay as they were, and no buffer or window this call made is left.
+---drawn. The cursor stays in the pane when it was there (in either split window). Answers what the pane shows now,
+---its cursor line and stops in the buffer's lines, or nil, doing nothing, for a tab that is gone or not a review
+---tab.
+---Raises when object_buf or Neovim refuses: the pane, its marks and what it keeps are then as they were, and no
+---buffer or window this call made is left. An autocommand that raises is no refusal (shell/windows), but for one
+---that does while the file is read: what it left of the file cannot be known (safe_buf.load_file).
 ---@param page integer
 ---@param file lookout.PaneFile
 ---@param layout "inline"|"split"
@@ -571,8 +644,9 @@ vim.api.nvim_create_autocmd("WinClosed", {
 function FilePane:show_file(page, file, layout, line)
   forget_closed()
   local current = vim.api.nvim_get_current_win()
-  local prev, carry, in_pane = shown[page], nil, false
-  local win = tab.pane(page)
+  local prev = shown[page]
+  local prev_win = prev and head_window(page, prev)
+  local win = prev_win or tab.pane(page)
   if win and prev and prev.layout == "split" and win == prev.base.win then
     close_base(prev.base) -- the user closed the head's window: what is left of the split is no pane
     win = tab.pane(page)
@@ -580,73 +654,70 @@ function FilePane:show_file(page, file, layout, line)
   if not win then
     return nil
   end
-  local prev_win = prev and head_window(page, prev)
-  if prev then
-    in_pane = (prev_win and current == prev_win) or (prev.layout == "split" and current == prev.base.win)
-    if prev_win and prev.file.path == file.path then
-      carry = capture(prev_win, prev.drawn)
-    end
-  end
+  local in_pane = prev ~= nil and (current == prev_win or (prev.layout == "split" and current == prev.base.win))
+  local was = prev and prev_win and capture(prev_win, prev.drawn)
 
-  -- What Neovim or object_buf may refuse comes first, beside what is shown: the new base window and
-  -- the head's buffer. A refusal undoes it, leaving `prev` on screen and in the record.
-  local base = layout == "split" and open_base(win, file) or nil
-  local ok, head = pcall(load_head, self.objects, file)
+  -- What may be refused comes first, beside what is shown: the new base window, the head's buffer, and that buffer
+  -- in the pane. A refusal undoes it all, leaving `prev` on screen and in the record.
+  local known = vim.api.nvim_list_bufs()
+  local base, head ---@type { win: integer, buf: integer }?, integer?
+  local stays, undressed = false, false
+  local ok, refusal = pcall(function()
+    base = layout == "split" and open_base(win, file) or nil
+    head = load_head(self.objects, file)
+    if prev and vim.api.nvim_buf_is_valid(prev.head) then
+      windows.show(win, prev.head) -- the pane went to another file: `prev` comes back, to be let go as any other
+      stays = prev.head == head
+      if not stays then
+        restore(win, prev.own)
+        undressed = true
+      end
+    end
+    windows.show(win, head)
+  end)
   if not ok then
     if base then
       close_base(base)
     end
-    error(head, 0)
+    if head and not vim.list_contains(known, head) then
+      windows.wipe(head)
+    end
+    if prev and undressed then
+      prev.win = win
+      dress(prev, was and was.open or {})
+    end
+    error(refusal, 0)
   end
+  head = assert(head)
 
-  -- The swap: `prev` off the screen, `file` on, the record with it. A head whose window went to another file
-  -- comes back first, to be let go as any other.
-  if prev and not prev_win and vim.api.nvim_buf_is_valid(prev.head) then
-    show(win, prev.head)
-    prev_win = win
-  end
-  local stays = prev and prev.head == head and prev_win == win
   if prev then
     unsplit(page, prev)
-    if prev_win and not stays then
-      restore(prev_win, prev.own)
-    end
   end
-  show(win, head)
-  local own = stays and prev.own or own_options(win)
-  shown[page] = base and { layout = "split", file = file, drawn = file.render, head = head, own = own, base = base }
-    or { layout = "inline", file = file, drawn = file.render, head = head, own = own }
-  if prev and prev.head ~= head then
+  if not stays then
+    undress(win) -- the look of another tab's pane, when that shows the file too
+  end
+  local own = stays and prev and prev.own or own_options(win)
+  shown[page] = base and { layout = "split", file = file, drawn = file.render, head = head, win = win, own = own, base = base }
+    or { layout = "inline", file = file, drawn = file.render, head = head, win = win, own = own }
+  local carry = was and prev and prev.file.path == file.path and was or nil
+  if prev and not stays then
     if carry then
       carry.line = inline.line_in(lines_now(prev.file, prev.head), lines_now(file, head), carry.line)
     end
     let_go(prev.head)
   end
-  local drawn, stops, place = draw(page)
-  if base then
-    for _, w in ipairs({ base.win, win }) do
-      vim.api.nvim_win_call(w, function()
-        vim.cmd("diffthis")
-      end)
-    end
-  end
-  set_local(win, PANE_OPTIONS)
+  local stops, place = draw(page)
   local open = carry and carry.open or {}
-  fold(win, drawn.folds, open)
+  dress(shown[page], open)
   if base then
-    local folds, base_open = M.base_folds(file.render), {}
-    for i, f in ipairs(file.render.folds) do
-      base_open[fold_key(folds[i])] = open[fold_key(f)]
-    end
-    set_local(base.win, BASE_OPTIONS)
-    fold(base.win, folds, base_open)
+    dress_base(shown[page], open)
   end
   local count = vim.api.nvim_buf_line_count(head)
   local at = line and place(line) or carry and carry.line or 1
   at = math.max(1, math.min(at, count))
   vim.api.nvim_win_set_cursor(win, { at, 0 })
   if in_pane then
-    vim.api.nvim_set_current_win(win)
+    windows.enter(win)
   end
   return { head = head, base = base and base.buf, line = at, stops = stops }
 end
@@ -681,7 +752,7 @@ function FilePane:set_signs(page, path, signs)
   signs_of[page] = signs_of[page] or {}
   signs_of[page][path] = signs
   local s = shown[page]
-  if s and s.file.path == path and vim.api.nvim_buf_is_valid(s.head) then
+  if s and s.file.path == path and vim.api.nvim_buf_is_valid(s.head) and draws(page) then
     draw_signs(s.head, signs, in_buffer(s.file, s.head))
   end
 end

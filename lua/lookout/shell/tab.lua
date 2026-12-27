@@ -8,6 +8,7 @@
 
 local safe_buf = require("lookout.shell.safe_buf")
 local text = require("lookout.core.text")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -47,7 +48,7 @@ end
 ---The tab's non-floating windows, left to right (then top to bottom).
 ---@param page integer
 ---@return integer[]
-local function windows(page)
+local function windows_of(page)
   local wins = vim.tbl_filter(function(w)
     return vim.api.nvim_win_get_config(w).relative == ""
   end, vim.api.nvim_tabpage_list_wins(page))
@@ -107,6 +108,28 @@ local function find_panel(page)
   return nil
 end
 
+---Answers what `change` answers for its arguments; when it raises, wipes `bufnr`, which nothing shows, and raises
+---the same.
+---@param bufnr integer
+---@param change function
+---@return any
+local function or_wipe(bufnr, change, ...)
+  local ok, answer = pcall(change, ...)
+  if not ok then
+    windows.wipe(bufnr)
+    error(answer, 0)
+  end
+  return answer
+end
+
+---Opens a window on `bufnr`, a new buffer, without entering it. Raises if Neovim refuses, wiping the buffer.
+---@param bufnr integer
+---@param config vim.api.keyset.win_config
+---@return integer win
+local function open_beside(bufnr, config)
+  return or_wipe(bufnr, windows.open, bufnr, config)
+end
+
 ---The panel, put back on the left of its tab when the user closed its window (which wiped it).
 ---@param page integer
 ---@return integer win
@@ -117,17 +140,10 @@ local function ensure_panel(page)
     return win, bufnr
   end
   bufnr = new_panel()
-  win = vim.api.nvim_open_win(bufnr, false, { split = "left", win = windows(page)[1] })
+  win = open_beside(bufnr, { split = "left", win = windows_of(page)[1] })
   vim.t[page].lookout_panel = bufnr
   frame_panel(page, win)
   return win, bufnr
-end
-
----@param bufnr integer
-local function wipe(bufnr)
-  if vim.api.nvim_buf_is_valid(bufnr) then
-    vim.api.nvim_buf_delete(bufnr, { force = true })
-  end
 end
 
 ---Opens an empty pane right of the panel (its scratch buffer wiped once a file replaces it) and
@@ -137,11 +153,7 @@ end
 ---@return integer win
 local function open_pane(page, panel)
   local placeholder = safe_buf.create({ kind = "scratch" }).bufnr
-  local ok, win = pcall(vim.api.nvim_open_win, placeholder, false, { split = "right", win = panel })
-  if not ok then
-    wipe(placeholder)
-    error(win, 0)
-  end
+  local win = open_beside(placeholder, { split = "right", win = panel })
   frame_panel(page, panel)
   return win
 end
@@ -175,7 +187,7 @@ function M.open()
       vim.cmd(("%dtabclose!"):format(vim.api.nvim_tabpage_get_number(made)))
     end
   end
-  wipe(panel)
+  windows.wipe(panel)
   vim.api.nvim_set_current_tabpage(origin)
   error(page, 0)
 end
@@ -265,13 +277,11 @@ function M.panel(page)
 end
 
 ---Shows an empty scratch buffer in `win`, a pane's, wiped once a file replaces it. The buffer it showed is hidden,
----never abandoned with unsaved changes.
+---never abandoned with unsaved changes. Raises, with no buffer left behind, if Neovim refuses.
 ---@param win integer
 function M.empty(win)
   local placeholder = safe_buf.create({ kind = "scratch" }).bufnr
-  vim.api.nvim_win_call(win, function()
-    vim.cmd(("hide buffer %d"):format(placeholder))
-  end)
+  or_wipe(placeholder, windows.show, win, placeholder)
 end
 
 ---The pane's window: the tab's rightmost window beside the panel; when the pane is split, the bottom
@@ -285,7 +295,7 @@ function M.pane(page)
     return nil
   end
   local panel = find_panel(page)
-  local wins = windows(page)
+  local wins = windows_of(page)
   local rightmost = wins[#wins]
   if rightmost ~= panel then
     return rightmost
