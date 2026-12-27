@@ -137,8 +137,16 @@ local function start(cwd, timeouts, op, built, stdin)
     if not built.ok then
       return cb(built)
     end
-    local cmd = built.value
-    process.run({ exe = "git", argv = cmd.argv, cwd = cwd, stdin = stdin, timeout_ms = limit(timeouts, cmd), op = op }, cb)
+    local cmd = built.value --[[@as lookout.GitCmd]]
+    process.run({
+      exe = "git",
+      argv = cmd.argv,
+      cwd = cwd,
+      stdin = stdin,
+      timeout_ms = limit(timeouts, cmd),
+      op = op,
+      answers = cmd.answers,
+    }, cb)
   end
 end
 

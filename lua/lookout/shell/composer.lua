@@ -110,6 +110,17 @@ function M.text_area(opts)
   return area
 end
 
+---Whether a text area in `tab` holds text its view was not given: typed since it opened or was last taken.
+---Closing the tab would lose it.
+---@param tab integer
+---@return boolean
+function M.unsaved_in(tab)
+  return vim.iter(vim.api.nvim_tabpage_list_wins(tab)):any(function(win)
+    local buf = vim.api.nvim_win_get_buf(win)
+    return vim.b[buf].lookout_safe ~= nil and vim.bo[buf].buftype == "acwrite" and vim.bo[buf].modified
+  end)
+end
+
 ---The composer's float: below `at.line` of `at.win`, as tall as the code and the text.
 ---@param model lookout.ComposerModel
 ---@param at lookout.ComposerAnchor

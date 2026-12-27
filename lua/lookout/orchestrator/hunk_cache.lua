@@ -107,10 +107,7 @@ local function memo()
         kept[key] = r
       end
       for _, waiter in ipairs(cbs) do
-        local good, raised = xpcall(waiter, debug.traceback, r)
-        if not good then
-          async.surface(tostring(raised))
-        end
+        async.surfacing(waiter, r)
       end
     end, "hunks")
     async.effect(function()

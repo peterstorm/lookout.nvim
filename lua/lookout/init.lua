@@ -4,8 +4,11 @@
 --                      defaults. Builds the Session registry over the real ports (shell/ports; no
 --                      overrides exist), lookout's autocmds and its :Review and :Lookout commands, then
 --                      calls attach(deps) of every wiring module in WIRING, in that order. The same
---                      config again changes nothing; another config rebuilds all of it, with a fresh
---                      registry, and attaches the wiring again.
+--                      config again changes nothing; another config replaces all of it: what the old
+--                      wiring has open is closed (deps.on_replace: its review tabs, said in one line),
+--                      then everything is built again, with a fresh registry, and the wiring attached
+--                      again. A wiring module may refuse to be replaced (unsaved text in a review tab):
+--                      one line says why, and the running setup stays whole.
 --   health_deps()      { config, session_for, kept_checkouts } once setup ran, else nil (health.lua);
 --                      kept_checkouts answers what the wiring module that keeps private checkouts
 --                      registered, {} while none did.
@@ -25,13 +28,15 @@
 -- registered, in attach order; the triggers of core/event_order run its slots in its order, skipping
 -- empty ones: TextChanged/TextChangedI per buffer once config.debounce_ms (150 ms) passed after its
 -- last edit, FocusGained at once. Every callback returns at once: handlers start work, never wait on it.
+-- One that raises surfaces (async.surfacing) and keeps no other from running: so for these handlers, what waits
+-- on a Session's repository choice, and the on_session and on_parts functions.
 --
 -- :Review <args> waits for the current directory's Session to answer its first repository choice, then
--- parses the arguments with core/target (a PR URL must name the chosen repository; none is while that
--- choice failed and no refresh has chosen since: Session:choice says so at each command) and calls the handler of the command's kind; `invalid`
--- shows its usage line. While no repository is chosen only `refresh` (whose refresh chooses again) and
--- `close` (a review tab's own) reach their handler: any other kind shows the choice's failure in one
--- line, so a handler that reads the Session's facts or objects always has them.
+-- parses the arguments with core/target (a PR URL must name the chosen repository; while that choice failed
+-- and no refresh has chosen since, which Session:choice says at each command, any PR URL parses) and calls the
+-- handler of the command's kind; `invalid` shows its usage line. While no repository is chosen only `refresh`
+-- (whose refresh chooses again) and `close` (a review tab's own) reach their handler: any other kind shows the
+-- choice's failure in one line, so a handler that reads the Session's facts or objects always has them.
 -- deps.open_review(request, at) is `:Review` opening `request` with no parsing: the `open` handler gets
 -- `at` (a file and line to open the review at) as its fourth argument, which is how review:open reaches
 -- the peek's `o` (AD-1). :Lookout <name> runs that subcommand.
@@ -50,7 +55,7 @@
 -- deps.placements is orchestrator/placements' constructor, for the wiring that builds Review: an
 -- orchestrator requires no other (AD-1), so Review is given it and builds one Placements per tab.
 --
--- A wiring module registers (on_session, on_buf, fill, review_command, lookout_command, status,
+-- A wiring module registers (on_session, on_buf, on_replace, fill, review_command, lookout_command, status,
 -- kept_checkouts, reviews.provide, reviews.on_parts, reviews.provide_catch_up) during its attach only:
 -- once every attach returned, a registration raises. A registration's error names the wiring module's
 -- line that made it. The other deps stay live.
@@ -59,6 +64,7 @@
 -- per line), and os.time, vim.ui.* and vim.lsp.buf.hover looked up at each call, so a stand-in replaces
 -- the UI boundary, never a lookout port.
 
+local async = require("lookout.async")
 local config = require("lookout.core.config")
 local buffers = require("lookout.shell.buffers")
 local event_order = require("lookout.core.event_order")
@@ -99,10 +105,6 @@ local REVIEW_KINDS = { open = true, pick = true, worktree = true, refresh = true
 ---The kinds whose handler runs while no repository is chosen: a refresh chooses again; close acts on the
 ---review tab it runs in, whatever the current directory.
 local RUN_UNCHOSEN = { refresh = true, close = true }
-
----What target.parse matches PR URLs against while no repository is chosen: no URL names this one.
----@type lookout.GitHubRepo
-local NO_REPO = { host = "", owner = "", name = "" }
 
 ---vim.ui and the LSP hover, looked up at each call.
 ---@class lookout.UiPorts
@@ -145,7 +147,12 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field provide_catch_up fun(of: fun(session: lookout.Session): lookout.CatchUpFn)   one module
 ---@field catch_up fun(session: lookout.Session, request: lookout.CatchUpRequest, cb: lookout.Callback<lookout.SinceLastLookTarget>)   the provider's, asked at each call
 
----What setup hands every wiring module's attach (AD-1). on_session, on_buf, fill, review_command,
+---What a wiring module does as another setup replaces the one it was attached by.
+---@class lookout.OnReplace
+---@field refuse (fun(): string?)?   why it cannot be closed now; asked of every module before any is closed
+---@field close fun()                 lets go of what it has open; runs while the old setup still stands
+
+---What setup hands every wiring module's attach (AD-1). on_session, on_buf, on_replace, fill, review_command,
 ---lookout_command, status, kept_checkouts and reviews' registrations raise once every attach returned.
 ---@class lookout.WiringDeps
 ---@field config lookout.Config
@@ -159,6 +166,7 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field open_review fun(request: lookout.TargetRequest, at: lookout.ReviewAt?)  the current directory's `open` handler, as :Review runs it
 ---@field on_session fun(fn: fun(session: lookout.Session, ports: lookout.LateSessionPorts))  fn for every Session held and each one made later
 ---@field on_buf fun(event: lookout.BufEvent, handler: fun(bufnr: integer))
+---@field on_replace fun(what: lookout.OnReplace)
 ---@field fill fun(trigger: lookout.Trigger, slot: lookout.Slot, handler: lookout.EventHandler)  buf_changed handlers get the buffer
 ---@field review_command fun(kind: lookout.ReviewCommandKind, handler: lookout.ReviewHandler)
 ---@field lookout_command fun(name: string, handler: fun())
@@ -182,6 +190,7 @@ local NO_REPO = { host = "", owner = "", name = "" }
 ---@field kept_checkouts fun(session: lookout.Session): lookout.KeptCheckout[]
 ---@field statuses table<lookout.StatusKind, fun(): string>
 ---@field debounce lookout.Debounce
+---@field on_replace lookout.OnReplace[]  in attach order
 
 local state ---@type lookout.init.State?
 
@@ -208,7 +217,8 @@ end
 ---The errno io.open answers for a file that does not exist.
 local ENOENT = 2
 
----What a file's first line is: absent (no such file), unreadable (with why), or the line.
+---What a file's first line is: absent (no such file), unreadable (with why: an empty file, or the system's
+---error), or the line.
 ---@alias lookout.init.FirstLine
 ---| { kind: "absent" }
 ---| { kind: "unreadable", why: string }
@@ -232,9 +242,26 @@ local function first_line(path)
   if not fd then
     return code == ENOENT and { kind = "absent" } or { kind = "unreadable", why = tostring(why) }
   end
-  local line = fd:read("*l")
+  local line, failed = fd:read("*l") -- `failed`: the system's error, nil at the end of the file
   fd:close()
-  return line and { kind = "line", line = line } or { kind = "unreadable", why = path .. " is empty" }
+  if line then
+    return { kind = "line", line = line }
+  end
+  return { kind = "unreadable", why = failed and ("%s: %s"):format(path, failed) or path .. " is empty" }
+end
+
+---The real path of the directory `path` names, or what is wrong with it, to follow its name in a sentence.
+---@param path string
+---@return string? real
+---@return string? wrong  set iff real is nil
+local function directory(path)
+  local real, why, name = vim.uv.fs_realpath(path)
+  if not real then
+    return nil, name == "ENOENT" and "which does not exist" or ("which cannot be resolved (%s)"):format(why)
+  elseif vim.fn.isdirectory(real) == 0 then
+    return nil, "which is no directory"
+  end
+  return real
 end
 
 ---The git directories of the worktree `dir` is in (see lookout.init.GitDirs).
@@ -263,9 +290,9 @@ local function git_dirs(dir)
     end
     gitdir = absolute(pointed, top)
   end
-  local real_gitdir = vim.uv.fs_realpath(gitdir)
+  local real_gitdir, wrong = directory(gitdir)
   if not real_gitdir then
-    return { kind = "fallback", top = top, cause = ("%s names git directory %s, which does not exist"):format(dotgit, gitdir) }
+    return { kind = "fallback", top = top, cause = ("%s names git directory %s, %s"):format(dotgit, gitdir, wrong) }
   end
   local commondir = gitdir .. "/commondir"
   local read = first_line(commondir)
@@ -274,10 +301,14 @@ local function git_dirs(dir)
   elseif read.kind == "unreadable" then
     return { kind = "fallback", top = top, dir = real_gitdir, cause = read.why }
   end
-  local common = absolute(vim.trim(read.line), gitdir)
-  local real_common = vim.uv.fs_realpath(common)
+  local named = vim.trim(read.line)
+  if named == "" then
+    return { kind = "fallback", top = top, dir = real_gitdir, cause = commondir .. " names no directory: its first line is blank" }
+  end
+  local common = absolute(named, gitdir)
+  local real_common, common_wrong = directory(common)
   if not real_common then
-    return { kind = "fallback", top = top, dir = real_gitdir, cause = ("%s names %s, which does not exist"):format(commondir, common) }
+    return { kind = "fallback", top = top, dir = real_gitdir, cause = ("%s names %s, %s"):format(commondir, common, common_wrong) }
   end
   return { kind = "found", top = top, dir = real_gitdir, common = real_common }
 end
@@ -313,7 +344,7 @@ local function registry(cfg, on_made)
         local waiting = assert(entry.waiting, "lookout: for_dir answered twice")
         entry.waiting = nil
         for _, fn in ipairs(waiting) do
-          fn(answer)
+          async.surfacing(fn, answer)
         end
       end)
       entries[key] = entry
@@ -400,7 +431,7 @@ local function review_seam(during_attach)
       parts_of[session] = parts
       built[#built + 1] = parts
       for _, fn in ipairs(subscribers) do
-        fn(parts)
+        async.surfacing(fn, parts)
       end
       return parts
     end,
@@ -437,7 +468,7 @@ local function build(cfg)
   local entry_for = registry(cfg, function(entry)
     made[#made + 1] = entry
     for _, fn in ipairs(session_handlers) do
-      fn(entry.session, entry.ports)
+      async.surfacing(fn, entry.session, entry.ports)
     end
   end)
   local fills = {} ---@type table<lookout.Trigger, lookout.SlotFill>
@@ -448,6 +479,7 @@ local function build(cfg)
   for _, event in ipairs(BUF_EVENTS) do
     on_buf[event] = {}
   end
+  local on_replace = {} ---@type lookout.OnReplace[]
   local review_handlers = {} ---@type table<lookout.ReviewCommandKind, lookout.ReviewHandler>
   local lookout_handlers = {} ---@type table<string, fun()>
   local statuses = {} ---@type table<lookout.StatusKind, fun(): string>
@@ -467,7 +499,7 @@ local function build(cfg)
   ---@param trigger lookout.Trigger
   local function run(trigger, ...)
     for _, handler in ipairs(event_order.sequence(trigger, fills[trigger])) do
-      handler(...)
+      async.surfacing(handler, ...)
     end
   end
 
@@ -491,11 +523,11 @@ local function build(cfg)
 
   ---Runs the current directory's handler of the command `command_of` makes of its Session's chosen
   ---repository, once that choice is answered; `invalid` shows its usage line (see the header).
-  ---@param command_of fun(repo: lookout.GitHubRepo): lookout.ReviewCommand
+  ---@param command_of fun(repo: lookout.GitHubRepo?): lookout.ReviewCommand  repo: nil while none is chosen
   ---@param at lookout.ReviewAt?
   local function review(command_of, at)
     with_current(function(entry, answer)
-      local command = command_of(answer.ok and answer.value:facts().github.repo or NO_REPO)
+      local command = command_of(answer.ok and answer.value:facts().github.repo or nil)
       local handler = review_handlers[command.kind]
       if command.kind == "invalid" then
         show_error("lookout: usage: " .. command.usage)
@@ -572,6 +604,9 @@ local function build(cfg)
       end
       handlers[#handlers + 1] = handler
     end),
+    on_replace = during_attach(function(what)
+      on_replace[#on_replace + 1] = what
+    end),
     fill = during_attach(function(trigger, slot, handler)
       -- event_order raises on a trigger or slot it does not declare
       local declared, why = pcall(event_order.sequence, trigger, { [slot] = {} })
@@ -641,7 +676,7 @@ local function build(cfg)
       desc = "lookout: " .. event,
       callback = function(args)
         for _, handler in ipairs(on_buf[event]) do
-          handler(args.buf)
+          async.surfacing(handler, args.buf)
         end
       end,
     })
@@ -675,12 +710,31 @@ local function build(cfg)
     end,
     statuses = statuses,
     debounce = debounce,
+    on_replace = on_replace,
   }
+end
+
+---Closes what `old`'s wiring has open, for another setup to take its place; nothing is touched when a wiring
+---module refuses.
+---@param old lookout.init.State
+---@return string? refused  why it stays
+local function replace(old)
+  for _, what in ipairs(old.on_replace) do
+    local refused = what.refuse and what.refuse()
+    if refused then
+      return refused
+    end
+  end
+  for _, what in ipairs(old.on_replace) do
+    async.surfacing(what.close)
+  end
+  old.debounce:cancel_all() -- no edit of the old setup fires into its handlers
 end
 
 -- Public --------------------------------------------------------------------------------------------------------
 
----Starts lookout. Idempotent: the same options again change nothing.
+---Starts lookout. Idempotent: the same options again change nothing; other options replace the running setup
+---(see the header).
 ---@param opts table?
 function M.setup(opts)
   local parsed = config.parse(opts)
@@ -693,7 +747,10 @@ function M.setup(opts)
     return
   end
   if state then
-    state.debounce:cancel_all() -- no edit of the old setup fires into its handlers
+    local refused = replace(state)
+    if refused then
+      return show_error("lookout: setup with other options changed nothing: " .. refused)
+    end
     state = nil -- a build that raises leaves lookout not started
   end
   state = build(cfg)

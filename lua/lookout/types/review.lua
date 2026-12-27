@@ -386,6 +386,7 @@
 ---@field turns lookout.Lane        RepoShare.checkouts: shared by every worktree's Checkouts of the repository
 ---@field notify lookout.NotifyFn
 ---@field background lookout.BackgroundFn
+---@field log lookout.LogPort           the Session's log: a defect in an operation is written here with its traceback
 ---@field unsaved_under fun(dir: string): boolean   whether a Neovim has unsaved edits of a file under `dir`
 ---@field config lookout.Config
 

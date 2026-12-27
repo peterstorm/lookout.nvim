@@ -2,10 +2,13 @@
 --
 -- build turns each touching PR's placed hunks into marks (one per line and PR, on the lines marked_lines
 -- gives), regions and one label per region; status turns the LC-2 state into the statusline text, reading the
--- data's age only through index_machine.age_minutes. Types: lookout.Overlay and its parts, and
+-- data's age only through index_machine.age_minutes; nothing_found says what finding no PR on a line or in a file
+-- means, which is "no open PR changes it" only when every open PR was read. Types: lookout.Overlay and its parts, and
 -- lookout.IndexState, in types/overlay.lua; lookout.Mapping in types/mapping.lua.
 
 local index_machine = require("lookout.core.index_machine")
+local result = require("lookout.core.result")
+local target = require("lookout.core.target")
 
 local M = {}
 
@@ -228,6 +231,61 @@ function M.status(state, touching, now)
   local text = ("⎇ %d %s"):format(touching, touching == 1 and "PR" or "PRs")
   local age = index_machine.age_minutes(state, now)
   return age and ("%s · stale %dm"):format(text, age) or text
+end
+
+---The numbers of `prs`: "#142", "#142 and #150", "#142, #150 and #151".
+---@param prs lookout.UnreadPr[]
+---@return string
+local function numbers(prs)
+  local all = vim.tbl_map(function(u)
+    return "#" .. u.pr
+  end, prs)
+  local last = table.remove(all)
+  return #all > 0 and (table.concat(all, ", ") .. " and " .. last) or last
+end
+
+---What a look for the open PRs changing `what` that found none is told with, by what the Overlay knows.
+---@type table<string, fun(what: string, known: lookout.OverlayKnowledge, now: integer): string>
+local NOTHING_FOUND = {
+  off = function(_, known)
+    return "the overlay is off here: " .. result.reason(known.reason)
+  end,
+  no_index = function(what, known)
+    return ("whether an open PR changes %s is not known: %s"):format(what, result.reason(known.error))
+  end,
+  no_file = function()
+    return "no open PR changes this buffer: it is no file of this repository"
+  end,
+  not_read = function(what)
+    return ("whether an open PR changes %s is not known yet: the open PRs' changes here are still to be read"):format(what)
+  end,
+  read = function(what, known, now)
+    if #known.unread > 0 then
+      return ("whether an open PR changes %s is not known: the changes of %s in this file could not be read: %s"):format(
+        what,
+        numbers(known.unread),
+        result.reason(known.unread[1].error)
+      )
+    end
+    local text = "no open PR changes " .. what
+    local index = assert(index_machine.good_index(known.index), "an overlay read with no good index")
+    local hidden = target.hidden_line({ shown = index.shown, total_open = index.total_open })
+    if hidden then
+      text = ("%s (%s)"):format(text, hidden)
+    end
+    local age = index_machine.age_minutes(known.index, now)
+    return age and ("%s, as of %d min ago: %s"):format(text, age, result.reason(known.index.error)) or text
+  end,
+}
+
+---The line for a peek or a pick that found no PR changing `what` ("line 45", the file's path): "no open PR
+---changes it" only when that is known, else why it is not.
+---@param what string
+---@param known lookout.OverlayKnowledge
+---@param now integer  epoch seconds
+---@return string
+function M.nothing_found(what, known, now)
+  return "lookout: " .. NOTHING_FOUND[known.kind](what, known, now)
 end
 
 return M

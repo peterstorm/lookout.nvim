@@ -18,6 +18,7 @@
 -- closes the tab and unloads lookout.
 
 local world = require("support.world")
+local gh = require("support.gh")
 local driver = require("support.driver")
 local rd = require("acceptance.support.review_driver")
 local rw = require("acceptance.support.review_world")
@@ -309,6 +310,72 @@ end
 local function set_up_again(w)
   require("lookout").setup(w:setup_opts({ debounce_ms = 151 }))
 end
+
+describe("review wiring: another setup with review tabs open", function()
+  local CLOSED = "lookout: setup ran with other options, so the review tab was closed: open it again with :Review"
+
+  case("closes every review tab of the old setup and says so in one line; the next :Review opens one the new setup owns", function()
+    local w = start()
+    open_review("142")
+    review("since", w.repo:rev("HEAD~1"))
+    wait_for("the second review tab", function()
+      return #vim.api.nvim_list_tabpages() == 3
+    end, WAIT)
+    set_up_again(w)
+    eq(1, #vim.api.nvim_list_tabpages(), "the user's own tab alone")
+    eq({ "lookout: setup ran with other options, so the 2 review tabs were closed: open them again with :Review" }, driver.messages())
+    local tab = open_review("142")
+    wait_for("the statusline", function()
+      return require("lookout").review_status() == "#142 · 0/7 · 0 drafts"
+    end, nil, require("lookout").review_status)
+    review("close")
+    wait_for("the tab closed", function()
+      return not vim.api.nvim_tabpage_is_valid(tab)
+    end)
+    eq(1, #driver.messages(), vim.inspect(driver.messages()))
+  end)
+
+  case("is refused while a composer holds text not saved, which stays; saved, it goes", function()
+    local w = start()
+    local tab = open_review("142")
+    open_file(AUTH, HEAD)
+    press("c")
+    local float = wait_for("the composer", function()
+      local buf = vim.api.nvim_get_current_buf()
+      return vim.bo[buf].buftype == "acwrite" and buf
+    end)
+    press("Ahalf a thought<Esc>")
+    set_up_again(w)
+    eq(true, vim.api.nvim_tabpage_is_valid(tab), "the review stays")
+    eq({ "half a thought" }, vim.api.nvim_buf_get_lines(float, 0, -1, false))
+    eq({
+      "lookout: setup with other options changed nothing: a review tab holds text you have not saved or sent: save, send or discard it, then call setup again",
+    }, driver.messages())
+    wait_for("the old setup's statusline", function()
+      return require("lookout").review_status() == "#142 · 0/7 · 0 drafts"
+    end, nil, require("lookout").review_status)
+    vim.cmd("write")
+    set_up_again(w)
+    eq(false, vim.api.nvim_tabpage_is_valid(tab), "the text is a draft now, so the tab closes")
+    eq(CLOSED, driver.messages()[2])
+  end)
+
+  case("a review the old setup was still opening closes as it opens, and says so", function()
+    local w = start()
+    w:serve({ detail_delay_ms = 500 })
+    review("142")
+    wait_for("the review reading its PR", function()
+      return gh.count(rw.OPS.detail) > 0
+    end)
+    eq(1, #vim.api.nvim_list_tabpages(), "precondition: no review tab yet")
+    set_up_again(w)
+    wait_for("the line", function()
+      return driver.messages()[1]
+    end, WAIT * 2)
+    eq({ CLOSED }, driver.messages())
+    eq(1, #vim.api.nvim_list_tabpages())
+  end)
+end)
 
 local function add_fix(dir)
   vim.fn.writefile({ "-- my unfinished fix" }, dir .. "/src/auth.lua", "a")

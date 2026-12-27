@@ -27,9 +27,13 @@
 -- buffer drops its Overlay model. Whether labels show is one state, this module's (config.virt_text
 -- seeds it): every Overlay reads it at each draw through its `labels` port (CT-2 rev 8), so
 -- toggle_virt_text flips it and has every Overlay redraw (labels_changed), and an Overlay built later
--- draws the flipped state. A peek on a line no PR marks, a pick in a file no PR touches and a picked PR
--- with no marked line in the file (its changes mapped onto no line left in the buffer) each say so in
--- one line. blame_pr is wiring/history's.
+-- draws the flipped state. A peek on a line no PR marks and a pick in a file no PR touches say in one line
+-- what the Overlay knows (core/overlay.nothing_found): that no open PR changes it, or why that is not known. A
+-- press in a buffer no BufEnter reached (setup ran after it was opened) enters it. A picked PR with no marked
+-- line in the file (its changes mapped onto no line left in the buffer) is said in one line too. blame_pr is
+-- wiring/history's.
+--
+-- Another setup drops every entered buffer here: work in flight for it draws nothing over the new one's.
 --
 -- LookoutOverlayChanged { bufnr } fires after every draw or clear of a buffer. The nine sign groups are
 -- defined at attach and again on ColorScheme (shell/overlay_view.define_highlights keeps user ones).
@@ -37,6 +41,7 @@
 local HunkCache = require("lookout.orchestrator.hunk_cache")
 local Overlay = require("lookout.orchestrator.overlay")
 local index_machine = require("lookout.core.index_machine")
+local overlay_core = require("lookout.core.overlay")
 local buffers = require("lookout.shell.buffers")
 local log_view = require("lookout.shell.log_view")
 local overlay_view = require("lookout.shell.overlay_view")
@@ -222,7 +227,9 @@ function M.attach(deps)
     end
   end
 
-  deps.on_buf("BufEnter", function(bufnr)
+  ---Enters `bufnr` in the current directory's Overlay; nothing when that directory is gone.
+  ---@param bufnr integer
+  local function enter(bufnr)
     local session, ctx = current()
     if not (session and ctx) then
       return
@@ -233,9 +240,16 @@ function M.attach(deps)
       ctx.overlay:buf_enter(bufnr)
     end
     session:refresh("enter")
-  end)
+  end
 
+  deps.on_buf("BufEnter", enter)
   deps.on_buf("BufLeave", leave)
+
+  deps.on_replace({
+    close = function()
+      vim.iter(vim.tbl_keys(entered)):each(leave)
+    end,
+  })
 
   deps.fill("buf_changed", "overlay", function(bufnr)
     local ctx = entered[bufnr]
@@ -275,22 +289,42 @@ function M.attach(deps)
   map(keys.prev_pr, function()
     overlay_view.jump(0, -1, vim.v.count1)
   end, "previous PR region")
+  ---The current buffer and its context, entered now if no BufEnter reached it; nil, said in one line, when the
+  ---current directory is gone.
+  ---@return integer bufnr
+  ---@return lookout.wiring.Context?
+  local function pressed()
+    local bufnr = vim.api.nvim_get_current_buf()
+    if not entered[bufnr] then
+      enter(bufnr)
+    end
+    if not entered[bufnr] then
+      say(("lookout: the current directory %s does not exist"):format(vim.fn.getcwd()))
+    end
+    return bufnr, entered[bufnr]
+  end
+
   map(keys.peek, function()
-    local bufnr, line = vim.api.nvim_get_current_buf(), vim.api.nvim_win_get_cursor(0)[1]
-    local ctx = entered[bufnr]
-    local peeks = ctx and peeks_at(ctx.overlay, bufnr, line, 1) or {}
-    if not ctx or #peeks == 0 then
-      return say(("lookout: no open PR changes line %d"):format(line))
+    local bufnr, ctx = pressed()
+    if not ctx then
+      return
+    end
+    local line = vim.api.nvim_win_get_cursor(0)[1]
+    local peeks = peeks_at(ctx.overlay, bufnr, line, 1)
+    if #peeks == 0 then
+      return say(overlay_core.nothing_found(("line %d"):format(line), ctx.overlay:knowledge(bufnr), deps.now()))
     end
     show(marked_path(ctx, bufnr), peeks)
   end, "peek the PRs on the line")
   map(keys.picker, function()
-    local bufnr = vim.api.nvim_get_current_buf()
-    local ctx = entered[bufnr]
-    local entries = ctx and ctx.overlay:touching(bufnr) or {}
-    if not ctx or #entries == 0 then
-      local snap = ctx and ctx.snapshot(bufnr)
-      return say("lookout: no open PR changes " .. (snap and snap.path or "this file"))
+    local bufnr, ctx = pressed()
+    if not ctx then
+      return
+    end
+    local entries = ctx.overlay:touching(bufnr)
+    if #entries == 0 then
+      local snap = ctx.snapshot(bufnr)
+      return say(overlay_core.nothing_found(snap and snap.path or "this file", ctx.overlay:knowledge(bufnr), deps.now()))
     end
     local path = marked_path(ctx, bufnr)
     local peeks = {} ---@type table<integer, lookout.Peek[]>  by PR number, each PR marking a line (not every touching one)

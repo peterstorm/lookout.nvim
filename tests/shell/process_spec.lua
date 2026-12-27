@@ -293,6 +293,16 @@ describe("process.run", function()
     end)
   end)
 
+  it("logs an exit the spec names as an answer ok, and any other failed; what it answers is the same", function()
+    with_process(function(process)
+      for _, c in ipairs({ { "1", "ok" }, { "0", "ok" }, { "128", "failed" } }) do
+        local out = run_ok(process, spec("git", { "exit", c[1] }, { op = "is_ancestor", answers = { 0, 1 } }))
+        eq(tonumber(c[1]), out.code)
+        eq(c[2], last_entry(process).outcome, "exit " .. c[1])
+      end
+    end)
+  end)
+
   it("kills a run past its timeout and answers once with timed_out", function()
     with_process(function(process)
       local out, a = run_ok(process, spec("gh", { "sleep", "5" }, { timeout_ms = 100, op = "open_prs" }), 1500)
@@ -518,6 +528,9 @@ describe("process.run", function()
         spec("git", { "self" }, { cwd = 3 }),
         spec("git", { "self" }, { cwd = "" }),
         spec("git", { "self" }, { stdin = 3 }),
+        spec("git", { "self" }, { answers = 1 }),
+        spec("git", { "self" }, { answers = {} }),
+        spec("git", { "self" }, { answers = { "1" } }),
       }
       for i, s in ipairs(bad) do
         local called = false

@@ -104,7 +104,8 @@ local function answer(start, what, ms)
 end
 
 ---The value of an ok Result; fails naming `what` and the answer otherwise.
-local value_of = require("support.results").value_of
+local results = require("support.results")
+local value_of = results.value_of
 
 ---True when `needle` occurs in any string inside `v` (a show answer may be text or lines).
 local function has_text(v, needle)
@@ -818,7 +819,7 @@ describe("CT-15 object fetching", function()
     eq(120, vim.tbl_count(synced), "every changed head synced once")
   end)
 
-  it("FR-074: a failed refetch answers object_missing{sha, pr} for its asker to show, and shows nothing itself; other PRs' hunks answer", function()
+  it("FR-074: a failed refetch answers object_missing{sha, pr, cause} for its asker to show, and shows nothing itself; other PRs' hunks answer", function()
     local L = lookout()
     local r = behavior_world()
     local session = open_session(L, r, SLUG)
@@ -832,15 +833,13 @@ describe("CT-15 object fetching", function()
     local first = answer(function(cb)
       objects:reads(L.need.pr(1)).show(W.heads[1], FILE, cb)
     end, "show PR 1")
-    eq(false, first.ok)
-    eq({ kind = "object_missing", sha = W.heads[1], pr = 1 }, first.error)
+    eq(results.err({ kind = "object_missing", sha = W.heads[1], pr = 1 }), results.missing_uncaused(first))
     eq(1, #fetches(), "one refetch before object_missing")
 
     local second = answer(function(cb)
       objects:reads(L.need.pr(2)).show(W.heads[2], FILE, cb)
     end, "show PR 2")
-    eq(false, second.ok)
-    eq({ kind = "object_missing", sha = W.heads[2], pr = 2 }, second.error)
+    eq(results.err({ kind = "object_missing", sha = W.heads[2], pr = 2 }), results.missing_uncaused(second))
     eq({}, world.notifications())
 
     local hunks = value_of(answer(function(cb)

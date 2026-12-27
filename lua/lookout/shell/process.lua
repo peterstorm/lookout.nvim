@@ -15,8 +15,9 @@
 --     local_failed{op} (git not on PATH, a failed start, output past the cap, an unreadable pipe).
 -- Beside the result, the callback is told whether the process ran: an err whose process ran (its output
 -- past the cap, or unreadable) may still have done what it was asked, which matters to a mutation.
--- A log entry carries `error_kind` exactly when the run answered err: that is when process, not the
--- adapter above it, knows the run's kind.
+-- The log tells an exit outside the spec's `answers` as failed: a question git answers "no" to with exit 1
+-- (a detached HEAD, no ancestor) ended ok there. A log entry carries `error_kind` exactly when the run
+-- answered err: that is when process, not the adapter above it, knows the run's kind.
 
 local log = require("lookout.core.log")
 local result = require("lookout.core.result")
@@ -46,6 +47,7 @@ local ENV = {
 ---@field stdin string?       written whole, then closed; without it the process reads an empty stdin
 ---@field timeout_ms integer  the kind's timeout (NFR-022)
 ---@field op string           the operation's name, for the log and the error
+---@field answers integer[]?  the exits that are an answer, for the log: it tells a run ended by any other as failed (default { 0 })
 
 ---@class lookout.ProcessOutput
 ---@field stdout string
@@ -230,13 +232,14 @@ local function ran(ending)
 end
 
 ---@param r lookout.Result<lookout.ProcessOutput>
+---@param answers integer[]  the exits that are an answer
 ---@return lookout.process.Conclusion
-local function conclude(r)
+local function conclude(r, answers)
   if not r.ok then
     return { result = r, outcome = "failed", error_kind = r.error.kind }
   end
   local out = r.value
-  local outcome = out.timed_out and "timed_out" or (out.code == 0 and "ok" or "failed")
+  local outcome = out.timed_out and "timed_out" or (vim.tbl_contains(answers, out.code) and "ok" or "failed")
   return { result = r, outcome = outcome }
 end
 
@@ -275,6 +278,14 @@ local function is_argv(argv)
   return true
 end
 
+---@param v any
+---@return boolean
+local function is_exits(v)
+  return vim.islist(v) and #v > 0 and vim.iter(v):all(function(code)
+    return type(code) == "number"
+  end)
+end
+
 ---The first field of `spec` outside the contract, described; nil for a spec `run` accepts.
 ---@param spec lookout.ProcessSpec
 ---@return string?
@@ -287,6 +298,7 @@ local function malformed(spec)
     { "stdin", spec.stdin == nil or type(spec.stdin) == "string" },
     { "timeout_ms", type(t) == "number" and t > 0 and t == math.floor(t) },
     { "op", is_name(spec.op) },
+    { "answers", spec.answers == nil or is_exits(spec.answers) },
   }
   for _, f in ipairs(fields) do
     if not f[2] then
@@ -352,7 +364,7 @@ function M.run(spec, cb)
     close_timer(deadline)
     close_timer(grace)
     local ms = math.floor((vim.uv.hrtime() - t0) / 1e6)
-    local c = conclude(answer(spec, ending, table.concat(kept.stdout), table.concat(kept.stderr)))
+    local c = conclude(answer(spec, ending, table.concat(kept.stdout), table.concat(kept.stderr)), spec.answers or { 0 })
     -- Logged before the answer, so the callback sees its own run in the log. An entry log refuses is a
     -- bug here, but it must not cost the caller its answer: the answer goes out, then the refusal raises.
     vim.schedule(function()

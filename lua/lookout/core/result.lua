@@ -72,7 +72,7 @@ local LINE = {
   end,
   object_missing = function(e)
     local of_pr = e.pr and (" of PR #%d"):format(e.pr) or ""
-    return ("git object %s%s is missing and could not be fetched"):format(clean(e.sha), of_pr)
+    return with_detail(("git object %s%s is missing and could not be fetched"):format(clean(e.sha), of_pr), e.cause or "")
   end,
   submit_rejected = function(e)
     local line = with_detail("GitHub rejected the review and nothing was posted", e.reason or "")

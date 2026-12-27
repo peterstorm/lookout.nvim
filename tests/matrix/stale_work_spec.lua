@@ -1537,6 +1537,7 @@ describe("effect flow", function()
       turns = require("lookout.async").lane(),
       notify = nothing,
       background = nothing,
+      log = nothing,
       unsaved_under = require("lookout.shell.buffers").unsaved_under,
       config = {},
     })

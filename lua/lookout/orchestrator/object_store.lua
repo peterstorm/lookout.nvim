@@ -6,10 +6,11 @@
 -- `read_objects` (every method of `reads(need)`) that answers object_missing refetches once, in one
 -- git fetch of the need's set (the PR's recorded head and base to its pr and base refs, each OID to its commit
 -- ref; core/refs), then re-runs the read once. A second miss, a failed refetch, or a need with
--- nothing to fetch (it names a PR with nothing recorded and no OID) answers object_missing{sha, pr?}. A
--- timeout or any other read failure is answered as is and starts no refetch. A refetch that failed only
--- because another process (another Neovim) held one of its ref locks still re-runs the read once: that
--- process was fetching the same refs, so the object may have landed all the same.
+-- nothing to fetch (it names a PR with nothing recorded and no OID) answers object_missing{sha, pr?,
+-- cause?}, the cause being why the refetch failed. A timeout or any other read failure is answered as is and
+-- starts no refetch. A refetch that failed only because another process (another Neovim) held one of its ref
+-- locks still re-runs the read once: that process was fetching the same refs, so the object may have landed
+-- all the same.
 --
 -- A read's failure, object_missing included, is its asker's to show: it is only logged here. A user action
 -- shows it at ERROR every time (`report` in orchestrator/review, orchestrator/comments and wiring/history),
@@ -201,6 +202,13 @@ local function lost_ref_lock(e)
   return e.detail:find("cannot lock ref", 1, true) ~= nil or e.detail:find("%.lock['\"]?:%s*File exists") ~= nil
 end
 
+---Why a refetch failed, for the object_missing it ends in: git's own words, which already are about a fetch.
+---@param e lookout.Error
+---@return string
+local function why_unfetched(e)
+  return e.kind == "fetch_failed" and e.detail or result.reason(e)
+end
+
 ---Whether PR n's pr and base refs and recorded OIDs stay: it is in the index or held.
 ---@param open table<integer, true>
 ---@param retained lookout.Retained
@@ -306,10 +314,7 @@ end
 ---@param r lookout.object_store.Fetched
 local function answer_each(cbs, r)
   for _, cb in ipairs(cbs) do
-    local good, raised = xpcall(cb, debug.traceback, r)
-    if not good then
-      async.surface(tostring(raised))
-    end
+    async.surfacing(cb, r)
   end
 end
 
@@ -513,9 +518,9 @@ function M.new(facts, ports)
   function objects:read_objects(need, read, cb)
     local pr = need_parts(need)
     local answer, on_error = async.answering(cb, "objects.read", log)
-    ---Logged and answered: whoever asked shows it.
-    local function missing(e)
-      local failure = { kind = "object_missing", sha = e.sha, pr = pr or e.pr }
+    ---Logged and answered: whoever asked shows it, with why the refetch failed if it did.
+    local function missing(e, refetch)
+      local failure = { kind = "object_missing", sha = e.sha, pr = pr or e.pr, cause = refetch and why_unfetched(refetch.error) }
       log(result.describe(failure))
       answer(result.err(failure))
     end
@@ -534,15 +539,15 @@ function M.new(facts, ports)
       end)
       if not fetched.ok then
         if not fetched.shown then
-          log(result.describe(fetched.error)) -- the cause; the asker gets the object_missing
+          log(result.describe(fetched.error))
         end
         if not lost_ref_lock(fetched.error) then
-          return missing(first.error)
+          return missing(first.error, fetched)
         end
       end
       local second = async.await(read)
       if is_miss(second) then
-        return missing(second.error)
+        return missing(second.error, not fetched.ok and fetched or nil)
       end
       answer(second)
     end, on_error)

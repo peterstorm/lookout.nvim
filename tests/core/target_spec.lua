@@ -116,6 +116,20 @@ describe("target.parse", function()
     eq(pr(7), parse("https://ghe.corp.example/team/svc/pull/7", GHE), "a GitHub Enterprise repository")
   end)
 
+  it("with no repository chosen a PR URL of any repository is that PR, and every other argument reads as before", function()
+    local function unchosen(args)
+      return target().parse(args)
+    end
+    eq(pr(142), unchosen("https://github.com/someone/else/pull/142/files"))
+    eq(pr(7), unchosen("https://ghe.corp.example/team/svc/pull/7"))
+    for _, args in ipairs({ "https://github.com/lookout/demo/issues/142", "https://github.com/lookout/demo/pull/0", "frobnicate" }) do
+      eq("invalid", unchosen(args).kind, args)
+    end
+    for _, args in ipairs({ "", "142", "#142", "abc1234", "since main", "pick", "close" }) do
+      eq(parse(args), unchosen(args), args)
+    end
+  end)
+
   it("a URL of another repository or host, or not of a PR, is invalid", function()
     for _, url in ipairs({
       "https://github.com/someone/else/pull/142",

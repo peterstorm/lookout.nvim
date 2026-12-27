@@ -76,4 +76,24 @@ function M.error_of(r, what, kind)
   return r.error
 end
 
+---`line` without the failure of the refetch an object_missing quotes, which is git's to word; a line quoting
+---none answers as one that says so.
+---@param line string
+---@return string
+function M.uncaused(line)
+  local bare, n = line:gsub("(could not be fetched): git exited 128: .*not our ref %x+", "%1")
+  return n == 1 and bare or "no failed refetch quoted: " .. line
+end
+
+---The err `r` with an object_missing, without its cause: git's words for an object origin does not serve.
+---@param r lookout.Result
+---@return lookout.Err
+function M.missing_uncaused(r)
+  local e = M.error_of(r, "the read", "object_missing")
+  assert(e.cause and e.cause:find("not our ref", 1, true), "no failed refetch quoted: " .. vim.inspect(e))
+  local bare = vim.deepcopy(e)
+  bare.cause = nil
+  return M.err(bare)
+end
+
 return M

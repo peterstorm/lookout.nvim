@@ -29,6 +29,9 @@
 --   :tabclose          a review tab closed by Neovim ends its review (keys, state, pin, checkout)
 --   FocusGained        every open review reloads its document (event_order's review_reload slot, AD-4)
 --   buf_changed        (init debounces it) every Review re-reads a branch review's edited file (FR-064)
+--   another setup      closes every open review tab and says so: its keys, options and collaborators are the
+--                      old setup's. While a tab holds text typed but not saved or sent, setup is refused
+--                      instead, so nothing typed is lost. A review still opening then closes as it opens
 --   statusline         review_status(): the current tab's review summary, "" in a tab without one
 --
 -- `:Review` alone and `:Review pick` read the Session's index; Review refreshes one that holds no good index.
@@ -52,7 +55,9 @@ local index_machine = require("lookout.core.index_machine")
 local repo = require("lookout.core.repo")
 local store_parse = require("lookout.core.store_parse")
 local review_state = require("lookout.orchestrator.review_state")
+local async = require("lookout.async")
 local buffers = require("lookout.shell.buffers")
+local composer = require("lookout.shell.composer")
 local file_pane = require("lookout.shell.file_pane")
 local files = require("lookout.shell.files")
 local picker = require("lookout.shell.picker")
@@ -117,6 +122,16 @@ end
 ---@field review lookout.ReviewOrchestrator
 ---@field shown lookout.wiring.review.Shown?
 
+---What is said of the review tabs another setup closed.
+---@param n integer
+---@return string
+local function closed_line(n)
+  return ("lookout: setup ran with other options, so %s closed: open %s again with :Review"):format(
+    n == 1 and "the review tab was" or ("the %d review tabs were"):format(n),
+    n == 1 and "it" or "them"
+  )
+end
+
 ---The window of `tab` showing `buf`, or nil.
 ---@param tab integer
 ---@param buf integer
@@ -136,6 +151,12 @@ function M.attach(deps)
   local checkouts_of = {} ---@type table<lookout.Session, lookout.Checkouts>  every Session init's registry made
   local reviews = {} ---@type lookout.ReviewOrchestrator[]  every Session's whose parts were built
   local tabs = {} ---@type table<integer, lookout.wiring.review.Tab>  every open review tab
+  local replaced = false -- whether another setup took over: a review this one was still opening has no owner
+
+  ---@param n integer
+  local function say_closed(n)
+    deps.notify(closed_line(n), vim.log.levels.WARN)
+  end
 
   deps.on_session(function(session, ports)
     local checkouts = Checkouts.new(session, {
@@ -143,6 +164,7 @@ function M.attach(deps)
       turns = ports.shared.checkouts,
       notify = deps.notify,
       background = deps.background,
+      log = ports.log,
       unsaved_under = buffers.unsaved_under,
       config = cfg,
     })
@@ -305,6 +327,10 @@ function M.attach(deps)
     })
     review:on_open(function(h)
       tabs[h.tab] = { review = review }
+      if replaced then
+        review:close(h.tab)
+        return say_closed(1)
+      end
       h.state:subscribe(function()
         if h.current() then
           fire(h.tab, "state")
@@ -400,6 +426,26 @@ function M.attach(deps)
     end
     t.review:close(tab)
   end)
+
+  deps.on_replace({
+    refuse = function()
+      if vim.iter(vim.tbl_keys(tabs)):any(composer.unsaved_in) then
+        return "a review tab holds text you have not saved or sent: save, send or discard it, then call setup again"
+      end
+    end,
+    close = function()
+      replaced = true
+      local open = vim.tbl_keys(tabs)
+      for _, tab in ipairs(open) do
+        async.surfacing(function()
+          tabs[tab].review:close(tab)
+        end)
+      end
+      if #open > 0 then
+        say_closed(#open)
+      end
+    end,
+  })
 
   deps.status("review", function()
     local tab = vim.api.nvim_get_current_tabpage()

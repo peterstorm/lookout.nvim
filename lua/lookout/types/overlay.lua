@@ -421,6 +421,20 @@
 ---@field log lookout.LogPort        the Session's log: every failed read of a PR's hunks is written here with its reason
 ---@field background lookout.BackgroundFn  told a failed read that leaves a PR out of the overlay, and every object_missing
 
+---What an Overlay knows of the open PRs' changes in a buffer: whether finding none means there is none
+---(core/overlay.nothing_found says it).
+---@alias lookout.OverlayKnowledge
+---| { kind: "off", reason: lookout.QuietError }        -- the overlay is off for the repository
+---| { kind: "no_index", error: lookout.LoudError }     -- the open PRs could not be read
+---| { kind: "no_file" }                                -- the buffer is no file of the repository
+---| { kind: "not_read" }                               -- the index, or the file's changes in its PRs, are still to be read
+---| { kind: "read", index: lookout.IndexState, unread: lookout.UnreadPr[] }   -- index: a fresh or a stale one
+
+---A PR whose changes in the buffer's file could not be read at its last load.
+---@class lookout.UnreadPr
+---@field pr integer
+---@field error lookout.Error
+
 ---Every method returns at once; work for a left buffer is discarded by its lookout.Token (NFR-006).
 ---@class lookout.OverlayOrchestrator
 ---@field buf_enter fun(self: lookout.OverlayOrchestrator, bufnr: integer)
@@ -428,6 +442,7 @@
 ---@field buf_leave fun(self: lookout.OverlayOrchestrator, bufnr: integer)
 ---@field labels_changed fun(self: lookout.OverlayOrchestrator)   redraws every loaded buffer with ports.labels() (FR-005)
 ---@field status fun(self: lookout.OverlayOrchestrator, bufnr: integer): string   "⎇ 3 PRs" | "⎇ 3 PRs · stale 9m" | ""
+---@field knowledge fun(self: lookout.OverlayOrchestrator, bufnr: integer): lookout.OverlayKnowledge   what an empty prs_at or touching means
 ---@field prs_at fun(self: lookout.OverlayOrchestrator, bufnr: integer, line: integer): lookout.PrSummary[]
 ---@field peek fun(self: lookout.OverlayOrchestrator, bufnr: integer, line: integer, i: integer): lookout.Peek?
 ---@field touching fun(self: lookout.OverlayOrchestrator, bufnr: integer): lookout.PickerEntry[]
