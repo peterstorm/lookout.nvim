@@ -32,9 +32,10 @@
 --   dispatch(tab, ...)   review_core.decide, then its effects in order, in one view flow, until one fails
 --                        or is superseded: a <Space> whose save fails records nothing and stays on its file,
 --                        and a narrow, widen or interdiff changes the view, its files and its diffs together
---                        once they are read (enter_view), or nothing at all. A key whose effects open a file
---                        claims the pane when it is pressed, so a later key's file wins over one still on
---                        its way; when they also redraw the panel (<Space>), the panel cursor is on that
+--                        once they are read (enter_view), or nothing at all; the pane follows (follow_view):
+--                        the file it had, as that view has it, else the view's first, else none. A key whose
+--                        effects open a file claims the pane when it is pressed, so a later key's file wins
+--                        over one still on its way; when they also redraw the panel (<Space>), the panel cursor is on that
 --                        file at the first redraw. gx
 --                        (browse) builds its URL here: DecideCtx has no repository; <CR> on the
 --                        target's identity or byline line is gx too, opening the target (AS-024).
@@ -43,7 +44,8 @@
 --                        repeated <CR> walks its changes (AS-024). The pane's line is the one Review
 --                        last put it at, or saw in a key pressed in the pane: the view port's cursor
 --                        is the panel's while <CR> is pressed there, and ]c / [c never reach Review. A file
---                        the pane kept from another view is opened in this one instead: its lines are that view's.
+--                        the pane still has from another view, this one's being read or unreadable, is opened in
+--                        this one instead: its lines are that view's.
 --                        A key pressed in the split's base window acts at the head's line the base line is, or
 --                        was; gx there opens the base's own page.
 --   refresh (R)          the Session refreshed, the PR resolved again (adopt) and the state reloaded. The
@@ -157,8 +159,8 @@ local ACTIONS = {
 ---@field contents table<lookout.RepoPath, string[]>
 ---@field commits lookout.LogCommit[]   oldest first
 
----What the pane shows: the file, the span its lines were read over (a narrowed or widened view keeps
----showing the file it had until another is opened), and where the pane's cursor and changes are, in the
+---What the pane shows: the file, the span its lines were read over (another view's until the file of the view
+---just entered is read, or when it cannot be), and where the pane's cursor and changes are, in the
 ---pane's own lines.
 ---@class lookout.review.Shown
 ---@field file lookout.PaneFile
@@ -195,7 +197,8 @@ local ACTIONS = {
 ---@field lines lookout.PanelLine[]
 ---@field attached table<integer, lookout.review.Attached>
 ---@field shown lookout.review.Shown?
----@field was_shown lookout.RepoPath?                      the file the pane showed before its target could not be read
+---@field opening { path: lookout.RepoPath, line: integer? }?   the file being read for the pane, over the one `shown`
+---@field was_shown lookout.RepoPath?                      the file the pane had before it was emptied
 ---@field editing table<lookout.RepoPath, { next: lookout.BufferSnapshot? }>  a branch review's files whose edit is
 ---                                                       being taken, each with the latest made since
 ---@field recording lookout.Sha?                          the head whose record is out
@@ -1071,8 +1074,26 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@return integer claim
   local function claim_pane(t)
-    t.seq.show = t.seq.show + 1
+    t.seq.show, t.opening = t.seq.show + 1, nil
     return t.seq.show
+  end
+
+  ---The file the pane is on: the one being read for it, else the one it shows, else the one it had.
+  ---@param t lookout.review.Tab
+  ---@return lookout.RepoPath?
+  local function pane_path(t)
+    return t.opening and t.opening.path or t.shown and t.shown.file.path or t.was_shown
+  end
+
+  ---Leaves the pane without a file, also of one still being read for it; `pane_path` remembers which it was on.
+  ---@param t lookout.review.Tab
+  local function empty_pane(t)
+    t.was_shown = pane_path(t)
+    claim_pane(t)
+    if t.shown then
+      t.shown = nil
+      view.clear_pane(t.page)
+    end
   end
 
   ---Shows `path` of the current view in the pane, at `line`. `claim` is the show a dispatch claimed when
@@ -1092,15 +1113,30 @@ function M.new(deps, ports)
       return -- a later file was asked for
     end
     local root = entry.status ~= "D" and worktree_root(t) or nil -- of the view its lines are read in
+    t.opening = { path = path, line = line }
     local got = read_lines(t, entry)
     if claim ~= t.seq.show then
       return -- a later file was asked for
-    elseif not got.ok then
+    end
+    t.opening = nil
+    if not got.ok then
       return report(got.error)
     end
     local read = got.value
     local from = { sha = read.span.base, path = entry.old_path or path }
     present(t, pane_file(path, root, read.span.head or read.span.base, from, read.base, read.head, entry.status == "D"), read.span, line)
+  end
+
+  ---The pane on the view the tab is in: the file it is on, as that view has it, else the view's first; a view
+  ---with no file to open empties it. A file that cannot be read is said, and leaves the pane as it was.
+  ---@param t lookout.review.Tab
+  local function follow_view(t)
+    local path = review_core.file_in_view(t.review, pane_path(t))
+    if path then
+      show_path(t, path)
+    else
+      empty_pane(t)
+    end
   end
 
   ---What a view shows: the span its diffs run between, its files and the diff of each.
@@ -1207,11 +1243,7 @@ function M.new(deps, ports)
       t.listing = "unreadable"
       t.handle.target = target
       t.full, t.span, t.full_files, t.diffs, t.commits = nil, nil, nil, {}, {}
-      claim_pane(t)
-      if t.shown then
-        t.was_shown, t.shown = t.shown.file.path, nil
-        view.clear_pane(t.page)
-      end
+      empty_pane(t)
       render_panel(t)
     end
     local span = full_span(target)
@@ -1240,16 +1272,16 @@ function M.new(deps, ports)
       return
     end
     t.listing = "read"
-    local first, line = review_core.adjacent_file(t.review, nil, 1), nil
-    if at and find(t.review.files, at.path) then
-      first, line = at.path, at.line
-    end
+    local first = review_core.file_in_view(t.review, at and at.path)
+    local line = at and at.path == first and at.line or nil
     local rebuilt = t.shown ~= nil -- by R (adopt): the pane holds a file, so the panel waits for none
     if rebuilt then
       render_panel(t)
     end
     if first then
       show_path(t, first, line)
+    elseif rebuilt then
+      empty_pane(t) -- the head now loaded changes no file
     end
     if not rebuilt then
       render_panel(t)
@@ -1265,7 +1297,7 @@ function M.new(deps, ports)
   end
 
   ---Takes the target run `ask` resolved (R, :Review worktree), unless a later run's was taken already. The
-  ---same PR at the same state, head and base keeps the review and redraws it, the shown file first (it is
+  ---same PR at the same state, head and base keeps the review and redraws it, the pane's file first (it is
   ---then read from the checkout the panel is about to name); while that target is still being read, its load
   ---goes on and draws it. Another head, base or state (open to merged or closed, or back), or files that
   ---could not be read, is a new Review (its reviewed head read again, AD-20; the panel it had stays until
@@ -1279,15 +1311,15 @@ function M.new(deps, ports)
       return false
     end
     t.seq.adopted = ask
-    local old = t.review
+    local old, path = t.review, pane_path(t)
     t.description = description_of(fresh)
     local same = fresh.kind == old.target.kind
       and vim.deep_equal(target_core.side_commits(fresh), target_core.side_commits(old.target))
     if same and t.listing ~= "unreadable" then
       t.review = vim.tbl_extend("force", old, { target = fresh })
       t.handle.target = fresh
-      if t.listing == "read" and t.shown then
-        show_path(t, t.shown.file.path)
+      if t.listing == "read" and t.shown and path then
+        show_path(t, path, t.opening and t.opening.line)
       end
       render_panel(t)
       return true
@@ -1299,7 +1331,6 @@ function M.new(deps, ports)
       expanded = old.expanded,
       generated_expanded = old.generated_expanded,
     })
-    local path = t.shown and t.shown.file.path or t.was_shown
     load_target(t, path and { path = path } or nil)
     return true
   end
@@ -1365,7 +1396,8 @@ function M.new(deps, ports)
   end
 
   ---gF: the cursor's line in the user's working tree, translated through drift from the head the file's
-  ---lines were read at: the shown file's own span (a narrowed view keeps the file it had), else the view's.
+  ---lines were read at: the shown file's own span (the view just entered may still be reading its own), else the
+  ---view's.
   ---Pressed in a real file, `line` is that file's own, which may have moved on from the head: it is the answer
   ---when gF opens that very file, and is taken back to the head's line first when it opens another checkout's.
   ---@param t lookout.review.Tab
@@ -1523,6 +1555,7 @@ function M.new(deps, ports)
         return read_interdiff(t, e.view.baseline, e.paths)
       end)
     end,
+    follow_view = follow_view,
     goto_worktree = function(t, e, _, ctx)
       goto_worktree(t, e.path, e.line, ctx.buf_kind)
     end,
@@ -1579,9 +1612,9 @@ function M.new(deps, ports)
     return urls.blob(r, tip, at_tip, inline.line_in(content.of_buffer(now, lines.value), lines.value, line))
   end
 
-  ---The page of the file line under the cursor in the pane: at the commit the pane's file was read at (a narrowed
-  ---view keeps the file it had), in a real file at the line of that commit the cursor's is, wherever local commits
-  ---and unsaved edits moved it. In the split's base window, and for a file the head lacks, the base's page.
+  ---The page of the file line under the cursor in the pane: at the commit the pane's file was read at (the view just
+  ---entered may still be reading its own), in a real file at the line of that commit the cursor's is, wherever local
+  ---commits and unsaved edits moved it. In the split's base window, and for a file the head lacks, the base's page.
   ---@param t lookout.review.Tab
   ---@param shown lookout.review.Shown
   ---@param ctx lookout.ReviewKeyCtx

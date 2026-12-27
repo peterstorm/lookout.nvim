@@ -513,6 +513,14 @@ local function index_of(files, path)
   return nil
 end
 
+---@param r lookout.Review
+---@param path lookout.RepoPath?
+---@return lookout.FileEntry?
+local function entry_of(r, path)
+  local i = index_of(r.files, path)
+  return i and r.files[i]
+end
+
 ---The first file after `from` in panel order that is not viewed (a file changed since viewed counts),
 ---wrapping around; never `from` itself. Without `from`, or from a file outside the order, the search
 ---starts at the first file.
@@ -548,6 +556,15 @@ function M.adjacent_file(r, from, dir)
     f = order[dir == 1 and 1 or #order]
   end
   return f and f.path
+end
+
+---The file the pane shows in the current view when it had, or was asked for, `path`: that one while the view
+---lists it, else the first in panel order; nil when there is none to open.
+---@param r lookout.Review
+---@param path lookout.RepoPath?
+---@return lookout.RepoPath?
+function M.file_in_view(r, path)
+  return entry_of(r, path) and path or M.adjacent_file(r, nil, 1)
 end
 
 -- Summary and header (FR-038, AD-19) ---------------------------------------------------------------------
@@ -593,6 +610,13 @@ end
 
 local RENDER_PANEL = { kind = "render", what = "panel" }
 
+---@param r lookout.Review
+---@param reading lookout.ReviewEffect   the one that reads another view's files
+---@return lookout.Decision
+local function enter(r, reading)
+  return decision(r, { reading, RENDER_PANEL, { kind = "follow_view" } })
+end
+
 ---@param path lookout.RepoPath
 ---@param line integer?
 ---@return lookout.ReviewEffect
@@ -606,14 +630,6 @@ end
 ---@return lookout.Decision
 local function open_path(r, path)
   return decision(r, path and { open_file(path) } or nil)
-end
-
----@param r lookout.Review
----@param path lookout.RepoPath?
----@return lookout.FileEntry?
-local function entry_of(r, path)
-  local i = index_of(r.files, path)
-  return i and r.files[i]
 end
 
 ---The file and line under the cursor: a hunk line's, a file line's (its top), else the pane's.
@@ -635,7 +651,7 @@ end
 ---@param view lookout.ReviewView
 ---@return lookout.Decision
 local function load_view(r, view)
-  return decision(r, { { kind = "load_files", view = view }, RENDER_PANEL })
+  return enter(r, { kind = "load_files", view = view })
 end
 
 ---The view a key acts on: the one an earlier key asked for while its files are still read, else the
@@ -664,7 +680,7 @@ local function enter_interdiff(r, ctx)
     paths[#paths + 1] = f.old_path
   end
   local view = { kind = "interdiff", baseline = reviewed.ref.baseline }
-  return decision(r, { { kind = "interdiff", view = view, paths = paths }, RENDER_PANEL })
+  return enter(r, { kind = "interdiff", view = view, paths = paths })
 end
 
 ---@param r lookout.Review

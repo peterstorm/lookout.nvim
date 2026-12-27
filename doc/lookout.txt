@@ -262,15 +262,19 @@ The panel ~
 
 Every line acts on `<CR>`:
 - a file opens in the pane; on the file the pane already shows, `<CR>`
-  moves to its next change, so repeated `<CR>` walks its changes. After
-  narrowing or widening, the first `<CR>` opens the file in that view;
+  moves to its next change, so repeated `<CR>` walks its changes;
 - a hunk line under an expanded file (`=`) opens the file at that line;
 - a thread opens the thread view, a draft or note its composer;
 - a commit narrows the review to that commit (`<BS>` widens back);
 - a section header, Description or the generated line folds or unfolds;
-- the `↻` line enters the interdiff;
+- the `↻` line enters the interdiff (`<BS>` leaves it);
 - the first two lines open the PR, commit or compare view in the browser,
   as `gx`.
+
+The pane follows the view: narrowed to a commit, in the interdiff and widened
+back, it shows the file it had as that view has it, the cursor on the same
+code. A view without that file shows its first one instead, and a view with
+none to open an empty pane.
 
 The tab label and |lookout.review_status()| read `#142 · 3/7 · 1 draft`.
 

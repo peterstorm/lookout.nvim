@@ -7,7 +7,8 @@
 --     words DiffText, unchanged runs closed manual folds.
 --   * split: the base in a read-only safe_buf buffer left of the head, both in diff mode; the head keeps
 --     the render's manual folds. Switching layout, or showing the same path again, carries the cursor
---     line and which of the render's folds were open.
+--     line and which of the render's folds were open; at another version of the file (another commit's, a
+--     pushed head's) the cursor goes to the line that has the same code.
 --   * ]c / [c: the render's hunks, one stop per hunk in either layout; in the split's base window, each
 --     hunk's base side (its first deleted line, or the line after an insertion). Vim's own diff motions
 --     would stop on every changed line of one hunk wherever linematch splits it.
@@ -556,9 +557,9 @@ vim.api.nvim_create_autocmd("WinClosed", {
 
 ---Shows `file` in `page`'s pane, inline or split (ReviewViewPort.show_file). The cursor goes to `line` of
 ---the version reviewed, wherever a real file has it now; without one, showing the path the pane already
----shows keeps its cursor line and the folds the user opened, in either layout, and another path starts at
----line 1 with every fold closed. The path's signs are drawn. The cursor stays in the pane when it was
----there (in either split window). Answers what the pane shows now, its cursor line and stops in the
+---shows keeps its cursor line (in another version of the file, the line with the same code) and the folds the
+---user opened, in either layout, and another path starts at line 1 with every fold closed. The path's signs are
+---drawn. The cursor stays in the pane when it was there (in either split window). Answers what the pane shows now, its cursor line and stops in the
 ---buffer's lines, or nil, doing nothing, for a tab that is gone or not a review tab.
 ---Raises when object_buf or Neovim refuses, before anything shown changes: the pane, its marks and what
 ---it keeps stay as they were, and no buffer or window this call made is left.
@@ -616,6 +617,9 @@ function FilePane:show_file(page, file, layout, line)
   shown[page] = base and { layout = "split", file = file, drawn = file.render, head = head, own = own, base = base }
     or { layout = "inline", file = file, drawn = file.render, head = head, own = own }
   if prev and prev.head ~= head then
+    if carry then
+      carry.line = inline.line_in(lines_now(prev.file, prev.head), lines_now(file, head), carry.line)
+    end
     let_go(prev.head)
   end
   local drawn, stops, place = draw(page)

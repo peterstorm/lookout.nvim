@@ -87,8 +87,9 @@ Outdated  0
 
 Every panel line does something on `<CR>`: a file opens in the pane (on the file the pane
 already shows, `<CR>` walks to its next change), a thread opens the thread view, a draft its
-composer, a commit narrows the review to it (`<BS>` widens back), a section header folds, and
-the first two lines open the PR, commit or branch in the browser. The right pane shows the
+composer, a commit narrows the review to it (`<BS>` widens back; the pane follows, on the same
+file when that commit changed it), a section header folds, and the first two lines open the PR,
+commit or branch in the browser. The right pane shows the
 diff inline over the file (deleted lines as virtual lines, so line numbers stay honest); `t`
 switches to a side-by-side split. A PR you have checked out is reviewed on your real files,
 with LSP and `:w`; any other open PR in read-only buffers, until `:Review worktree`.

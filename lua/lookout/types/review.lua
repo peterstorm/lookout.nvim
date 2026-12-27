@@ -113,6 +113,7 @@
 ---| { kind: "open_file", path: lookout.RepoPath, line: integer? }
 ---| { kind: "load_files", view: lookout.ReviewView }      -- the review in `view` once its files are read (narrow, widen)
 ---| { kind: "interdiff", view: lookout.ReviewView, paths: lookout.RepoPath[] }   -- the same for an interdiff view, over `paths`
+---| { kind: "follow_view" }                               -- after either: the pane shows its file as the view just entered has it, or that view's first (file_in_view), or none
 ---| { kind: "goto_worktree", path: lookout.RepoPath, line: integer }   -- an untranslated line: the pane's cursor line (in a real file that file's own, elsewhere the version's), a panel hunk line's diff line, or 1 for a panel file line. Review translates it through drift when it runs the effect
 ---| { kind: "open_url", url: string }                     -- built only by core/urls.lua
 ---| { kind: "panel_item", action: lookout.PanelAction }   -- a thread or draft line: handed to ReviewHandle.on_panel_item subscribers
@@ -457,6 +458,7 @@
 ---@field status_of fun(r: lookout.Review, doc: lookout.ReviewDoc, entry: lookout.FileEntry): lookout.ViewedStatus
 ---@field next_unviewed fun(r: lookout.Review, doc: lookout.ReviewDoc, from: lookout.RepoPath?): lookout.RepoPath?
 ---@field adjacent_file fun(r: lookout.Review, from: lookout.RepoPath?, dir: 1|-1): lookout.RepoPath?
+---@field file_in_view fun(r: lookout.Review, path: lookout.RepoPath?): lookout.RepoPath?            -- `path` while the view lists it, else its first file
 ---@field summary fun(r: lookout.Review, doc: lookout.ReviewDoc): string                           -- "#142 · 3/7 · 1 draft" (FR-038)
 ---@field header fun(r: lookout.Review, ctx: { now: integer }): lookout.PanelHeader               -- total over ReviewTarget
 ---@field decide fun(r: lookout.Review, doc: lookout.ReviewDoc, action: lookout.ReviewActionId, ctx: lookout.DecideCtx): lookout.Decision

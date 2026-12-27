@@ -16,12 +16,16 @@
 | `:Review worktree` overtaken by `R` ends without a message | the checkout is taken with what `R` brought; a PR found closed is said, and its checkout released |
 | a lookout key on a reviewed file in another tab acts on the latest review tab | a buffer's maps are those of the tab it is used in; elsewhere it has none |
 | `c`, `S` and `C` say nothing when the pane shows no file | they say so |
+| narrowing, or the interdiff, leaves the pane on the whole PR's diff (the maintainer decided: it follows) | every view key ends in `follow_view`: the file the pane is on, as the view has it, else the view's first, else none (`file_in_view`, the first load's rule too). The cursor stays on the same code |
 
-Found on the way: `gx` on a file the head deleted opened a page that does not exist. It opens the base's.
+Found on the way:
+
+- `gx` on a file the head deleted opened a page that does not exist. It opens the base's.
+- `R` at the same head while a file was being opened went back to the file before it. It reads the one being opened.
+- `R` on a pushed head that changes no file left the old head's file in the pane. It empties it.
 
 ## Not covered
 
-- Whether the pane should follow when the view is narrowed or an interdiff is entered: a decision for the maintainer.
 - The remaining groups of issue #6: the file pane, overlay, setup and health, the smaller points, and the design points.
 
 ## Validation

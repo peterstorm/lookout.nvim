@@ -334,6 +334,21 @@ describe("file_pane inline", function()
     eq({ "5:open", "6:folded", "10:folded", "11:open", "16:open", "17:open", "20:open", "21:open" }, fold_states(win, FOLD_PROBE))
   end)
 
+  it("the same file at another version keeps the cursor on the same code, in either layout; the line asked for wins", function()
+    for _, layout in ipairs({ "inline", "split" }) do
+      local page, pane = fresh()
+      pane:show_file(page, object("src/a.lua"), layout)
+      local win = assert(tab.pane(page))
+      vim.api.nvim_win_set_cursor(win, { 18, 0 })
+      local moved = vim.list_extend({ "-- one", "-- two" }, HEAD)
+      local other = vim.tbl_extend("force", object("src/a.lua", HEAD, moved), { sha = ("e"):rep(40) })
+      eq(20, assert(pane:show_file(page, other, layout)).line, layout)
+      eq(20, cursor(assert(tab.pane(page))))
+      eq(18, assert(pane:show_file(page, object("src/a.lua"), layout)).line, "and back")
+      eq(3, assert(pane:show_file(page, other, layout, 3)).line)
+    end
+  end)
+
   it("does nothing for a tab that is not a review tab or is gone", function()
     local pane = file_pane().new(OBJECTS)
     local plain = vim.api.nvim_get_current_tabpage()

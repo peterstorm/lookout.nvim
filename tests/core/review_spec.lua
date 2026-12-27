@@ -193,7 +193,7 @@ end
 
 local EFFECT_KINDS = {
   apply = true, record_reviewed = true, render = true, open_file = true, load_files = true, interdiff = true,
-  goto_worktree = true, open_url = true, panel_item = true, refresh = true, close = true,
+  follow_view = true, goto_worktree = true, open_url = true, panel_item = true, refresh = true, close = true,
 }
 
 -- new ----------------------------------------------------------------------------------------------------
@@ -407,6 +407,22 @@ describe("review_core.adjacent_file", function()
   end)
 end)
 
+describe("review_core.file_in_view", function()
+  local r = open_review()
+
+  it("the file asked for while the view lists it, a collapsed generated one too; else the first in panel order", function()
+    eq("src/util.lua", core().file_in_view(r, "src/util.lua"))
+    eq("package-lock.json", core().file_in_view(r, "package-lock.json"))
+    eq("src/auth.lua", core().file_in_view(r, "docs/none.md"))
+    eq("src/auth.lua", core().file_in_view(r, nil))
+  end)
+
+  it("nil when the view has no file to open: none at all, or only generated ones, collapsed", function()
+    eq(nil, core().file_in_view(core().with_files(r, {}), "src/util.lua"))
+    eq(nil, core().file_in_view(core().with_files(r, vim.list_slice(files(), 1, 2)), "src/util.lua"))
+  end)
+end)
+
 -- summary ------------------------------------------------------------------------------------------------
 
 describe("review_core.summary", function()
@@ -597,15 +613,16 @@ describe("review_core.decide: <CR> (open) and <BS> (widen)", function()
   end)
 
   local NARROWED = { kind = "narrowed", sha = C1 }
+  local THEN_DRAW = { { kind = "render", what = "panel" }, { kind = "follow_view" } } -- the pane last, on the view entered
   local on_commit = ctx({ panel = { kind = "commit", sha = C1 } })
 
   it("AS-029: asks to narrow to a commit, and <BS> to widen back to the whole review", function()
     local d = decide(r, EMPTY, "open", on_commit)
-    eq({ { kind = "load_files", view = NARROWED }, { kind = "render", what = "panel" } }, d.effects)
+    eq({ { kind = "load_files", view = NARROWED }, unpack(THEN_DRAW) }, d.effects)
     local narrowed = entered(d, { entry("src/auth.lua", "M", BLOB.auth) })
     eq({ NARROWED, 1 }, { narrowed.view, #narrowed.files })
     local w = decide(narrowed, EMPTY, "widen")
-    eq({ { kind = "load_files", view = { kind = "full" } }, { kind = "render", what = "panel" } }, w.effects)
+    eq({ { kind = "load_files", view = { kind = "full" } }, unpack(THEN_DRAW) }, w.effects)
     eq({ kind = "full" }, entered(w).view)
   end)
 
@@ -633,7 +650,7 @@ describe("review_core.decide: <CR> (open) and <BS> (widen)", function()
 
   it("<BS> leaves the interdiff", function()
     local w = decide(entered(decide(r, EMPTY, "interdiff")), EMPTY, "widen")
-    eq({ { kind = "load_files", view = { kind = "full" } }, { kind = "render", what = "panel" } }, w.effects)
+    eq({ { kind = "load_files", view = { kind = "full" } }, unpack(THEN_DRAW) }, w.effects)
   end)
 
   it("hands thread and draft lines to the panel-item subscribers", function()
@@ -688,6 +705,7 @@ describe("review_core.decide: i (interdiff)", function()
     eq({
       { kind = "interdiff", view = { kind = "interdiff", baseline = BASELINE }, paths = { "gen/schema.lua", "package-lock.json", "src/auth.lua", "src/old.lua", "src/token.lua", "src/user.lua", "src/util.lua" } },
       { kind = "render", what = "panel" },
+      { kind = "follow_view" },
     }, d.effects)
   end)
 
@@ -997,6 +1015,7 @@ describe("review_core properties", function()
       core().next_unviewed(r, doc, from)
       core().adjacent_file(r, from, 1)
       core().adjacent_file(r, from, -1)
+      core().file_in_view(r, from)
       core().should_record(r)
       if tracked then
         core().cas_old(r)
@@ -1008,6 +1027,32 @@ describe("review_core properties", function()
       eq(args.r, r, "a function changed the review it was given")
       eq(args.doc, doc, "a function changed the document it was given")
       eq(args.files, given, "a function changed the files it was given")
+    end)
+  end)
+
+  it("file_in_view answers a file of the view, keeps one it answered, and keeps any file the view lists", function()
+    property(function(rand)
+      local all, some = files(), {}
+      for _, f in ipairs(all) do
+        if rand(1, 2) == 1 then
+          some[#some + 1] = f
+        end
+      end
+      return { files = some, had = rand(1, 8) > 1 and all[rand(1, #all)].path or nil, expanded = rand(1, 2) == 1 }
+    end, function(c)
+      local r = core().with_view(open_review(), { kind = "narrowed", sha = C1 }, c.files)
+      if c.expanded then
+        r = decide(r, EMPTY, "open", ctx({ panel = { kind = "generated" } })).review
+      end
+      local listed = {}
+      for _, f in ipairs(c.files) do
+        listed[f.path] = true
+        eq(f.path, core().file_in_view(r, f.path))
+      end
+      local path = core().file_in_view(r, c.had)
+      eq(path, core().file_in_view(r, path))
+      truthy(path == nil or listed[path], "a file the view does not list: " .. tostring(path))
+      truthy(path or not (c.expanded and c.files[1]), "no file, though the view lists one")
     end)
   end)
 

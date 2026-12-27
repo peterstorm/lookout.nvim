@@ -26,7 +26,7 @@
 --                LookoutReviewChanged fires, nothing is said and no tab opens. The steps: reviewed:read
 --                (the first load), targets:resolve (R), and the awaited effects open_file (<CR>),
 --                goto_worktree (gF), browse (gx in a branch review, which opens no page then), load_files (a
---                commit narrowed to), record_reviewed and apply
+--                commit narrowed to), follow_view (that commit's file in the pane), record_reviewed and apply
 --                (<Space>) with the reload fan-out (FocusGained) queued behind it, whose edit is still
 --                stored; `:Review worktree`'s reopen after Checkouts:create; interdiff:compute (i, a tab
 --                whose reviewed ref is behind the head); and branch:on_change (an edit of a branch review's
@@ -811,6 +811,21 @@ end
 -- The review row: Review through setup, in the CT-5 review world -----------------------------------------
 
 describe("sibling: orchestrator/review.lua (per tab), through setup", function()
+  ---Opens the review and narrows it to a commit, `git <sub>` held from then on; answers the tab and hold_git's function.
+  ---@param sub string
+  local function narrow_holding(sub)
+    local tab = open_review()
+    rw.focus_panel("^▸ Commits")
+    driver.press("<CR>") -- the section unfolds: a redraw, no read
+    await(function()
+      return rw.find(rw.panel_lines(), "Harden session cookie") ~= nil
+    end, nil, "the commit list")
+    local reading = hold_git(sub)
+    rw.focus_panel("Harden session cookie")
+    driver.press("<CR>")
+    return tab, reading
+  end
+
   rows({
     {
       step = "reviewed:read (the tab's first load)",
@@ -874,15 +889,18 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       step = "load_files (<CR> on a commit narrows to it)",
       shows = "the narrowed panel",
       begin = function()
-        local tab = open_review()
-        rw.focus_panel("^▸ Commits")
-        driver.press("<CR>") -- the section unfolds: a redraw, no read
+        local tab, reading = narrow_holding("diff")
+        return tab, reading()
+      end,
+    },
+    {
+      step = "follow_view (the pane's file, as the commit narrowed to has it)",
+      shows = "the commit's file",
+      begin = function()
+        local tab, reading = narrow_holding("show")
         await(function()
-          return rw.find(rw.panel_lines(), "Harden session cookie") ~= nil
-        end, nil, "the commit list")
-        local reading = hold_git("diff")
-        rw.focus_panel("Harden session cookie")
-        driver.press("<CR>")
+          return rw.find(rw.panel_lines(), "^Narrowed to") ~= nil
+        end, nil, "the narrowed panel")
         return tab, reading()
       end,
     },
