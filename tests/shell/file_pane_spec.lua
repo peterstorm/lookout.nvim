@@ -781,6 +781,7 @@ describe("file_pane split", function()
     eq(24, cursor(head), "the cursor line carried into split")
     eq({ "5:open", "6:open", "10:open", "11:open", "16:open", "17:folded", "20:folded", "21:open" }, fold_states(head, FOLD_PROBE))
     eq(head, vim.api.nvim_get_current_win(), "the cursor stays in the pane")
+    eq({ "6:open", "10:open", "19:folded", "22:folded" }, fold_states(wins[2], { 6, 10, 19, 22 }), "open and closed in the base alike")
 
     vim.api.nvim_win_set_cursor(head, { 3, 0 })
     vim.api.nvim_set_current_win(wins[2])
@@ -794,10 +795,15 @@ describe("file_pane split", function()
     eq({ 2, 24, 25 }, line_hl(vim.api.nvim_win_get_buf(wins[2]), "DiffAdd"), "the inline marks back")
   end)
 
-  it("folds a new file's unchanged runs in split mode too", function()
+  it("folds a new file's unchanged runs in split mode too, in both windows alike", function()
     local page, pane = fresh()
     pane:show_file(page, object("src/a.lua"), "split")
     eq(INLINE_FOLDS, fold_states(windows(page)[3], FOLD_PROBE))
+    -- head line 17 is base line 19: two lines were deleted above it
+    eq(
+      { "5:open", "6:folded", "10:folded", "11:open", "18:open", "19:folded", "22:folded", "23:open" },
+      fold_states(windows(page)[2], { 5, 6, 10, 11, 18, 19, 22, 23 })
+    )
   end)
 
   it("]c and [c move the head window's cursor among the render's hunks", function()
@@ -991,6 +997,19 @@ describe("file_pane.base_hunks", function()
         got[line] = true
       end
       eq(want, got, "one stop per base side")
+    end)
+  end)
+end)
+
+describe("file_pane.base_folds", function()
+  it("property: each fold holds the same code in the base as in the head, in order", function()
+    property(random_case, function(case)
+      local r = inline.render(case.base, case.head)
+      local folds = file_pane().base_folds(r)
+      eq(#r.folds, #folds)
+      for i, f in ipairs(r.folds) do
+        eq(vim.list_slice(case.head, f.first, f.last), vim.list_slice(case.base, folds[i].first, folds[i].last), "fold " .. i)
+      end
     end)
   end)
 end)
