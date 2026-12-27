@@ -797,6 +797,7 @@ describe("row: init.lua (through setup)", function()
       return rw.panel() == nil
     end, 2 * world.WAIT_MS, "the review tab closed")
     w.repo:query({ "worktree", "lock", "--reason", "matrix: git refuses to remove it", wt.path })
+    world.settle_processes(nil, 4 * world.WAIT_MS) -- a refresh still running would answer the case's own: #142 open
     local pr = w:pr()
     pr.state, pr.closed_by, pr.updated_at = "CLOSED", "alice", pr.updated_at + 60
     w:serve()
