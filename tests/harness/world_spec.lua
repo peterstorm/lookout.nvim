@@ -65,7 +65,7 @@ describe("world stand-ins", function()
   end)
 
   it("restore puts the real functions back and install brings fresh stand-ins", function()
-    local WORLD_SOURCE = "@" .. world.ROOT .. "/tests/support/world.lua"
+    local STAND_INS = { ["@" .. world.ROOT .. "/tests/support/world.lua"] = true, ["@" .. world.ROOT .. "/tests/support/lifetime.lua"] = true }
     local function installed()
       return {
         notify = vim.notify,
@@ -83,7 +83,7 @@ describe("world stand-ins", function()
     end
     local function from_world(fns)
       return vim.tbl_map(function(f)
-        return debug.getinfo(f, "S").source == WORLD_SOURCE
+        return STAND_INS[debug.getinfo(f, "S").source] == true
       end, fns)
     end
     local stand_ins = installed()
