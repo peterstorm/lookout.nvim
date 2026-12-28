@@ -85,10 +85,8 @@
 -- async.on_stale when it goes stale. `R` resolves the PR again and releases that lease at once, by dispose
 -- when the tab closed meanwhile: the tab keeps its own. Only a PR's resolution pins.
 --
--- Spans: every object read runs through objects:reads(span.need): need.pr(n) for a PR (from the merge
--- base of its base and head), need.oids for a commit (from its parent), a catch-up (from `from`) and a
--- branch (from its merge base, to the working tree); a narrowed view reads its commit's own diff, the
--- interdiff the reviewed head's. A failure is one line through `notify` at ERROR, at every key or command it
+-- Spans (core/review_span): the whole target's, a narrowed view's of its commit's own diff, the interdiff's from
+-- the reviewed head. Every object read runs through objects:reads(span.need). A failure is one line through `notify` at ERROR, at every key or command it
 -- ends; an object_missing too, which the ObjectStore only logs (FR-074).
 --
 -- Files are read whole or not at all: a path of a branch review counts as absent at the merge base only when
@@ -115,6 +113,7 @@ local placement_span = require("lookout.core.placement_span")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 local review_core = require("lookout.core.review")
+local review_span = require("lookout.core.review_span")
 local target_core = require("lookout.core.target")
 local text = require("lookout.core.text")
 local time = require("lookout.core.time")
@@ -123,12 +122,6 @@ local urls = require("lookout.core.urls")
 local M = {}
 
 local ERROR, WARN, INFO = vim.log.levels.ERROR, vim.log.levels.WARN, vim.log.levels.INFO
-
----The empty tree's object id per hash length: a root commit's diff base.
-local EMPTY_TREE = {
-  [40] = "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-  [64] = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
-}
 
 ---The actions Review handles (every other key is the file pane's, Comments', History's or the help
 ---view's).
@@ -143,14 +136,6 @@ local ACTIONS = {
 ---@field buf_kind lookout.ReviewBufKind
 ---@field target lookout.ReviewTargetKind
 
----What the current view's diffs run between: the need every read names, the old side, the new side
----(nil: the working tree at `root`).
----@class lookout.review.Span
----@field need lookout.ObjectNeed
----@field base lookout.Sha
----@field head lookout.Sha?
----@field root string?   set iff head is nil
-
 ---A span's files as the panel lists them, the diff of each and the commits between its ends; for a
 ---working tree's span, each present file's content as I have it now (none for a span with a head).
 ---@class lookout.review.Files
@@ -164,7 +149,7 @@ local ACTIONS = {
 ---pane's own lines.
 ---@class lookout.review.Shown
 ---@field file lookout.PaneFile
----@field span lookout.review.Span
+---@field span lookout.ReviewSpan
 ---@field stops lookout.PaneStop[]
 ---@field line integer   the pane's cursor line as the pane last put it there or Review saw it in a pane key
 ---@field head integer   the buffer holding its head
@@ -185,12 +170,12 @@ local ACTIONS = {
 ---@field handle lookout.ReviewHandle
 ---@field placements lookout.Placements                     the whole of it; the handle offers `placed` alone
 ---@field review lookout.Review
----@field full lookout.review.Span?                       the whole target's span, once read
+---@field full lookout.ReviewSpan?                       the whole target's span, once read
 ---@field full_files lookout.review.Files?
 ---@field listing lookout.review.Listing
 ---@field follow lookout.RepoPath?                        the file a dispatch that redraws the panel opens:
 ---                                                       the panel cursor goes to its line at the next draw
----@field span lookout.review.Span?                       the current view's
+---@field span lookout.ReviewSpan?                       the current view's
 ---@field diffs table<lookout.RepoPath, lookout.FileDiff>  the current view's
 ---@field loading lookout.ReviewView?                     the view asked for, while its files are read
 ---@field commits lookout.LogCommit[]
@@ -700,42 +685,29 @@ function M.new(deps, ports)
 
   -- Spans and files -----------------------------------------------------------------------------------------
 
-  ---The whole target's span; a PR's base is the merge base of its base and head.
+  ---The whole target's span.
   ---@param target lookout.ReviewTarget
-  ---@return lookout.Result  Result<lookout.review.Span>
+  ---@return lookout.Result  Result<lookout.ReviewSpan>
   local function full_span(target)
-    if target.pr then
-      local wanted = need.pr(target.pr.number)
-      local base = async.await(function(cb)
-        objects:reads(wanted).merge_base(target.pr.base_oid, target.pr.head_oid, cb)
-      end)
-      return base.ok and result.ok({ need = wanted, base = base.value, head = target.pr.head_oid }) or base
+    local pr = target.pr
+    if not pr then
+      return review_span.of_target(target)
     end
-    local sides = target_core.side_commits(target)
-    local wanted = need.oids(sides.kind == "both" and { sides.head, sides.base } or { sides.head or sides.base })
-    if not wanted.ok then
-      return wanted
-    elseif sides.kind == "worktree" then
-      return result.ok({ need = wanted.value, base = sides.base, root = target.root })
-    end
-    return result.ok({ need = wanted.value, base = sides.base or EMPTY_TREE[#sides.head], head = sides.head })
+    local base = async.await(function(cb)
+      objects:reads(need.pr(pr.number)).merge_base(pr.base_oid, pr.head_oid, cb)
+    end)
+    return base.ok and result.ok(review_span.of_pr(pr, base.value)) or base
   end
 
-  ---A narrowed view's span: the commit's own diff from its first parent.
+  ---A narrowed view's span.
   ---@param t lookout.review.Tab
   ---@param sha lookout.Sha
-  ---@return lookout.Result  Result<lookout.review.Span>
+  ---@return lookout.Result  Result<lookout.ReviewSpan>
   local function narrowed_span(t, sha)
-    local parent
-    for _, c in ipairs(t.commits) do
-      if c.sha == sha then
-        parent = c.parents[1]
-      end
-    end
-    local shas = parent and { sha, parent } or { sha }
-    local pr = t.review.target.pr
-    local wanted = pr and need.pr_oids(pr.number, shas) or need.oids(shas)
-    return wanted.ok and result.ok({ need = wanted.value, base = parent or EMPTY_TREE[#sha], head = sha }) or wanted
+    local commit = vim.iter(t.commits):find(function(c)
+      return c.sha == sha
+    end)
+    return review_span.of_commit(sha, commit and commit.parents[1], t.review.target.pr)
   end
 
   ---The lines of every buffer loaded from a file under `root`, unsaved edits included, by path.
@@ -757,7 +729,7 @@ function M.new(deps, ports)
   ---that is absent as it fails any other. So git is then asked which of the failed paths are there, and a
   ---failure is an absence only for one that is not. When that cannot be read either, its failure is the
   ---answer: the first ones may be no more than absences. An added file is not read.
-  ---@param span lookout.review.Span   a working tree's
+  ---@param span lookout.WorktreeReviewSpan
   ---@param candidates lookout.review.WorktreeCandidate[]
   ---@return lookout.Result  Result<table<lookout.RepoPath, string[]>>
   local function base_lines(span, candidates)
@@ -784,7 +756,7 @@ function M.new(deps, ports)
     end
     if next(failed) then
       local there = async.await(function(cb)
-        reads.diff(EMPTY_TREE[#span.base], span.base, vim.tbl_keys(failed), 0, cb)
+        reads.diff(review_span.empty_tree(span.base), span.base, vim.tbl_keys(failed), 0, cb)
       end)
       if not there.ok then
         return there
@@ -819,12 +791,12 @@ function M.new(deps, ports)
   ---core/review's (worktree_candidates, worktree_file, worktree_merge); here are only its reads: the loaded
   ---buffers, each candidate's merge-base lines, a loaded buffer's diff from them (branch_review.diff,
   ---computed only when the rule asks for it), and each kept file's blob.
-  ---@param span lookout.review.Span   a working tree's
+  ---@param span lookout.WorktreeReviewSpan
   ---@param changes lookout.FileChange[]   git's, from the files on disk
   ---@param diffs table<lookout.RepoPath, lookout.FileDiff>   git's, from the files on disk
   ---@return lookout.Result  Result<{ changes: lookout.FileChange[], blobs: table<lookout.RepoPath, lookout.Sha>, contents: table<lookout.RepoPath, string[]>, diffs: table<lookout.RepoPath, lookout.FileDiff> }>
   local function worktree_files(span, changes, diffs)
-    local root = assert(span.root, "a working tree's span has a root")
+    local root = span.root
     local loaded = loaded_lines(root)
     local candidates = review_core.worktree_candidates(changes, vim.tbl_keys(loaded))
     local bases = base_lines(span, candidates)
@@ -866,7 +838,7 @@ function M.new(deps, ports)
 
   ---The span's files, their diffs and generated flags, and (with `log_head`) the commits up to it. A
   ---working tree's files are read as I have them now before check-attr, which marks every one listed.
-  ---@param span lookout.review.Span
+  ---@param span lookout.ReviewSpan
   ---@param log_head lookout.Sha?
   ---@return lookout.Result  Result<lookout.review.Files>
   local function read_files(span, log_head)
@@ -891,7 +863,7 @@ function M.new(deps, ports)
     end
     local changes, diffs = got[1].value, by_path(got[2].value)
     local blobs, contents = {}, {}
-    if span.head == nil then
+    if span.kind == "worktree" then
       local now = worktree_files(span, changes, diffs)
       if not now.ok then
         return now
@@ -1022,7 +994,7 @@ function M.new(deps, ports)
   ---already shows keeps its line (file_pane carries the cursor) and another path starts at line 1.
   ---@param t lookout.review.Tab
   ---@param file lookout.PaneFile
-  ---@param span lookout.review.Span   the one its lines were read over
+  ---@param span lookout.ReviewSpan   the one its lines were read over
   ---@param line integer?   a line of `file.lines`
   local function present(t, file, span, line)
     local drawn, shown = pcall(view.show_file, t.page, file, t.review.layout, line)
@@ -1040,7 +1012,7 @@ function M.new(deps, ports)
   ---over.
   ---@param t lookout.review.Tab
   ---@param entry lookout.FileEntry
-  ---@return lookout.Result  Result<{ base: string[], head: string[], span: lookout.review.Span }>
+  ---@return lookout.Result  Result<{ base: string[], head: string[], span: lookout.ReviewSpan }>
   local function read_lines(t, entry)
     local span = t.span
     local reads = objects:reads(span.need)
@@ -1053,14 +1025,14 @@ function M.new(deps, ports)
       end
     end
     local base = entry.status == "A" and none or show(span.base, entry.old_path or entry.path)
-    local head = (entry.status == "D" or not span.head) and none or show(span.head, entry.path)
+    local head = (entry.status == "D" or span.kind == "worktree") and none or show(span.head, entry.path)
     local got = async.all({ base, head })
     local failed = first_failure(got)
     if failed then
       return failed
     end
     local head_lines = got[2].value
-    if not span.head and entry.status ~= "D" then
+    if span.kind == "worktree" and entry.status ~= "D" then
       head_lines = t.full_files.contents[entry.path] -- a working tree's span is the full view's
     end
     return result.ok({ base = got[1].value, head = head_lines, span = span })
@@ -1137,7 +1109,7 @@ function M.new(deps, ports)
 
   ---What a view shows: the span its diffs run between, its files and the diff of each.
   ---@class lookout.review.ViewFiles
-  ---@field span lookout.review.Span
+  ---@field span lookout.ReviewSpan
   ---@field files lookout.FileEntry[]
   ---@field diffs table<lookout.RepoPath, lookout.FileDiff>
 
@@ -1248,11 +1220,7 @@ function M.new(deps, ports)
     elseif not span.ok then
       return unreadable(span.error)
     end
-    local placed_on = placement_span.of(span.value, target.pr)
-    if not placed_on.ok then
-      return unreadable(placed_on.error)
-    end
-    t.placements:loaded(placed_on.value)
+    t.placements:loaded(placement_span.of(span.value, target.pr))
     t.handle.target = target -- with the placements: until now the pane, its signs and its comments were the last one's
     local got = read_files(span.value, target.kind ~= "commit" and tip_of(target) or nil)
     if overtaken() then
@@ -1422,7 +1390,7 @@ function M.new(deps, ports)
         notify(not_in_worktree(path), WARN)
       end
     end
-    if not span.head then
+    if span.kind == "worktree" then
       return go(line)
     end
     local lines = shown and shown.file.lines
@@ -1461,9 +1429,9 @@ function M.new(deps, ports)
   ---@return lookout.Result   Result<lookout.review.ViewFiles>
   local function read_interdiff(t, baseline, paths)
     local pr = t.review.target.pr
-    local wanted = need.pr_oids(pr.number, { baseline.reviewed })
-    if not wanted.ok then
-      return wanted
+    local span = review_span.of_reviewed(pr, baseline.reviewed)
+    if not span.ok then
+      return span
     end
     local got = async.await(function(cb)
       deps.interdiff:compute(pr.number, baseline, pr.head_oid, paths, cb)
@@ -1472,8 +1440,7 @@ function M.new(deps, ports)
       return got
     end
     local diffs = by_path(got.value.diffs)
-    local span = { need = wanted.value, base = baseline.reviewed, head = pr.head_oid }
-    return result.ok({ span = span, files = changed_since(t.full_files.files, diffs), diffs = diffs })
+    return result.ok({ span = span.value, files = changed_since(t.full_files.files, diffs), diffs = diffs })
   end
 
   ---`target` in the checkout the tab is reviewed in, which `:Review worktree` may change while git is read.
@@ -1636,14 +1603,14 @@ function M.new(deps, ports)
   ---@param base_line integer?   the base's line, when that is where gx was pressed
   ---@return string?
   local function pane_url(t, shown, ctx, base_line)
-    local r, file, head = session:facts().github.repo, shown.file, shown.span.head
+    local r, file, span = session:facts().github.repo, shown.file, shown.span
     if base_line or file.deleted then
       return urls.blob(r, file.base, file.base_path, base_line)
-    elseif not head then
-      local snap = view.snapshot(t.review.target.root, shown.head)
+    elseif span.kind == "worktree" then
+      local snap = view.snapshot(span.root, shown.head)
       return committed_url(t, file.path, snap and snap.lines or file.lines, ctx.line)
     end
-    return urls.blob(r, head, file.path, ctx.buf_kind == "worktree" and version_line(shown, ctx.line) or ctx.line)
+    return urls.blob(r, span.head, file.path, ctx.buf_kind == "worktree" and version_line(shown, ctx.line) or ctx.line)
   end
 
   ---The page of a file or hunk line of the panel, at the view's head; the base's for a file the head lacks.
@@ -1657,7 +1624,7 @@ function M.new(deps, ports)
       return nil -- a line of a panel whose files are gone
     elseif entry.status == "D" then
       return urls.blob(r, span.base, path)
-    elseif not span.head then
+    elseif span.kind == "worktree" then
       return committed_url(t, path, t.full_files and t.full_files.contents[path] or {}, line or 1)
     end
     return urls.blob(r, span.head, path, line)

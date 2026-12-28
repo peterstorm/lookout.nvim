@@ -733,17 +733,6 @@ describe("Review's placements", function()
     eq(HEADER, texts(w.view.panels[tab]))
     eq(1, #w.notes)
   end)
-
-  it("a span with neither a head nor a working tree is refused, said once, and leaves the header alone", function()
-    local w = branch_world()
-    w.branch_target.root = nil
-    w.new():open({ kind = "default" })
-    local tab = w.view.tabs[1]
-    eq(nil, ask(w.review:handle(tab).placements).at)
-    eq(1, #w.notes, vim.inspect(w.notes))
-    truthy(w.notes[1].msg:find("placements.span", 1, true), w.notes[1].msg)
-    eq(false, has_line(w.view.panels[tab], "Files"))
-  end)
 end)
 
 -- View flows (FR-031) -----------------------------------------------------------------------------------------

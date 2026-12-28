@@ -12,7 +12,6 @@
 -- find it with: on a commits span the read is refused.
 
 local object_need = require("lookout.core.object_need")
-local result = require("lookout.core.result")
 
 local M = {}
 
@@ -23,20 +22,16 @@ local function local_failed(op, detail)
   return { kind = "local_failed", op = op, detail = detail }
 end
 
----@param s lookout.review.Span
+---@param s lookout.ReviewSpan
 ---@param pr lookout.PrCore?  the review's PR, when it is of one
----@return lookout.Result<lookout.PlacementSpan>
+---@return lookout.PlacementSpan
 function M.of(s, pr)
-  if s.head and s.root then
-    return result.err(local_failed("placements.span", "a review span has both a head and a working tree"))
-  elseif s.root then
-    return result.ok({ kind = "worktree", base = s.base, root = s.root })
-  elseif not s.head then
-    return result.err(local_failed("placements.span", "a review span has neither a head nor a working tree"))
+  if s.kind == "worktree" then
+    return { kind = "worktree", base = s.base, root = s.root }
   elseif pr then
-    return result.ok({ kind = "pr", base = s.base, head = s.head, pr = { number = pr.number, base_oid = pr.base_oid } })
+    return { kind = "pr", base = s.base, head = s.head, pr = { number = pr.number, base_oid = pr.base_oid } }
   end
-  return result.ok({ kind = "commits", base = s.base, head = s.head })
+  return { kind = "commits", base = s.base, head = s.head }
 end
 
 ---The only constructor of a Key.
