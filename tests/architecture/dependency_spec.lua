@@ -6,8 +6,9 @@
 --
 -- Rules:
 --   orchestrators  ADR-0001 "Module graph": an orchestrator requires only lookout.core.*, lookout.types,
---                  lookout.async and the orchestrator edges session → object_store and review → review_loads. None requires lookout.shell.*, a wiring module or another
---                  orchestrator.
+--                  lookout.async and the orchestrator edges session → object_store and review → its own parts
+--                  (ADR-0035), which require no orchestrator themselves. None requires lookout.shell.*, a wiring module or
+--                  another orchestrator.
 --   shell          a shell adapter requires no orchestrator, wiring module, init.lua or health.lua: the
 --                  composition root (init.lua, the wiring modules) wires adapters to orchestrators, never
 --                  the reverse (ADR-0001 "Composition root").
@@ -29,7 +30,15 @@ local source = require("architecture.source")
 
 local ORCHESTRATOR_EDGES = {
   ["lookout.orchestrator.session"] = { ["lookout.orchestrator.object_store"] = true },
-  ["lookout.orchestrator.review"] = { ["lookout.orchestrator.review_loads"] = true },
+  ["lookout.orchestrator.review"] = {
+    ["lookout.orchestrator.review_checkout"] = true,
+    ["lookout.orchestrator.review_edits"] = true,
+    ["lookout.orchestrator.review_links"] = true,
+    ["lookout.orchestrator.review_loads"] = true,
+    ["lookout.orchestrator.review_pick"] = true,
+    ["lookout.orchestrator.review_reads"] = true,
+    ["lookout.orchestrator.review_record"] = true,
+  },
 }
 
 local NO_PROCESS = { "lookout.shell.process", "lookout.shell.git", "lookout.shell.gh", "lookout.shell.ports" }
@@ -170,6 +179,8 @@ describe("dependency scan", function()
     passes("lua/lookout/orchestrator/session.lua", 'local o = require("lookout.orchestrator.object_store")')
     passes("lua/lookout/orchestrator/review.lua", 'local l = require("lookout.orchestrator.review_loads")')
     flags("lua/lookout/orchestrator/review.lua", 'local b = require("lookout.orchestrator.branch_review")', "another orchestrator")
+    flags("lua/lookout/orchestrator/review_links.lua", 'local r = require("lookout.orchestrator.review_reads")', "another orchestrator")
+    flags("lua/lookout/orchestrator/comments.lua", 'local r = require("lookout.orchestrator.review_record")', "another orchestrator")
     flags("lua/lookout/orchestrator/review.lua", 'local o = require("lookout.orchestrator.object_store")', "another orchestrator")
     flags("lua/lookout/orchestrator/comments.lua", 'local b = require("lookout.orchestrator.branch_review")', "another orchestrator")
     flags("lua/lookout/orchestrator/object_store.lua", 'local s = require("lookout.orchestrator.session")', "another orchestrator")

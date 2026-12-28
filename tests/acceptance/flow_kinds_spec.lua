@@ -32,9 +32,11 @@ local scan = require("support.source_scan")
 
 local RUNTIME = "lua/lookout/async.lua"
 local STATE = "lua/lookout/orchestrator/review_state.lua"
+local EDITS = "lua/lookout/orchestrator/review_edits.lua"
 
 local VIEW_MODULES = {
   "lua/lookout/orchestrator/review.lua",
+  "lua/lookout/orchestrator/review_record.lua",
   "lua/lookout/orchestrator/comments.lua",
   "lua/lookout/orchestrator/history.lua",
   "lua/lookout/orchestrator/overlay.lua",
@@ -759,6 +761,13 @@ describe("flow kinds", function()
       none(NO_HAND_CHECKS.problems(m), "async.view ends a stale flow at its await, so no flow checks its token after one")
     end)
   end
+
+  it("AS-027: review_edits.lua starts its flow through async.view on the tab's token; the awaits in it are Review's", function()
+    proven(KINDED_STARTS, VIEWS_ON_TOKEN)
+    local m = flow_module(EDITS)
+    local problems = vim.list_extend(KINDED_STARTS.problems(m), VIEWS_ON_TOKEN.problems(m))
+    none(and_uncalled(problems, m, "view"), "a tab's edits end with it")
+  end)
 
   for _, rel in ipairs(EFFECT_MODULES) do
     it(("FR-032: %s starts every flow through async.effect(op, fn, cb)"):format(vim.fs.basename(rel)), function()

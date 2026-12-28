@@ -346,7 +346,6 @@
 ---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   built once per tab, as it opens (AD-1)
 ---@field checkouts lookout.Checkouts
 ---@field branch lookout.BranchReview
----@field interdiff lookout.Interdiff
 
 ---The tab's Placements as everyone but Review has it: `placed` as lookout.Placements declares it, and
 ---nothing that sets the span or forgets a read. A deviation from the plan, whose handle carries the whole
@@ -419,10 +418,6 @@
 ---(FR-064, Phase 7).
 ---@class lookout.BranchReview
 ---@field on_change fun(self: lookout.BranchReview, target: lookout.ReviewTarget, edit: lookout.BranchEdit, doc: lookout.ReviewDoc, cb: lookout.Callback<{ diff: lookout.FileDiff, changes: lookout.DocChange[] }>)
-
----Only what changed since the last-reviewed head, on the PR's files (FR-063, Phase 7).
----@class lookout.Interdiff
----@field compute fun(self: lookout.Interdiff, pr: integer, baseline: lookout.Baseline, head: lookout.Sha, paths: lookout.RepoPath[], cb: lookout.Callback<{ diffs: lookout.FileDiff[], rebased: boolean }>)
 
 ---The review tab orchestrator (orchestrator/review.lua): one per Session.
 ---@class lookout.ReviewOrchestrator

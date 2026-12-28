@@ -50,6 +50,7 @@ local EDGE_INPUTS = {
   ["tests/shell/store_spec.lua"] = { "review_doc" },
   ["tests/orchestrator/comments_spec.lua"] = { "review_doc", "store_merge", "submit", "target" },
   ["tests/orchestrator/history_spec.lua"] = { "history" }, -- its fake cache joins lists by the adapter's own rule
+  ["tests/orchestrator/review_record_spec.lua"] = { "review" },
   ["tests/orchestrator/review_state_spec.lua"] = { "review_doc", "store_merge" },
   ["tests/orchestrator/targets_spec.lua"] = { "target" },
   ["tests/shell/file_pane_spec.lua"] = { "inline" },

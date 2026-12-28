@@ -1,5 +1,5 @@
 -- core/checkout_mode: which checkout an open PR is reviewed in (FR-039, FR-040). Pure: the reads, and the count of
--- commits apart, are orchestrator/review's.
+-- commits apart, are orchestrator/review_checkout's.
 --
 --   private  lookout's own, made by :Review worktree: git must list it with a HEAD, for one it does not know of has
 --            no files to review.

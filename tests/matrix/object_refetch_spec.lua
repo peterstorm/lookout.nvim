@@ -1216,18 +1216,18 @@ local DIRECT = {
     end,
   },
   {
-    row = "orchestrator/interdiff.lua compute (the reviewed head PR #1's head)",
+    row = "orchestrator/review_reads.lua since (the reviewed head PR #1's head)",
     read = function(w, cb)
-      require("lookout.orchestrator.interdiff").new(w.session:objects()):compute(1, { reviewed = w.head, commits = 1, rebased = true }, w.base, { FILE }, cb)
+      local reads = require("lookout.orchestrator.review_reads").new({ objects = w.session:objects(), git = {}, branch = {}, lockfiles = {} })
+      require("lookout.async").view(function()
+        return true
+      end, function()
+        cb(reads.since({ number = 1, head_oid = w.base }, w.head, { FILE }))
+      end, require("lookout.async").surface)
     end,
     pr = 1,
     answers = function(_, v)
-      eq({ true, { FILE } }, {
-        v.rebased,
-        vim.tbl_map(function(d)
-          return d.path
-        end, v.diffs),
-      })
+      eq({ FILE }, vim.tbl_keys(v.own.diffs))
     end,
   },
   {

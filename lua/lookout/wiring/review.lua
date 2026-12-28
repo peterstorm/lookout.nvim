@@ -15,7 +15,7 @@
 --               itself while the Session's repository is not chosen, so the Session's facts and objects
 --               are there. The Review's collaborators: the Session's ObjectStore, Targets, Reviewed, a
 --               ReviewState per tab over the Session's one Store, a Placements per tab (deps.placements),
---               Checkouts, BranchReview and Interdiff.
+--               Checkouts and BranchReview.
 --               Targets' catch_up forwards to deps.reviews.catch_up at each call (History's, AD-1).
 --               The parts hand on the same Store (History's commit-prs cache), the keys port, the pane
 --               (Comments' signs, ]t / [t and where a comment key acts).
@@ -47,7 +47,6 @@
 
 local BranchReview = require("lookout.orchestrator.branch_review")
 local Checkouts = require("lookout.orchestrator.checkouts")
-local Interdiff = require("lookout.orchestrator.interdiff")
 local Review = require("lookout.orchestrator.review")
 local Reviewed = require("lookout.orchestrator.reviewed")
 local Targets = require("lookout.orchestrator.targets")
@@ -243,7 +242,6 @@ function M.attach(deps)
       placements = deps.placements,
       checkouts = checkouts,
       branch = BranchReview.new(objects),
-      interdiff = Interdiff.new(objects),
     }, {
       git = git,
       view = view_over(pane),

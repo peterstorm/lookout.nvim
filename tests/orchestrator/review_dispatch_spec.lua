@@ -739,17 +739,14 @@ describe("Review:dispatch", function()
     eq({}, w.notes, "the session shows its own failure")
   end)
 
-  it("i shows only what changed since the last-reviewed head, from Interdiff", function()
+  it("i shows only what changed since the last-reviewed head", function()
     local w = world()
     local baseline = { reviewed = C1, commits = 1, rebased = false }
     w.reviewed.ref = { kind = "behind", baseline = baseline }
-    w.interdiff_answer = ok({
-      diffs = { { path = "src/a.lua", status = "M", binary = false, hunks = { { old_start = 2, old_count = 1, new_start = 2, new_count = 1, old_lines = { "two" }, new_lines = { "TWO" } } } } },
-      rebased = false,
-    })
+    w.objects.diffs[key(C1, HEAD)] = { { path = "src/a.lua", status = "M", binary = false, hunks = { { old_start = 2, old_count = 1, new_start = 2, new_count = 1, old_lines = { "two" }, new_lines = { "TWO" } } } } }
     local tab = open_pr(w)
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
-    eq({ { pr = 142, baseline = baseline, head = HEAD, paths = { "src/a.lua", "src/b.lua", "yarn.lock" } } }, w.interdiff_calls)
+    eq({ { name = "diff", args = { C1, HEAD, { "src/a.lua", "src/b.lua", "yarn.lock" }, 0 } } }, W.since_reads(w))
     local lines = w.view.panels[tab]
     truthy(has_line(lines, ("Interdiff  %s..%s"):format(short(C1), short(HEAD))), vim.inspect(texts(lines)))
     truthy(not has_line(lines, "src/b.lua"), "only the files that changed since")
@@ -761,7 +758,7 @@ describe("Review:dispatch", function()
   ---Opens PR #142 with C1 as the last-reviewed head and `diffs` changed since, and `i`s it.
   local function since_last_look(w, diffs)
     w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-    w.interdiff_answer = ok({ diffs = diffs, rebased = false })
+    w.objects.diffs[key(C1, HEAD)] = diffs
     local tab = open_pr(w)
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
     return tab
@@ -813,23 +810,20 @@ describe("Review:dispatch", function()
     for _, superseded in ipairs({ true, false }) do
       local w = world()
       w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-      local answer ---@type lookout.Callback<{ diffs: lookout.FileDiff[], rebased: boolean }>?
-      function w.interdiff.compute(_, _, _, _, _, cb)
-        answer = cb
-      end
+      -- the interdiff lists src/b.lua alone, C2 src/a.lua alone: each panel's files name the view they are of
+      w.objects.diffs[key(C1, HEAD)] = { { path = "src/b.lua", status = "M", binary = false, hunks = { { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "b" }, new_lines = { "b1" } } } } }
       w.objects.files[C1]["src/b.lua"] = { "b", "b2" }
       local tab = open_pr(w)
       local before = #w.view.log
+      w.g.holding.diff = true
       w.review:dispatch(tab, "interdiff", panel_ctx(tab))
+      w.g.holding.diff = false
+      eq(1, #w.g.held, "the interdiff is out")
       if superseded then
         w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
         truthy(has_line(w.view.panels[tab], "Narrowed"), vim.inspect(texts(w.view.panels[tab])))
       end
-      -- the interdiff lists src/b.lua alone, C2 src/a.lua alone: each panel's files name the view they are of
-      assert(answer, "Interdiff is asked")(ok({
-        diffs = { { path = "src/b.lua", status = "M", binary = false, hunks = { { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "b" }, new_lines = { "b1" } } } } },
-        rebased = false,
-      }))
+      w.g.release()
       local lines = w.view.panels[tab]
       eq(superseded, has_line(lines, "Narrowed"), vim.inspect(texts(lines)))
       eq(superseded, has_line(lines, "src/a.lua"), vim.inspect(texts(lines)))
@@ -845,14 +839,10 @@ describe("Review:dispatch", function()
     local w = world()
     local baseline = { reviewed = C1, commits = 1, rebased = true }
     w.reviewed.ref = { kind = "behind", baseline = baseline }
-    w.interdiff_answer = ok({
-      diffs = { { path = "src/b.lua", status = "M", binary = false, hunks = { { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "b" }, new_lines = { "B" } } } } },
-      rebased = true,
-    })
+    w.objects.diffs[key(C1, HEAD)] = { { path = "src/b.lua", status = "M", binary = false, hunks = { { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "b" }, new_lines = { "B" } } } } }
     w.objects.files[C1]["src/b.lua"] = { "b", "b2" }
     local tab = open_pr(w)
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
-    eq({ { pr = 142, baseline = baseline, head = HEAD, paths = { "src/a.lua", "src/b.lua", "yarn.lock" } } }, w.interdiff_calls)
     local lines = w.view.panels[tab]
     truthy(has_line(lines, ("Interdiff  %s..%s · rebased since your last look: includes base-branch changes"):format(short(C1), short(HEAD))), vim.inspect(texts(lines)))
     truthy(has_line(lines, "src/b.lua"), vim.inspect(texts(lines)))
@@ -860,17 +850,17 @@ describe("Review:dispatch", function()
     eq({}, w.notes)
   end)
 
-  it("i whose Interdiff fails says why once at ERROR, an object_missing too, and the tab stays", function()
+  it("i whose read fails says why once at ERROR, an object_missing too, and the tab stays", function()
     for _, failure in ipairs({
       { kind = "local_failed", op = "diff", detail = "bad object" },
       { kind = "object_missing", sha = C1, pr = 142 },
     }) do
       local w = world()
       w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-      w.interdiff_answer = err(failure)
+      W.fail_since(w, failure)
       local tab = open_pr(w)
       w.review:dispatch(tab, "interdiff", panel_ctx(tab))
-      eq(1, #w.interdiff_calls, failure.kind)
+      eq(1, #W.since_reads(w), failure.kind)
       eq({ { msg = result.describe(failure), level = vim.log.levels.ERROR } }, w.notes)
       eq({}, w.view.closed, failure.kind)
       truthy(w.review:handle(tab) ~= nil, failure.kind .. ": the review is still open")
@@ -899,13 +889,13 @@ describe("Review:dispatch", function()
     eq({ line(HEAD), line(MB) }, w.notes)
   end)
 
-  it("i over a baseline that names no object id says so once, asks Interdiff nothing and keeps the files readable", function()
+  it("i over a baseline that names no object id says so once, reads nothing and keeps the files readable", function()
     local w = world()
     w.reviewed.ref = { kind = "behind", baseline = { reviewed = "not-a-sha", commits = 1, rebased = false } }
-    w.interdiff_answer = ok({ diffs = {}, rebased = false })
     local tab = open_pr(w)
+    local reads = #w.objects.calls
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
-    eq({}, w.interdiff_calls)
+    eq(reads, #w.objects.calls)
     eq(1, #w.notes)
     eq(vim.log.levels.ERROR, w.notes[1].level)
     truthy(w.notes[1].msg:find("object_need", 1, true), w.notes[1].msg)
@@ -997,7 +987,8 @@ describe("group.view-after-load: narrow, widen and interdiff change the view wit
   it("an interdiff that cannot be computed leaves the whole review as it was, and i tries again", function()
     local w = world()
     w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-    w.interdiff_answer = err(failed)
+    local diff = w.objects.answers.diff
+    W.fail_since(w, failed)
     local tab = open_pr(w)
     local before = texts(w.view.panels[tab])
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
@@ -1005,9 +996,10 @@ describe("group.view-after-load: narrow, widen and interdiff change the view wit
     w.review:reload_state(tab)
     eq(before, texts(w.view.panels[tab]), "no interdiff header over the whole PR's files")
 
-    w.interdiff_answer = ok({ diffs = { w.objects.diffs[key(MB, HEAD)][1] }, rebased = false })
+    w.objects.answers.diff = diff
+    w.objects.diffs[key(C1, HEAD)] = { w.objects.diffs[key(MB, HEAD)][1] }
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
-    eq(2, #w.interdiff_calls, "i asks again")
+    eq(2, #W.since_reads(w), "i asks again")
     truthy(has_line(w.view.panels[tab], "Interdiff  "), vim.inspect(texts(w.view.panels[tab])))
   end)
 
@@ -1025,15 +1017,15 @@ describe("group.view-after-load: narrow, widen and interdiff change the view wit
   it("an interdiff that fails after a later view superseded it says nothing", function()
     local w = world()
     w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-    local answer ---@type lookout.Callback<any>?
-    function w.interdiff.compute(_, _, _, _, _, cb)
-      answer = cb
-    end
+    W.fail_since(w, failed)
     local tab = open_pr(w)
+    w.g.holding.diff = true
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
+    w.g.holding.diff = false
     w.review:dispatch(tab, "open", commit_ctx(tab, C2))
     local before = texts(w.view.panels[tab])
-    assert(answer, "Interdiff is asked")(err(failed))
+    eq(1, #w.g.held, "the interdiff is out")
+    w.g.release()
     eq({}, w.notes)
     eq(before, texts(w.view.panels[tab]))
   end)
@@ -1093,7 +1085,7 @@ describe("group.pane-follows: the pane shows the view it is beside", function()
   it("the interdiff shows the file as it changed since the last look, and <BS> the whole PR's again", function()
     local w = world()
     w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-    w.interdiff_answer = ok({ diffs = { w.objects.diffs[key(MB, HEAD)][1] }, rebased = false })
+    w.objects.diffs[key(C1, HEAD)] = { w.objects.diffs[key(MB, HEAD)][1] }
     local tab = open_pr(w, { path = "src/b.lua", line = 1 })
     w.review:dispatch(tab, "interdiff", panel_ctx(tab))
     eq({ "src/a.lua", HEAD }, pane(w))

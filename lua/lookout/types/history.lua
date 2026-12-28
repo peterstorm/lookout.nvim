@@ -3,7 +3,7 @@
 -- ports (plan: "History orchestrator"; US9, US11; FR-060 to FR-062, FR-104; AD-14, AD-22, AD-27).
 -- Declarations only: no file requires this module, and implementation files never redeclare these names.
 --
--- The interdiff (lookout.Baseline, lookout.Interdiff) and the branch review (lookout.BranchReview) are
+-- The reviewed head (lookout.Baseline, lookout.Reviewed) and the branch review (lookout.BranchReview) are
 -- Review's collaborators and live in types/review.lua (CT-5); local notes (lookout.Note,
 -- lookout.PlacedNote) in types/comments.lua (CT-6). Names used here and declared by their own contracts:
 -- lookout.Actor, lookout.SinceLastLookTarget, lookout.CatchUpRequest (types/target.lua, CT-4);

@@ -25,7 +25,6 @@
 2 param-type-mismatch lookout/core/mapping.lua
 1 param-type-mismatch lookout/core/panel.lua
 1 param-type-mismatch lookout/core/placement.lua
-4 param-type-mismatch lookout/core/review.lua
 22 param-type-mismatch lookout/core/review_keys.lua
 1 param-type-mismatch lookout/core/submit.lua
 1 param-type-mismatch lookout/core/target.lua
@@ -35,7 +34,7 @@
 1 param-type-mismatch lookout/orchestrator/hunk_cache.lua
 1 param-type-mismatch lookout/orchestrator/object_store.lua
 3 param-type-mismatch lookout/orchestrator/overlay.lua
-4 param-type-mismatch lookout/orchestrator/review.lua
+1 param-type-mismatch lookout/orchestrator/review.lua
 3 param-type-mismatch lookout/orchestrator/review_state.lua
 1 param-type-mismatch lookout/orchestrator/reviewed.lua
 1 param-type-mismatch lookout/orchestrator/session.lua
@@ -67,7 +66,7 @@
 1 undefined-field lookout/orchestrator/comments.lua
 4 undefined-field lookout/orchestrator/history.lua
 3 undefined-field lookout/orchestrator/object_store.lua
-45 undefined-field lookout/orchestrator/review.lua
+7 undefined-field lookout/orchestrator/review.lua
 5 undefined-field lookout/orchestrator/review_state.lua
 3 undefined-field lookout/orchestrator/session.lua
 2 undefined-field lookout/orchestrator/targets.lua

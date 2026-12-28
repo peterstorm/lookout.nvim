@@ -439,24 +439,6 @@ describe("Review: the checkout an open PR is reviewed in", function()
       truthy(w.notes[1].msg:find(root, 1, true), w.notes[1].msg)
     end
   end)
-
-  it("a PR from another repository is not in a branch that only shares its name: a snapshot unless the branch holds all of it", function()
-    local fork = { cross_repository = true, head_ref = "feature/auth" }
-    for _, case in ipairs({
-      { name = "unrelated work", over = fork, pr_only = 3, byline = "snapshot" },
-      { name = "the PR's head with my commits on top", over = fork, pr_only = 0, byline = "checked out" },
-      { name = "my own repository's branch, behind", over = { head_ref = "feature/auth" }, pr_only = 3, byline = "checked out" },
-    }) do
-      local w = world()
-      w.head = { kind = "branch", name = "feature/auth", oid = LOCAL }
-      w.targets.answers.default = ok(pr_target(nil, case.over))
-      w.objects.counts[W.key(LOCAL, HEAD)] = case.pr_only
-      w.objects.counts[W.key(HEAD, LOCAL)] = 2
-      local tab = open_pr(w)
-      eq("alice → main · ✓ checks · " .. case.byline, texts(w.view.panels[tab])[2], case.name)
-      eq(case.byline == "snapshot" and "object" or "worktree", last_shown(w).file.kind, case.name)
-    end
-  end)
 end)
 
 -- The files of a branch review --------------------------------------------------------------------------------
