@@ -3,17 +3,10 @@
 -- Every op parses its arguments into typed values (core/path) and answers
 -- Result<lookout.GitCmd { argv, kind, writes, answers }>:
 --   argv    the arguments after `git`. Each starts with the global options --literal-pathspecs (a path
---           is never pathspec magic) and --no-optional-locks. `--` stands, per op:
---             before the paths: diff, blame_line, check_attr
---             before the remote and refspecs: fetch
---             before the directory and oid: worktree_add, worktree_remove
---             last, ending the revisions with no path after it: diff_files, rev_list_count, log, off_refs
---             nowhere, its path folded into <sha>:<path>: show
---             nowhere, its directory the value of the global -C: status_porcelain
---             nowhere, its revision after --end-of-options: rev_parse
---             nowhere, taking no path: facts, delete_ref, update_ref, merge_base, is_ancestor,
---               worktree_list, hash_object_stdin, list_refs, version
---           No element taken from an argument starts with "-", so none reads as an option.
+--           is never pathspec magic) and --no-optional-locks. `--` ends the options before any path,
+--           remote or directory taken from an argument, and the revisions of an op that takes no path
+--           (per op: DASHDASH in tests/core/gitcmd_spec.lua). No element taken from an argument starts
+--           with "-", so none reads as an option.
 --   kind    "fetch" for fetch (shell/git.lua arms it with fetch_ms), "local" for every other op (git_ms).
 --   writes  what the command writes: refs only under refs/lookout/, worktrees only under
 --           <common>/lookout/worktrees/<name>. Every other op writes nothing.

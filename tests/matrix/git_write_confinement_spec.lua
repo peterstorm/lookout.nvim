@@ -1118,7 +1118,8 @@ end
 ---literal in `allowed`, and each binding of the module to a name other than `process`. shell/process
 ---accepts only "git" and "gh"; this keeps git confined to the adapter even when the exe is indirect:
 ---`local GIT = "git"; process.run({ exe = GIT })`, `process.run(spec, cb)`, `local run = process.run`,
----`process["run"](...)` and `require("lookout.shell.process").run(...)` are all flagged. A second alias
+---`process["run"](...)` and `require("lookout.shell.process").run(...)` are all flagged, as is a runner of
+---one's own (process.new, a test's), which would log its runs where nobody reads. A second alias
 ---of the module (`local p = process`) is beyond this scan; the adapter rows check every argv git runs.
 ---@param tokens support.lua_lexer.Token[]
 ---@param allowed table<string, true>   the exe literals this file may pass
@@ -1132,6 +1133,10 @@ local function unproven_runs(tokens, allowed)
     -- the reference: process.run, process["run"], require("lookout.shell.process").run
     local ref
     local after_require = after_process_require(tokens, k)
+    local member = after_require or (t.type == "name" and t.value == "process" and (k == 1 or tokens[k - 1].value ~= ".") and k + 1)
+    if member and tokens[member] and (tokens[member].value == "." or tokens[member].value == "[") and tokens[member + 1] and tokens[member + 1].value == "new" then
+      flag(t, "a process runner of its own")
+    end
     if t.type == "name" and t.value == "process" and (k == 1 or tokens[k - 1].value ~= ".") then
       if tokens[k + 1] and tokens[k + 1].value == "." and tokens[k + 2] and tokens[k + 2].value == "run" then
         ref = k + 2
@@ -1280,6 +1285,8 @@ describe("git write confinement catch-all", function()
       'process["run"]({ exe = GIT }, cb)',
       'require("lookout.shell.process").run({ exe = "git" }, cb)',
       'local p = require("lookout.shell.process")',
+      "local mine = process.new()",
+      'require("lookout.shell.process").new().run({ exe = "gh" }, cb)',
     }) do
       eq(1, #unproven_runs(tokenize(src), gh_only), src)
     end

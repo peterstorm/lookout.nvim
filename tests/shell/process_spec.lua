@@ -51,17 +51,17 @@ local CWD = tmpdir()
 local SYSTEM_PATH = vim.env.PATH
 local ENV_KEYS = { "PATH", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GH_PROMPT_DISABLED", "GH_PAGER", "NO_COLOR", "LANGUAGE" }
 
----Runs `fn` with a freshly loaded module (nothing resolved yet: a Neovim restart as far as it can
+---Runs `fn` with a runner of its own (nothing resolved yet, an empty log: a Neovim restart as far as it can
 ---tell) and the fakes first on PATH; the environment is restored afterwards, whatever `fn` did.
----@param fn fun(process: table)
-local function with_process(fn)
+---@param fn fun(process: lookout.ProcessRunner)
+---@param through (fun(spawn: lookout.process.Spawn): lookout.process.Spawn)?  process.new's
+local function with_process(fn, through)
   local saved = {}
   for _, k in ipairs(ENV_KEYS) do
     saved[k] = vim.env[k]
   end
   vim.env.PATH = BIN .. ":" .. SYSTEM_PATH
-  package.loaded[MODULE] = nil
-  local ok, e = xpcall(fn, debug.traceback, require(MODULE))
+  local ok, e = xpcall(fn, debug.traceback, require(MODULE).new(through))
   for _, k in ipairs(ENV_KEYS) do
     vim.env[k] = saved[k]
   end
@@ -120,19 +120,20 @@ local function run_err(process, s, ms)
   return a.result.error, a
 end
 
----Replaces the module-private `system` (the spawner `run` calls, `spawn` over vim.uv.spawn in production) in this
----module instance only: the seam a test reaches to make a pipe fail, which no fake executable can.
----Raises when `run` has no such seam.
----@param process table
----@param fake fun(system: function): function  given the real spawner, answers the one to use
-local function with_system(process, fake)
-  for i = 1, math.huge do
-    local name, value = debug.getupvalue(process.run, i)
-    if name == nil then
-      error("process.run has no `system` seam", 2)
-    elseif name == "system" then
-      debug.setupvalue(process.run, i, fake(value))
-      return
+---A `through` for with_process: the real spawner, then `inject(opts)` in a luv callback `ms` after each spawn, as a
+---pipe's read error arrives. What it injects no fake executable can do.
+---@param ms integer
+---@param inject fun(opts: lookout.process.SpawnOpts)
+local function injecting(ms, inject)
+  return function(spawn)
+    return function(cmd, opts, on_exit)
+      local obj = spawn(cmd, opts, on_exit)
+      local t = assert(vim.uv.new_timer())
+      t:start(ms, 0, function()
+        t:close()
+        inject(opts)
+      end)
+      return obj
     end
   end
 end
@@ -222,17 +223,12 @@ describe("process.run", function()
       eq(true, ran(spec("git", { "exit", "3" })), "an exit")
       eq(true, ran(spec("git", { "flood" }, { timeout_ms = 20000 }), 20000), "output past the cap")
       eq(false, ran(spec("git", { "self" }, { cwd = CWD .. "/no/such/dir" })), "a failed start")
-      with_system(process, function(system)
-        return function(cmd, opts, on_exit)
-          local obj = system(cmd, opts, on_exit)
-          vim.schedule(function()
-            opts.stdout("EIO: i/o error", nil)
-          end)
-          return obj
-        end
-      end)
-      eq(true, ran(spec("gh", { "sleep", "5" }), 2000), "an unreadable pipe")
     end)
+    with_process(function(process)
+      eq(true, only_answer(start(process, spec("gh", { "sleep", "5" })), 2000).ran, "an unreadable pipe")
+    end, injecting(0, function(opts)
+      opts.stdout("EIO: i/o error", nil)
+    end))
     with_process(function(process)
       vim.env.PATH = EMPTY
       eq(false, only_answer(start(process, spec("gh", { "self" }))).ran, "gh not on PATH")
@@ -380,63 +376,39 @@ describe("process.run", function()
 
   it("stops a run whose output pipe cannot be read and answers local_failed saying so", function()
     with_process(function(process)
-      with_system(process, function(system)
-        return function(cmd, opts, on_exit)
-          local obj = system(cmd, opts, on_exit)
-          local t = assert(vim.uv.new_timer())
-          t:start(30, 0, function() -- a pipe read error arrives in a luv callback, like this one
-            t:close()
-            opts.stdout("EIO: i/o error", nil)
-          end)
-          return obj
-        end
-      end)
       local e, a = run_err(process, spec("git", { "sleep", "5" }, { op = "blame" }), 2000)
       eq({ kind = "local_failed", op = "blame" }, { kind = e.kind, op = e.op })
       truthy(e.detail:find("reading git's output failed", 1, true) and e.detail:find("EIO", 1, true), "detail: " .. e.detail)
       truthy(a.ms < budget.answer_bound(30, 970, 5000), ("answered after %.1f ms: the run was not stopped"):format(a.ms))
       eq({ "failed", "local_failed" }, { last_entry(process).outcome, last_entry(process).error_kind })
-    end)
+    end, injecting(30, function(opts)
+      opts.stdout("EIO: i/o error", nil)
+    end))
   end)
 
   ---Runs `stubborn` (it ignores SIGTERM) armed with a 50 ms timeout, and calls `inject(opts)` 120 ms
   ---after the spawn: after the timeout's SIGTERM, inside the 200 ms grace before SIGKILL. libuv runs
   ---due timers in due order, so the injection always lands after the timeout and before the kill.
-  local function inject_in_grace(process, inject, op)
-    with_system(process, function(system)
-      return function(cmd, opts, on_exit)
-        local obj = system(cmd, opts, on_exit)
-        local t = assert(vim.uv.new_timer())
-        t:start(120, 0, function()
-          t:close()
-          inject(opts)
-        end)
-        return obj
-      end
-    end)
-    return run_err(process, spec("git", { "stubborn" }, { timeout_ms = 50, op = op }), 2000)
+  ---Checks the run answered local_failed naming `op`, with `says` in its detail, and was logged so.
+  local function inject_in_grace(inject, op, says)
+    with_process(function(process)
+      local e = run_err(process, spec("git", { "stubborn" }, { timeout_ms = 50, op = op }), 2000)
+      eq({ kind = "local_failed", op = op }, { kind = e.kind, op = e.op })
+      truthy(e.detail:find(says, 1, true), "detail: " .. e.detail)
+      eq({ "failed", "local_failed" }, { last_entry(process).outcome, last_entry(process).error_kind })
+    end, injecting(120, inject))
   end
 
   it("lets the cap win over a timeout: output past 64 MiB during the kill grace answers local_failed", function()
-    with_process(function(process)
-      local e = inject_in_grace(process, function(opts)
-        opts.stdout(nil, string.rep("x", CAP + 1))
-      end, "diff")
-      eq({ kind = "local_failed", op = "diff" }, { kind = e.kind, op = e.op })
-      truthy(e.detail:find("64 MiB", 1, true), "detail: " .. e.detail)
-      eq({ "failed", "local_failed" }, { last_entry(process).outcome, last_entry(process).error_kind })
-    end)
+    inject_in_grace(function(opts)
+      opts.stdout(nil, string.rep("x", CAP + 1))
+    end, "diff", "64 MiB")
   end)
 
   it("lets an unreadable pipe win over a timeout: a read error during the kill grace answers local_failed", function()
-    with_process(function(process)
-      local e = inject_in_grace(process, function(opts)
-        opts.stderr("EIO: i/o error", nil)
-      end, "blame")
-      eq({ kind = "local_failed", op = "blame" }, { kind = e.kind, op = e.op })
-      truthy(e.detail:find("reading git's output failed", 1, true), "detail: " .. e.detail)
-      eq({ "failed", "local_failed" }, { last_entry(process).outcome, last_entry(process).error_kind })
-    end)
+    inject_in_grace(function(opts)
+      opts.stderr("EIO: i/o error", nil)
+    end, "blame", "reading git's output failed")
   end)
 
   it("returns before the process exits and answers outside a fast event", function()

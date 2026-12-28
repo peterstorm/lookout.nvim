@@ -81,10 +81,6 @@ local ENV = {
 ---@field outcome lookout.LogOutcome
 ---@field error_kind lookout.ErrorKind?
 
----@type table<lookout.Exe, string>  absolute paths, resolved on first use
-local resolved = {}
-local current = log.empty()
-
 ---What `spawn` is given: vim.system's options as `run` uses them.
 ---@class lookout.process.SpawnOpts
 ---@field cwd string
@@ -186,10 +182,6 @@ local function spawn(cmd, opts, on_exit)
     end,
   }
 end
-
--- The spawner `run` calls. Tests replace it in a fresh module instance (debug.setupvalue) to make a
--- pipe fail, which no real executable can; it is not part of the module's surface.
-local system = spawn
 
 -- Pure ------------------------------------------------------------------------------------------------
 
@@ -321,16 +313,6 @@ end
 
 -- Shell -----------------------------------------------------------------------------------------------
 
----@param exe lookout.Exe
----@return string? path  nil when not on PATH (not remembered, so a later install is found)
-local function resolve(exe)
-  if not resolved[exe] then
-    local path = vim.fn.exepath(exe)
-    resolved[exe] = path ~= "" and path or nil
-  end
-  return resolved[exe]
-end
-
 ---@param timer uv.uv_timer_t?
 local function close_timer(timer)
   if timer and not timer:is_closing() then
@@ -347,133 +329,166 @@ local function signal(obj, name)
   end
 end
 
----Runs `spec` and answers `cb` once, outside a fast event; returns at once. Call it from the main
----loop (it resolves the executable through `vim.fn`). A spec outside the contract is the caller's
----bug, never a run: it raises, blaming the caller.
----@param spec lookout.ProcessSpec
----@param cb fun(r: lookout.Result<lookout.ProcessOutput>, ran: boolean)  ran: the process started, so it may have acted even when `r` is an err
-function M.run(spec, cb)
-  local bad = malformed(spec)
-  if bad then
-    error("process.run: " .. bad, 2)
-  end
-  local at, t0 = os.time(), vim.uv.hrtime()
-  local summary = summarize(spec)
-  local obj ---@type lookout.process.Spawned?
-  local stop ---@type lookout.process.Stop?
-  local deadline, grace ---@type uv.uv_timer_t?, uv.uv_timer_t?
-  local kept = { stdout = {}, stderr = {} }
-  local bytes = 0
-  local done = false
+---@alias lookout.process.Spawn fun(cmd: string[], opts: lookout.process.SpawnOpts, on_exit: fun(completed: { code: integer, signal: integer })): lookout.process.Spawned
 
-  ---@param ending lookout.process.Ending
-  local function finish(ending)
-    if done then
-      return
+---@class lookout.ProcessRunner
+---@field run fun(spec: lookout.ProcessSpec, cb: fun(r: lookout.Result<lookout.ProcessOutput>, ran: boolean))
+---@field entries fun(): lookout.LogEntry[]
+
+---A runner with its own resolved executables and its own ring log. lookout runs everything on one, the module's
+---own (M.run, M.entries); a test makes another, over `through`'s spawner, to have a pipe fail as no executable can.
+---@param through (fun(spawn: lookout.process.Spawn): lookout.process.Spawn)?  given the real spawner, answers the one to use
+---@return lookout.ProcessRunner
+function M.new(through)
+  local start = through and through(spawn) or spawn
+  local resolved = {} ---@type table<lookout.Exe, string>  absolute paths, resolved on first use
+  local current = log.empty()
+  local runner = {}
+
+  ---@param exe lookout.Exe
+  ---@return string? path  nil when not on PATH (not remembered, so a later install is found)
+  local function resolve(exe)
+    if not resolved[exe] then
+      local path = vim.fn.exepath(exe)
+      resolved[exe] = path ~= "" and path or nil
     end
-    done = true
-    close_timer(deadline)
-    close_timer(grace)
-    local ms = math.floor((vim.uv.hrtime() - t0) / 1e6)
-    local c = conclude(answer(spec, ending, table.concat(kept.stdout), table.concat(kept.stderr)), spec.answers or { 0 })
-    -- Logged before the answer, so the callback sees its own run in the log. An entry log refuses is a
-    -- bug here, but it must not cost the caller its answer: the answer goes out, then the refusal raises.
-    vim.schedule(function()
-      local logged, appended = pcall(log.append, current, {
-        at = at,
-        op = spec.op,
-        argv_summary = summary,
-        ms = ms,
-        timeout_ms = spec.timeout_ms,
-        outcome = c.outcome,
-        error_kind = c.error_kind,
-      })
-      if logged then
-        current = appended
-      end
-      cb(c.result, ran(ending))
-      if not logged then
-        error(appended, 0)
-      end
-    end)
+    return resolved[exe]
   end
 
-  ---SIGTERM now; SIGKILL, answer and let go of the pipes if the run is not seen to end within the grace. A
-  ---stop that leaves the output untrusted (capped, unreadable) replaces a timeout's, even inside the grace:
-  ---a run whose output was not kept whole never answers ok.
-  ---@param why lookout.process.Stop
-  local function halt(why)
-    if done then
-      return
-    elseif stop then
-      if stop.kind == "timed_out" then
-        stop = why -- already signalled; only what the run answers changes
-      end
-      return
+  ---Runs `spec` and answers `cb` once, outside a fast event; returns at once. Call it from the main
+  ---loop (it resolves the executable through `vim.fn`). A spec outside the contract is the caller's
+  ---bug, never a run: it raises, blaming the caller.
+  ---@param spec lookout.ProcessSpec
+  ---@param cb fun(r: lookout.Result<lookout.ProcessOutput>, ran: boolean)  ran: the process started, so it may have acted even when `r` is an err
+  function runner.run(spec, cb)
+    local bad = malformed(spec)
+    if bad then
+      error("process.run: " .. bad, 2)
     end
-    stop = why
-    signal(obj, "sigterm")
-    grace = vim.uv.new_timer()
-    grace:start(KILL_GRACE_MS, 0, function()
-      signal(obj, "sigkill")
-      if obj then
-        obj:abandon()
-      end
-      finish(ended(stop, 128 + SIGKILL)) -- not seen to exit: answered as ended by the kill it was sent
-    end)
-  end
+    local at, t0 = os.time(), vim.uv.hrtime()
+    local summary = summarize(spec)
+    local obj ---@type lookout.process.Spawned?
+    local stop ---@type lookout.process.Stop?
+    local deadline, grace ---@type uv.uv_timer_t?, uv.uv_timer_t?
+    local kept = { stdout = {}, stderr = {} }
+    local bytes = 0
+    local done = false
 
-  ---@param stream "stdout" | "stderr"
-  local function reader(stream)
-    return function(err, data)
-      if err then
-        halt({ kind = "unreadable", detail = tostring(err) })
-      elseif data and not (stop and stop.kind == "capped") then
-        bytes = bytes + #data
-        if bytes > OUTPUT_CAP then
-          halt({ kind = "capped" })
-        else
-          table.insert(kept[stream], data)
+    ---@param ending lookout.process.Ending
+    local function finish(ending)
+      if done then
+        return
+      end
+      done = true
+      close_timer(deadline)
+      close_timer(grace)
+      local ms = math.floor((vim.uv.hrtime() - t0) / 1e6)
+      local c = conclude(answer(spec, ending, table.concat(kept.stdout), table.concat(kept.stderr)), spec.answers or { 0 })
+      -- Logged before the answer, so the callback sees its own run in the log. An entry log refuses is a
+      -- bug here, but it must not cost the caller its answer: the answer goes out, then the refusal raises.
+      vim.schedule(function()
+        local logged, appended = pcall(log.append, current, {
+          at = at,
+          op = spec.op,
+          argv_summary = summary,
+          ms = ms,
+          timeout_ms = spec.timeout_ms,
+          outcome = c.outcome,
+          error_kind = c.error_kind,
+        })
+        if logged then
+          current = appended
+        end
+        cb(c.result, ran(ending))
+        if not logged then
+          error(appended, 0)
+        end
+      end)
+    end
+
+    ---SIGTERM now; SIGKILL, answer and let go of the pipes if the run is not seen to end within the grace. A
+    ---stop that leaves the output untrusted (capped, unreadable) replaces a timeout's, even inside the grace:
+    ---a run whose output was not kept whole never answers ok.
+    ---@param why lookout.process.Stop
+    local function halt(why)
+      if done then
+        return
+      elseif stop then
+        if stop.kind == "timed_out" then
+          stop = why -- already signalled; only what the run answers changes
+        end
+        return
+      end
+      stop = why
+      signal(obj, "sigterm")
+      grace = vim.uv.new_timer()
+      grace:start(KILL_GRACE_MS, 0, function()
+        signal(obj, "sigkill")
+        if obj then
+          obj:abandon()
+        end
+        finish(ended(stop, 128 + SIGKILL)) -- not seen to exit: answered as ended by the kill it was sent
+      end)
+    end
+
+    ---@param stream "stdout" | "stderr"
+    local function reader(stream)
+      return function(err, data)
+        if err then
+          halt({ kind = "unreadable", detail = tostring(err) })
+        elseif data and not (stop and stop.kind == "capped") then
+          bytes = bytes + #data
+          if bytes > OUTPUT_CAP then
+            halt({ kind = "capped" })
+          else
+            table.insert(kept[stream], data)
+          end
         end
       end
     end
+
+    local exe = resolve(spec.exe)
+    if not exe then
+      finish({ kind = "unresolved" })
+      return
+    end
+    local cmd = { exe }
+    vim.list_extend(cmd, spec.argv)
+    local ok, spawned = pcall(start, cmd, {
+      cwd = spec.cwd,
+      env = ENV,
+      stdin = spec.stdin or "",
+      stdout = reader("stdout"),
+      stderr = reader("stderr"),
+    }, function(completed)
+      finish(ended(stop, completed.signal ~= 0 and 128 + completed.signal or completed.code))
+    end)
+    if not ok then
+      finish({ kind = "unstarted", detail = tostring(spawned) })
+      return
+    end
+    obj = spawned
+    -- Never stop a run before its timeout: the loop's cached clock may predate the run's start, and even
+    -- refreshed it counts whole milliseconds (truncated), so a deadline of exactly timeout_ms can land up
+    -- to 1 ms early. The log still records timeout_ms, the timeout the run was armed with.
+    vim.uv.update_time()
+    deadline = vim.uv.new_timer()
+    deadline:start(spec.timeout_ms + 1, 0, function()
+      halt({ kind = "timed_out" })
+    end)
   end
 
-  local exe = resolve(spec.exe)
-  if not exe then
-    finish({ kind = "unresolved" })
-    return
+
+  ---The ring log's entries, oldest first (AD-12).
+  ---@return lookout.LogEntry[]
+  function runner.entries()
+    return log.entries(current)
   end
-  local cmd = { exe }
-  vim.list_extend(cmd, spec.argv)
-  local ok, spawned = pcall(system, cmd, {
-    cwd = spec.cwd,
-    env = ENV,
-    stdin = spec.stdin or "",
-    stdout = reader("stdout"),
-    stderr = reader("stderr"),
-  }, function(completed)
-    finish(ended(stop, completed.signal ~= 0 and 128 + completed.signal or completed.code))
-  end)
-  if not ok then
-    finish({ kind = "unstarted", detail = tostring(spawned) })
-    return
-  end
-  obj = spawned
-  -- Never stop a run before its timeout: the loop's cached clock may predate the run's start, and even
-  -- refreshed it counts whole milliseconds (truncated), so a deadline of exactly timeout_ms can land up
-  -- to 1 ms early. The log still records timeout_ms, the timeout the run was armed with.
-  vim.uv.update_time()
-  deadline = vim.uv.new_timer()
-  deadline:start(spec.timeout_ms + 1, 0, function()
-    halt({ kind = "timed_out" })
-  end)
+
+  return runner
 end
 
----The ring log's entries, oldest first (AD-12).
----@return lookout.LogEntry[]
-function M.entries()
-  return log.entries(current)
-end
+local lookouts = M.new()
+M.run, M.entries = lookouts.run, lookouts.entries
 
 return M
