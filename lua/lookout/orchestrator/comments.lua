@@ -250,8 +250,8 @@ function M.new(objects, ports)
     return loaded and loaded.doc
   end
 
-  ---Applies `changes` to the tab's document; `after` runs once they are stored, with the tab still open. A save
-  ---that failed is said also when the tab closed meanwhile: what the user wrote is then nowhere.
+  ---Applies `changes` to the tab's document; `after` runs once they are stored. Both that and a save that failed,
+  ---which is said, come also when the tab closed meanwhile: what the user wrote is then stored, or nowhere.
   ---@param t lookout.comments.Tab
   ---@param changes lookout.DocChange[]
   ---@param after fun()?
@@ -259,7 +259,7 @@ function M.new(objects, ports)
     t.h.state:apply(changes, function(r)
       if not r.ok then
         report(r.error)
-      elseif after and t.h.current() then
+      elseif after then
         after()
       end
     end)

@@ -1015,7 +1015,6 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
       author = { login = p.author },
       viewerDidAuthor = p.author == rw.VIEWER,
       reviewRequests = { nodes = request and { request } or {} },
-      viewerLatestReviewRequest = p.requested == rw.VIEWER and request or vim.NIL,
       headRefName = ("pick/%d"):format(p.number),
       headRefOid = w:pr().base,
       baseRefName = "main",

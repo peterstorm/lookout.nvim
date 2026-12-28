@@ -20,9 +20,15 @@
 --                                          StoreOpts.writer. Not named *.json under reviews/, so no
 --                                          reader of review files meets it.
 --
--- Every write runs under its file's lock on the freshly read and parsed file. A review file that is not
--- this review's document (not JSON, refused by store_parse, another key) or that a later lookout wrote is
--- never overwritten: each write to it answers local_failed naming it and the cause. A load of one that is
+-- No write holds the editor up: a file is written, flushed and renamed off the main loop, and the call answers
+-- once that is over. Reading a file, and making its directory, wait for no flush and stay on the main loop. The calls on one file take turns in this Neovim, a load included, so each sees what the
+-- one before it stored. The lock is freed as soon as the file is written, off the main loop too: a prompt that
+-- holds the main loop up never keeps another session waiting. Work still under way when Neovim quits is
+-- finished first (`finish`, called on VimLeavePre).
+--
+-- Every write of a review file or the cache runs under its file's lock on the freshly read and parsed file.
+-- A review file that is not this review's document (not JSON, refused by store_parse, another key) or that a
+-- later lookout wrote is never overwritten: each write to it answers local_failed naming it and the cause. A load of one that is
 -- not this review's document announces that refusal as one line, local_failed{op = "store.load"} through
 -- result.describe (FR-101), once until a load finds the file readable or refused for another cause. It
 -- goes through on_lost, the one notification channel StoreOpts gives the store (types/store.lua).
@@ -42,6 +48,7 @@
 -- checkout) keep their saved revs apart in memory; the last to write the file wins, which can repeat or
 -- miss a lost-edit line, never an edit.
 
+local async = require("lookout.async")
 local history_core = require("lookout.core.history")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
@@ -49,6 +56,7 @@ local review_doc = require("lookout.core.review_doc")
 local sha256 = require("lookout.core.sha256")
 local store_merge = require("lookout.core.store_merge")
 local store_parse = require("lookout.core.store_parse")
+local wait = require("lookout.shell.wait")
 
 local M = {}
 
@@ -159,86 +167,172 @@ local function not_a_file(path, what, cause)
   return ("%s is not a lookout %s file: %s"):format(path, what, why)
 end
 
----Replaces `path` with `value` as JSON, all or nothing: a sibling .tmp written and fsynced, renamed over
----`path`, then the directory fsynced. The directory fsync is best effort: the rename has happened, and a
----filesystem that cannot fsync a directory still holds the old or the new file whole.
----@param op string
+---A vim.uv file call off the main loop, answering what it answers when called without a callback. The flow
+---goes on in the call's own callback, a fast event.
+---@param call function
+---@param ... any  its arguments, the callback left out
+---@return any value
+---@return string? err
+local function on_disk(call, ...)
+  local args, n = { ... }, select("#", ...) + 1
+  local value, err ---@type any, string?
+  async.await(function(cb)
+    args[n] = function(failure, answer)
+      value, err = answer, failure
+      cb(result.ok(nil))
+    end
+    call(unpack(args, 1, n))
+  end)
+  return value, err
+end
+
+---Replaces `path` with `bytes`, all or nothing: a sibling .tmp written and fsynced, renamed over `path`,
+---then the directory fsynced. The directory fsync is best effort: the rename has happened, and a filesystem
+---that cannot fsync a directory still holds the old or the new file whole. Ends in a fast event.
 ---@param path string
----@param value table
----@return lookout.Result  Result<nil>
-local function write_json(op, path, value)
-  local bytes = vim.json.encode(value)
+---@param bytes string
+---@return string? err  why `path` is as it was
+local function replace_file(path, bytes)
   local dir = vim.fs.dirname(path)
   local made, mkdir_err = mkdir_p(dir)
   if not made then
-    return failed(op, mkdir_err)
+    return mkdir_err
   end
   local tmp = ("%s.%d.%x.tmp"):format(path, vim.uv.os_getpid(), vim.uv.hrtime())
-  local fd, open_err = vim.uv.fs_open(tmp, "w", FILE_MODE)
+  local fd, open_err = on_disk(vim.uv.fs_open, tmp, "w", FILE_MODE)
   if not fd then
-    return failed(op, open_err)
+    return open_err
   end
-  local written, err = vim.uv.fs_write(fd, bytes, 0)
+  local written, err = on_disk(vim.uv.fs_write, fd, bytes, 0)
   if written == #bytes then
-    written, err = vim.uv.fs_fsync(fd)
+    written, err = on_disk(vim.uv.fs_fsync, fd)
   elseif written then
     written, err = nil, ("%s: wrote %d of %d bytes"):format(tmp, written, #bytes)
   end
-  vim.uv.fs_close(fd)
+  on_disk(vim.uv.fs_close, fd)
   if written then
-    written, err = vim.uv.fs_rename(tmp, path)
+    written, err = on_disk(vim.uv.fs_rename, tmp, path)
   end
   if not written then
-    vim.uv.fs_unlink(tmp)
-    return failed(op, err)
+    on_disk(vim.uv.fs_unlink, tmp)
+    return err
   end
-  local dir_fd = vim.uv.fs_open(dir, "r", 0)
+  local dir_fd = on_disk(vim.uv.fs_open, dir, "r", 0)
   if dir_fd then
-    vim.uv.fs_fsync(dir_fd)
-    vim.uv.fs_close(dir_fd)
+    on_disk(vim.uv.fs_fsync, dir_fd)
+    on_disk(vim.uv.fs_close, dir_fd)
   end
-  return result.ok(nil)
+  return nil
 end
 
----Runs `body` under the exclusive lock of `path`'s `.lock` file and answers `cb` with its Result. A lock
----another descriptor holds is retried every 20 ms on the event loop; after 2 s, or when flock fails
----otherwise, `cb` answers local_failed{op = "lock"}. `body` runs synchronously while the lock is held.
+-- Turns ---------------------------------------------------------------------------------------------------------
+
+---One call's turn on a file. `lock` is the descriptor holding the file's lock, while it is held.
+---@class lookout.store.Turn
+---@field path string
+---@field lock integer?
+
+---path -> the turns this Neovim takes on that file, whichever store asks.
+---@type table<string, lookout.Lane>
+local lanes = {}
+local unfinished = 0 -- the turns asked for whose call has not been answered
+
+---Frees the turn's lock, if it holds it.
+---@param turn lookout.store.Turn
+local function unlock(turn)
+  if turn.lock then
+    vim.uv.fs_close(turn.lock)
+    turn.lock = nil
+  end
+end
+
+---Runs `work` as a flow once the earlier turns on `path` are over, and answers `cb` with its Result. A defect
+---in it answers local_failed{op} and surfaces. The lock is free by the time `cb` hears either.
+---@param op string
 ---@param path string
----@param body fun(): lookout.Result
+---@param work fun(turn: lookout.store.Turn): lookout.Result
 ---@param cb lookout.Callback<any>
-local function with_lock(path, body, cb)
+local function take_turn(op, path, work, cb)
+  lanes[path] = lanes[path] or async.lane()
+  unfinished = unfinished + 1
+  lanes[path](function(done)
+    local turn = { path = path } ---@type lookout.store.Turn
+    local answer, on_error = async.answering(cb, op)
+    local function over()
+      unfinished = unfinished - 1
+      done()
+    end
+    async.effect(function()
+      local r = work(turn)
+      unlock(turn)
+      answer(r)
+      over()
+    end, function(msg)
+      unlock(turn)
+      on_error(msg)
+      over()
+    end)
+  end)
+end
+
+---Takes the exclusive lock of the turn's `.lock` file. One another descriptor holds is retried every 20 ms on
+---the event loop; after 2 s, or when flock fails otherwise, the answer is local_failed{op = "lock"}.
+---@param turn lookout.store.Turn
+---@return lookout.Result<nil>
+local function lock(turn)
   if not try_flock then
-    return cb(failed("lock", "this Neovim has no LuaJIT ffi"))
+    return failed("lock", "this Neovim has no LuaJIT ffi")
   end
-  local lock = path .. ".lock"
-  local made, mkdir_err = mkdir_p(vim.fs.dirname(lock))
+  local file = turn.path .. ".lock"
+  local made, mkdir_err = mkdir_p(vim.fs.dirname(file))
   if not made then
-    return cb(failed("lock", mkdir_err))
+    return failed("lock", mkdir_err)
   end
-  local fd, open_err = vim.uv.fs_open(lock, "a", FILE_MODE)
+  local fd, open_err = vim.uv.fs_open(file, "a", FILE_MODE)
   if not fd then
-    return cb(failed("lock", open_err))
+    return failed("lock", open_err)
   end
+  turn.lock = fd -- closed by unlock whether or not the lock is taken
   local deadline = vim.uv.hrtime() + LOCK_WAIT_MS * 1e6
-  local function attempt()
-    local got, why = try_flock(fd)
-    if got == "busy" and vim.uv.hrtime() < deadline then
-      vim.defer_fn(attempt, LOCK_RETRY_MS)
-      return
+  return async.await(function(cb)
+    local function attempt()
+      local got, why = try_flock(fd)
+      if got == "locked" then
+        return cb(result.ok(nil))
+      elseif got == "busy" and vim.uv.hrtime() < deadline then
+        vim.defer_fn(attempt, LOCK_RETRY_MS)
+        return
+      end
+      cb(failed("lock", why and ("%s: %s"):format(file, why) or ("%s is held by another session"):format(file)))
     end
-    if got ~= "locked" then
-      vim.uv.fs_close(fd)
-      local detail = why and ("%s: %s"):format(lock, why) or ("%s is held by another session"):format(lock)
-      return cb(failed("lock", detail))
-    end
-    local ran, answer = pcall(body)
-    vim.uv.fs_close(fd) -- releases the lock, also when body raised (a caller defect, re-raised)
-    if not ran then
-      error(answer, 0)
-    end
-    cb(answer)
+    attempt()
+  end)
+end
+
+---Replaces the file at `path` with `value` as JSON (replace_file), the last thing the turn does under its
+---lock: that is free again before the flow is back on the main loop, whatever holds the main loop up.
+---@param turn lookout.store.Turn
+---@param op string
+---@param path string
+---@param value table
+---@return lookout.Result<nil>
+local function write_json(turn, op, path, value)
+  local why = replace_file(path, vim.json.encode(value))
+  unlock(turn)
+  if vim.in_fast_event() then
+    async.await(vim.schedule)
   end
-  attempt()
+  return why and failed(op, why) or result.ok(nil)
+end
+
+---Runs the event loop until every call made so far is answered, and the calls those answers made: on
+---VimLeavePre, so an edit made just before Neovim quits is stored.
+---@param ms integer  the longest to wait
+---@return boolean finished  false: `ms` passed, or the user pressed Ctrl-C
+function M.finish(ms)
+  return wait(ms, function()
+    return unfinished == 0
+  end) == "done"
 end
 
 -- The store -----------------------------------------------------------------------------------------------------
@@ -391,11 +485,12 @@ function M.new(opts)
   ---on the disk; a failed disk write answers local_failed, which fails the load or save that called it (a
   ---save's document is written by then; merging it again on the next save changes nothing in it and
   ---retries this write).
+  ---@param turn lookout.store.Turn
   ---@param ks string
   ---@param next lookout.SavedRevs
   ---@param lost lookout.LostEntry[]
   ---@return lookout.Result  Result<nil>
-  local function remember(ks, next, lost)
+  local function remember(turn, ks, next, lost)
     saved_by_key[ks] = next
     if #lost > 0 then
       opts.on_lost(vim.tbl_map(store_merge.describe_lost, lost))
@@ -403,7 +498,7 @@ function M.new(opts)
     if vim.deep_equal(on_disk_by_key[ks], next) then
       return result.ok(nil)
     end
-    local written = write_json("store.saved_revs", saved_path(ks), next)
+    local written = write_json(turn, "store.saved_revs", saved_path(ks), next)
     on_disk_by_key[ks] = written.ok and next or nil
     return written
   end
@@ -423,13 +518,17 @@ function M.new(opts)
   ---@param cb lookout.Callback<any>
   local function locked_edit(op, key, edit, cb)
     local _, path = review_path(key)
-    with_lock(path, function()
+    take_turn(op, path, function(turn)
+      local locked = lock(turn)
+      if not locked.ok then
+        return locked
+      end
       local fresh = writable_doc(op, key, path)
       if not fresh.ok then
         return fresh
       end
       local doc, answer = edit(fresh.value.doc)
-      local written = doc and write_json(op, path, doc)
+      local written = doc and write_json(turn, op, path, doc)
       announce_unread(path, fresh.value.dropped, written ~= nil and written.ok)
       if written and not written.ok then
         return written
@@ -454,29 +553,35 @@ function M.new(opts)
 
   function port.load(key, cb)
     local ks, path = review_path(key)
-    local read = read_doc(key, path)
-    if not read.ok then
-      return cb(read)
-    end
-    announce_unparseable(ks, read.value)
-    if read.value.dropped then
-      announce_unread(path, read.value.dropped, false)
-    end
-    local saved = saved_of(ks)
-    if not saved.ok then
-      return cb(saved)
-    end
-    local adopted = store_merge.adopt(saved.value, read.value.loaded.doc)
-    local kept = remember(ks, adopted.saved, adopted.lost)
-    if not kept.ok then
-      return cb(kept)
-    end
-    cb(result.ok({ loaded = read.value.loaded, lost = adopted.lost }))
+    take_turn("store.load", path, function(turn)
+      local read = read_doc(key, path)
+      if not read.ok then
+        return read
+      end
+      announce_unparseable(ks, read.value)
+      if read.value.dropped then
+        announce_unread(path, read.value.dropped, false)
+      end
+      local saved = saved_of(ks)
+      if not saved.ok then
+        return saved
+      end
+      local adopted = store_merge.adopt(saved.value, read.value.loaded.doc)
+      local kept = remember(turn, ks, adopted.saved, adopted.lost)
+      if not kept.ok then
+        return kept
+      end
+      return result.ok({ loaded = read.value.loaded, lost = adopted.lost })
+    end, cb)
   end
 
   function port.save(key, base, mine, cb)
     local ks, path = review_path(key)
-    with_lock(path, function()
+    take_turn("store.save", path, function(turn)
+      local locked = lock(turn)
+      if not locked.ok then
+        return locked
+      end
       local theirs = writable_doc("store.save", key, path)
       if not theirs.ok then
         return theirs
@@ -487,10 +592,10 @@ function M.new(opts)
       end
       local adopted = store_merge.adopt(saved.value, theirs.value.doc)
       local merged = store_merge.merge(base, mine, theirs.value.doc, opts.now())
-      local written = write_json("store.save", path, merged.doc)
+      local written = write_json(turn, "store.save", path, merged.doc)
       announce_unread(path, theirs.value.dropped, written.ok)
       local revs = written.ok and store_merge.overlay(adopted.saved, merged.saved) or adopted.saved
-      local kept = remember(ks, revs, adopted.lost)
+      local kept = remember(turn, ks, revs, adopted.lost)
       if not written.ok then
         return written
       elseif not kept.ok then
@@ -546,7 +651,11 @@ function M.new(opts)
   end
 
   function port.commit_prs_put(sha, prs, cb)
-    with_lock(cache_path, function()
+    take_turn("commit_prs.put", cache_path, function(turn)
+      local locked = lock(turn)
+      if not locked.ok then
+        return locked
+      end
       local entries = cache_entries("commit_prs.put")
       if not entries.ok then
         return entries
@@ -557,7 +666,7 @@ function M.new(opts)
         return result.ok(nil)
       end
       local union = vim.tbl_extend("force", {}, entries.value, { [sha] = joined })
-      return write_json("commit_prs.put", cache_path, { schema = 1, entries = union })
+      return write_json(turn, "commit_prs.put", cache_path, { schema = 1, entries = union })
     end, cb)
   end
 

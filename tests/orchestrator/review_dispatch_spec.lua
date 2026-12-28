@@ -126,16 +126,45 @@ describe("Review:dispatch", function()
     end
   end)
 
-  it("AS-023: a tab closed while <Space> saves runs none of its later effects", function()
+  it("AS-023: a tab closed while <Space> saves draws and opens nothing more, but the head is recorded: the mark is stored", function()
     local w = world()
     local tab = open_pr(w)
-    local shown, draws = #w.view.shown, w.view.draws
     w.g.holding.save = true
     w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    local shown, draws = #w.view.shown, w.view.draws -- the mark itself is drawn at once
     w.review:close(tab)
     w.g.release()
     eq(draws, w.view.draws)
     eq(shown, #w.view.shown)
+    eq({ { pr = 142, head = HEAD, old = nil } }, w.reviewed.records)
+    eq({}, w.notes)
+  end)
+
+  it("a tab closed while a mark is taken back records nothing: that is no review work", function()
+    local w = world()
+    w.reviewed.record_answer = err({ kind = "local_failed", op = "update_ref", detail = "cannot lock ref" })
+    local tab = open_pr(w)
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua")) -- its record fails, so the next work owes one
+    eq(1, #w.reviewed.records)
+    w.g.holding.save = true
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    w.review:close(tab)
+    w.g.release()
+    eq(1, #w.reviewed.records)
+  end)
+
+  it("a tab closed while <Space> saves is told once when that save fails, and records nothing", function()
+    local w = world()
+    local failed = { kind = "local_failed", op = "store.save", detail = "disk full" }
+    local tab, answer = open_pr(w), nil
+    function w.store.save(_, _, _, cb)
+      answer = cb
+    end
+    w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
+    w.review:close(tab)
+    eq({}, w.notes)
+    answer(err(failed))
+    eq({ { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes)
     eq({}, w.reviewed.records)
   end)
 

@@ -564,9 +564,10 @@ function M.new(deps, ports)
 
   ---Awaits `start` and shows its failure once.
   ---@param start fun(cb: lookout.Callback<any>)
+  ---@param dispose fun(late: lookout.Result<any>)?  hears an answer that came after the tab closed
   ---@return boolean ok
-  local function settle(start)
-    local got = async.await(start)
+  local function settle(start, dispose)
+    local got = async.await(start, dispose)
     if not got.ok then
       report(got.error)
     end
@@ -760,7 +761,8 @@ function M.new(deps, ports)
   ---The candidates' lines at the merge base, by path; none for a path it lacks. A loaded buffer git does not
   ---report is often a file it does not track, which the merge base lacks; but git fails a read of a path
   ---that is absent as it fails any other. So git is then asked which of the failed paths are there, and a
-  ---failure is an absence only for one that is not. An added file is not read.
+  ---failure is an absence only for one that is not. When that cannot be read either, its failure is the
+  ---answer: the first ones may be no more than absences. An added file is not read.
   ---@param span lookout.review.Span   a working tree's
   ---@param candidates lookout.review.WorktreeCandidate[]
   ---@return lookout.Result  Result<table<lookout.RepoPath, string[]>>
@@ -791,7 +793,7 @@ function M.new(deps, ports)
         reads.diff(EMPTY_TREE[#span.base], span.base, vim.tbl_keys(failed), 0, cb)
       end)
       if not there.ok then
-        return select(2, next(failed))
+        return there
       end
       for _, d in ipairs(there.value) do
         if failed[d.path] then
@@ -1371,6 +1373,16 @@ function M.new(deps, ports)
     end
   end
 
+  ---`record` for review work that was stored only after its tab closed: Reviewed runs it to its end, and nothing is
+  ---left to draw. A ref still unread stays so: reading it first was the tab's.
+  ---@param t lookout.review.Tab  closed
+  local function record_late(t)
+    local pr = t.review.target.pr
+    if review_core.should_record(t.review) and t.recording ~= pr.head_oid and t.review.reviewed.ref.kind ~= "unread" then
+      reviewed:record(pr.number, pr.head_oid, review_core.cas_old(t.review), function() end)
+    end
+  end
+
   ---What the head buffer of the pane holds now: a real file may have moved on from the version it shows.
   ---@param shown lookout.review.Shown
   ---@return string[]
@@ -1519,13 +1531,21 @@ function M.new(deps, ports)
   end
 
   ---Each ReviewEffect, run in order by dispatch with the pane show its key claimed (if it opens a file) and the
-  ---key press; `false` when it did not happen, which ends the run.
+  ---key press; `false` when it did not happen, which ends the run. A tab closed while a viewed mark is saved ends it
+  ---too, but the mark is shown before it is stored, so what the save answers still counts: a failure is said, and a
+  ---file marked viewed is review work done.
   ---`close` is always a decision's only effect (review_core.decide), so none runs on the tab it closed.
   ---@type table<string, fun(t: lookout.review.Tab, e: lookout.ReviewEffect, claim: integer?, ctx: lookout.ReviewKeyCtx): boolean?>
   local EFFECTS = {
     apply = function(t, e, claim)
       local saved = settle(function(cb)
         t.state:apply(e.changes, cb)
+      end, function(late)
+        if not late.ok then
+          report(late.error)
+        elseif e.changes[1].kind == "put_viewed" then
+          record_late(t)
+        end
       end)
       if not saved and claim and claim == t.seq.show then
         -- the state's redraw took the panel cursor on to the next file, which will not open
@@ -1744,7 +1764,11 @@ function M.new(deps, ports)
         end,
       },
       note_review_work = function()
-        self:note_review_work(page)
+        if tabs[page] then
+          self:note_review_work(page)
+        else
+          record_late(t)
+        end
       end,
       on_panel_item = function(fn)
         local entry = { fn = fn }

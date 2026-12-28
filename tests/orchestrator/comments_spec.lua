@@ -924,6 +924,31 @@ describe("composing", function()
     end
   end)
 
+  it("AD-20: a saved draft is review work once it is stored, its tab open or closed since; one not stored is none", function()
+    for _, case in ipairs({ { closes = false, stored = true, work = 1 }, { closes = true, stored = true, work = 1 }, { closes = true, stored = false, work = 0 } }) do
+      local s = shared()
+      local n = session(s)
+      local tab = open_tab(n, pr_target())
+      local save, answer = s.store.save, nil
+      function s.store.save(key, base, mine, cb)
+        answer = function()
+          if case.stored then
+            save(key, base, mine, cb)
+          else
+            cb(err({ kind = "local_failed", op = "store.save", detail = "disk full" }))
+          end
+        end
+      end
+      n.c:save(tab.tab, line_draft("d1", 5))
+      eq(0, n.work, "not before it is stored")
+      if case.closes then
+        tab.close()
+      end
+      answer()
+      eq(case.work, n.work, vim.inspect(case))
+    end
+  end)
+
   -- group.resume-by-placement: OLD's line 3 is line 5 of the head the tab shows, and its line 7 was rewritten.
   describe("group.resume-by-placement", function()
     local PR_SPAN = { kind = "pr", base = MB, head = HEAD, pr = { number = PR, base_oid = BASE } }

@@ -31,9 +31,10 @@
 -- A review document holds five sections, each a table keyed by item id. An item is live (it carries its
 -- section's value) or a tombstone (it carries none): a deletion is a tombstone, never an absent key, so a
 -- save tells "deleted here" from "never seen here". `rev` is a fresh random id per edit, made by the shell;
--- `prev_rev` the stored rev that edit replaced knowingly (nil: the item's first write); `at` the edit's
--- time in epoch seconds. A live item's key is review_doc.key_of(section, value): the value's id, or a
--- viewed mark's path.
+-- `prev_rev` the stored rev that edit replaced knowingly (nil: the item's first write); `older_revs` the revs
+-- that one had replaced knowingly in turn, so a session that missed several edits made on top of its own
+-- still finds its rev; `at` the edit's time in epoch seconds. A live item's key is
+-- review_doc.key_of(section, value): the value's id, or a viewed mark's path.
 
 ---The closed set of sections every item, merge conflict, lost entry and saved rev is filed under.
 ---@alias lookout.StoreSection "drafts" | "viewed" | "notes" | "refused" | "submissions"
@@ -42,6 +43,7 @@
 ---@class lookout.ItemStamp
 ---@field rev string        this edit's revision id
 ---@field prev_rev string?  the rev this edit replaced knowingly; nil on an item's first write
+---@field older_revs string[]?  what the item stored under prev_rev had itself replaced knowingly, newest first, at most 32; nil for none, and always without a prev_rev
 ---@field at integer        the edit's time, epoch seconds
 
 ---A deleted item: no value. Tombstones merge like edits and are dropped by a save 30 days after `at`.
@@ -201,7 +203,8 @@
 -- One file per review, in the common directory, so every worktree of the repository reads and writes the
 -- same file. Both keys come from core/repo.lua (key_string of the GitHubRepo and of the ReviewKey), over
 -- [A-Za-z0-9._-]. The file is a lookout.ReviewDoc as JSON (vim.json): sections are JSON objects, an empty
--- one `{}`; `prev_rev` is absent or null on an item's first write.
+-- one `{}`; `prev_rev` is absent or null on an item's first write, `older_revs` when there are none. A lookout
+-- from before `older_revs` leaves it out of what it writes; an edit is then only told as replaced too often.
 --
 -- Its companions, in the same directory:
 --   <file>.lock               the lock: shell/store.lua holds flock(LOCK_EX | LOCK_NB) on its descriptor
@@ -254,6 +257,8 @@
 ---@class lookout.ReviewDocModule
 ---@field empty fun(key: lookout.ReviewKey): lookout.ReviewDoc
 ---@field key_of fun(section: lookout.StoreSection, value: table): string
+---@field revs_of fun(item: lookout.StoredItem?): string[]   what a write over the item replaces knowingly, newest first: its rev, prev_rev and older_revs
+---@field replacing fun(item: lookout.StoredItem, revs: string[]): lookout.StoredItem   the item as the write that replaced `revs`
 ---@field apply fun(doc: lookout.ReviewDoc, changes: lookout.DocChange[], stamp: lookout.DocStamp): lookout.ReviewDoc
 ---@field claim fun(doc: lookout.ReviewDoc, c: lookout.SubmissionClaim, stamp: lookout.DocStamp): lookout.ClaimOutcome
 ---@field settle fun(doc: lookout.ReviewDoc, s: lookout.SubmissionSettle, stamp: lookout.DocStamp): lookout.ReviewDoc
@@ -264,7 +269,7 @@
 ---  (the later save), a conflict unless both hold the same content; nothing is deleted by absence.
 ---  Tombstones older than 30 days (now − at) are dropped.
 ---lost(my_saved, theirs): the items stored under a rev that is neither the one the writer saved nor one
----  naming it as prev_rev.
+---  naming it in prev_rev or older_revs.
 ---overlay(saved, more): `saved` with `more`'s entries laid over it (more wins an id both hold), every
 ---  section present, keys that are no section left out, neither input changed.
 ---winners(entries): the rev each lost entry's winner is stored under; only the entries' sections present.
@@ -291,9 +296,9 @@
 ---@field on_lost fun(lines: string[])                               the store's notification lines (setup: notify.line each): one describe_lost line per newly lost item, the once-only local_failed line for a review file that is not this review's document (store.load) or a saved-revs file read only in part (store.saved_revs), and the once-only describe_unread line for a review file with drafts or notes the parser dropped
 ---@field on_dropped fun(path: string, dropped: lookout.Dropped[])  items the parser left out of a file (setup: the log ring)
 
----Durable review state and the commit-prs cache (AD-4). Every function returns at once and answers its
----callback exactly once; a lock wait past 2 s, a failed write and a write to a readonly file answer
----local_failed. Callers: orchestrator/review_state.lua (load, save, claim_submission, settle_submission)
+---Durable review state and the commit-prs cache (AD-4). Every function returns at once, waits for no disk, and
+---answers its callback exactly once on the main loop; a lock wait past 2 s, a failed write and a write to a
+---readonly file answer local_failed. Calls on one file take turns, in the order made. Callers: orchestrator/review_state.lua (load, save, claim_submission, settle_submission)
 ---and orchestrator/history.lua (commit_prs_get, commit_prs_put) only.
 ---  load:  reads and parses the file (review_doc.empty(key) when there is none); lost entries reported.
 ---  save:  under the lock re-reads, reports lost entries, merges base, mine and theirs, writes the result.
@@ -307,19 +312,21 @@
 ---require("lookout.shell.store")
 ---@class lookout.StoreModule
 ---@field new fun(opts: lookout.StoreOpts): lookout.StorePort
+---@field finish fun(ms: integer): boolean   runs the event loop until every call is answered, at most `ms`; on VimLeavePre
 
 -- One tab's document (orchestrator/review_state.lua, AD-24) --------------------------------------------------------
 --
 -- Built by Review on open (ReviewDeps.states) and handed to Comments in the ReviewHandle; it alone holds a
--- StorePort for review documents. Store operations queue, one at a time per tab, each against one merge
--- base: the document last loaded, saved, or answered by a claim or settle. After every store answer it
+-- StorePort for review documents. An edit is held and shown at once. Store operations queue, one at a time
+-- per tab, each against one merge base: the document last loaded, saved, or answered by a claim or settle. After every store answer it
 -- calls its token and drops the answer (no fan-out) once the tab is gone. A save that fails (a held lock, a
 -- readonly document) keeps the applied document in memory, so the tab still shows the edit and the next
 -- apply saves it again. Once closed it refuses every call but apply_owed.
 
----Why subscribers are called: a load, an apply's save or the document a claim or settle answered
----("saved"), a reload (FocusGained, R), new threads.
----@alias lookout.ReviewStateWhy "loaded" | "saved" | "reloaded" | "threads"
+---Why subscribers are called: a load; an apply's edit, before its save ("edited"); the document a claim or
+---settle answered, or a save when another session's changes came with it ("saved"); a reload (FocusGained, R);
+---new threads.
+---@alias lookout.ReviewStateWhy "loaded" | "edited" | "saved" | "reloaded" | "threads"
 
 ---@class lookout.ReviewStatePorts
 ---@field store lookout.StorePort
@@ -334,7 +341,7 @@
 ---@field load fun(self: lookout.ReviewState, cb: lookout.Callback<lookout.Loaded>)
 ---@field reload fun(self: lookout.ReviewState, cb: lookout.Callback<lookout.Loaded>)        AD-4 trigger 3: FocusGained, R
 ---@field loaded fun(self: lookout.ReviewState): lookout.Loaded?   nil until load has answered a Loaded
----@field apply fun(self: lookout.ReviewState, changes: lookout.DocChange[], cb: lookout.Callback<lookout.ReviewDoc>)   review_doc.apply, then store.save; readonly → local_failed
+---@field apply fun(self: lookout.ReviewState, changes: lookout.DocChange[], cb: lookout.Callback<lookout.ReviewDoc>)   review_doc.apply at once, then store.save on its turn; readonly → local_failed; the answer is the document held then, later edits included
 ---@field apply_owed fun(self: lookout.ReviewState, changes: lookout.DocChange[], cb: lookout.Callback<lookout.ReviewDoc>)   apply, taken after close too: only for what the answer to a reply sent while the tab was open leaves in the document (FR-051)
 ---@field claim_submission fun(self: lookout.ReviewState, claim: lookout.SubmissionClaim, cb: lookout.Callback<lookout.ClaimOutcome>)
 ---@field settle_submission fun(self: lookout.ReviewState, s: lookout.SubmissionSettle, cb: lookout.Callback<lookout.ReviewDoc>)

@@ -16,7 +16,6 @@ local world = require("support.world")
 local budget = require("support.budget")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
-local disk = require("acceptance.support.disk")
 local peer = require("acceptance.support.peer")
 local rd = require("acceptance.support.review_driver")
 
@@ -712,17 +711,12 @@ describe("the composer", function()
       wait_for("the peer holding the lock", function()
         return p:holding()
       end)
-      local ms, stored, gap
-      -- This case bounds the wait for the lock. Once it is free the store flushes the file and its
-      -- directory synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
-      disk.without_flush(function()
-        local monitor = tick_monitor()
-        ms = timed(case.save)
-        stored = vim.wait(WAIT + 1500, function()
-          return cw.draft(w, case.text) ~= nil
-        end, 5)
-        gap = monitor.stop()
-      end)
+      local monitor = tick_monitor()
+      local ms = timed(case.save)
+      local stored = vim.wait(WAIT + 1500, function()
+        return cw.draft(w, case.text) ~= nil
+      end, 5)
+      local gap = monitor.stop()
       truthy(ms <= limits.return_ms, ("%s returned after %.1f ms (bound %d ms)"):format(case.key, ms, limits.return_ms))
       truthy(stored, case.key .. ": the draft is stored once the lock is free")
       truthy(gap <= limits.gap_ms, ("%s: the longest gap between 10 ms timer ticks was %.1f ms (bound %d ms)"):format(case.key, gap, limits.gap_ms))

@@ -483,7 +483,7 @@ local function build(cfg)
   local review_handlers = {} ---@type table<lookout.ReviewCommandKind, lookout.ReviewHandler>
   local lookout_handlers = {} ---@type table<string, fun()>
   local statuses = {} ---@type table<lookout.StatusKind, fun(): string>
-  local kept_of ---@type (fun(session: lookout.Session): string[])?
+  local kept_of ---@type (fun(session: lookout.Session): lookout.KeptCheckout[])?
 
   ---@param dir string
   ---@return lookout.Session?

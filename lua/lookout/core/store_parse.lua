@@ -356,7 +356,13 @@ end
 
 -- Items and sections -------------------------------------------------------------------------------------
 
-local STAMP = record({ { "rev", P.id }, { "prev_rev", optional(P.id) }, { "at", P.count }, { "deleted", P.boolean } })
+local STAMP = record({
+  { "rev", P.id },
+  { "prev_rev", optional(P.id) },
+  { "older_revs", optional(list_of(P.id, "is not a list of revs")) },
+  { "at", P.count },
+  { "deleted", P.boolean },
+})
 
 ---section -> the parser of its keys: a viewed mark is keyed by its path, every other item by its id.
 ---@type table<lookout.StoreSection, lookout.store_parse.Parser>
@@ -375,6 +381,8 @@ local function item(section, key, node)
   local ok, out = STAMP(node)
   if not ok then
     return false, out
+  elseif out.older_revs and not out.prev_rev then
+    return false, "older_revs without a prev_rev"
   end
   if out.deleted then
     if node.value ~= nil then

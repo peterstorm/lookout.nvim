@@ -10,9 +10,10 @@
 -- by a tombstone, and tombstones merge like any edit. Tombstones older than 30 days are dropped.
 --
 -- `prev_rev` on every item a save stores from mine names the stored rev that write replaced knowingly:
--- the one its session loaded (base's), or theirs when theirs holds the same content. A conflict's loser
--- therefore appears in neither `rev` nor `prev_rev` of the winner, which is how `lost` tells a write
--- replaced blind from one another session saw and then edited.
+-- the one its session loaded (base's), or theirs when theirs holds the same content; `older_revs` names the
+-- revs that one had replaced knowingly in turn. A conflict's loser therefore appears in none of the winner's
+-- revs, which is how `lost` tells a write replaced blind from one another session saw and then edited,
+-- however often it did.
 
 -- The types it works in (lookout.StoreSection, lookout.SavedRevs, lookout.StoredItem, lookout.Conflict,
 -- lookout.LostEntry, lookout.MergeOutcome, lookout.Adopted) and its signature (lookout.StoreMergeModule)
@@ -21,6 +22,7 @@
 ---The name tests/matrix/notify_text_spec.lua annotates its entries with: lookout.LostEntry itself.
 ---@alias lookout.store_merge.LostEntry lookout.LostEntry
 
+local review_doc = require("lookout.core.review_doc")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -70,13 +72,17 @@ local function sorted_keys(...)
   return keys
 end
 
----`item` naming `prev_rev` as the rev it replaced; `item` itself when it already does.
-local function replacing(item, prev_rev)
-  if item.prev_rev == prev_rev then
-    return item
+---`first`, then what only `second` holds.
+---@param first string[]
+---@param second string[]
+---@return string[]
+local function union(first, second)
+  local out = vim.list_slice(first)
+  for _, rev in ipairs(second) do
+    if not vim.tbl_contains(first, rev) then
+      out[#out + 1] = rev
+    end
   end
-  local out = vim.tbl_extend("force", {}, item)
-  out.prev_rev = prev_rev
   return out
 end
 
@@ -90,21 +96,21 @@ end
 ---@return boolean from_mine
 ---@return boolean conflict
 local function merge_item(b, m, t)
-  local base_rev = b and b.rev
+  local base_rev, seen = b and b.rev, review_doc.revs_of(b)
   if m == nil or m.rev == base_rev then
     return t, false, false
   end
   -- theirs absent though base had it: theirs dropped an expired tombstone, which holds no one's content
   if t == nil or t.rev == base_rev then
-    return replacing(m, base_rev), true, false
+    return review_doc.replacing(m, seen), true, false
   end
   if t.rev == m.rev then
     return t, true, false
   end
   if same_content(m, t) then
-    return replacing(m, t.rev), true, false
+    return review_doc.replacing(m, union(review_doc.revs_of(t), seen)), true, false
   end
-  return replacing(m, base_rev), true, true
+  return review_doc.replacing(m, seen), true, true
 end
 
 ---@return boolean
@@ -144,7 +150,7 @@ function M.merge(base, mine, theirs, now)
 end
 
 ---The items another session's save replaced without seeing this session's write: stored under a rev
----that is neither the one this session saved nor one that names it as replaced, each with the item
+---that is neither the one this session saved nor one whose write knew of it, each with the item
 ---stored in its place. An item no longer stored (an expired tombstone) replaced nothing. A section
 ---`my_saved` lacks saved nothing.
 ---@param my_saved lookout.SavedRevs
@@ -159,7 +165,7 @@ function M.lost(my_saved, theirs)
     local revs = my_saved[section] or {}
     for _, id in ipairs(sorted_keys(revs)) do
       local t = theirs[section][id]
-      if t and t.rev ~= revs[id] and t.prev_rev ~= revs[id] then
+      if t and not vim.tbl_contains(review_doc.revs_of(t), revs[id]) then
         out[#out + 1] = { section = section, id = id, item = t }
       end
     end

@@ -436,7 +436,7 @@ describe("store lock", function()
     truthy(vim.uv.fs_stat(file .. ".lock"), "the lock file still exists")
   end)
 
-  it("while the locks are held a claim, a settle and a commit-prs put each answer local_failed{op = lock} after 2 s and write nothing", function()
+  it("while the locks are held a claim, a settle and a commit-prs put each answer local_failed{op = lock} after 2 s of its turn and write nothing", function()
     local common = common_dir()
     local s = session(common, "/w/one")
     local file, cache = review_file(common), cache_file(common)
@@ -458,7 +458,7 @@ describe("store lock", function()
     truthy(now_ms() - t0 < RETURN_MS, "a call blocked the editor while waiting for the lock")
     await(function()
       return answers.claim and answers.settle and answers.commit_prs_put
-    end, LOCK_WAIT_MS + 2000, "the three locked answers")
+    end, 2 * LOCK_WAIT_MS + 2000, "the three locked answers") -- the settle's turn comes after the claim's
     for _, release in ipairs(releases) do
       release()
     end
@@ -472,24 +472,143 @@ describe("store lock", function()
     eq(cache_bytes, read_bytes(cache), "nothing written to the cache")
   end)
 
-  it("a claim or settle that raises releases the lock before the error reaches its caller", function()
+  it("a claim or settle that raises releases the lock, answers local_failed naming the defect and surfaces it", function()
     local common = common_dir()
     local s = session(common, "/w/one")
-    local answered = false
-    local function never()
-      answered = true
+    local schedule, surfaced = vim.schedule, {}
+    vim.schedule = function(fn) -- a defect surfaces on the next tick (async.surface)
+      schedule(function()
+        local good, raised = pcall(fn)
+        surfaced[#surfaced + 1] = not good and tostring(raised) or nil
+      end)
     end
-    local raised, err = pcall(s.store.claim_submission, KEY, { kind = "bogus", record = record("s1") }, never)
-    eq(false, raised)
-    truthy(tostring(err):find('unknown SubmissionClaim kind "bogus"', 1, true), tostring(err))
-    raised, err = pcall(s.store.settle_submission, KEY, { kind = "bogus", record_id = "s1" }, never)
-    eq(false, raised)
-    truthy(tostring(err):find('unknown SubmissionSettle kind "bogus"', 1, true), tostring(err))
-    eq(false, answered, "a raising call answers no callback")
+    local ran, answers = pcall(function()
+      return {
+        claim(s, { kind = "bogus", record = record("s1") }),
+        settle(s, { kind = "bogus", record_id = "s1" }),
+      }
+    end)
+    vim.wait(1000, function()
+      return #surfaced == 2
+    end, 5)
+    vim.schedule = schedule
+    truthy(ran, answers)
+    eq(2, #surfaced, vim.inspect(surfaced))
+    for i, want in ipairs({ { "store.claim", 'unknown SubmissionClaim kind "bogus"' }, { "store.settle", 'unknown SubmissionSettle kind "bogus"' } }) do
+      eq({ false, "local_failed", want[1] }, { answers[i].ok, answers[i].error.kind, answers[i].error.op })
+      truthy(answers[i].error.detail:find(want[2], 1, true), answers[i].error.detail)
+      truthy(surfaced[i]:find(want[2], 1, true), surfaced[i])
+    end
     local base = review_doc.empty(KEY)
     local t0 = now_ms()
     ok_value(save(s, base, put(base, file_draft("d"))))
     truthy(now_ms() - t0 < FREE_MS, ("the next save waited %.0f ms on a lock nobody should hold"):format(now_ms() - t0))
+  end)
+
+  ---Runs `fn` with a disk whose every flush takes `ms`; restores the real one even when `fn` raises.
+  local function on_slow_disk(ms, fn)
+    local fsync = vim.uv.fs_fsync
+    vim.uv.fs_fsync = function(fd, cb)
+      if not cb then
+        vim.uv.sleep(ms)
+        return fsync(fd)
+      end
+      local timer = assert(vim.uv.new_timer())
+      timer:start(ms, 0, function()
+        timer:close()
+        fsync(fd, cb)
+      end)
+    end
+    local good, e = xpcall(fn, debug.traceback)
+    vim.uv.fs_fsync = fsync
+    if not good then
+      error(e, 0)
+    end
+  end
+
+  ---Starts a save of a draft of `s`; answers a box its Result comes in.
+  local function start_save(s, id)
+    local base, box = review_doc.empty(KEY), {}
+    s.store.save(KEY, base, put(base, file_draft(id)), function(r)
+      box.r = r
+    end)
+    return box
+  end
+
+  it("on a slow disk a save returns at once, the editor runs on, and the answer comes once the file is stored", function()
+    local common = common_dir()
+    local s = session(common, "/w/one")
+    local FLUSH_MS = 600
+    local bound = budget.nfr001(FLUSH_MS)
+    on_slow_disk(FLUSH_MS, function()
+      local last, gap = now_ms(), 0
+      local ticks = assert(vim.uv.new_timer())
+      ticks:start(0, 10, vim.schedule_wrap(function()
+        gap, last = math.max(gap, now_ms() - last), now_ms()
+      end))
+      local t0 = now_ms()
+      local box = start_save(s, "d")
+      local returned = now_ms() - t0
+      eq(nil, read_bytes(review_file(common)), "renamed before it was flushed")
+      await(function()
+        return box.r
+      end, 5 * FLUSH_MS + 2000, "the save")
+      ticks:close()
+      truthy(returned <= bound.return_ms, ("save returned after %.0f ms"):format(returned))
+      truthy(gap <= bound.gap_ms, ("the editor stood still for %.0f ms"):format(gap))
+      ok_value(box.r)
+      eq("body d", body_of(ok_value(load(s)).loaded.doc, "d"))
+    end)
+  end)
+
+  it("the calls on one file take turns: a load asked for while a save flushes answers what the save stored", function()
+    local common = common_dir()
+    local s, other = session(common, "/w/one"), session(common, "/w/two")
+    on_slow_disk(100, function()
+      local first, second = start_save(s, "a"), start_save(other, "b")
+      local doc = ok_value(load(s)).loaded.doc
+      eq({ "body a", "body b" }, { body_of(doc, "a"), body_of(doc, "b") })
+      truthy(ok_value(first.r) and ok_value(second.r), "the load answered before the saves asked for first")
+      eq({ {}, {} }, { s.lost, other.lost })
+    end)
+  end)
+
+  it("frees the lock once the file is written, though something holds the main loop up", function()
+    local common = common_dir()
+    local s = session(common, "/w/one")
+    local file = review_file(common)
+    local box = start_save(s, "d")
+    local free = vim.wait(5000, function()
+      local fd = vim.uv.fs_stat(file) and vim.uv.fs_open(file .. ".lock", "a", 420)
+      if not fd then
+        return false
+      end
+      local got = ffi.C.flock(fd, LOCK_EX + 4) == 0
+      vim.uv.fs_close(fd)
+      return got
+    end, 5, true) -- fast events only: what runs while Neovim waits in a prompt
+    eq({ true, nil }, { free, box.r })
+    await(function()
+      return box.r
+    end, 5000, "the answer, once the main loop runs")
+    ok_value(box.r)
+  end)
+
+  it("finish waits for the calls under way and for those their answers make, and says when it ran out of time", function()
+    local common = common_dir()
+    local s = session(common, "/w/one")
+    local store = require(MODULE)
+    eq(true, store.finish(0), "nothing under way")
+    on_slow_disk(150, function()
+      local base = review_doc.empty(KEY)
+      s.store.save(KEY, base, put(base, file_draft("a")), function(r)
+        s.store.save(KEY, r.value.doc, put(r.value.doc, file_draft("b")), function() end)
+      end)
+      eq(false, store.finish(20))
+      eq(true, store.finish(10000))
+      local doc = decoded(review_file(common))
+      eq({ "body a", "body b" }, { body_of(doc, "a"), body_of(doc, "b") })
+    end)
   end)
 
   it("a save started while the lock is held lands once the holder releases within 2 s", function()

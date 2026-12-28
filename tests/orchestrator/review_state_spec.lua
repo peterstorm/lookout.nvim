@@ -339,7 +339,7 @@ describe("ReviewState: apply", function()
     eq(NOW, doc.drafts.d1.at)
   end)
 
-  it("adopts the saved document, fans it out as saved and answers it", function()
+  it("adopts the saved document, fans it out as saved when another session's changes came with it, and answers it", function()
     local store = fake_store()
     local t = loaded_tab(store)
     store.other({ put_draft("theirs") }) -- another session's save, merged in by this one
@@ -348,8 +348,54 @@ describe("ReviewState: apply", function()
     eq(draft("theirs"), live(doc, "drafts", "theirs"))
     eq(draft("mine"), live(doc, "drafts", "mine"))
     eq({ kind = "writable", doc = doc }, t.state:loaded())
-    eq({ "loaded", "saved" }, whys(t))
-    eq(doc, t.seen[2].doc)
+    eq({ "loaded", "edited", "saved" }, whys(t))
+    eq(doc, t.seen[3].doc)
+    value(now(t, "apply", { put_draft("alone") }))
+    eq({ "loaded", "edited", "saved", "edited" }, whys(t), "a save that stored what the tab shows is no news")
+  end)
+
+  it("holds and fans out an edit at once, though the store has not answered: a key pressed next acts on it", function()
+    local store = fake_store()
+    local t = loaded_tab(store)
+    store.hold = true
+    local a = call(t, "apply", { put_draft("d1", "one") })
+    local b = call(t, "apply", { put_draft("d1", "two"), put_draft("d2") })
+    eq({ nil, nil }, { a.answered, b.answered })
+    eq({ draft("d1", "two"), draft("d2") }, { live(t.state:loaded().doc, "drafts", "d1"), live(t.state:loaded().doc, "drafts", "d2") })
+    eq({ "loaded", "edited", "edited" }, whys(t))
+    eq(t.state:loaded().doc, t.seen[3].doc)
+  end)
+
+  it("an edit made over one still being saved is stored after it, as an edit that knew it", function()
+    local store = fake_store()
+    local t = loaded_tab(store)
+    store.hold = true
+    local a = call(t, "apply", { put_draft("d1", "one") })
+    local first = t.state:loaded().doc.drafts.d1.rev
+    local b = call(t, "apply", { put_draft("d1", "two") })
+    store.land()
+    truthy(a.answered)
+    eq(draft("d1", "one"), live(store.of("save")[2].base, "drafts", "d1"))
+    eq(draft("d1", "two"), live(t.state:loaded().doc, "drafts", "d1"), "the first save's answer took the later edit off the screen")
+    store.land()
+    truthy(value(b.r))
+    eq(draft("d1", "two"), live(store.disk, "drafts", "d1"))
+    eq({}, store.of("save")[2].conflicts)
+    eq({}, store_merge.lost({ drafts = { d1 = first } }, store.disk))
+  end)
+
+  it("a save sends every edit made by its turn, and one whose edits are stored already asks the store for nothing", function()
+    local store = fake_store()
+    local t = loaded_tab(store)
+    store.hold = true
+    local reload = call(t, "reload")
+    local a = call(t, "apply", { put_draft("d1") })
+    local b = call(t, "apply", { put_draft("d2") })
+    store.land()
+    store.land()
+    truthy(reload.answered and value(a.r) and value(b.r))
+    eq(1, #store.of("save"))
+    eq({ draft("d1"), draft("d2") }, { live(store.disk, "drafts", "d1"), live(store.disk, "drafts", "d2") })
   end)
 
   it("saves each apply against the document the previous save answered: one merge base per tab", function()
@@ -375,7 +421,7 @@ describe("ReviewState: apply", function()
     eq(nil, b.answered)
     local saves = store.of("save")
     eq(2, #saves)
-    eq(value(a.r), saves[2].base)
+    eq({ draft("d1"), nil }, { live(saves[2].base, "drafts", "d1"), live(saves[2].base, "drafts", "d2") })
     eq(draft("d1"), live(saves[2].mine, "drafts", "d1"))
     store.land()
     local doc = value(b.r)
@@ -407,7 +453,7 @@ describe("ReviewState: apply", function()
     store.fail.save = lock
     eq(err(lock), now(t, "apply", { put_draft("d1") }))
     eq(draft("d1"), live(t.state:loaded().doc, "drafts", "d1"))
-    eq({ "loaded", "saved" }, whys(t))
+    eq({ "loaded", "edited" }, whys(t))
     eq(t.state:loaded().doc, t.seen[2].doc)
     eq(nil, store.disk)
     local doc = value(now(t, "apply", { put_draft("d2") }))
@@ -433,7 +479,7 @@ describe("ReviewState: apply", function()
       eq("readonly", held.kind)
       eq(reason, held.reason)
       eq(draft("d1"), live(held.doc, "drafts", "d1"))
-      eq({ "loaded", "saved" }, whys(t))
+      eq({ "loaded", "edited" }, whys(t))
     end
   end)
 
@@ -596,7 +642,7 @@ describe("ReviewState: claim_submission and settle_submission", function()
     eq({ method = "claim_submission", key = KEY, claim = c }, store.calls[#store.calls])
     eq(outcome.doc, t.state:loaded().doc)
     eq(record("rec1", { d1 = d.drafts.d1.rev }), live(t.state:loaded().doc, "submissions", "rec1"))
-    eq({ "loaded", "saved", "saved" }, whys(t))
+    eq({ "loaded", "edited", "saved" }, whys(t))
     value(now(t, "apply", { put_draft("d2") }))
     eq(outcome.doc, store.of("save")[2].base)
   end)
@@ -719,7 +765,7 @@ describe("ReviewState: threads and subscribers", function()
     un_a()
     un_a()
     value(now(t, "apply", { put_draft("d1") }))
-    eq({ "a:loaded", "b:loaded", "b:saved" }, order)
+    eq({ "a:loaded", "b:loaded", "b:edited" }, order)
   end)
 
   it("a subscriber unsubscribed by an earlier one during a fan-out is not called", function()
@@ -894,9 +940,9 @@ describe("ReviewState: stale token and close", function()
       if op[1] ~= "load" then
         value(now(t, "load"))
       end
-      local before = #t.seen
       store.hold = true
       local box = call(t, op[1], op[2])
+      local before = #t.seen
       t.current = false
       store.land()
       truthy(box.answered, op[1] .. " left its caller unanswered")
@@ -904,7 +950,7 @@ describe("ReviewState: stale token and close", function()
     end
   end)
 
-  it("AS-025: the saves the queue holds complete and are stored when the tab closes before they answer, and fan nothing out", function()
+  it("AS-025: the saves the queue holds complete and are stored when the tab closes before they answer, and fan nothing out then", function()
     local store = fake_store()
     local t = loaded_tab(store)
     store.hold = true
@@ -921,7 +967,7 @@ describe("ReviewState: stale token and close", function()
     eq(draft("d2"), live(value(b.r), "drafts", "d2"))
     eq(draft("d1"), live(store.disk, "drafts", "d1"))
     eq(draft("d2"), live(store.disk, "drafts", "d2"))
-    eq({ "loaded" }, whys(t))
+    eq({ "loaded", "edited", "edited" }, whys(t))
   end)
 
   it("threads set once the token is stale are held and fan nothing out", function()
@@ -943,7 +989,7 @@ describe("ReviewState: stale token and close", function()
     store.land()
     truthy(a.answered and b.answered)
     eq(draft("d2"), live(store.disk, "drafts", "d2"), "an edit made before close was not persisted")
-    eq({ "loaded" }, whys(t))
+    eq({ "loaded", "edited", "edited" }, whys(t))
     local calls = #store.calls
     for _, op in ipairs({
       { "load" },
@@ -959,14 +1005,14 @@ describe("ReviewState: stale token and close", function()
     end
     eq(calls, #store.calls)
     t.state:set_threads({})
-    eq({ "loaded" }, whys(t))
+    eq({ "loaded", "edited", "edited" }, whys(t))
   end)
 
   it("apply_owed: an apply while the tab is open; after close it is still stored, merged as any save, and fans nothing out", function()
     local store = fake_store()
     local t = loaded_tab(store)
     truthy(now(t, "apply_owed", { put_draft("d1") }).ok)
-    eq({ "loaded", "saved" }, whys(t))
+    eq({ "loaded", "edited" }, whys(t))
     t.state:close()
     local other = loaded_tab(store)
     truthy(now(other, "apply", { put_draft("d2") }).ok)
@@ -974,7 +1020,7 @@ describe("ReviewState: stale token and close", function()
     for _, id in ipairs({ "d1", "d2", "d3" }) do
       eq(draft(id), live(store.disk, "drafts", id), id)
     end
-    eq({ "loaded", "saved" }, whys(t))
+    eq({ "loaded", "edited" }, whys(t))
   end)
 end)
 
@@ -1064,6 +1110,51 @@ describe("ReviewState: properties", function()
           eq(v or nil, live(held, section, key), ("%s %s"):format(section, key))
         end
       end
+    end)
+  end)
+end)
+
+-- A store that answers late ---------------------------------------------------------------------------------------
+
+describe("ReviewState: a store that answers late", function()
+  it("whatever is applied, reloaded, failed or stored by another session meanwhile, each last edit stays shown and is stored in the end", function()
+    property(function(rand)
+      local steps = {}
+      for i = 1, rand(16) do
+        steps[i] = { kind = ({ "apply", "apply", "land", "land", "reload", "other", "fail" })[rand(7)], id = "d" .. rand(2), body = "body " .. rand(3) }
+      end
+      return steps
+    end, function(steps)
+      local store = fake_store()
+      local t = loaded_tab(store)
+      store.hold = true
+      local mine = {}
+      for _, step in ipairs(steps) do
+        if step.kind == "apply" then
+          mine[step.id] = step.body
+          call(t, "apply", { put_draft(step.id, step.body) })
+        elseif step.kind == "land" and #store.held > 0 then
+          store.land()
+        elseif step.kind == "reload" then
+          call(t, "reload")
+        elseif step.kind == "other" then
+          store.other({ put_draft("other-" .. step.id, step.body) })
+        elseif step.kind == "fail" then
+          store.fail.save = { kind = "local_failed", op = "lock", detail = "held" }
+        end
+        for id, body in pairs(mine) do
+          eq(draft(id, body), live(t.state:loaded().doc, "drafts", id), "shown after " .. step.kind)
+        end
+      end
+      while #store.held > 0 do
+        store.land()
+      end
+      store.hold, store.fail.save = false, nil
+      value(now(t, "apply", {}))
+      for id, body in pairs(mine) do
+        eq(draft(id, body), live(store.disk, "drafts", id), "stored")
+      end
+      eq(t.state:loaded().doc, t.seen[#t.seen].doc)
     end)
   end)
 end)

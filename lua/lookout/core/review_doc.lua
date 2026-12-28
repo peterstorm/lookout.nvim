@@ -2,10 +2,11 @@
 -- arrive in a stamp the shell makes, and every function returns a new document, leaving its input as
 -- it was (sections are copied on write; items are replaced, never mutated).
 --
--- Items are live `{rev, prev_rev, at, deleted = false, value}` or tombstones `{rev, prev_rev, at,
--- deleted = true}`. A write records the rev it replaced as `prev_rev`, which store_merge reads. A write
--- that changes nothing (the same live value again, deleting what is already gone) leaves the item and
--- its rev as they were, so it neither bumps a rev nor reports a conflict to another session.
+-- Items are live `{rev, prev_rev, older_revs, at, deleted = false, value}` or tombstones `{rev, prev_rev,
+-- older_revs, at, deleted = true}`. A write records the rev it replaced as `prev_rev` and the revs that one
+-- had replaced as `older_revs` (`replacing`), which store_merge reads. A write that changes nothing (the
+-- same live value again, deleting what is already gone) leaves the item and its rev as they were, so it
+-- neither bumps a rev nor reports a conflict to another session.
 --
 -- `claim` and `settle` are the submission's compare-and-swap (AD-5): shell/store.lua runs them under
 -- the review-file lock on the freshly parsed file and writes the document they return.
@@ -65,6 +66,31 @@ function M.key_of(section, value)
   return string_key(value, field, ("a %s value"):format(section), 2)
 end
 
+---The most `older_revs` an item keeps, so a much edited one does not grow the file for good. A session that
+---missed more edits of one item than this is told it was replaced, though it was not: the safe mistake.
+local OLDER_REVS_MAX = 32
+
+---The revs a write over `item` replaces knowingly, newest first: its own, then those it had replaced itself.
+---@param item lookout.StoredItem?  nil: nothing was there
+---@return string[]
+function M.revs_of(item)
+  if not item then
+    return {}
+  end
+  return vim.list_extend({ item.rev, item.prev_rev }, item.older_revs or {})
+end
+
+---`item` as the write that knowingly replaced `revs`, newest first (none: the item's first write).
+---@param item lookout.StoredItem
+---@param revs string[]
+---@return lookout.StoredItem
+function M.replacing(item, revs)
+  local out = vim.tbl_extend("force", {}, item)
+  out.prev_rev = revs[1]
+  out.older_revs = #revs > 1 and vim.list_slice(revs, 2, OLDER_REVS_MAX + 1) or nil
+  return out
+end
+
 ---`doc` with section[key] replaced by `item`.
 ---@param doc lookout.ReviewDoc
 ---@return lookout.ReviewDoc
@@ -86,9 +112,12 @@ local function write(doc, section, key, value, now, rev)
   if value == nil and gone or value ~= nil and not gone and vim.deep_equal(cur.value, value) then
     return doc
   end
-  -- an item one edit writes twice (a replace reusing its expected id) keeps the rev it had before
-  local prev_rev = cur and (cur.rev == rev and cur.prev_rev or cur.rev) or nil
-  return with_item(doc, section, key, { rev = rev, prev_rev = prev_rev, at = now, deleted = value == nil, value = value })
+  local replaced = M.revs_of(cur)
+  if replaced[1] == rev then -- an item one edit writes twice (a replace reusing its expected id)
+    table.remove(replaced, 1)
+  end
+  local item = { rev = rev, at = now, deleted = value == nil, value = value --[[@as any]] }
+  return with_item(doc, section, key, M.replacing(item, replaced))
 end
 
 ---@return boolean

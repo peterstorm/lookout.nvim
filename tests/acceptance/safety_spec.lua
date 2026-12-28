@@ -46,7 +46,6 @@ local gh = require("support.gh")
 local driver = require("support.driver")
 local closed = require("acceptance.support.closed_set")
 local confinement = require("acceptance.support.confinement")
-local disk = require("acceptance.support.disk")
 local nb = require("acceptance.support.nonblocking")
 
 local PR = 7
@@ -221,7 +220,6 @@ local function index_page(w)
     baseRefOid = w.base,
     updatedAt = "2025-12-11T23:00:00Z",
     viewerDidAuthor = false,
-    viewerLatestReviewRequest = vim.NIL,
     reviewRequests = { nodes = {} },
     files = {
       totalCount = 1,
@@ -1440,14 +1438,9 @@ describe("CT-10 GitHub only through the user's gh", function()
     local panel = open_review(seen, tostring(PR))
     rescenario(w, { [OPS.submit] = { stdout = responses(w)[OPS.submit].stdout, delay_ms = DELAY_MS, repeats = true } })
     compose_submission(panel, "Looks right.")
-    local o
-    -- This case bounds the wait for gh. The store also flushes the review file and its directory
-    -- synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
-    disk.without_flush(function()
-      o = observe(function()
-        press("<C-s>")
-      end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")
-    end)
+    local o = observe(function()
+      press("<C-s>")
+    end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")
     assert_non_blocking(o, "<C-s> (confirm the submission)")
   end)
 

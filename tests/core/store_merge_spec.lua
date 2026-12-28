@@ -136,7 +136,7 @@ describe("store_merge.merge", function()
     theirs.drafts.d1 = nil
     local mine = edit(base, NOW, { put(file_draft("d1", "revived")) }, { "m1" })
     local out = store_merge.merge(base, mine, theirs, NOW)
-    eq({ rev = "m1", prev_rev = "x1", at = NOW, deleted = false, value = file_draft("d1", "revived") }, out.doc.drafts.d1)
+    eq({ rev = "m1", prev_rev = "x1", older_revs = { "b1" }, at = NOW, deleted = false, value = file_draft("d1", "revived") }, out.doc.drafts.d1)
     eq({}, out.conflicts)
   end)
 
@@ -247,6 +247,40 @@ describe("store_merge.lost", function()
     local doc = edit(base_doc(), 20, { put(file_draft("d1", "on top")) }, { "t1" })
     eq("b1", doc.drafts.d1.prev_rev)
     eq({}, store_merge.lost(saved({ d1 = "b1" }), doc))
+  end)
+
+  ---`doc` after `n` saves of d1 by one other session, each made on what the one before stored.
+  local function saves_on_top(doc, n, tag)
+    for i = 1, n do
+      local mine = edit(doc, 20 + i, { put(file_draft("d1", tag .. i)) }, { tag .. i })
+      doc = store_merge.merge(doc, mine, doc, NOW).doc
+    end
+    return doc
+  end
+
+  it("names nothing when another session saved several edits on top of my write, one after another", function()
+    eq({}, store_merge.lost(saved({ d1 = "b1" }), saves_on_top(base_doc(), 2, "t")))
+    eq({}, store_merge.lost(saved({ d1 = "b1" }), saves_on_top(base_doc(), 33, "t")))
+  end)
+
+  it("names an item edited past what older_revs keeps: told too often rather than too little", function()
+    eq(1, #store_merge.lost(saved({ d1 = "b1" }), saves_on_top(base_doc(), 34, "t")))
+  end)
+
+  it("names an item replaced without seeing my write also after more edits on top of that one", function()
+    local base = base_doc()
+    local disk = store_merge.merge(base, edit(base, 20, { put(file_draft("d1", "loser")) }, { "l1" }), base, NOW)
+    local winner = edit(base, 25, { put(file_draft("d1", "winner")) }, { "w1" })
+    local final = saves_on_top(store_merge.merge(base, winner, disk.doc, NOW).doc, 3, "w-on-")
+    eq({ { section = "drafts", id = "d1", item = final.drafts.d1 } }, store_merge.lost(disk.saved, final))
+  end)
+
+  it("names nothing when a session wrote the same content as another that had seen my write", function()
+    local base = base_doc()
+    local one = store_merge.merge(base, edit(base, 20, { put(file_draft("d1", "same")) }, { "s1" }), base, NOW).doc
+    local two = store_merge.merge(base, edit(base, 21, { put(file_draft("d1", "same")) }, { "s2" }), one, NOW).doc
+    eq({ "s2", "s1", "b1" }, review_doc.revs_of(two.drafts.d1))
+    eq({}, store_merge.lost(saved({ d1 = "b1" }), two))
   end)
 
   it("names an item a later save replaced without seeing my write", function()
@@ -687,6 +721,20 @@ describe("store_merge properties", function()
       local two = store_merge.merge(one.doc, later, one.doc, PNOW)
       eq({}, store_merge.lost(one.saved, two.doc))
       eq({}, two.conflicts)
+    end)
+  end)
+
+  it("edits saved one batch at a time on top of my save are never reported lost, and what they were made over blind always is", function()
+    property(gen_concurrent, function(c)
+      local one, two = save_both(c.base, c.first, c.second)
+      local blind = lost_ids(store_merge.lost(one.saved, two.doc), two.doc)
+      local seen, over_blind = one.doc, two.doc
+      for _, batch in ipairs(c.later) do
+        seen = store_merge.merge(seen, apply_batches(seen, { batch }, "l", 4), seen, PNOW).doc
+        over_blind = store_merge.merge(over_blind, apply_batches(over_blind, { batch }, "o", 4), over_blind, PNOW).doc
+      end
+      eq({}, store_merge.lost(one.saved, seen))
+      eq(blind, lost_ids(store_merge.lost(one.saved, over_blind), over_blind))
     end)
   end)
 
