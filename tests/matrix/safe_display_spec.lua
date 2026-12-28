@@ -777,47 +777,29 @@ describe("sibling: shell/picker", function()
   end)
 end)
 
----Keys typed into telescope's prompt in Insert mode ("x" ends Insert mode, so "A" re-enters it).
----@param lhs string
-local function prompt_keys(lhs)
-  vim.api.nvim_feedkeys("", "x", false)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("A" .. lhs, true, false, true), "mx", false)
-end
+local telescope = require("support.telescope")
+local prompt_keys = telescope.prompt_keys
 
 ---Runs `body` on a 200x50 screen (telescope hides its previewer below 120 columns), its buffers
 ---another plugin's (`with_foreign_buffers`); then, failed or not, closes every float, leaves Insert
 ---mode and restores the screen size.
 ---@param body fun()
 local function with_telescope(body)
-  local columns, lines = vim.o.columns, vim.o.lines
-  vim.o.columns, vim.o.lines = 200, 50
-  local ok, e = pcall(with_floats_closed, function()
+  telescope.wide(function()
     with_foreign_buffers(body)
-  end)
-  vim.cmd("stopinsert")
-  vim.o.columns, vim.o.lines = columns, lines
-  if not ok then
-    error(e, 0)
-  end
+  end)()
 end
 
 describe("sibling: shell/picker_telescope", function()
-  local TELESCOPE = { "plenary.nvim", "telescope.nvim" }
-
   it("the prompt title, the results and the preview buffer are clean, modelines unapplied", function()
     with_telescope(function()
       local w = hostile_overlay()
-      world.use_deps(TELESCOPE)
+      world.use_deps(telescope.DEPS)
       require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
       local _, marks = record_extmarks(function()
         require("lookout.shell.picker").new(function() end).pick(w.overlay:touching(w.buf), { header = HOSTILE_TEXT }, function() end)
       end)
-      local prompt = await(function()
-        return vim.iter(vim.api.nvim_list_bufs()):find(function(b)
-          return vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt"
-        end)
-      end, nil, "the telescope prompt")
-      local tp = require("telescope.actions.state").get_current_picker(prompt)
+      local tp = telescope.wait_open()
       local preview = await(function()
         local pw = tp.preview_win
         local b = pw and vim.api.nvim_win_is_valid(pw) and vim.api.nvim_win_get_buf(pw)
@@ -1241,15 +1223,10 @@ describe("sibling: shell/start_picker", function()
 
   it("with telescope, the prompt title and the results lines are clean", function()
     with_telescope(function()
-      world.use_deps({ "plenary.nvim", "telescope.nvim" })
+      world.use_deps(telescope.DEPS)
       require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
       require("lookout.shell.start_picker").new(function() end).choose(HOSTILE_MERGES, function() end)
-      local prompt = await(function()
-        return vim.iter(vim.api.nvim_list_bufs()):find(function(b)
-          return vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt"
-        end)
-      end, nil, "the telescope prompt")
-      local tp = require("telescope.actions.state").get_current_picker(prompt)
+      local tp = telescope.wait_open()
       local results = await(function()
         local shown = vim.api.nvim_buf_get_lines(tp.results_bufnr, 0, -1, false)
         return table.concat(shown, "\n"):find("refactor", 1, true) and shown
@@ -1573,13 +1550,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     },
   }
 
-  ---The current tab's window whose buffer is fugitive's blame (filetype fugitiveblame), or nil.
-  ---@return integer?
-  local function blame_window()
-    return vim.iter(vim.api.nvim_tabpage_list_wins(0)):find(function(win)
-      return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "fugitiveblame"
-    end)
-  end
+  local blame_window = require("support.fugitive").blame_window
 
   for _, row in ipairs({
     { id = "AS-075", where = "fugitive's blame buffer", fugitive = true },

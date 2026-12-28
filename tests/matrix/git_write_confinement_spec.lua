@@ -83,17 +83,7 @@ local function run(cmd, cwd)
   end, what), what)
 end
 
----Every ref of the repository: refname -> oid.
----@param r lookout.test.Repo
----@return table<string, string>
-local function refs(r)
-  local out = {}
-  for line in r:query({ "for-each-ref", "--format=%(refname) %(objectname)" }):gmatch("[^\n]+") do
-    local name, oid = line:match("^(%S+) (%x+)$")
-    out[name] = oid
-  end
-  return out
-end
+local refs = require("acceptance.support.confinement").refs
 
 ---The refs whose value differs between two ref maps (added, moved or deleted), sorted.
 local function changed(before, after)

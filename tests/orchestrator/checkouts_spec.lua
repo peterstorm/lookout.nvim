@@ -1023,11 +1023,7 @@ local function private_trees(w)
   return dirs
 end
 
-local function write_file(p, text)
-  local fd = assert(io.open(p, "wb"))
-  fd:write(text)
-  fd:close()
-end
+local write_file = require("support.files").write
 
 describe("Checkouts over a temp repository", function()
   it("creates a detached checkout, keeps it while open, keeps and lists it dirty once closed, removes it clean", function()

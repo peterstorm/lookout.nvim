@@ -661,11 +661,7 @@ describe("sibling: core/placement through setup (Review and Comments placing dra
     return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
   end
 
-  local function sorted(list)
-    local out = vim.list_slice(list)
-    table.sort(out)
-    return out
-  end
+  local sorted = require("support.sorted").list
 
   ---The section's entries (quotes kept after their entry), each entry with its quotes as one string,
   ---sorted: the panel orders entries by its own rule, which this row does not decide.

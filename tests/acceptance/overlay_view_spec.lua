@@ -44,7 +44,7 @@ local AUTH = ow.AUTH
 local NOW = ow.T0 + 2 * 86400 + 3600 -- each fixture update is between 2 days 1 hour and 2 days 2 hours before this
 local AGE = "2d ago"
 local REVIEW_WAIT_MS = 2 * world.WAIT_MS
-local TELESCOPE = { "plenary.nvim", "telescope.nvim" }
+local TELESCOPE = require("support.telescope").DEPS
 
 -- The overlays the testcases start from (CT-2's marks, waited for before any key is pressed).
 local THREE = { prs = { 142, 151, 160 }, marks = { [40] = { "exact:open" }, [41] = { "exact:open" }, [50] = { "exact:open" }, [63] = { "insert:open" } } }
@@ -72,12 +72,7 @@ local FOUR = {
 local driver = require("support.driver")
 local autocmd, keys, wait_until, settle = driver.fire, driver.press, driver.wait_for, driver.settle
 
----Keys typed into telescope's prompt in Insert mode (see the header).
----@param lhs string
-local function prompt_keys(lhs)
-  vim.api.nvim_feedkeys("", "x", false)
-  keys("A" .. lhs)
-end
+local prompt_keys = require("support.telescope").prompt_keys
 
 -- Stand-ins for this testcase's OS and screen boundaries -------------------------------------------------------
 
@@ -127,23 +122,7 @@ local function prime_unnamed_register()
   end)
 end
 
----Wraps a testcase body so it ends with no float open, failed or not: world.reset keeps whichever
----window is current, and a testcase may end with focus in the peek float, a preview or telescope.
----@param body fun()
----@return fun()
-local function tidy(body)
-  return function()
-    local ok, e = xpcall(body, debug.traceback)
-    for _, w in ipairs(vim.api.nvim_list_wins()) do
-      if vim.api.nvim_win_get_config(w).relative ~= "" then
-        pcall(vim.api.nvim_win_close, w, true)
-      end
-    end
-    if not ok then
-      error(e, 0)
-    end
-  end
-end
+local tidy = require("support.view").tidy
 
 ---A screen wide enough for telescope's previewer (hidden below 120 columns) until the testcase ends.
 local function wide_screen()
@@ -232,13 +211,7 @@ local function entry_text(n)
   error(("#%d does not touch %s"):format(n, AUTH))
 end
 
----@param list string[]
----@return string[]
-local function sorted(list)
-  local out = vim.list_slice(list, 1)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 ---The PR a line of text names first ("#<n>").
 ---@param text string?

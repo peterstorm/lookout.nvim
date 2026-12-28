@@ -22,12 +22,7 @@ local function file_buffer(n)
   return buf
 end
 
----@param buf integer
-local function wipe(buf)
-  if vim.api.nvim_buf_is_valid(buf) then
-    vim.api.nvim_buf_delete(buf, { force = true })
-  end
-end
+local wipe = require("support.view").wipe
 
 ---Every extmark of the namespaces whose name starts with "lookout", as { id, line, details }.
 ---@param buf integer
@@ -138,12 +133,7 @@ local OV_LABELS = { "2:#142 alice · refactor auth +1", "6:#160 adds 12 lines" }
 
 local display = require("support.display")
 
----A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
----@param s string
----@return boolean
-local function has_control(s)
-  return display.has_control(s, { tab = true })
-end
+local has_control = display.shows_control
 
 describe("overlay_view.draw", function()
   it("draws one sign per line and PR in the kind's glyph and the kind-and-style group, in a lookout namespace", function()

@@ -61,13 +61,7 @@ local iso, texts = rw.iso, rw.texts
 
 -- Content (pure) -------------------------------------------------------------------------------------------
 
-local function numbered(prefix, n, overrides)
-  local lines = {}
-  for i = 1, n do
-    lines[i] = overrides and overrides[i] or ("local %s%d = %d"):format(prefix, i, i)
-  end
-  return lines
-end
+local numbered = rw.numbered
 
 local USER_120 = numbered("u", 20, { [3] = 'local u3 = "login"', [7] = 'local u7 = "form"' })
 local UTIL_121 = numbered("t", 10, { [4] = "local t4 = 44" })
@@ -466,11 +460,7 @@ end
 
 -- Acting in the editor ------------------------------------------------------------------------------------------
 
----Opens a working-tree file in the current window (its BufEnter runs lookout's handlers).
-local function edit(w, rel)
-  vim.cmd.edit(vim.fn.fnameescape(w:path(rel)))
-  return vim.api.nvim_get_current_buf()
-end
+local edit = rw.edit
 
 ---`<leader>rb` on a line of a working-tree file.
 local function blame(w, rel, line)

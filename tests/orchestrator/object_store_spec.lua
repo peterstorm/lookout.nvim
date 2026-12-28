@@ -203,18 +203,9 @@ local function commit_ref(oid)
   return "refs/lookout/commit/" .. oid
 end
 
----Sorted, as the queue canonicalizes a fetch's refspecs.
-local function sorted(list)
-  local copy = vim.list_slice(list)
-  table.sort(copy)
-  return copy
-end
+local sorted = require("support.sorted").list
 
-local function raises(fn, needle)
-  local good, e = pcall(fn)
-  truthy(not good, "expected an error")
-  truthy(tostring(e):find(needle, 1, true), ("expected an error containing %q, got %q"):format(needle, tostring(e)))
-end
+local raises = require("core.support.contract").raises
 
 ---A PrIndex holding PRs numbered `numbers`; complete unless `total_open` says more are open.
 local function index_of(numbers, total_open)

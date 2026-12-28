@@ -173,31 +173,15 @@ io.stdout:write("done\n")
 io.stdout:flush()
 ]]
 
-local function common_dir()
-  local dir = world.tmpdir("store-writes")
-  return assert(vim.uv.fs_realpath(dir))
-end
+local common_dir = require("support.files").tmpdir
 
 local function review_file(common)
   return ("%s/lookout/reviews/%s/%s.json"):format(common, repo.repo_key(REPO), repo.key_string(KEY))
 end
 
-local function read_bytes(path)
-  local fd = io.open(path, "rb")
-  if not fd then
-    return nil
-  end
-  local s = fd:read("*a")
-  fd:close()
-  return s
-end
+local read_bytes = require("support.files").read
 
-local function write_bytes(path, bytes)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local fd = assert(io.open(path, "wb"))
-  fd:write(bytes)
-  fd:close()
-end
+local write_bytes = require("support.files").write
 
 ---Starts the saver process (SAVER; `what` "review" by default) and answers it, with its growing stdout,
 ---once it holds `lock`. `release()` tells it to let go; `let_go()` is false for as long as it holds it.
@@ -612,7 +596,6 @@ local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local gh = require("support.gh")
 
-local WAIT = world.WAIT_MS
 local AUTH = "src/auth.lua"
 local AUTH_HEAD = rw.lines("head", AUTH)
 local SUBMIT_OP = "LookoutAddPullRequestReview"
@@ -1025,11 +1008,7 @@ local function blame(w, line)
   close_blame()
 end
 
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local sorted_keys = require("support.sorted").keys
 
 describe("persisted writes: sibling orchestrator/history.lua through setup", function()
   it("sibling: <leader>rb caches a commit's PRs: re-read through store_parse under the lock, merged, written by tmp and rename; a cached commit writes nothing", function()

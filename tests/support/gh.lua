@@ -400,4 +400,28 @@ function M.list(name)
   return M.server_state().lists[name] or {}
 end
 
+---The logged calls of one key (operationName, REST path or `auth status`/`repo view`), in order.
+---@param key string
+---@return table[]
+function M.calls_of(key)
+  return vim.tbl_filter(function(c)
+    return c.key == key
+  end, M.calls())
+end
+
+---The answer naming the signed-in user, given every time it is asked for (LookoutViewer).
+---@param login string
+---@return table
+function M.viewer(login)
+  return { stdout = { data = { viewer = { login = login } } }, repeats = true }
+end
+
+---Points the stand-in at `op` failing with GitHub's HTTP 502 on every call.
+---@param op string
+function M.always_502(op)
+  M.scenario({
+    responses = { [op] = { stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true } },
+  })
+end
+
 return M

@@ -226,11 +226,7 @@ local function relay_selection_keys(prefix)
   return keys
 end
 
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local sorted_keys = require("support.sorted").keys
 
 -- Parsing relay's keys ----------------------------------------------------------------------------------
 

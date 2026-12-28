@@ -10,7 +10,7 @@
 --   has_control(s, opts?)  path_spec and result_spec's has_control (a tab counts) is has_control(s);
 --                          the copies in text_spec, relay_item_spec, safe_display_spec, safe_buf_spec,
 --                          object_buf_spec, overlay_view_spec, picker_spec, start_picker_spec and
---                          submit_view_spec (a tab allowed) are has_control(s, { tab = true }).
+--                          submit_view_spec (a tab allowed) are shows_control(s).
 --   title_text(v)          the chunk join inside review_world's float_title, comments_world.title,
 --                          overlay_world.floats and target_spec's preview_float: a string as is, a
 --                          list of [text, hl] chunks (or bare strings) joined, nil as "".
@@ -32,6 +32,13 @@ local M = {}
 function M.has_control(s, opts)
   local c0 = (opts and opts.tab) and "[%z\1-\8\10-\31\127]" or "[%z\1-\31\127]"
   return s:find(c0) ~= nil or s:find("\194[\128-\159]") ~= nil
+end
+
+---Whether a buffer line holds a control character it may not: has_control, a tab allowed.
+---@param s string
+---@return boolean
+function M.shows_control(s)
+  return M.has_control(s, { tab = true })
 end
 
 ---A float title or footer as one string: `v` as Neovim answers it (a string, or a list of [text, hl]

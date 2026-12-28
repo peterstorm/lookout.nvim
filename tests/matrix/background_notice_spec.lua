@@ -88,13 +88,6 @@ local OWNER = "lua/lookout/shell/notify.lua"
 local PLACEMENTS = "lua/lookout/orchestrator/placements.lua"
 local MODULE = "lookout.shell.notify"
 
----The module as a new Neovim session loads it: nothing seen yet.
----@return table
-local function fresh_notify()
-  package.loaded[MODULE] = nil
-  return require(MODULE)
-end
-
 ---Runs `fn` with vim.notify replaced by a stand-in; returns the messages it was handed, in order. `fn`
 ---gets that list as it grows.
 ---@param fn fun(msgs: string[])
@@ -237,7 +230,7 @@ end
 
 describe("owner: shell/notify.background", function()
   it("each loud kind raised twice notifies once: 10 kinds, 10 lines", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local msgs = shown(function()
       for _ = 1, 2 do
         for _, e in ipairs(LOUD) do
@@ -249,7 +242,7 @@ describe("owner: shell/notify.background", function()
   end)
 
   it("a second failure of a kind with other fields notifies nothing", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local msgs = shown(function()
       notify.background({ kind = "fetch_failed", from = "github", op = "pr list", detail = "HTTP 502" })
       notify.background({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "connection reset" })
@@ -260,15 +253,15 @@ describe("owner: shell/notify.background", function()
   it("a new Neovim session notifies the kind again", function()
     local e = LOUD[3]
     eq(1, #shown(function()
-      fresh_notify().background(e)
+      require("support.fresh").module(MODULE).background(e)
     end))
     eq(1, #shown(function()
-      fresh_notify().background(e)
+      require("support.fresh").module(MODULE).background(e)
     end))
   end)
 
   it("a user action's line still shows every time, after its kind was noticed", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local e = LOUD[2]
     local msgs = shown(function()
       notify.background(e)
@@ -280,7 +273,7 @@ describe("owner: shell/notify.background", function()
   end)
 
   it("local_failed is noticed once per op family: a refused setting does not hide a later store failure, and each repeats silently", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local config = { kind = "local_failed", op = "config", detail = "max_prs: expected a positive integer, got -1" }
     local store = { kind = "local_failed", op = "store.save", detail = "EACCES: permission denied" }
     local msgs = shown(function()
@@ -293,7 +286,7 @@ describe("owner: shell/notify.background", function()
   end)
 
   it("FR-073: a quiet kind never notifies: background raises on each, and a loud kind after them still shows", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local msgs = shown(function()
       for _, e in ipairs({
         { kind = "not_git_repo", cwd = "/tmp/x" },
@@ -316,15 +309,7 @@ local SLUG = "lookout/notice"
 local INDEX_OP = "LookoutOpenPrs"
 local T0 = 1765411200
 
----Every lookout module unloaded, so what a row requires next loads as a new Neovim session would:
----nothing noticed yet.
-local function fresh_lookout()
-  for name in pairs(package.loaded) do
-    if name == "lookout" or vim.startswith(name, "lookout.") then
-      package.loaded[name] = nil
-    end
-  end
-end
+local fresh_lookout = require("support.fresh").lookout
 
 ---@param overrides table?  config options
 ---@return lookout.Config
@@ -375,13 +360,6 @@ local function absent(n)
   return ("%040x"):format(0xdead00 + n)
 end
 
----Points the stand-in gh at an index query GitHub answers with HTTP 502 every time.
-local function serve_failing_index()
-  gh.scenario({
-    responses = { [INDEX_OP] = { stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true } },
-  })
-end
-
 ---Points the stand-in gh at an index query GitHub answers RATE_LIMITED every time, the GraphQL limit
 ---resetting at T0 + 600; answers the rate_limited error that limit is.
 ---@return lookout.LoudError
@@ -425,7 +403,7 @@ describe("row: orchestrator/session.lua", function()
   it("an automatic refresh failing twice shows one line", function()
     fresh_lookout()
     local session = open_session()
-    serve_failing_index()
+    gh.always_502(INDEX_OP)
     local first
     local msgs = shown(function()
       first = results.error_of(refresh(session, "focus"), "the first refresh", "fetch_failed")
@@ -458,7 +436,7 @@ describe("row: orchestrator/session.lua, changed heads", function()
   it("automatic refreshes failing at the index, then at a changed head, show one line in all; a manual one its line every time", function()
     fresh_lookout()
     local session = open_session()
-    serve_failing_index()
+    gh.always_502(INDEX_OP)
     local want = {} -- each line from its own failure: git's two stderr lines come in either order
     local msgs = shown(function()
       local first = results.error_of(refresh(session, "focus"), "the automatic refresh", "fetch_failed")
@@ -692,7 +670,7 @@ end
 
 describe("row: init.lua (through setup)", function()
   it("FocusGained's automatic refresh failing twice shows one line", function()
-    serve_failing_index()
+    gh.always_502(INDEX_OP)
     set_up_in(github_repo())
     local seen = count_refreshes()
     local msgs = shown(function()
@@ -1114,9 +1092,7 @@ describe("row: orchestrator/placements (through setup)", function()
         body = "noted there too",
       },
     }
-    local fd = assert(io.open(file, "wb"))
-    fd:write(vim.json.encode(doc))
-    fd:close()
+    require("support.files").write(file, vim.json.encode(doc))
 
     ---The git fetches that asked for `gone` by name: each is an item drift read's refetch.
     local function refetches()

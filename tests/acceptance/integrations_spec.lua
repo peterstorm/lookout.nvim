@@ -262,12 +262,7 @@ local function browse_handler()
   return seen
 end
 
----The parts of a fugitive object buffer's name, or nil.
----@return { dir: string, commit: string, path: string }?
-local function fugitive_object(buf)
-  local dir, commit, path = vim.api.nvim_buf_get_name(buf):match("^fugitive://(.-)//(%x+)/(.+)$")
-  return dir and { dir = vim.uv.fs_realpath(dir) or dir, commit = commit, path = path } or nil
-end
+local fugitive_object = require("support.fugitive").object_of
 
 ---The current tab's windows in diff mode, with their buffers' lines.
 local function diff_windows()

@@ -153,15 +153,9 @@ end
 
 -- Rows --------------------------------------------------------------------------------------------------------
 
----The module as a new Neovim session loads it.
-local function fresh_notify()
-  package.loaded[MODULE] = nil
-  return require(MODULE)
-end
-
 describe("owner: shell/notify.line", function()
   it("hands the stand-in one clean line for a message full of line breaks and controls", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     notify.line("lookout: " .. HOSTILE, vim.log.levels.ERROR)
     eq(1, #notified)
     eq(nil, unclean(notified[1].msg))
@@ -225,7 +219,7 @@ describe("row: core/result.describe", function()
   end)
 
   it("notify.line shows each described line unchanged", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     for _, e in ipairs(ALL_KINDS) do
       notify.line(result.describe(e), vim.log.levels.WARN)
     end
@@ -317,7 +311,7 @@ describe("row: core/notice.unreadable_items", function()
   end)
 
   it("a hostile path and a hostile reason of every kind give one clean line that keeps the path's words, shown unchanged", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local lines = vim.tbl_map(function(e)
       return line_of(2, 1, HOSTILE, e)
     end, ALL_KINDS)
@@ -356,7 +350,7 @@ describe("row: core/notice.unreadable_items", function()
       token = function()
         return true
       end,
-      notify = fresh_notify().line,
+      notify = require("support.fresh").module(MODULE).line,
       content_of = function() end,
     })
     placements:loaded({ kind = "commits", base = ("a"):rep(40), head = ("b"):rep(40) })

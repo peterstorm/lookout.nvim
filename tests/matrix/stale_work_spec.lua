@@ -274,13 +274,7 @@ local function holding(body)
   return patch.restoring(release_all, body)
 end
 
----@param file string
----@param content string
-local function write_file(file, content)
-  local fd = assert(io.open(file, "wb"))
-  fd:write(content)
-  fd:close()
-end
+local write_file = require("support.files").write
 
 ---Writes `file`, whose presence holds an answer; releasing removes it.
 ---@param file string
@@ -399,11 +393,7 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
   ---and clear, which fires `User LookoutOverlayChanged { bufnr }` after each as setup's wiring does.
   ---`w.events` listens for that User event from before the first load.
   local function overlay_world()
-    for name in pairs(package.loaded) do
-      if name == "lookout" or vim.startswith(name, "lookout.") then
-        package.loaded[name] = nil -- a fresh lookout, as a new Neovim session loads it
-      end
-    end
+    require("support.fresh").lookout()
     local r = ow.repo()
     ow.scenario({ { prs = { 142, 210 } } })
     world.git_log()
@@ -1252,11 +1242,7 @@ end)
 
 -- The history row: History's blame dropped with its buffer; a catch-up's tab closed while it loads --------------------
 
----Opens a working-tree file in the current window (its BufEnter runs lookout's handlers).
-local function edit(w, rel)
-  vim.cmd.edit(vim.fn.fnameescape(w:path(rel)))
-  return vim.api.nvim_get_current_buf()
-end
+local edit = require("acceptance.support.review_world").edit
 
 ---<leader>rb (keys.blame_pr) on `line` of `rel`, `git blame` held; answers the tab it was pressed in.
 local function held_blame(w, rel, line)

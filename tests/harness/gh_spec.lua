@@ -117,9 +117,7 @@ describe("stand-in gh", function()
 
   it("answers by `when`, repeats, and reads stdout_file relative to the repository root", function()
     local dir = world.tmpdir("gh-file")
-    local fd = assert(io.open(dir .. "/page.json", "wb"))
-    fd:write('{"from":"file"}')
-    fd:close()
+    require("support.files").write(dir .. "/page.json", '{"from":"file"}')
     gh.scenario({ responses = {
       Page = {
         { stdout = "two", when = { after = "c1" }, repeats = true },
@@ -220,16 +218,14 @@ describe("stand-in gh", function()
     local paths = gh.scenario({ responses = {} })
     local complete = vim.json.encode({ argv = { "auth", "status" }, key = "auth status", at_ms = 1 })
     local appended = vim.json.encode({ argv = { "repo", "view" }, key = "repo view", at_ms = 2 })
-    local fd = assert(io.open(paths.log, "wb"))
-    fd:write(complete .. "\n" .. appended:sub(1, 20))
-    fd:close()
+    require("support.files").write(paths.log, complete .. "\n" .. appended:sub(1, 20))
     eq({ "auth status" }, vim.tbl_map(function(c)
       return c.key
     end, gh.calls()))
     eq(1, gh.count("auth status"))
     eq(0, gh.count("repo view"))
 
-    fd = assert(io.open(paths.log, "ab"))
+    local fd = assert(io.open(paths.log, "ab"))
     fd:write(appended:sub(21) .. "\n")
     fd:close()
     eq(1, gh.count("repo view"))

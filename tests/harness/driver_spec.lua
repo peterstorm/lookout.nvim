@@ -2,12 +2,7 @@
 local driver = require("support.driver")
 local world = require("support.world")
 
----The error `fn` raises (it must raise), as a string.
-local function raised(fn)
-  local ok, e = pcall(fn)
-  truthy(not ok, "expected an error")
-  return tostring(e)
-end
+local raised = require("core.support.contract").raised
 
 local function scratch()
   local buf = vim.api.nvim_create_buf(false, true)

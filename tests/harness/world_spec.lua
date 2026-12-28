@@ -515,9 +515,7 @@ describe("world.reset from whatever windows a testcase left", function()
 
   it("refuses to load outside tests/run.lua, where no after-each check would run SC-002 or the cleanup", function()
     local script = world.tmpdir("outside") .. "/load_world.lua"
-    local fd = assert(io.open(script, "wb"))
-    fd:write(("package.path = %q .. package.path\nrequire('support.world')\n"):format(world.ROOT .. "/tests/?.lua;"))
-    fd:close()
+    require("support.files").write(script, ("package.path = %q .. package.path\nrequire('support.world')\n"):format(world.ROOT .. "/tests/?.lua;"))
     local res = require("support.system").run({ vim.v.progpath, "--headless", "--clean", "-l", script }):wait(60000)
     truthy(res.code ~= 0, "loaded without the runner's hook")
     truthy(res.stderr:find("support.world: run specs through tests/run.lua", 1, true), res.stderr)

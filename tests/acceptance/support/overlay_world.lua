@@ -174,19 +174,7 @@ local function build(r)
     heads[n] = r:pr_head(n, { files = head_files(pr), message = pr.title, branch = pr.branch })
   end
   r:query({ "fetch", "-q", "origin", "refs/pull/142/head:refs/heads/feature/auth" })
-  local ssh = r.root .. "/github-ssh"
-  local fd = assert(io.open(ssh, "wb"))
-  fd:write(table.concat({
-    "#!/bin/sh",
-    "# Stand-in ssh for " .. M.REMOTE_URL .. ": serves the bare origin beside this script.",
-    ("exec %s upload-pack \"$(dirname \"$0\")/origin.git\""):format(vim.fn.shellescape(vim.env.LOOKOUT_REAL_GIT)),
-    "",
-  }, "\n"))
-  fd:close()
-  assert(vim.uv.fs_chmod(ssh, 493)) -- 0755
-  r:query({ "config", "core.sshCommand", ssh })
-  r:query({ "config", "ssh.variant", "simple" })
-  r:query({ "remote", "set-url", "origin", M.REMOTE_URL })
+  require("acceptance.support.bench_github").serve_ssh(r, M.REMOTE_URL)
   built = { base = vim.trim(r:origin_git({ "rev-parse", "refs/heads/main" })), heads = heads }
 end
 

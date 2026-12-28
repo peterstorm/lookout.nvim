@@ -67,11 +67,12 @@ M.MUTATIONS = {
 
 -- Content (pure) -----------------------------------------------------------------------------------------
 
+---`n` lines "local <prefix><i> = <i>", but for those `overrides` gives.
 ---@param prefix string
 ---@param n integer
 ---@param overrides table<integer, string>?
 ---@return string[]
-local function numbered(prefix, n, overrides)
+function M.numbered(prefix, n, overrides)
   local lines = {}
   for i = 1, n do
     lines[i] = overrides and overrides[i] or ("local %s%d = %d"):format(prefix, i, i)
@@ -84,6 +85,8 @@ end
 function M.text(lines)
   return table.concat(lines, "\n") .. "\n"
 end
+
+local numbered = M.numbered
 
 local AUTH_BASE = numbered("v", 60, { [30] = "local secure = false", [31] = "local legacy = 1" })
 
@@ -378,9 +381,7 @@ end
 ---creates that directory.
 function World:block_worktrees()
   vim.fn.mkdir(self.git_dir .. "/lookout", "p")
-  local fd = assert(io.open(self.git_dir .. "/lookout/worktrees", "wb"))
-  fd:write("not a directory: blocks lookout's private worktrees\n")
-  fd:close()
+  require("support.files").write(self.git_dir .. "/lookout/worktrees", "not a directory: blocks lookout's private worktrees\n")
 end
 
 -- The stand-in gh's answers (pure over the model) ---------------------------------------------------------
@@ -807,6 +808,15 @@ end
 ---@return integer?
 function M.section(lines, name)
   return M.find(lines, "^▸ " .. name .. "%f[^%w]") or M.find(lines, "^" .. name .. "%f[^%w]")
+end
+
+---Opens a working-tree file in the current window (its BufEnter runs lookout's handlers).
+---@param w review_world.World
+---@param rel string
+---@return integer bufnr
+function M.edit(w, rel)
+  vim.cmd.edit(vim.fn.fnameescape(w:path(rel)))
+  return vim.api.nvim_get_current_buf()
 end
 
 ---The panel's section `name`: its header and the lines indented under it; {} when the panel has none.

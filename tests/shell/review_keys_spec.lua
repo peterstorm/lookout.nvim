@@ -19,13 +19,7 @@ local view = require("support.view")
 local driver = require("support.driver")
 local config, tidy, press = view.config, view.tidy, driver.press
 
----The buffer-local lookout normal-mode map for `lhs` in `buf`, or nil.
----@param buf integer
----@param lhs string
----@return table?
-local function lookout_map(buf, lhs)
-  return require("support.keymap").lookout_map(buf, "n", lhs)
-end
+local lookout_map = require("support.keymap").normal_map
 
 ---The floats open now in every tab, with their buffers' lines.
 ---@return support.view.Float[]

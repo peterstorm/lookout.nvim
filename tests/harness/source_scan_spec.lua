@@ -1,11 +1,7 @@
 -- tests/support/source_scan.lua: the static-scan toolkit of the matrix catch-all specs.
 local scan = require("support.source_scan")
 
-local function raised(fn)
-  local ok, e = pcall(fn)
-  truthy(not ok, "expected an error")
-  return tostring(e)
-end
+local raised = require("core.support.contract").raised
 
 ---Positions of every line break in `s`.
 local function breaks(s)

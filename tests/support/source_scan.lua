@@ -70,9 +70,7 @@ end
 ---@return string
 function M.read(path)
   local full = path:sub(1, 1) == "/" and path or (M.ROOT .. "/" .. path)
-  local fd = assert(io.open(full, "rb"), "cannot read " .. path)
-  local text = fd:read("*a")
-  fd:close()
+  local text = assert(require("support.files").read(full), "cannot read " .. path)
   return text
 end
 

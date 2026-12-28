@@ -348,15 +348,7 @@ local SLUG = "lookout/refetch"
 local REFS = require("support.refs").of(SLUG)
 local FILE = "a.lua"
 
----Every lookout module unloaded, so what the row requires next loads as a new Neovim session would:
----nothing noticed yet.
-local function fresh_lookout()
-  for name in pairs(package.loaded) do
-    if name == "lookout" or vim.startswith(name, "lookout.") then
-      package.loaded[name] = nil
-    end
-  end
-end
+local fresh_lookout = require("support.fresh").lookout
 
 ---PR #1's head gone from the working repository, and with `origin_too` from the origin as well, as a force
 ---push that dropped it would: no fetch can restore it.
@@ -711,13 +703,7 @@ end)
 describe("row: shell/fugitive.lua (with fugitive loaded, its object buffer shows only what Review read)", function()
   local FUGITIVE = { "vim-fugitive" }
 
-  ---The parts of a fugitive object buffer's name, or nil: `fugitive://<common dir>//<commit>/<path>`.
-  ---@param buf integer
-  ---@return { dir: string, commit: string, path: string }?
-  local function fugitive_object(buf)
-    local dir, commit, path = vim.api.nvim_buf_get_name(buf):match("^fugitive://(.-)//(%x+)/(.+)$")
-    return dir and { dir = vim.uv.fs_realpath(dir) or dir, commit = commit, path = path } or nil
-  end
+  local fugitive_object = require("support.fugitive").object_of
 
   ---The buffers, alive or unloaded, that are fugitive's object of `path` at `sha`.
   ---@return integer[]
@@ -1086,13 +1072,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
     },
   }
 
-  ---The current tab's window whose buffer is fugitive's blame (filetype fugitiveblame), or nil.
-  ---@return integer?
-  local function blame_window()
-    return vim.iter(vim.api.nvim_tabpage_list_wins(0)):find(function(win)
-      return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "fugitiveblame"
-    end)
-  end
+  local blame_window = require("support.fugitive").blame_window
 
   for _, row in ipairs({
     { id = "AS-075", where = "fugitive's blame buffer (fugitive just read the commit)", fugitive = true },

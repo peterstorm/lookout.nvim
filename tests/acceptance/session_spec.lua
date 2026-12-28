@@ -246,13 +246,6 @@ local function pr_detail(pr, body)
   return { data = { repository = { pullRequest = detail } } }
 end
 
----Points the stand-in gh at an index query that fails with GitHub's HTTP 502 on every call.
-local function serve_failing_index()
-  gh.scenario({
-    responses = { [INDEX_OP] = { stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true } },
-  })
-end
-
 ---Points the stand-in gh at an undelayed index of w.model.prs (pages of 100) and every PR's detail.
 ---@param w { model: { prs: lookout.bench.Pr[] } }
 ---@param slug string
@@ -581,7 +574,7 @@ describe("CT-15 session refresh", function()
     local L = lookout()
     local r = behavior_world()
     local session = open_session(L, r, SLUG)
-    serve_failing_index()
+    gh.always_502(INDEX_OP)
     world.git_log()
 
     local e = refresh_error(session)
@@ -603,7 +596,7 @@ describe("CT-15 session refresh", function()
     r:query({ "fetch", "-q", r.origin, ("%s:%s"):format(W.extra, commit_ref(W.extra)) }) -- an ok refresh would prune it
     local before = lookout_refs(r)
     eq(W.extra, before[commit_ref(W.extra)])
-    serve_failing_index()
+    gh.always_502(INDEX_OP)
     world.git_log()
 
     local e = refresh_error(session)

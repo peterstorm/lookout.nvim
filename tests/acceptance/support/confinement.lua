@@ -290,16 +290,24 @@ function M.assert_confined(w, before)
   eq({}, M.git_write_violations(w), "git commands writing outside refs/lookout, lookout's state and its checkouts")
 end
 
----Every ref under refs/lookout/ in the working repository: name → OID.
+---Every ref of the working repository under `prefix` (default: all): name → OID.
 ---@param r lookout.test.Repo
+---@param prefix string?
 ---@return table<string, string>
-function M.lookout_refs(r)
+function M.refs(r, prefix)
   local out = {}
-  for line in r:query({ "for-each-ref", "--format=%(refname) %(objectname)", "refs/lookout/" }):gmatch("[^\n]+") do
+  for line in r:query({ "for-each-ref", "--format=%(refname) %(objectname)", prefix }):gmatch("[^\n]+") do
     local name, oid = line:match("^(%S+) (%x+)$")
     out[name] = oid
   end
   return out
+end
+
+---Every ref under refs/lookout/: name → OID.
+---@param r lookout.test.Repo
+---@return table<string, string>
+function M.lookout_refs(r)
+  return M.refs(r, "refs/lookout/")
 end
 
 return M

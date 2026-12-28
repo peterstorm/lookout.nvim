@@ -33,24 +33,14 @@ case "$mode" in
 esac
 ]]
 
----A fresh directory; returns its resolved absolute path.
----@return string
-local function tmpdir()
-  local dir = vim.fn.tempname()
-  vim.fn.mkdir(dir, "p")
-  return assert(vim.uv.fs_realpath(dir))
-end
+local tmpdir = require("support.files").tmpdir
 
 ---A directory holding the fake as both `git` and `gh`.
 ---@return string
 local function fake_bin()
   local dir = tmpdir()
   for _, name in ipairs({ "git", "gh" }) do
-    local path = dir .. "/" .. name
-    local fd = assert(io.open(path, "wb"))
-    fd:write(FAKE)
-    fd:close()
-    assert(vim.uv.fs_chmod(path, 493)) -- 0755
+    require("support.files").script(dir .. "/" .. name, FAKE)
   end
   return dir
 end

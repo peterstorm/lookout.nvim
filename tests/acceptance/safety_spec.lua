@@ -135,19 +135,7 @@ local function build(r)
   r:push("main")
   r:git({ "tag", "v1.0" })
   r:pr_head(PR, { files = { [FILE] = text_of(PR_LINES) }, message = TITLE, branch = "feature/auth" })
-  local ssh = r.root .. "/github-ssh"
-  local fd = assert(io.open(ssh, "wb"))
-  fd:write(table.concat({
-    "#!/bin/sh",
-    "# Stand-in ssh for the GitHub remote: serves the bare origin beside this script.",
-    ('exec %s upload-pack "$(dirname "$0")/origin.git"'):format(vim.fn.shellescape(vim.env.LOOKOUT_REAL_GIT)),
-    "",
-  }, "\n"))
-  fd:close()
-  assert(vim.uv.fs_chmod(ssh, tonumber("755", 8)))
-  r:git({ "config", "core.sshCommand", ssh })
-  r:git({ "config", "ssh.variant", "simple" })
-  r:git({ "remote", "set-url", "origin", GITHUB_URL })
+  require("acceptance.support.bench_github").serve_ssh(r, GITHUB_URL)
 end
 
 ---@class ct10.World
@@ -617,11 +605,7 @@ local function error_declarations()
   return aliases, kind_of_class
 end
 
-local function sorted(list)
-  local out = vim.list_extend({}, list)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 local assert_closed_set = closed.assert_closed_set
 
@@ -945,9 +929,7 @@ end)
 describe("CT-10 quiet error kinds", function()
   it("FR-071: SC-008 not_git_repo is quiet: BufEnter and FocusGained outside any repository notify nothing, draw nothing and query GitHub never", function()
     local dir = world.tmpdir("ct10-plain")
-    local fd = assert(io.open(dir .. "/notes.txt", "wb"))
-    fd:write("plain text\n")
-    fd:close()
+    require("support.files").write(dir .. "/notes.txt", "plain text\n")
     gh.scenario({ responses = {} })
     world.git_log()
     vim.api.nvim_set_current_dir(dir)
@@ -1119,9 +1101,7 @@ describe("CT-10 loud error kinds, one line each", function()
   it("FR-071: SC-008 worktree_failed: :Review worktree when the private checkout cannot be created shows one worktree_failed line and keeps the review open", function()
     local w = new_world()
     vim.fn.mkdir(w.common .. "/lookout", "p")
-    local fd = assert(io.open(w.common .. "/lookout/worktrees", "wb")) -- a file where the checkouts' directory goes
-    fd:write("not a directory\n")
-    fd:close()
+    require("support.files").write(w.common .. "/lookout/worktrees", "not a directory\n") -- a file where the checkouts' directory goes
     local seen = capture_events()
     setup()
     open_review(seen, tostring(PR))
@@ -1296,9 +1276,7 @@ describe("CT-10 GitHub only through the user's gh", function()
         -- is not followed: lookout writes none, so a link here (a test dependency's) is not its file.
         truthy(not vim.startswith(digest, UNREADABLE), ("cannot scan %s/%s for the credential: %s"):format(dir, rel, digest))
         if not vim.startswith(digest, "link ") then
-          local fd = assert(io.open(dir .. "/" .. rel, "rb"))
-          seen_text[#seen_text + 1] = fd:read("*a")
-          fd:close()
+          seen_text[#seen_text + 1] = assert(require("support.files").read(dir .. "/" .. rel))
         end
       end
     end

@@ -488,11 +488,7 @@ local function class_kind(src, class)
   return nil
 end
 
-local function sorted(list)
-  local out = vim.list_extend({}, list)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 ---The `kind` literals of union alias `name`'s variants in types file `rel` (named classes and inline
 ---tables), sorted.

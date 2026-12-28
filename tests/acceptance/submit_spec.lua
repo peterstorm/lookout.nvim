@@ -260,11 +260,7 @@ local function entry(d)
   return ("  %s:%d%s  %s"):format(AUTH, d.line, d.last and ("-" .. d.last) or "", d.body)
 end
 
-local function sorted(list)
-  local out = vim.list_extend({}, list)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 ---Each thread a submit call sends as "<path>:<side>:<line>:<body>", sorted.
 local function threads_of(call)

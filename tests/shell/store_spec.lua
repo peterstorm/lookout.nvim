@@ -34,12 +34,7 @@ local LOCK_EX, LOCK_UN = 2, 8
 ---@field dropped { path: string, dropped: lookout.Dropped[] }[]
 ---@field clock { now: integer }
 
----A fresh common directory.
-local function common_dir()
-  local dir = vim.fn.tempname()
-  vim.fn.mkdir(dir, "p")
-  return assert(vim.uv.fs_realpath(dir))
-end
+local common_dir = require("support.files").tmpdir
 
 local revs = 0
 
@@ -174,22 +169,9 @@ local function cache_file(common)
   return ("%s/lookout/commit-prs/%s.json"):format(common, repo.repo_key(REPO))
 end
 
-local function read_bytes(path)
-  local fd = io.open(path, "rb")
-  if not fd then
-    return nil
-  end
-  local s = fd:read("*a")
-  fd:close()
-  return s
-end
+local read_bytes = require("support.files").read
 
-local function write_bytes(path, bytes)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local fd = assert(io.open(path, "wb"))
-  fd:write(bytes)
-  fd:close()
-end
+local write_bytes = require("support.files").write
 
 local function decoded(path)
   return vim.json.decode(assert(read_bytes(path), "no file " .. path), { luanil = { object = true, array = true } })

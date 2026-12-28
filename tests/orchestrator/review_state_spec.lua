@@ -1166,11 +1166,7 @@ describe("ReviewState over shell/store: two writers of one review", function()
     end, 4000, method .. "'s answer")
   end
 
-  local function common_dir()
-    local dir = vim.fn.tempname()
-    vim.fn.mkdir(dir, "p")
-    return assert(vim.uv.fs_realpath(dir))
-  end
+  local common_dir = require("support.files").tmpdir
 
   it("each DocChange kind is stored, and a second writer's saves merge with this one's", function()
     local common = common_dir()
@@ -1216,9 +1212,7 @@ describe("ReviewState over shell/store: two writers of one review", function()
     local file = ("%s/lookout/reviews/%s/%s.json"):format(common, repo.repo_key(REPO), repo.key_string(KEY))
     local bytes = "this is not a lookout review file {\n"
     vim.fn.mkdir(vim.fs.dirname(file), "p")
-    local fd = assert(io.open(file, "wb"))
-    fd:write(bytes)
-    fd:close()
+    require("support.files").write(file, bytes)
     local a = session(common, "/checkout/a")
     eq({ kind = "readonly", doc = review_doc.empty(KEY), reason = "unparseable" }, value(run(a, "load")))
     for method, args in pairs({
@@ -1231,9 +1225,7 @@ describe("ReviewState over shell/store: two writers of one review", function()
       truthy(r.error.detail:find(file .. " is not a lookout review file", 1, true), method .. ": " .. r.error.detail)
     end
     eq(draft("d1"), live(a.state:loaded().doc, "drafts", "d1"), "the edit is shown")
-    local check = assert(io.open(file, "rb"))
-    eq(bytes, check:read("*a"), "the file is left byte for byte")
-    check:close()
+    eq(bytes, require("support.files").read(file), "the file is left byte for byte")
   end)
 
   it("claims and settles run on the fresh file: a new claim won and lost, a replace won and lost, both settles", function()

@@ -7,7 +7,7 @@
 
 local world = require("support.world")
 
-local TELESCOPE = { "plenary.nvim", "telescope.nvim" }
+local telescope = require("support.telescope")
 
 ---A fresh StartPicker over a recording NotifyFn, and the lines it was handed.
 ---@return lookout.StartPicker start_picker
@@ -34,12 +34,7 @@ local function floats()
   end, view.floats({ tab = "all" }))
 end
 
----A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
----@param s string
----@return boolean
-local function has_control(s)
-  return display.has_control(s, { tab = true })
-end
+local has_control = display.shows_control
 
 ---Runs `body`, then closes every float and leaves Insert mode, failed or not.
 ---@param body fun()
@@ -252,52 +247,17 @@ end)
 
 -- Telescope ------------------------------------------------------------------------------------------------------
 
----The open telescope picker, once it lists `count` entries.
----@param count integer
----@return table
-local function wait_telescope(count)
-  local prompt = wait_until("the telescope prompt", function()
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt" then
-        return b
-      end
-    end
-  end)
-  local tp = require("telescope.actions.state").get_current_picker(prompt)
-  wait_until(count .. " telescope entries", function()
-    return type(tp.manager) == "table" and tp.manager:num_results() == count
-  end)
-  return tp
-end
+local wait_telescope = telescope.wait_picker
 
----@param tp table
----@return string[]
-local function displayed(tp)
-  local out = {}
-  for e in tp.manager:iter() do
-    out[#out + 1] = type(e.display) == "function" and e.display(e) or e.display
-  end
-  return out
-end
+local displayed = telescope.displayed
 
----Keys typed into the prompt in Insert mode: a "x" feed ends Insert mode, so re-enter it with "A".
----@param lhs string
-local function prompt_keys(lhs)
-  vim.api.nvim_feedkeys("", "x", false)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("A" .. lhs, true, false, true), "mx", false)
-end
+local prompt_keys = telescope.prompt_keys
 
-local function telescope_closed()
-  return wait_until("telescope to close", function()
-    return vim.iter(vim.api.nvim_list_bufs()):all(function(b)
-      return not (vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt")
-    end) and #floats() == 0
-  end)
-end
+local telescope_closed = telescope.wait_closed
 
 ---Loads the pinned telescope with entries listed in their given order.
 local function use_telescope()
-  world.use_deps(TELESCOPE)
+  world.use_deps(telescope.DEPS)
   require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
 end
 

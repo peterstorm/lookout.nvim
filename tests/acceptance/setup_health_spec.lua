@@ -188,11 +188,7 @@ local function all_false(t)
   return out
 end
 
-local function sorted_keys(t)
-  local ks = vim.tbl_keys(t)
-  table.sort(ks)
-  return ks
-end
+local sorted_keys = require("support.sorted").keys
 
 -- Per-testcase cleanup ----------------------------------------------------------------------------------------
 
@@ -946,9 +942,7 @@ describe("private checkouts of closed PRs", function()
     refresh(seen)
     settle(SETTLE_MS)
     truthy(private_worktree(w) ~= nil, "the dirty checkout is kept: " .. vim.inspect(rw.worktrees(w.repo)))
-    local fd = assert(io.open(wt.path .. "/src/auth.lua", "rb"))
-    local text = fd:read("*a")
-    fd:close()
+    local text = assert(require("support.files").read(wt.path .. "/src/auth.lua"))
     truthy(text:find("-- my unfinished fix", 1, true) ~= nil, "the uncommitted change is still there")
 
     local report = health_report()

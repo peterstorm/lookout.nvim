@@ -19,23 +19,26 @@ function M.as_github(r, slug)
   r:query({ "config", ("url.%s.insteadOf"):format(r.origin), url })
 end
 
+---Makes `remote`, a GitHub SSH URL, the repository's origin, answered by its own bare origin.
 ---@param r lookout.test.Repo
----@param slug string  owner/name
-function M.as_github_ssh(r, slug)
-  local remote = ("git@github.com:%s.git"):format(slug)
+---@param remote string
+function M.serve_ssh(r, remote)
   local ssh = r.root .. "/github-ssh"
-  local fd = assert(io.open(ssh, "wb"))
-  fd:write(table.concat({
+  require("support.files").script(ssh, table.concat({
     "#!/bin/sh",
     "# Stand-in ssh for " .. remote .. ": serves the bare origin beside this script.",
     ("exec %s upload-pack \"$(dirname \"$0\")/origin.git\""):format(vim.fn.shellescape(vim.env.LOOKOUT_REAL_GIT)),
     "",
   }, "\n"))
-  fd:close()
-  assert(vim.uv.fs_chmod(ssh, 493)) -- 0755
   r:query({ "config", "core.sshCommand", ssh })
   r:query({ "config", "ssh.variant", "simple" })
   r:query({ "remote", "set-url", "origin", remote })
+end
+
+---@param r lookout.test.Repo
+---@param slug string  owner/name
+function M.as_github_ssh(r, slug)
+  M.serve_ssh(r, ("git@github.com:%s.git"):format(slug))
 end
 
 ---The open-PR fields CT-5's index and detail reads carry (state, no review request).

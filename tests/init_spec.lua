@@ -472,11 +472,7 @@ describe("the Session registry's fallbacks", function()
     end)
   end
 
-  local function write(path, content)
-    local fd = assert(io.open(path, "wb"))
-    fd:write(content)
-    fd:close()
-  end
+  local write = require("support.files").write
 
   it("a linked worktree whose commondir cannot be read shares nothing with the repository's others, and its log says why", function()
     local r = repo.new()

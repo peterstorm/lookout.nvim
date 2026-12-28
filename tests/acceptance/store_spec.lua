@@ -74,18 +74,9 @@ end
 
 -- Files on disk ---------------------------------------------------------------------------------------------------
 
-local function read_bytes(path)
-  local fd = assert(io.open(path, "rb"), "cannot read " .. path)
-  local text = fd:read("*a")
-  fd:close()
-  return text
-end
+local read_bytes = require("support.files").read
 
-local function write_bytes(path, text)
-  local fd = assert(io.open(path, "wb"), "cannot write " .. path)
-  fd:write(text)
-  fd:close()
-end
+local write_bytes = require("support.files").write
 
 ---A review file as JSON, nulls and empty objects kept, so writing it back changes only what a case edits
 ---(comments_world's reader of the layout; raises when the file is not one whole JSON object).
