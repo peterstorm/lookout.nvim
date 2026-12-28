@@ -91,7 +91,6 @@ local function index_page(head, base)
     baseRefOid = base,
     updatedAt = "2026-12-12T10:00:00Z",
     viewerDidAuthor = false,
-    viewerLatestReviewRequest = vim.NIL,
     files = {
       totalCount = 1,
       pageInfo = { hasNextPage = false, endCursor = vim.NIL },

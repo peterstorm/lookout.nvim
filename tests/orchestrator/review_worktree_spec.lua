@@ -546,11 +546,12 @@ describe("Review: a branch review's files as they are now", function()
     eq({}, last_shown(w).file.lines, "the pane's version is the empty file too")
   end)
 
-  it("a tracked file changed only in a buffer whose merge-base read fails is not dropped: the failure is said", function()
+  it("a tracked file changed only in a buffer whose merge-base read fails is not dropped: the failure is said, and when git cannot say either whether the file is there, that one's", function()
     local timeout = { kind = "local_failed", op = "show", detail = "timed out after 10 s" }
-    for name, answer in pairs({
-      ["the merge base has it"] = ok({ { path = "src/c.lua", status = "A", binary = false, hunks = {} } }),
-      ["git cannot say"] = err({ kind = "local_failed", op = "diff", detail = "timed out after 10 s" }),
+    local unsaid = { kind = "local_failed", op = "diff", detail = "the repository is locked" }
+    for name, case in pairs({
+      ["the merge base has it"] = { answer = ok({ { path = "src/c.lua", status = "A", binary = false, hunks = {} } }), said = timeout },
+      ["git cannot say"] = { answer = err(unsaid), said = unsaid },
     }) do
       local w = branch_world()
       local show, diff = w.objects.answers.show, w.objects.answers.diff
@@ -560,12 +561,12 @@ describe("Review: a branch review's files as they are now", function()
       w.objects.answers.diff = function(base, head, paths)
         if head == MB then
           eq({ "src/c.lua" }, paths)
-          return answer
+          return case.answer
         end
         return diff(base, head, paths)
       end
       local tab = open_with(w, { ["src/c.lua"] = { "edited" } })
-      eq({ { msg = result.describe(timeout), level = vim.log.levels.ERROR } }, w.notes, name)
+      eq({ { msg = result.describe(case.said), level = vim.log.levels.ERROR } }, w.notes, name)
       truthy(not has_line(w.view.panels[tab], "Files"), name)
     end
   end)

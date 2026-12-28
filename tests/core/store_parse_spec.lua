@@ -133,6 +133,16 @@ describe("parse_review_doc on a well-formed file", function()
     eq(nil, doc.drafts.d1.prev_rev)
   end)
 
+  it("keeps older_revs when stored; a list that names no revs, or stands without a prev_rev, drops the item", function()
+    local stored = with(full_file(), { "drafts", "d5", "older_revs" }, { "r-2", "r-1" })
+    eq({ "r-2", "r-1" }, parse_ok(stored).doc.drafts.d5.older_revs)
+    eq(nil, parse_ok(full_file()).doc.drafts.d5.older_revs, "a file from before older_revs")
+    local _, d = only_drop(with(full_file(), { "drafts", "d5", "older_revs" }, { "r-2", 5 }), "drafts", "d5")
+    eq("older_revs is not a list of revs", d.reason)
+    _, d = only_drop(with(full_file(), { "drafts", "d1", "older_revs" }, { "r-1" }), "drafts", "d1")
+    eq("older_revs without a prev_rev", d.reason)
+  end)
+
   it("reads each review key kind", function()
     local name = "feat/auth"
     local hash8 = sha256.hex(name):sub(1, 8)

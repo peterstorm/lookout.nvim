@@ -19,11 +19,12 @@ shift
 case "$mode" in
   self) printf '%s' "$0" ;;
   args) printf '%s\n' "$@" ;;
-  env) for k in GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS GH_PROMPT_DISABLED GH_PAGER NO_COLOR; do printf '%s=%s\n' "$k" "${!k-unset}"; done ;;
+  env) for k in GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS GH_PROMPT_DISABLED GH_PAGER NO_COLOR LANGUAGE; do printf '%s=%s\n' "$k" "${!k-unset}"; done ;;
   stdin) cat ;;
   pwd) pwd -P ;;
   exit) printf 'out'; printf 'err' >&2; exit "$1" ;;
   sleep) exec sleep "$1" ;;
+  orphan) trap '' TERM PIPE; (while echo tick 2>/dev/null; do sleep 0.02; done; touch "$1") & while :; do sleep 0.05; done ;;
   stubborn) trap '' TERM; while :; do sleep 0.05; done ;;
   bytes) exec head -c "$1" /dev/zero ;;
   split) head -c "$1" /dev/zero; exec head -c "$2" /dev/zero >&2 ;;
@@ -58,7 +59,7 @@ local BIN = fake_bin()
 local EMPTY = tmpdir()
 local CWD = tmpdir()
 local SYSTEM_PATH = vim.env.PATH
-local ENV_KEYS = { "PATH", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GH_PROMPT_DISABLED", "GH_PAGER", "NO_COLOR" }
+local ENV_KEYS = { "PATH", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GH_PROMPT_DISABLED", "GH_PAGER", "NO_COLOR", "LANGUAGE" }
 
 ---Runs `fn` with a freshly loaded module (nothing resolved yet: a Neovim restart as far as it can
 ---tell) and the fakes first on PATH; the environment is restored afterwards, whatever `fn` did.
@@ -255,7 +256,8 @@ describe("process.run", function()
       vim.env.GH_PROMPT_DISABLED = nil
       vim.env.GH_PAGER = "less"
       vim.env.NO_COLOR = nil
-      local want = "GIT_TERMINAL_PROMPT=0\nGIT_OPTIONAL_LOCKS=0\nGH_PROMPT_DISABLED=1\nGH_PAGER=cat\nNO_COLOR=1\n"
+      vim.env.LANGUAGE = "de:fr"
+      local want = "GIT_TERMINAL_PROMPT=0\nGIT_OPTIONAL_LOCKS=0\nGH_PROMPT_DISABLED=1\nGH_PAGER=cat\nNO_COLOR=1\nLANGUAGE=C\n"
       eq(want, run_ok(process, spec("gh", { "env" })).stdout, "gh")
       eq(want, run_ok(process, spec("git", { "env" })).stdout, "git")
     end)
@@ -320,6 +322,17 @@ describe("process.run", function()
       local out, a = run_ok(process, spec("git", { "stubborn" }, { timeout_ms = 100 }), 2000)
       eq({ timed_out = true, code = 137 }, { timed_out = out.timed_out, code = out.code })
       truthy(a.ms < budget.answer_bound(100 + KILL_GRACE_MS, 400, 2000), ("answered after %.1f ms (timeout 100)"):format(a.ms))
+    end)
+  end)
+
+  it("closes the pipes of a run answered after the kill grace, though a process it left behind holds them open", function()
+    local closed = tmpdir() .. "/closed" -- made by the process left behind, once it can write no more
+    with_process(function(process)
+      local out = run_ok(process, spec("git", { "orphan", closed }, { timeout_ms = 100 }), 2000)
+      eq({ timed_out = true, code = 137 }, { timed_out = out.timed_out, code = out.code })
+      await(function()
+        return vim.uv.fs_stat(closed) ~= nil
+      end, 3000, "the process left behind to find its output closed")
     end)
   end)
 

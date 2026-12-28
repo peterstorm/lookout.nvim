@@ -278,7 +278,8 @@ vim.api.nvim_create_autocmd("User", {
 
 Drafts, viewed marks and notes: one JSON file per review under
 `<git common dir>/lookout/reviews/`, shared by every worktree and merged item by item, so two
-Neovims keep each other's items as long as both can parse them (a replaced edit is announced).
+Neovims keep each other's items as long as both can parse them (an edit replaced unseen is
+announced). An edit shows at once and is written in the background; quitting waits for it.
 The file is locked with `flock` while written; on NFS `flock` may not hold, so keep the
 repository on a local disk when two machines review it at once. A review file that is not
 lookout's JSON, holds a submission record lookout cannot parse, or was written by a newer

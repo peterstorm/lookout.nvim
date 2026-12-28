@@ -534,7 +534,7 @@ local function node_id(pr)
 end
 
 ---A PR's node in the index answer (LookoutOpenPrs), from the model's fields, `overrides` over it (a
----GraphQL field the model does not carry, e.g. reviewRequests or viewerLatestReviewRequest). The one
+---GraphQL field the model does not carry, e.g. reviewRequests). The one
 ---builder of that shape: World:serve answers the model's open PRs through it; a spec answering an index
 ---of its own builds its nodes here.
 ---@param pr review_world.Pr

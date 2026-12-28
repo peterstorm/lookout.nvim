@@ -142,7 +142,7 @@ describe("gh_parse.index_page", function()
     end
   end)
 
-  it("FR-024: a review is requested only of the viewer, by reviewRequests or viewerLatestReviewRequest, login case ignored", function()
+  it("FR-024: a review is requested only of the viewer, by reviewRequests, login case ignored; a field the query does not ask for decides nothing", function()
     local function requested(viewer, edit)
       local d = fixture("gh/index_page_1.json")
       local node = d.data.repository.pullRequests.nodes[1]
@@ -154,7 +154,6 @@ describe("gh_parse.index_page", function()
     eq(true, requested("DANA"))
     eq(false, requested("alice"))
     eq(true, requested("erin", function(node)
-      node.viewerLatestReviewRequest = vim.NIL
       node.reviewRequests = {
         nodes = {
           { requestedReviewer = { __typename = "Team", name = "core" } },
@@ -162,8 +161,10 @@ describe("gh_parse.index_page", function()
         },
       }
     end))
+    eq(false, requested("erin", function(node)
+      node.viewerLatestReviewRequest = { requestedReviewer = { __typename = "User", login = "erin" } }
+    end))
     eq(false, requested("core", function(node)
-      node.viewerLatestReviewRequest = vim.NIL
       node.reviewRequests = { nodes = { { requestedReviewer = { __typename = "Team", login = "core" } } } }
     end))
   end)

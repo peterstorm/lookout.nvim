@@ -947,7 +947,9 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
         return n.line == line
       end)
     end, nil, "the log line naming the dropped section")
-    truthy(cw.draft(w, "next draft"), "the rest of the file was used and written")
+    await(function()
+      return cw.draft(w, "next draft") ~= nil
+    end, nil, "the rest of the file used and written")
   end)
 end)
 

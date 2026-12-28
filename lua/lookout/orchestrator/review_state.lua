@@ -3,16 +3,19 @@
 -- (tests/matrix/store_writes_spec.lua): Review and Comments change the document only through `apply`'s
 -- DocChanges and the submission's claims and settles, so the tab has one writer and one merge base.
 --
+-- An edit is held, and shown, the moment it is made; storing it is the queue's work. So a key pressed while an
+-- earlier edit is still on its way to the disk acts on what the tab shows, however slow the disk is.
+--
 -- Store operations queue, one at a time per tab, each against the base: the document last loaded, saved, or
--- answered by a claim or settle. A save that fails keeps the applied document in memory, so the tab still
--- shows the edit, and the next save (any apply) stores it; a reload, claim or settle lays such unsaved edits
--- over the fresh document through store_merge, as a save would, mine kept where both sessions changed an
--- item. Those conflicts stay in the merge base (`rebase`), so the save that stores the edits reports them
--- and the other session is told, by its lost check, that its edit was replaced. A claim stores such edits
--- first, and is refused when they cannot be: it is checked against the file, which lacks them, so it would
--- lose and read as if another session had changed the drafts. Failures the store answers
--- (a held lock, a saved-revs file it cannot read or write, a readonly file) reach the caller's callback as
--- they came; a defect raised while an operation runs (a subscriber's too) answers its caller local_failed
+-- answered by a claim or settle. A save sends every edit made by its turn, so one whose edits an earlier save
+-- took has nothing to send. Edits it did not send (made while it ran, or whose save failed) stay in the held
+-- document, laid over the one the operation answers through store_merge, as a save would, mine kept where both
+-- sessions changed an item; the next save (any apply) stores them. Those conflicts stay in the merge base
+-- (`rebase`), so the save that stores the edits reports them and the other session is told, by its lost check,
+-- that its edit was replaced. A claim stores such edits first, and is refused when they cannot be: it is
+-- checked against the file, which lacks them, so it would lose and read as if another session had changed the
+-- drafts. Failures the store answers (a held lock, a saved-revs file it cannot read or write, a readonly file)
+-- reach the caller's callback as they came; a defect raised while an operation runs (a subscriber's too) answers its caller local_failed
 -- once, then surfaces, and the operations queued behind it still run.
 --
 -- A readonly document (FR-101) is written like any other: the store re-reads the file under its lock and
@@ -21,9 +24,10 @@
 -- shown in memory as after any failed save.
 --
 -- Fan-out: every change of the held document calls the subscribers with it, so each sees the same last
--- document: `loaded` (load), `reloaded` (reload), `saved` (an apply, whether or not its save succeeded; a
--- successful claim or settle) and `threads` (set_threads). An operation is an effect flow: it runs to its end and answers its caller whatever the tab
--- does (the caller checks its own token), so an edit the user made is stored even when the tab closes first.
+-- document: `loaded` (load), `reloaded` (reload), `edited` (an apply, before its save), `saved` (a successful
+-- claim or settle, and a save that brought in another session's changes) and `threads` (set_threads).
+-- An operation is an effect flow: it runs to its end and answers its caller whatever the tab does (the caller
+-- checks its own token), so an edit the user made is stored even when the tab closes first.
 -- The fan-out is a view flow on the tab's token, started once the store answered: a tab gone stale, or
 -- closed, fans nothing out. A subscriber that raises does not keep the others from hearing. Calls made after
 -- `close` are refused without reaching the store; calls queued before it still run. The one exception is
@@ -63,7 +67,7 @@ end
 ---@return lookout.ReviewState
 function M.new(key, ports, token)
   local name = repo.key_string(key)
-  local held ---@type lookout.Loaded?  what the tab shows, unsaved edits included
+  local held ---@type lookout.Loaded?  what the tab shows, edits not stored yet included
   local base ---@type lookout.ReviewDoc?  the document last loaded, saved, or answered by a claim or settle
   local threads = {} ---@type lookout.Thread[]
   local subscribers = {} ---@type { fn: fun(doc: lookout.ReviewDoc, why: lookout.ReviewStateWhy), active: boolean }[]
@@ -75,6 +79,12 @@ function M.new(key, ports, token)
   ---@return lookout.Err
   local function refused(op, why)
     return result.err({ kind = "local_failed", op = op, detail = ("the review %s %s"):format(name, why) })
+  end
+
+  ---The held document. Only for what runs once a load has answered one: from then on there always is one.
+  ---@return lookout.ReviewDoc
+  local function doc_now()
+    return assert(held, "the review document is not loaded").doc
   end
 
   ---Calls every subscriber with the held document; what they raised is raised here, after the last of them.
@@ -106,16 +116,17 @@ function M.new(key, ports, token)
     end
   end
 
-  ---Takes `fresh` as the stored document. Edits a failed save left unsaved stay laid over it, merged as a
-  ---save would; the next base is `fresh` rebased so that the next save meets each conflict again.
+  ---Takes `fresh` as the stored document. The edits it does not hold, those made since `known`, stay laid over
+  ---it, merged as a save would; the next base is `fresh` rebased so that the next save meets each conflict again.
   ---@param fresh lookout.Loaded
-  local function adopt(fresh)
-    if not (held and held.doc ~= base) then
+  ---@param known lookout.ReviewDoc?  the base, or the document a save sent; nil before the first load
+  local function adopt(fresh, known)
+    if not held or held.doc == known then
       base, held = fresh.doc, fresh
       return
     end
-    local merged = store_merge.merge(base, held.doc, fresh.doc, ports.now())
-    base = rebase(base, fresh.doc, merged.conflicts)
+    local merged = store_merge.merge(known, held.doc, fresh.doc, ports.now())
+    base = rebase(known, fresh.doc, merged.conflicts)
     held = vim.tbl_extend("force", fresh, { doc = merged.doc })
   end
 
@@ -178,7 +189,7 @@ function M.new(key, ports, token)
     if not r.ok then
       return r
     end
-    adopt(r.value.loaded)
+    adopt(r.value.loaded, base)
     fan_out(why)
     return result.ok(held)
   end
@@ -196,42 +207,69 @@ function M.new(key, ports, token)
     if not r.ok then
       return r
     end
-    adopt({ kind = "writable", doc = r.value.doc })
+    adopt({ kind = "writable", doc = r.value.doc }, base)
     fan_out("saved")
     return r
   end
 
-  ---The held document with `changes` applied, held from now on and saved against the base.
+  ---The held document with `changes` applied, held and shown from now on.
   ---@param changes lookout.DocChange[]
-  ---@return lookout.Result  Result<lookout.ReviewDoc>
-  local function save(changes)
-    if not held then
-      return refused("store.save", "is not loaded")
-    end
+  local function edit(changes)
     local rev_ids = {}
     for i = 1, #changes do
       rev_ids[i] = ports.rev_id()
     end
-    local mine = review_doc.apply(held.doc, changes, { now = ports.now(), rev_ids = rev_ids })
-    held = vim.tbl_extend("force", held, { doc = mine })
-    local r = async.await(function(done)
-      ports.store.save(key, base, mine, done)
-    end)
-    if r.ok then
-      base = r.value.doc
-      held = { kind = "writable", doc = r.value.doc }
-    end
-    fan_out("saved")
-    return r.ok and result.ok(held.doc) or r
+    local doc = review_doc.apply(doc_now(), changes, { now = ports.now(), rev_ids = rev_ids })
+    held = vim.tbl_extend("force", held, { doc = doc })
+    fan_out("edited")
   end
 
-  ---The edits a failed save left unsaved, saved now; nothing to do without any.
-  ---@return lookout.Result<lookout.ReviewDoc?>
-  local function save_unsaved()
-    if held and held.doc ~= base then
-      return save({})
+  ---Saves the edits not stored yet against the base; without any there is nothing to do.
+  ---@return lookout.Result  Result<lookout.ReviewDoc>
+  local function save()
+    local sent = doc_now()
+    if sent == base then
+      return result.ok(sent)
     end
-    return result.ok(nil)
+    local r = async.await(function(done)
+      ports.store.save(key, base, sent, done)
+    end)
+    if not r.ok then
+      return r
+    end
+    local shown = doc_now()
+    adopt({ kind = "writable", doc = r.value.doc }, sent)
+    if not vim.deep_equal(shown, doc_now()) then
+      fan_out("saved")
+    end
+    return result.ok(doc_now())
+  end
+
+  ---Makes the edit now and saves it on its turn. An edit made before the load has answered is made on that turn.
+  ---What a subscriber raises on hearing of it is the operation's defect, and keeps the edit from no save.
+  ---@param changes lookout.DocChange[]
+  ---@param cb lookout.Callback<lookout.ReviewDoc>
+  local function apply(changes, cb)
+    local made, defect = held ~= nil, nil ---@type boolean, string?
+    local function make()
+      local good, raised = xpcall(edit, debug.traceback, changes)
+      defect = not good and tostring(raised) or nil
+    end
+    if made then
+      make()
+    end
+    enqueue("store.save", function()
+      if not held then
+        return refused("store.save", "is not loaded")
+      elseif not made then
+        make()
+      end
+      local r = save()
+      if defect then
+        error(defect, 0)
+      end
+      return r
+    end, cb)
   end
 
   ---@type lookout.ReviewState
@@ -254,21 +292,20 @@ function M.new(key, ports, token)
   end
 
   function state:apply(changes, cb)
-    enqueue_open("store.save", function()
-      return save(changes)
-    end, cb)
+    if closed then
+      return cb(refused("store.save", "is closed"))
+    end
+    apply(changes, cb)
   end
 
   function state:apply_owed(changes, cb)
-    enqueue("store.save", function()
-      return save(changes)
-    end, cb)
+    apply(changes, cb)
   end
 
   function state:claim_submission(claim, cb)
     enqueue_open("store.claim", function()
-      local saved = save_unsaved()
-      if not saved.ok then
+      local saved = held and save()
+      if saved and not saved.ok then
         return saved
       end
       return submission("store.claim", function(done)
@@ -282,7 +319,7 @@ function M.new(key, ports, token)
       local r = submission("store.settle", function(done)
         ports.store.settle_submission(key, s, done)
       end)
-      return r.ok and result.ok(held.doc) or r
+      return r.ok and result.ok(doc_now()) or r
     end, cb)
   end
 

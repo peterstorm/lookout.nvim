@@ -18,6 +18,30 @@ describe("Review:note_review_work", function()
     eq({ { pr = 142, head = HEAD, old = nil } }, w.reviewed.records)
   end)
 
+  it("work stored after its tab closed is recorded once, and not when the tab had recorded the head", function()
+    for _, before in ipairs({ false, true }) do
+      local w = world()
+      local tab = open_pr(w)
+      local h = w.review:handle(tab)
+      if before then
+        h.note_review_work()
+      end
+      w.review:close(tab)
+      h.note_review_work()
+      eq({ { pr = 142, head = HEAD, old = nil } }, w.reviewed.records, "recorded before: " .. tostring(before))
+    end
+  end)
+
+  it("work stored after its tab closed records nothing while what the reviewed ref holds was never read", function()
+    local w = world()
+    w.reviewed.read_answer = err({ kind = "local_failed", op = "read_ref", detail = "cannot read" })
+    local tab = open_pr(w)
+    local h = w.review:handle(tab)
+    w.review:close(tab)
+    h.note_review_work()
+    eq({}, w.reviewed.records)
+  end)
+
   it("records nothing for a merged PR", function()
     local w = world()
     w.targets.answers.default = ok(pr_target(MERGED))

@@ -120,11 +120,20 @@ describe("review_doc.apply", function()
     eq(doc, after)
   end)
 
+  it("records what the replaced item had itself replaced as older_revs, newest first, and at most 32 of them", function()
+    local doc = doc_with_drafts({ "d1" })
+    for i = 1, 40 do
+      doc = review_doc.apply(doc, { { kind = "put_draft", draft = draft("d1", "edit " .. i) } }, { now = 200 + i, rev_ids = { "e" .. i } })
+    end
+    local item = doc.drafts.d1
+    eq({ "e40", "e39", "e38", "e7", 32 }, { item.rev, item.prev_rev, item.older_revs[1], item.older_revs[32], #item.older_revs })
+  end)
+
   it("revives a tombstoned item with prev_rev naming the tombstone", function()
     local doc = doc_with_drafts({ "d1" })
     doc = review_doc.apply(doc, { { kind = "delete_draft", id = "d1" } }, stamp(300, "r3"))
     doc = review_doc.apply(doc, { { kind = "put_draft", draft = draft("d1", "again") } }, stamp(400, "r4"))
-    eq({ rev = "r4", prev_rev = "r3", at = 400, deleted = false, value = draft("d1", "again") }, doc.drafts.d1)
+    eq({ rev = "r4", prev_rev = "r3", older_revs = { "d-d1" }, at = 400, deleted = false, value = draft("d1", "again") }, doc.drafts.d1)
   end)
 
   it("routes every DocChange kind to its section under key_of", function()
@@ -549,7 +558,7 @@ describe("review_doc properties", function()
       { kind = "put_draft", draft = draft("a") },
       { kind = "delete_draft", id = "a" },
     }, stamp(3, "r3", "r4"))
-    eq({ rev = "r4", prev_rev = "r3", at = 3, deleted = true }, out.drafts.a)
+    eq({ rev = "r4", prev_rev = "r3", older_revs = { "r2", "r1" }, at = 3, deleted = true }, out.drafts.a)
   end)
 
   it("apply of one change twice equals applying it once", function()

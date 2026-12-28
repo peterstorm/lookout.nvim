@@ -1418,19 +1418,19 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
     local answers = held(common, state, function()
       gens:drop(key) -- the tab closed while the store held its answers
     end)
-    eq({ "loaded" }, fanned, "a fan-out after the token went stale")
+    eq({ "loaded", "edited" }, fanned, "a fan-out after the token went stale")
     truthy(answers.apply.ok, vim.inspect(answers.apply))
     truthy(answers.reload.ok, vim.inspect(answers.reload))
     eq({ "src/a.lua" }, vim.tbl_keys(answers.reload.value.doc.viewed), "the edit is stored all the same")
   end)
 
-  it("control: the same answers for a live tab fan out, saved then reloaded", function()
+  it("control: the edit fans out at once, and the reload's answer for a live tab does", function()
     local common = world.tmpdir("live-review-state")
     local gens, key = async.Generations.new(), {}
     local state, fanned = loaded_state(common, gens, key)
     local answers = held(common, state, function() end)
     truthy(answers.apply.ok and answers.reload.ok, vim.inspect(answers))
-    eq({ "loaded", "saved", "reloaded" }, fanned)
+    eq({ "loaded", "edited", "reloaded" }, fanned)
   end)
 end)
 
@@ -1571,7 +1571,10 @@ describe("effect flow", function()
   ---A live tab's ReviewState, loaded, whose store's `method` is `port`.
   local function review_state(method, port)
     local store = { load = answering(ok({ loaded = LOADED, lost = {} })) }
-    local state = require("lookout.orchestrator.review_state").new(REVIEW_KEY, { store = store, rev_id = nothing, now = os.time }, function()
+    local function rev_id()
+      return "tab-1"
+    end
+    local state = require("lookout.orchestrator.review_state").new(REVIEW_KEY, { store = store, rev_id = rev_id, now = os.time }, function()
       return true
     end)
     state:load(nothing)
@@ -1823,7 +1826,7 @@ describe("effect flow", function()
       answers = { doc = DOC, conflicts = {}, lost = {} },
       value = DOC,
       start = function(port, cb)
-        review_state("save", port):apply({}, cb)
+        review_state("save", port):apply({ { kind = "put_viewed", viewed = { path = "src/a.lua", blob = HEAD } } }, cb)
       end,
     },
     {

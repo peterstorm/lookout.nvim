@@ -5,8 +5,8 @@
 -- the tab-scoped :Review commands (worktree, close) acting on the review that owns the current tab (and
 -- answering one line in a tab that holds none), a review tab closed with :tabclose ending its review, gF
 -- opening a new tab (and none for a file that is gone), gF and gx from the split's base window and gx in a branch
--- review, the pane emptied when a pushed head cannot be read, lookout's keys staying in the review's tab, FocusGained reloading the review document, the buf_changed slot reaching a branch
--- review, :Review pick and the default target waiting for the index (and what the latter opens when it cannot
+-- review, the pane emptied when a pushed head cannot be read, lookout's keys staying in the review's tab, FocusGained reloading the review document, an
+-- edit made just before Neovim quits stored by then, the buf_changed slot reaching a branch review, :Review pick and the default target waiting for the index (and what the latter opens when it cannot
 -- be read), the marks on a real file that moved on from the PR's head, private checkouts cleaned up on the
 -- Session's refresh (whatever first met the Session) and the ones kept listed through health_deps,
 -- and init's answer to a :Review in a directory whose repository is not chosen.
@@ -22,6 +22,7 @@ local gh = require("support.gh")
 local driver = require("support.driver")
 local rd = require("acceptance.support.review_driver")
 local rw = require("acceptance.support.review_world")
+local cw = require("acceptance.support.comments_world")
 local case = require("wiring.support.cases").case
 
 local WAIT = world.WAIT_MS
@@ -652,25 +653,24 @@ describe("review wiring: FocusGained", function()
       on_dropped = function() end,
     })
     local key = { kind = "pr", n = rw.PR }
-    local loaded = await(function()
-      local got
-      store.load(key, function(r)
-        got = r
-      end)
-      return got
-    end, nil, "the other Neovim's load")
+    local loaded, saved
+    store.load(key, function(r)
+      loaded = r
+    end)
+    wait_for("the other Neovim's load", function()
+      return loaded ~= nil
+    end)
     local doc = assert(loaded.ok and loaded.value.loaded.doc, vim.inspect(loaded))
     local blob = vim.trim(w.repo:query({ "rev-parse", w:pr().head .. ":src/user.lua" }))
     local mine = require("lookout.core.review_doc").apply(doc, {
       { kind = "put_viewed", viewed = { path = "src/user.lua", blob = blob } },
     }, { now = os.time(), rev_ids = { "other-rev-1" } })
-    local saved = await(function()
-      local got
-      store.save(key, doc, mine, function(r)
-        got = r
-      end)
-      return got
-    end, nil, "the other Neovim's save")
+    store.save(key, doc, mine, function(r)
+      saved = r
+    end)
+    wait_for("the other Neovim's save", function()
+      return saved ~= nil
+    end)
     truthy(saved.ok, vim.inspect(saved))
     eq("Files  0/7 viewed", files_header(), "not seen before FocusGained")
     fire("FocusGained")
@@ -678,6 +678,33 @@ describe("review wiring: FocusGained", function()
       return files_header() == "Files  1/7 viewed"
     end, nil, files_header)
     eq("viewed", assert(rw.file(rw.panel_lines(), "src/user.lua")).status)
+  end)
+end)
+
+-- Leaving Neovim ----------------------------------------------------------------------------------------------------
+
+describe("review wiring: VimLeavePre", function()
+  case("FR-100: a mark made just before Neovim quits is stored, however slow the disk is", function()
+    local w = start()
+    open_review("142")
+    shown(AUTH, HEAD)
+    local fsync = vim.uv.fs_fsync
+    vim.uv.fs_fsync = function(fd, cb)
+      vim.defer_fn(function()
+        fsync(fd, cb)
+      end, 200)
+    end
+    local good, e = xpcall(function()
+      rw.focus_panel(vim.pesc(AUTH))
+      press("<Space>")
+      eq({}, cw.review_files(w), "the mark was stored before Neovim quit: this case shows nothing")
+      vim.api.nvim_exec_autocmds("VimLeavePre", {})
+    end, debug.traceback)
+    vim.uv.fs_fsync = fsync
+    truthy(good, e)
+    local file = assert(cw.review_files(w)[1], "nothing was stored")
+    truthy(assert(vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))).viewed[AUTH], "the mark is not in " .. file)
+    eq({}, messages())
   end)
 end)
 

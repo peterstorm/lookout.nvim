@@ -46,7 +46,6 @@ local gh = require("support.gh")
 local driver = require("support.driver")
 local closed = require("acceptance.support.closed_set")
 local confinement = require("acceptance.support.confinement")
-local disk = require("acceptance.support.disk")
 local nb = require("acceptance.support.nonblocking")
 
 local PR = 7
@@ -221,7 +220,6 @@ local function index_page(w)
     baseRefOid = w.base,
     updatedAt = "2025-12-11T23:00:00Z",
     viewerDidAuthor = false,
-    viewerLatestReviewRequest = vim.NIL,
     reviewRequests = { nodes = {} },
     files = {
       totalCount = 1,
@@ -681,9 +679,9 @@ end
 ---Waits for the first line of `template`'s kind, lets a further line arrive, and asserts that the
 ---failure reached the user as exactly one line, drawn from the closed set. Returns that line.
 local function expect_one_line(template, what)
-  local found = wait_for(("a %s line (%s); notifications so far: %s"):format(template.kind, what, vim.inspect(messages())), function()
+  local found = wait_for(("a %s line (%s)"):format(template.kind, what), function()
     return lines_of(template)[1]
-  end)
+  end, nil, messages)
   settle(SETTLE_MS)
   eq(1, #lines_of(template), ("%s lines after %s; notifications: %s"):format(template.kind, what, vim.inspect(messages())))
   assert_closed_set()
@@ -693,9 +691,9 @@ end
 ---The line for an error whose every field the scenario fixes: result.describe(e), exactly once.
 local function expect_exact_line(e, what)
   local line = load_module("lookout.core.result").describe(e)
-  wait_for(("the line %q (%s); notifications so far: %s"):format(line, what, vim.inspect(messages())), function()
+  wait_for(("the line %q (%s)"):format(line, what), function()
     return vim.tbl_contains(messages(), line)
-  end)
+  end, nil, messages)
   settle(SETTLE_MS)
   eq(1, #vim.tbl_filter(function(m)
     return m == line
@@ -1138,7 +1136,7 @@ describe("CT-10 loud error kinds, one line each", function()
     new_world({ [OPS.submit] = { stdout = { data = vim.NIL }, delay_ms = LATE_MS, repeats = true } })
     local seen = capture_events()
     world.set_time(T0)
-    setup({ timeouts = TIMEOUTS })
+    setup({ timeouts = { submit_ms = TIMEOUTS.submit_ms } }) -- the other calls must be answered, however loaded the host
     local panel = open_review(seen, tostring(PR))
     submit_review(panel, "Looks right.")
     return panel
@@ -1440,14 +1438,9 @@ describe("CT-10 GitHub only through the user's gh", function()
     local panel = open_review(seen, tostring(PR))
     rescenario(w, { [OPS.submit] = { stdout = responses(w)[OPS.submit].stdout, delay_ms = DELAY_MS, repeats = true } })
     compose_submission(panel, "Looks right.")
-    local o
-    -- This case bounds the wait for gh. The store also flushes the review file and its directory
-    -- synchronously, for as long as the disk takes: a slow disk would fail the gap bound.
-    disk.without_flush(function()
-      o = observe(function()
-        press("<C-s>")
-      end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")
-    end)
+    local o = observe(function()
+      press("<C-s>")
+    end, gh_exit(OPS.submit), "<C-s> (confirm the submission)")
     assert_non_blocking(o, "<C-s> (confirm the submission)")
   end)
 

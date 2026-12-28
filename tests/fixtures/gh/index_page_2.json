@@ -19,11 +19,15 @@
             "baseRefName": "main",
             "updatedAt": "2026-12-09T08:30:12Z",
             "viewerDidAuthor": false,
-            "viewerLatestReviewRequest": {
-              "requestedReviewer": {
-                "__typename": "User",
-                "login": "dana"
-              }
+            "reviewRequests": {
+              "nodes": [
+                {
+                  "requestedReviewer": {
+                    "__typename": "User",
+                    "login": "dana"
+                  }
+                }
+              ]
             },
             "files": {
               "totalCount": 1,
@@ -54,7 +58,7 @@
             "baseRefName": "main",
             "updatedAt": "2026-11-30T12:00:00Z",
             "viewerDidAuthor": false,
-            "viewerLatestReviewRequest": null,
+            "reviewRequests": { "nodes": [] },
             "files": {
               "totalCount": 2,
               "pageInfo": {

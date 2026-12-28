@@ -35,8 +35,7 @@
 --     fetch_failed{ from = "github" }. Either opens nothing.
 --   * The index node's review requests (FR-024): a PR requests the viewer's review when its
 --     reviewRequests(first: 100) { nodes { requestedReviewer { __typename, ... on User { login } } } }
---     lists a User whose login is the viewer's (GitHub's viewerLatestReviewRequest names the same
---     request; the CT-4 scenarios answer both). That is lookout.PrSummary.review_requested.
+--     lists a User whose login is the viewer's. That is lookout.PrSummary.review_requested.
 --   * The fork parent (FR-076) is `gh repo view --json parent`: { "parent": null } when origin is no
 --     fork, else { "parent": { "name": <name>, "owner": { "login": <owner> } } } (lookout.ForkParent).
 --     A failed read chooses no repository: no repository-scoped read runs and the failure is shown as

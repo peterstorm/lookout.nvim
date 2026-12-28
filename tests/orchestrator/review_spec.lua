@@ -831,7 +831,8 @@ describe("Review's view flows", function()
     return vim.deepcopy({ log = w.view.log, labels = w.view.labels, gotos = w.view.gotos, notes = w.notes })
   end
 
-  ---Every flow a tab starts: the world it needs and what starts it.
+  ---Every flow a tab starts: the world it needs, what starts it, and what it still asks once its tab closed while
+  ---an ask was out (`owes`: ask -> next ask), because the user's work was stored.
   local FLOWS = {
     { name = "R on the same head", start = function(w, tab)
       w.review:dispatch(tab, "refresh", panel_ctx(tab))
@@ -848,7 +849,7 @@ describe("Review's view flows", function()
       w.worktrees = { { dir = "/common/lookout/worktrees/r-142", head = LOCAL } }
       w.review:worktree(tab)
     end },
-    { name = "<Space>", start = function(w, tab)
+    { name = "<Space>", owes = { save = "record" }, start = function(w, tab)
       w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
     end },
     { name = "<CR> on a commit", start = function(w, tab)
@@ -898,14 +899,15 @@ describe("Review's view flows", function()
           answer()
         end
         w.review:close(tab)
-        local before, asked_before = seen(w), #w.asked
+        local before, asked = seen(w), vim.list_slice(w.asked)
+        asked[#asked + 1] = (flow.owes or {})[asked[#asked]]
         local out = 0
         while answer() do
           out = out + 1
         end
         local at = ("closed after %d answers, of %s"):format(answered, table.concat(w.asked, " "))
         eq(before, seen(w), at)
-        eq(asked_before, #w.asked, at .. ": it asks nothing more")
+        eq(asked, w.asked, at .. ": it asks nothing more, but for what the stored work owes")
         eq(#w.objects.pins, #w.objects.unpins, at)
         if out == 0 then
           break

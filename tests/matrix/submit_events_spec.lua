@@ -595,6 +595,9 @@ describe("through setup", function()
     await(function()
       return #records(r.w) == 0 and #cw.drafts(r.w) == 0
     end, nil, "the replacement posted and settled")
+    await(function()
+      return #r.said() > 0 -- the file is written before the editor hears of it
+    end, nil, "the message")
     eq({ "needs_placeable", "replace" }, r.answers)
     local calls = cw.calls(OPS.submit)
     eq({ 1, 1 }, { #calls, #gh.list(REVIEWS) })

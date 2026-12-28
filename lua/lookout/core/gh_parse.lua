@@ -371,8 +371,8 @@ local FILE = {
   { "renamed", "changeType", F.renamed },
 }
 
----FR-024: the PR requests the viewer's review when reviewRequests (or viewerLatestReviewRequest, which
----names the same request) lists the User whose login is the viewer's. Logins compare case-insensitively.
+---FR-024: the PR requests the viewer's review when reviewRequests lists the User whose login is the
+---viewer's. Logins compare case-insensitively.
 ---@param node table
 ---@param viewer string
 ---@return boolean
@@ -383,15 +383,7 @@ local function requests_viewer(node, viewer)
     local login = login_of(at(who, "login"))
     return at(who, "__typename") == "User" and login ~= nil and login:lower() == me
   end
-  if is_viewer(node.viewerLatestReviewRequest) then
-    return true
-  end
-  for _, request in ipairs(list(at(node, "reviewRequests", "nodes"))) do
-    if is_viewer(request) then
-      return true
-    end
-  end
-  return false
+  return vim.iter(list(at(node, "reviewRequests", "nodes"))):any(is_viewer)
 end
 
 ---The PR's files GitHub listed. A dropped file, or a list GitHub cut short, marks the files truncated,

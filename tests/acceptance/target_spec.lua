@@ -10,7 +10,7 @@
 -- The panel format is CT-5's (review_panel_spec.lua): line 1 `#<n> <title>` for a PR, line 2 its byline.
 -- The wire this file fixes is types/target.lua's: repository-scoped GraphQL reads carry the chosen
 -- repository as the variables `owner` and `name`; PR detail is `LookoutPrDetail`; an index node requests
--- the viewer's review through reviewRequests (and viewerLatestReviewRequest); the fork parent comes from
+-- the viewer's review through reviewRequests; the fork parent comes from
 -- `gh repo view --json parent`. A failure is checked against CT-10's line for it (core/result.lua's
 -- describe), never against wording copied here.
 
@@ -312,7 +312,6 @@ local function pick_node(w, p)
     files = { { path = "src/user.lua", additions = 1, deletions = 1, change_type = "MODIFIED" } },
   }, {
     reviewRequests = { nodes = request and { request } or {} },
-    viewerLatestReviewRequest = (p.requested == rw.VIEWER) and request or vim.NIL,
   })
 end
 

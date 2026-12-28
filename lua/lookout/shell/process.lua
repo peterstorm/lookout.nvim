@@ -5,7 +5,11 @@
 -- the ring log with the timeout it was armed with (AD-12), before its callback runs; an entry the log
 -- refuses still answers the callback, then raises. A run concludes only once its process has exited and
 -- both output pipes reached EOF, on every Neovim (`spawn`, over vim.uv.spawn: 0.10's vim.system drops
--- output still unread at the exit).
+-- output still unread at the exit). A stopped run that does not get there within the grace is answered
+-- anyway, and its pipes are closed: a process git left behind could hold them open for as long as it runs.
+--
+-- git's messages are asked for untranslated (LANGUAGE), since object_store reads one of them (a lost ref
+-- lock) and lookout shows them inside its own English lines.
 --
 -- What a run answers:
 --   * the process exited, or was stopped at its timeout → ok { stdout, stderr, code, timed_out }; a
@@ -36,6 +40,7 @@ local ENV = {
   GH_PROMPT_DISABLED = "1",
   GH_PAGER = "cat",
   NO_COLOR = "1",
+  LANGUAGE = "C", -- gettext's own variable: it leaves the locale of the text itself (LC_ALL, LC_CTYPE) alone
 }
 
 ---@alias lookout.Exe "git" | "gh"
@@ -91,6 +96,7 @@ local current = log.empty()
 ---What `spawn` answers: the running process, to signal.
 ---@class lookout.process.Spawned
 ---@field kill fun(self: lookout.process.Spawned, signal: string)
+---@field abandon fun(self: lookout.process.Spawned)   closes the pipes still open: nothing more is read, and on_exit no longer comes
 
 ---The editor's environment with `env` over it, as vim.system builds it (NVIM names this server).
 ---@param env table<string, string>
@@ -172,6 +178,11 @@ local function spawn(cmd, opts, on_exit)
       if not handle:is_closing() then
         handle:kill(sig)
       end
+    end,
+    abandon = function()
+      close(stdin)
+      close(stdout)
+      close(stderr)
     end,
   }
 end
@@ -328,7 +339,7 @@ local function close_timer(timer)
   end
 end
 
----@param obj vim.SystemObj?
+---@param obj lookout.process.Spawned?
 ---@param name "sigterm" | "sigkill"
 local function signal(obj, name)
   if obj then
@@ -348,7 +359,7 @@ function M.run(spec, cb)
   end
   local at, t0 = os.time(), vim.uv.hrtime()
   local summary = summarize(spec)
-  local obj ---@type vim.SystemObj?
+  local obj ---@type lookout.process.Spawned?
   local stop ---@type lookout.process.Stop?
   local deadline, grace ---@type uv.uv_timer_t?, uv.uv_timer_t?
   local kept = { stdout = {}, stderr = {} }
@@ -387,9 +398,9 @@ function M.run(spec, cb)
     end)
   end
 
-  ---SIGTERM now; SIGKILL and answer if the run is not seen to end within the grace. A stop that leaves
-  ---the output untrusted (capped, unreadable) replaces a timeout's, even inside the grace: a run whose
-  ---output was not kept whole never answers ok.
+  ---SIGTERM now; SIGKILL, answer and let go of the pipes if the run is not seen to end within the grace. A
+  ---stop that leaves the output untrusted (capped, unreadable) replaces a timeout's, even inside the grace:
+  ---a run whose output was not kept whole never answers ok.
   ---@param why lookout.process.Stop
   local function halt(why)
     if done then
@@ -405,6 +416,9 @@ function M.run(spec, cb)
     grace = vim.uv.new_timer()
     grace:start(KILL_GRACE_MS, 0, function()
       signal(obj, "sigkill")
+      if obj then
+        obj:abandon()
+      end
       finish(ended(stop, 128 + SIGKILL)) -- not seen to exit: answered as ended by the kill it was sent
     end)
   end

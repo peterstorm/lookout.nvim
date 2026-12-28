@@ -837,7 +837,7 @@ never undo each other's move.
 Saving reads the file again under its lock and merges item by item, so two
 Neovims on one review keep each other's items as long as both can parse
 them (|lookout-dropped|). When another session replaced an item you
-wrote, lookout says so once. The review is read-only, announced once, when
+wrote without having seen it, lookout says so once. The review is read-only, announced once, when
 its file is not lookout's JSON, holds a submission record lookout cannot
 parse, or was written by a newer lookout: lookout never overwrites such a
 file.
@@ -863,8 +863,10 @@ copy of a dropped item.
                                                                 *lookout-nfs*
 Locking ~
 The review file is locked with the kernel's `flock` while it is written
-(through LuaJIT `ffi`; held milliseconds, released when Neovim exits,
-however it exits). On NFS `flock` may not hold between machines: keep a
+(through LuaJIT `ffi`; held while the disk takes it, released when Neovim
+exits, however it exits). The editor never waits for that: an edit shows at
+once and is written in the background. Only quitting waits for what is
+still being written, at most 10 seconds. On NFS `flock` may not hold between machines: keep a
 repository two machines review at once on a local disk. Without `ffi`
 nothing is saved and every save says why.
 

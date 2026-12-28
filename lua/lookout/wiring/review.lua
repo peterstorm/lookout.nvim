@@ -70,6 +70,7 @@ local shared = require("lookout.wiring.shared")
 local M = {}
 
 local EVENT = "LookoutReviewChanged"
+local EXIT_WAIT_MS = 10000 -- the longest Neovim's exit waits for a disk still taking edits
 
 ---The checks part's groups (AD-19), as defaults: a user's or a colorscheme's definition stays.
 local CHECKS_HL = {
@@ -386,6 +387,16 @@ function M.attach(deps)
         if t and not tab_view.is_open(tab) then
           t.review:close(tab) -- its close_tab drops the record
         end
+      end
+    end,
+  })
+
+  vim.api.nvim_create_autocmd("VimLeavePre", {
+    group = deps.augroup,
+    desc = "lookout: store what was edited just before Neovim quits",
+    callback = function()
+      if not store.finish(EXIT_WAIT_MS) then
+        deps.notify("lookout: Neovim quit before the disk had taken the last edits of a review, so they may be lost", vim.log.levels.WARN)
       end
     end,
   })
