@@ -507,11 +507,7 @@ describe("store lock", function()
     local FLUSH_MS = 600
     local bound = budget.nfr001(FLUSH_MS)
     on_slow_disk(FLUSH_MS, function()
-      local last, gap = now_ms(), 0
-      local ticks = assert(vim.uv.new_timer())
-      ticks:start(0, 10, vim.schedule_wrap(function()
-        gap, last = math.max(gap, now_ms() - last), now_ms()
-      end))
+      local monitor = require("support.loop_monitor").start()
       local t0 = now_ms()
       local box = start_save(s, "d")
       local returned = now_ms() - t0
@@ -519,7 +515,7 @@ describe("store lock", function()
       await(function()
         return box.r
       end, 5 * FLUSH_MS + 2000, "the save")
-      ticks:close()
+      local gap = monitor.stop()
       truthy(returned <= bound.return_ms, ("save returned after %.0f ms"):format(returned))
       truthy(gap <= bound.gap_ms, ("the editor stood still for %.0f ms"):format(gap))
       ok_value(box.r)
