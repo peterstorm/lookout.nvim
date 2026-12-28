@@ -10,6 +10,7 @@
 
 local world = require("support.world")
 local driver = require("support.driver")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 
 local M = {}
@@ -153,13 +154,13 @@ end
 ---@return integer
 function M.peek_thread(win, line, needle)
   require("acceptance.support.comments_world").wait_signs(win, { line }) -- K on a line without a thread is the hover
-  rw.focus(win, line)
+  screen.focus(win, line)
   driver.press("K")
   return driver.wait_for("the thread's peek", function()
-    local panel = rw.panel()
+    local panel = screen.panel()
     for _, other in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
       local buf = vim.api.nvim_win_get_buf(other)
-      if other ~= win and other ~= panel and rw.is_safe(buf) and table.concat(rw.buf_lines(buf), "\n"):find(needle, 1, true) then
+      if other ~= win and other ~= panel and screen.is_safe(buf) and table.concat(screen.buf_lines(buf), "\n"):find(needle, 1, true) then
         return other
       end
     end

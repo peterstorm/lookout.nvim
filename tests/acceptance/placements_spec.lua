@@ -22,6 +22,9 @@ local world = require("support.world")
 local results = require("support.results")
 local result = require("lookout.core.result")
 local repo_core = require("lookout.core.repo")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local rd = require("acceptance.support.review_driver")
@@ -47,7 +50,7 @@ end
 ---@param pred fun(): any
 local function wait_for(what, pred)
   if not vim.wait(LONG, pred, 5) then
-    error("timed out waiting for " .. what .. "; the panel: " .. vim.inspect(rw.panel() and rw.panel_lines()), 2)
+    error("timed out waiting for " .. what .. "; the panel: " .. vim.inspect(screen.panel() and screen.panel_lines()), 2)
   end
 end
 
@@ -67,7 +70,7 @@ local function open_review(what)
 end
 
 local function press_in_panel(keys)
-  rw.focus(assert(rw.panel(), "no review panel"), 1)
+  screen.focus(assert(screen.panel(), "no review panel"), 1)
   press(keys)
 end
 
@@ -79,7 +82,7 @@ end
 ---@param mark string  makes this commit's version its own
 ---@return string[]
 local function auth_at(mark)
-  local lines = rw.lines("head", AUTH)
+  local lines = content.lines("head", AUTH)
   lines[60] = "local rewritten = " .. mark
   table.remove(lines, 40)
   return lines
@@ -91,7 +94,7 @@ end
 ---@param mark string
 ---@return string[]
 local function short_at(path, mark)
-  local lines = assert(rw.lines("head", path))
+  local lines = assert(content.lines("head", path))
   lines[#lines] = "local rewritten = " .. mark
   table.remove(lines, 1)
   return lines
@@ -108,7 +111,7 @@ end
 ---@return placements_spec.Commit
 local function older_commit(w, mark, where)
   local files = { [AUTH] = auth_at(mark), [USER] = short_at(USER, mark), [UTIL] = short_at(UTIL, mark) }
-  return { sha = w.repo:commit_on(w:pr().base, rw.texts(files), "older " .. mark, { where = where }), files = files }
+  return { sha = w.repo:commit_on(w:pr().base, content.texts(files), "older " .. mark, { where = where }), files = files }
 end
 
 ---Takes the loose object `oid` out of the repository at `git_dir`; answers what puts it back.
@@ -159,7 +162,7 @@ end
 
 ---A LEFT-side draft on `line` of the base's src/auth.lua, written at `c`; its body is its id.
 local function left_draft(id, c, line)
-  return vim.tbl_extend("force", draft(id, c, AUTH, line), { side = "LEFT", snapshot = { rw.lines("base", AUTH)[line] } })
+  return vim.tbl_extend("force", draft(id, c, AUTH, line), { side = "LEFT", snapshot = { content.lines("base", AUTH)[line] } })
 end
 
 ---A local note on lines first..last (default: first alone), written at `c`; its body is its id.
@@ -216,9 +219,9 @@ end
 ---@param drafts table[]
 ---@param notes table[]
 local function open_pr(w, drafts, notes)
-  seed(w, { kind = "pr", n = rw.PR }, drafts, notes)
+  seed(w, { kind = "pr", n = content.PR }, drafts, notes)
   start(w)
-  open_review(tostring(rw.PR))
+  open_review(tostring(content.PR))
 end
 
 ---How many times lookout started reading `path` at `c`, reads still out included. An item drift read whose
@@ -288,8 +291,8 @@ end
 ---@param name string
 ---@return string[]
 local function listed(name)
-  local lines, out = rw.panel_lines(), {}
-  for i = assert(rw.section(lines, name), "no section " .. name) + 1, #lines do
+  local lines, out = screen.panel_lines(), {}
+  for i = assert(screen.section(lines, name), "no section " .. name) + 1, #lines do
     if not vim.startswith(lines[i], "  ") then
       break
     end
@@ -300,7 +303,7 @@ end
 
 ---@return integer[]  the pane's lines signed as a draft's
 local function draft_signs()
-  local _, buf = rw.pane()
+  local _, buf = screen.pane()
   return cw.sign_lines(assert(buf, "no file pane"), "LookoutThreadPending")
 end
 
@@ -403,10 +406,10 @@ describe("one read, one answer", function()
   it("FR-022: placements asked for while an item drift is being read share that read", function()
     local w = rw.new()
     local c = older_commit(w, "c", "work")
-    seed(w, { kind = "pr", n = rw.PR }, { draft("moves", c, AUTH, 45) }, { note("note moves", c, AUTH, 50) })
+    seed(w, { kind = "pr", n = content.PR }, { draft("moves", c, AUTH, 45) }, { note("note moves", c, AUTH, 50) })
     start(w)
     world.slow_git({ show = 250 })
-    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(rw.PR) } }, {})
+    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(content.PR) } }, {})
     wait_for("the item drift's read to start", function()
       return reads(c, AUTH) > 0
     end)
@@ -445,7 +448,7 @@ describe("an item drift that cannot be read", function()
       },
       signs = {},
     }, placed())
-    local why = result.describe({ kind = "object_missing", sha = c.sha, pr = rw.PR }):gsub("^lookout: ", "")
+    local why = result.describe({ kind = "object_missing", sha = c.sha, pr = content.PR }):gsub("^lookout: ", "")
     eq({
       {
         msg = ("lookout: 2 drafts and 1 note on src/auth.lua written at %s are outdated, as how that file changed since could not be read (%s); R reads it again"):format(rw.short(c.sha), why),
@@ -647,7 +650,7 @@ end)
 ---Pushes a line on top of src/auth.lua, so R loads another span.
 ---@param w review_world.World
 local function push_on_top(w)
-  local pushed = rw.lines("head", AUTH)
+  local pushed = content.lines("head", AUTH)
   table.insert(pushed, 1, "-- pushed on top")
   w:push({ [AUTH] = pushed }, "Push on top")
   w:serve()
@@ -666,20 +669,20 @@ describe("the span the tab loaded", function()
     eq(pending, listed("Pending"))
     eq(once, counted(), "as the review opens")
 
-    local all = rw.paths(rw.panel_lines())
-    rw.focus_panel("^▸ Commits")
+    local all = screen.paths(screen.panel_lines())
+    screen.focus_panel("^▸ Commits")
     press("<CR>")
-    rw.focus_panel("Harden session cookie")
+    screen.focus_panel("Harden session cookie")
     press("<CR>")
     wait_for("the narrowed files", function()
-      return vim.deep_equal({ AUTH }, rw.paths(rw.panel_lines()))
+      return vim.deep_equal({ AUTH }, screen.paths(screen.panel_lines()))
     end)
     quiet()
     eq(pending, listed("Pending"), "narrowed")
     eq(once, counted(), "narrowed")
     press_in_panel("<BS>")
     wait_for("the widened files", function()
-      return vim.deep_equal(all, rw.paths(rw.panel_lines()))
+      return vim.deep_equal(all, screen.paths(screen.panel_lines()))
     end)
     quiet()
     eq(pending, listed("Pending"), "widened")
@@ -726,14 +729,14 @@ describe("the span the tab loaded", function()
     local _, c, _, opening = held_read()
     press_in_panel("q")
     wait_for("the review tab closed", function()
-      return rw.panel() == nil
+      return screen.panel() == nil
     end)
-    local seen, count = rw.observe(), #world.notifications()
+    local seen, count = screen.observe(), #world.notifications()
     let_go()
     eq({ failed = 2, answered = 0 }, logged_reads(c, AUTH), "the held read did fail")
     eq(opening, said())
     eq(count, #world.notifications(), "no message of any kind")
-    eq(seen, rw.observe(), "nothing drawn")
+    eq(seen, screen.observe(), "nothing drawn")
   end)
 
   it("FR-026: a read that fails after R loaded another span neither warns nor touches the new span's placements", function()

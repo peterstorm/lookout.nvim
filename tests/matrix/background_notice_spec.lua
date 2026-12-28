@@ -79,6 +79,9 @@ local gh = require("support.gh")
 local health = require("support.health")
 local repo = require("support.repo")
 local results = require("support.results")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local scan = require("support.source_scan")
 local world = require("support.world")
@@ -446,7 +449,7 @@ describe("row: orchestrator/session.lua, changed heads", function()
         number = 1, title = "Gone", state = "OPEN", author = "alice", viewer_did_author = false, is_draft = false,
         head = absent(1), head_ref = "gone", base = absent(2), base_ref = "main", updated_at = T0, files = {},
       }
-      gh.scenario({ responses = { [INDEX_OP] = { stdout = rw.index_page({ rw.index_node(pr) }), repeats = true } } })
+      gh.scenario({ responses = { [INDEX_OP] = { stdout = github.index_page({ github.index_node(pr) }), repeats = true } } })
       for _, reason in ipairs({ "focus", "manual", "manual" }) do
         local failed = results.error_of(refresh(session, reason), "a refresh whose changed head origin lacks", "fetch_failed")
         eq("remote", failed.from)
@@ -763,17 +766,17 @@ describe("row: init.lua (through setup)", function()
         return vim.startswith(wt.path, root)
       end)
     end
-    driver.review(tostring(rw.PR))
+    driver.review(tostring(content.PR))
     await(function()
-      return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/auth.lua") ~= nil
+      return screen.panel() ~= nil and screen.file(screen.panel_lines(), "src/auth.lua") ~= nil
     end, 4 * world.WAIT_MS, "#142's review panel")
     driver.review("worktree")
     local wt = await(function()
-      return rw.panel() ~= nil and vim.endswith(rw.panel_lines()[2] or "", "checked out · private") and private_checkout()
+      return screen.panel() ~= nil and vim.endswith(screen.panel_lines()[2] or "", "checked out · private") and private_checkout()
     end, 4 * world.WAIT_MS, "#142's review in its private checkout")
     driver.review("close")
     await(function()
-      return rw.panel() == nil
+      return screen.panel() == nil
     end, 2 * world.WAIT_MS, "the review tab closed")
     w.repo:query({ "worktree", "lock", "--reason", "matrix: git refuses to remove it", wt.path })
     world.settle_processes(nil, 4 * world.WAIT_MS) -- a refresh still running would answer the case's own: #142 open
@@ -876,7 +879,7 @@ end)
 
 ---GitHub failing the commit→PR lookup (History's gh.commit_prs) with HTTP 502 every time.
 local FAILING_COMMIT_PRS = {
-  [rw.OPS.commit_prs] = { { stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true } },
+  [github.OPS.commit_prs] = { { stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true } },
 }
 
 ---A review world entered and set up with the real `setup`; `serve` is World:serve's options, false when
@@ -945,7 +948,7 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
     eq(result.describe(noticed), msgs[1])
     eq(3, #msgs, vim.inspect(msgs))
     each_action_shows(msgs, 2, 3, { "lookout: fetching ", " from GitHub failed", "HTTP 502" })
-    eq(2, gh.count(rw.OPS.commit_prs), "each press asked GitHub: a failed lookup is never cached")
+    eq(2, gh.count(github.OPS.commit_prs), "each press asked GitHub: a failed lookup is never cached")
   end)
 
   it(":Review since <rev> shows its fetch_failed line every time while GitHub fails the commit→PR lookup, after the kind was noticed", function()
@@ -971,7 +974,7 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
     driver.review("since", w.initial)
     local header = ("main · %s..%s"):format(rw.short(w.initial), rw.short(w.repo:rev("main")))
     await(function()
-      return rw.panel() ~= nil and vim.iter(rw.panel_lines()):any(function(l)
+      return screen.panel() ~= nil and vim.iter(screen.panel_lines()):any(function(l)
         return l:find(header, 1, true) ~= nil
       end)
     end, 4 * world.WAIT_MS, "the catch-up panel " .. header)
@@ -1002,11 +1005,11 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     local w = cw.new()
     cw.serve(w, { reply = "locked", resolve = "forbidden" })
     review_world(w, false)
-    driver.review(tostring(rw.PR))
+    driver.review(tostring(content.PR))
     await(function()
-      return rw.panel() ~= nil and rw.find(rw.panel_lines(), "should this be httpOnly%?$") ~= nil
+      return screen.panel() ~= nil and screen.find(screen.panel_lines(), "should this be httpOnly%?$") ~= nil
     end, 4 * world.WAIT_MS, "#142's review panel with its open thread")
-    rw.focus_panel("should this be httpOnly%?$")
+    screen.focus_panel("should this be httpOnly%?$")
     driver.press("<CR>")
     local reply = await(function()
       return cw.conversation("should this be httpOnly?") ~= nil and cw.editing()
@@ -1030,7 +1033,7 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     eq(5, #msgs, vim.inspect(msgs))
     each_action_shows(msgs, 2, 3, { "lookout: GitHub refused the reply", cw.REASONS.locked })
     each_action_shows(msgs, 4, 5, { "lookout: GitHub refused to resolve the thread", cw.REASONS.forbidden })
-    eq({ "please reconsider" }, rw.buf_lines(reply), "the refused text stays in the reply area")
+    eq({ "please reconsider" }, screen.buf_lines(reply), "the refused text stays in the reply area")
     eq(2, #cw.calls(cw.OPS.reply), "each <C-s> sent the reply")
     eq(2, #cw.calls(cw.OPS.resolve), "each <C-r> sent the resolve")
   end)
@@ -1043,20 +1046,20 @@ describe("row: orchestrator/placements (through setup)", function()
     cw.serve(w, {})
     review_world(w, false)
     world.git_log()
-    driver.review(tostring(rw.PR))
+    driver.review(tostring(content.PR))
     await(function()
-      return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/auth.lua") ~= nil
+      return screen.panel() ~= nil and screen.file(screen.panel_lines(), "src/auth.lua") ~= nil
     end, 4 * world.WAIT_MS, "#142's review panel listing src/auth.lua")
-    rw.focus_file("src/auth.lua")
+    screen.focus_file("src/auth.lua")
     driver.press("<CR>")
     local pane = await(function()
-      local win, buf = rw.pane()
+      local win, buf = screen.pane()
       return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/src/auth.lua") and win
     end, 2 * world.WAIT_MS, "the pane to show src/auth.lua")
-    rw.focus(pane, 32)
+    screen.focus(pane, 32)
     driver.press("c")
     await(function()
-      return rw.in_float() and cw.editing() ~= nil
+      return screen.in_float() and cw.editing() ~= nil
     end, 2 * world.WAIT_MS, "the composer on src/auth.lua:32")
     local body = "written at a head that vanished"
     driver.press("<Esc>ggcG" .. body .. "<Esc>")
@@ -1115,7 +1118,7 @@ describe("row: orchestrator/placements (through setup)", function()
     -- The panel and the pane's signs both place the two items on each R, from the tab's one Placements, so
     -- the item drift is read once. The reads are counted as well as the fetches: the ObjectStore joins a
     -- refetch to one of the same commit in flight, which would hide a second read.
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     local msgs = shown(function(msgs)
       driver.press("R")
       await_lines(msgs, 1, "the first R's outdated line")
@@ -1130,7 +1133,7 @@ describe("row: orchestrator/placements (through setup)", function()
     end)
     local outdated = ("lookout: 1 draft and 1 note on src/auth.lua written at %s are outdated, as how that file changed since could not be read (%s); R reads it again"):format(
       gone:sub(1, 7),
-      result.reason({ kind = "object_missing", sha = gone, pr = rw.PR })
+      result.reason({ kind = "object_missing", sha = gone, pr = content.PR })
     )
     eq({ outdated, outdated }, vim.tbl_map(results.uncaused, msgs), "one line per R")
     eq(gone, cw.draft(w, body).commit, "the draft stays, outdated")

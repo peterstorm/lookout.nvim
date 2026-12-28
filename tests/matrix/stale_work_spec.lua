@@ -251,6 +251,9 @@ local fake_git = require("support.fake_git")
 local gh = require("support.gh")
 local patch = require("support.patch")
 local world = require("support.world")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 
 -- Answers held by this test, and the quiet that follows them ----------------------------------------
@@ -535,8 +538,8 @@ end
 local cw = require("acceptance.support.comments_world")
 
 local DEMO = { host = "github.com", owner = "lookout", name = "demo" }
-local KEY = { kind = "pr", n = rw.PR }
-local REVIEWED_REF = rw.REFS.reviewed(rw.PR)
+local KEY = { kind = "pr", n = content.PR }
+local REVIEWED_REF = rw.REFS.reviewed(content.PR)
 local SUBMIT_OP = "LookoutAddPullRequestReview"
 
 ---@class stale_work.ViewRecord
@@ -623,13 +626,13 @@ end
 ---`:Review 142`, its panel and its first file; answers the review tab.
 ---@return integer
 local function open_review()
-  driver.review(tostring(rw.PR))
+  driver.review(tostring(content.PR))
   await(function()
-    return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/auth.lua") ~= nil
+    return screen.panel() ~= nil and screen.file(screen.panel_lines(), "src/auth.lua") ~= nil
   end, 2 * world.WAIT_MS, "the review panel of #142")
   await(function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.deep_equal(rw.lines("head", "src/auth.lua"), rw.buf_lines(buf))
+    local _, buf = screen.pane()
+    return buf ~= nil and vim.deep_equal(content.lines("head", "src/auth.lua"), screen.buf_lines(buf))
   end, nil, "the pane to show src/auth.lua")
   return vim.api.nvim_get_current_tabpage()
 end
@@ -650,9 +653,9 @@ end
 local function branch_world()
   local w = review_world()
   w.repo:checkout("feature/notes", { create = true })
-  local util = rw.lines("base", "src/util.lua")
+  local util = content.lines("base", "src/util.lua")
   util[2] = 'local t2 = "two"'
-  w.repo:commit({ ["src/util.lua"] = rw.text(util) }, "Tune util")
+  w.repo:commit({ ["src/util.lua"] = content.text(util) }, "Tune util")
   return w
 end
 
@@ -662,12 +665,12 @@ end
 local function open_branch_review()
   driver.review()
   await(function()
-    return rw.panel() ~= nil and rw.file(rw.panel_lines(), "src/util.lua") ~= nil
+    return screen.panel() ~= nil and screen.file(screen.panel_lines(), "src/util.lua") ~= nil
   end, 2 * world.WAIT_MS, "the branch review's panel")
-  rw.focus_file("src/util.lua")
+  screen.focus_file("src/util.lua")
   driver.press("<CR>")
   local buf = await(function()
-    local _, b = rw.pane()
+    local _, b = screen.pane()
     return b and vim.endswith(vim.api.nvim_buf_get_name(b), "/src/util.lua") and b
   end, nil, "the working file in the pane")
   settled() -- <CR> reads what a case holds next, and the pane showed the file already
@@ -792,13 +795,13 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
   ---@param sub string
   local function narrow_holding(sub)
     local tab = open_review()
-    rw.focus_panel("^▸ Commits")
+    screen.focus_panel("^▸ Commits")
     driver.press("<CR>") -- the section unfolds: a redraw, no read
     await(function()
-      return rw.find(rw.panel_lines(), "Harden session cookie") ~= nil
+      return screen.find(screen.panel_lines(), "Harden session cookie") ~= nil
     end, nil, "the commit list")
     local reading = hold_git(sub)
-    rw.focus_panel("Harden session cookie")
+    screen.focus_panel("Harden session cookie")
     driver.press("<CR>")
     return tab, reading
   end
@@ -809,9 +812,9 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       shows = "the panel and the first file",
       begin = function()
         local reading = hold_git("for-each-ref", REVIEWED_REF)
-        driver.review(tostring(rw.PR))
+        driver.review(tostring(content.PR))
         local tab = review_tab(4 * world.WAIT_MS)
-        eq({ "" }, rw.panel_lines(tab), "precondition: the panel is not drawn yet")
+        eq({ "" }, screen.panel_lines(tab), "precondition: the panel is not drawn yet")
         return tab, reading()
       end,
     },
@@ -821,8 +824,8 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function(w)
         local tab = open_review()
         w:serve()
-        local reading = hold_gh(rw.OPS.detail)
-        rw.focus_panel("^#142")
+        local reading = hold_gh(github.OPS.detail)
+        screen.focus_panel("^#142")
         driver.press("R")
         reading()
         return tab
@@ -834,7 +837,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab = open_review()
         local reading = hold_git("show")
-        rw.focus_file("src/user.lua")
+        screen.focus_file("src/user.lua")
         driver.press("<CR>")
         return tab, reading()
       end,
@@ -845,7 +848,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab = open_review()
         local reading = hold_git("diff")
-        rw.focus(assert(rw.pane()), 40)
+        screen.focus(assert(screen.pane()), 40)
         driver.press("gF")
         return tab, reading()
       end,
@@ -857,7 +860,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab = open_branch_review()
         local reading = hold_git("diff")
-        rw.focus(assert(rw.pane()), 2)
+        screen.focus(assert(screen.pane()), 2)
         driver.press("gx")
         return tab, reading()
       end,
@@ -876,7 +879,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab, reading = narrow_holding("show")
         await(function()
-          return rw.find(rw.panel_lines(), "^Narrowed to") ~= nil
+          return screen.find(screen.panel_lines(), "^Narrowed to") ~= nil
         end, nil, "the narrowed panel")
         return tab, reading()
       end,
@@ -887,7 +890,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab = open_review()
         local recording = hold_git("update-ref", REVIEWED_REF)
-        rw.focus_file("src/auth.lua")
+        screen.focus_file("src/auth.lua")
         driver.press("<Space>")
         return tab, recording()
       end,
@@ -898,7 +901,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function(w)
         local tab = open_review()
         hold_lock(review_lock(w.git_dir, DEMO, KEY))
-        rw.focus_file("src/user.lua")
+        screen.focus_file("src/user.lua")
         driver.press("<Space>") -- the viewed mark's save waits for the lock
         vim.api.nvim_exec_autocmds("FocusGained", { modeline = false }) -- the reload queues behind it
         save_waits()
@@ -950,10 +953,10 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
       begin = function()
         local tab = open_review()
         await(function()
-          return rw.find(rw.panel_lines(), "^↻ 1 commits? since your last look") ~= nil
+          return screen.find(screen.panel_lines(), "^↻ 1 commits? since your last look") ~= nil
         end, nil, "the ↻ line")
         local reading = hold_git("diff")
-        rw.focus(assert(rw.panel()), 1)
+        screen.focus(assert(screen.panel()), 1)
         driver.press("i")
         return tab, reading()
       end,
@@ -977,7 +980,7 @@ end)
 
 ---<CR> on the open thread's panel entry; answers once its reply area is the current window.
 local function open_thread()
-  rw.focus_panel("should this be httpOnly%?$")
+  screen.focus_panel("should this be httpOnly%?$")
   driver.press("<CR>")
   return await(function()
     return cw.editing()
@@ -1020,7 +1023,7 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       world = comments_world({}),
       begin = function()
         local reading = hold_gh(cw.OPS.threads)
-        driver.review(tostring(rw.PR))
+        driver.review(tostring(content.PR))
         local tab = review_tab(4 * world.WAIT_MS)
         reading()
         return tab
@@ -1034,23 +1037,23 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       begin = function(w)
         local tab = open_review()
         local head = w:pr().head
-        rw.focus(assert(rw.pane()), 40)
+        screen.focus(assert(screen.pane()), 40)
         driver.press("c")
         await(cw.editing, nil, "the composer")
         driver.press("<Esc>ggcGfollow me<Esc>")
         vim.api.nvim_cmd({ cmd = "write" }, {})
-        if rw.in_float() then
+        if screen.in_float() then
           vim.api.nvim_cmd({ cmd = "close" }, {})
         end
         await(function()
           return #cw.drafts(w) == 1
         end, nil, "the draft stored")
-        local pushed = rw.lines("head", "src/auth.lua")
+        local pushed = content.lines("head", "src/auth.lua")
         table.insert(pushed, 1, "-- pushed on top")
         w:push({ ["src/auth.lua"] = pushed }, "Push on top")
         cw.serve(w)
         local reading = hold_git("show", w:pr().head .. ":src/auth.lua")
-        rw.focus_panel("^#142")
+        screen.focus_panel("^#142")
         driver.press("R")
         -- the drift reads the draft's file at its commit, then at the pushed head: the second is held
         await(function()
@@ -1091,12 +1094,12 @@ describe("sibling: orchestrator/comments.lua (per tab: handle.current), through 
       world = comments_world({ submit = rejected() }),
       begin = function()
         local tab = open_review()
-        rw.focus(assert(rw.panel()), 1)
+        screen.focus(assert(screen.panel()), 1)
         driver.press("s")
         local editor = await(function()
           for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
             local buf = vim.api.nvim_win_get_buf(win)
-            if rw.is_safe(buf) and vim.bo[buf].buftype == "acwrite" then
+            if screen.is_safe(buf) and vim.bo[buf].buftype == "acwrite" then
               return win
             end
           end
@@ -1136,10 +1139,10 @@ describe("sibling: orchestrator/placements.lua (per tab), through setup", functi
   ---@return review_world.World
   local function lost_file_world()
     local w = rw.new()
-    local lines = rw.lines("head", AUTH)
+    local lines = content.lines("head", AUTH)
     local code = lines[40]
     lines[60] = "local only_here = true"
-    local commit = w.repo:commit_on(w:pr().base, rw.texts({ [AUTH] = lines }), "older", { where = "work" })
+    local commit = w.repo:commit_on(w:pr().base, content.texts({ [AUTH] = lines }), "older", { where = "work" })
     local oid = vim.trim((w.repo:query({ "rev-parse", commit .. ":" .. AUTH })))
     older = { sha = commit, blob = ("%s/objects/%s/%s"):format(w.git_dir, oid:sub(1, 2), oid:sub(3)) }
     lose()
@@ -1206,15 +1209,15 @@ describe("sibling: orchestrator/placements.lua (per tab), through setup", functi
     local reloaded = vim.tbl_extend("force", case, {
       stale = function(_, w)
         restore()
-        local pushed = rw.lines("head", AUTH)
+        local pushed = content.lines("head", AUTH)
         table.insert(pushed, 1, "-- pushed on top")
         w:push({ [AUTH] = pushed }, "Push on top")
         w:serve()
-        rw.focus_panel("^#142")
+        screen.focus_panel("^#142")
         driver.press("R")
         await(function()
-          local _, buf = rw.pane()
-          return rw.find(rw.panel_lines(), "^  src/auth%.lua:41 ↷  follow me$") ~= nil
+          local _, buf = screen.pane()
+          return screen.find(screen.panel_lines(), "^  src/auth%.lua:41 ↷  follow me$") ~= nil
             and buf ~= nil
             and vim.deep_equal({ 41 }, cw.sign_lines(buf, "LookoutThreadPending"))
         end, 4 * world.WAIT_MS, "the draft placed on the pushed head")
@@ -1273,7 +1276,7 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
         release_all()
         local files = hold_git("diff")
         local tab = review_tab(4 * world.WAIT_MS)
-        eq({ "" }, rw.panel_lines(tab), "precondition: the panel is not drawn yet")
+        eq({ "" }, screen.panel_lines(tab), "precondition: the panel is not drawn yet")
         return tab, files()
       end,
     },
@@ -1282,9 +1285,9 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
   it("History: blame (<leader>rb) blamed again before it answers shows only the newer blame", function()
     local w, view = start(function()
       local w0 = review_world()
-      local user = rw.lines("base", "src/user.lua")
+      local user = content.lines("base", "src/user.lua")
       user[3] = "local u3 = 33"
-      w0.repo:commit({ ["src/user.lua"] = rw.text(user) }, "Tune u3")
+      w0.repo:commit({ ["src/user.lua"] = content.text(user) }, "Tune u3")
       return w0
     end)
     local since = holding(function()
@@ -1307,7 +1310,7 @@ describe("sibling: orchestrator/history.lua (per bufnr; a catch-up's tab), throu
     eq({}, seen.messages)
     local shown = table.concat(vim.tbl_map(function(f)
       return cw.title(f.win) .. "\n" .. table.concat(f.lines, "\n")
-    end, rw.floats()), "\n")
+    end, screen.floats()), "\n")
     truthy(shown:find(rw.short(w:pr().base), 1, true), "the newer blame's commit is shown:\n" .. shown)
     eq(nil, shown:find("Tune u3", 1, true), "the overtaken blame's commit is not:\n" .. shown)
   end)

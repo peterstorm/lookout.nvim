@@ -919,6 +919,9 @@ end)
 -- `:Review 142`, so the real orchestrator/review draws through wiring/review's view (shell/tab,
 -- shell/file_pane, shell/object_buf) what the stand-in gh and git hand it.
 describe("sibling: the review tab through setup (shell/tab, shell/file_pane, shell/object_buf)", function()
+  local content = require("acceptance.support.review_content")
+  local github = require("acceptance.support.review_github")
+  local screen = require("acceptance.support.review_screen")
   local rw = require("acceptance.support.review_world")
 
   local HOSTILE_PATH = "src/hostile.lua"
@@ -927,10 +930,10 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
 
   ---Unfolds the panel section whose collapsed header matches `name`, and waits for its first line.
   local function unfold(name, first)
-    rw.focus_panel("^▸ " .. name)
+    screen.focus_panel("^▸ " .. name)
     driver.press("<CR>")
     await(function()
-      return rw.find(rw.panel_lines(), first, 1) ~= nil
+      return screen.find(screen.panel_lines(), first, 1) ~= nil
     end, nil, "the " .. name .. " section unfolded")
   end
 
@@ -947,30 +950,30 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
     local page, head
     local _, marks = record_extmarks(function()
       require("lookout").setup(w:setup_opts())
-      vim.api.nvim_cmd({ cmd = "Review", args = { tostring(rw.PR) } }, {})
+      vim.api.nvim_cmd({ cmd = "Review", args = { tostring(content.PR) } }, {})
       await(function()
-        return rw.panel() ~= nil and rw.file(rw.panel_lines(), HOSTILE_PATH) ~= nil
+        return screen.panel() ~= nil and screen.file(screen.panel_lines(), HOSTILE_PATH) ~= nil
       end, 2 * world.WAIT_MS, "the review panel listing " .. HOSTILE_PATH)
       page = vim.api.nvim_get_current_tabpage()
       unfold("Description", "set ts=3")
       unfold("Commits", "hostile")
-      rw.focus_file(HOSTILE_PATH)
+      screen.focus_file(HOSTILE_PATH)
       driver.press("<CR>")
       head = await(function()
-        local _, buf = rw.pane()
+        local _, buf = screen.pane()
         return buf
           and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. HOSTILE_PATH)
           and vim.api.nvim_buf_line_count(buf) == #HOSTILE_NO_NUL
           and buf
       end, nil, "the pane to show " .. HOSTILE_PATH)
     end)
-    local panel_win, panel = rw.panel(page)
-    local shown = table.concat(rw.panel_lines(page), "\n")
+    local panel_win, panel = screen.panel(page)
+    local shown = table.concat(screen.panel_lines(page), "\n")
     truthy(shown:find("refactor", 1, true), "the panel's header names the PR")
     truthy(shown:find("set ts=3", 1, true), "the panel shows the PR's body")
     truthy(shown:find("commit", 1, true), "the panel lists the hostile commit")
     assert_clean_buffer(assert(panel), marks)
-    eq(true, rw.is_safe(head), "the pane's head is a lookout buffer")
+    eq(true, screen.is_safe(head), "the pane's head is a lookout buffer")
     assert_clean_buffer(head, marks)
     local label = tab_view.label(page) or ""
     truthy(label ~= "", "the tab carries the review's label")
@@ -990,12 +993,12 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
     return {
       number = p.number,
       title = ("%s %d"):format(HOSTILE_TEXT, p.number),
-      url = ("%s/pull/%d"):format(rw.URL, p.number),
+      url = ("%s/pull/%d"):format(content.URL, p.number),
       isDraft = false,
       isCrossRepository = false,
       state = "OPEN",
       author = { login = p.author },
-      viewerDidAuthor = p.author == rw.VIEWER,
+      viewerDidAuthor = p.author == content.VIEWER,
       reviewRequests = { nodes = request and { request } or {} },
       headRefName = ("pick/%d"):format(p.number),
       headRefOid = w:pr().base,
@@ -1015,18 +1018,18 @@ describe("sibling: the review tab through setup (shell/tab, shell/file_pane, she
     -- GitHub's index order: updated, newest first
     local prs = {
       { number = 401, author = "erin", updated = 900 },
-      { number = 402, author = rw.VIEWER, updated = 800 },
-      { number = 403, author = "dave", updated = 700, requested = rw.VIEWER },
+      { number = 402, author = content.VIEWER, updated = 800 },
+      { number = 403, author = "dave", updated = 700, requested = content.VIEWER },
       { number = 404, author = "frank", updated = 600, requested = "zoe" },
-      { number = 405, author = "grace", updated = 500, requested = rw.VIEWER },
-      { number = 406, author = rw.VIEWER, updated = 400 },
+      { number = 405, author = "grace", updated = 500, requested = content.VIEWER },
+      { number = 406, author = content.VIEWER, updated = 400 },
     }
     local nodes = vim.tbl_map(function(p)
       return index_node(w, p)
     end, prs)
     w:serve({
       responses = {
-        [rw.OPS.index] = {
+        [github.OPS.index] = {
           {
             stdout = { data = { repository = { pullRequests = { totalCount = #nodes, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = nodes } } } },
             repeats = true,
@@ -1247,6 +1250,9 @@ end)
 -- file and :GBrowse in it; blame-to-PR of a PR titled HOSTILE_TEXT, in fugitive's blame buffer and
 -- without fugitive; and the first catch-up's start choice over a merge with a hostile subject.
 describe("sibling: the comment views, object_buf and start_picker through setup", function()
+  local content = require("acceptance.support.review_content")
+  local github = require("acceptance.support.review_github")
+  local screen = require("acceptance.support.review_screen")
   local rw = require("acceptance.support.review_world")
   local cw = require("acceptance.support.comments_world")
 
@@ -1288,7 +1294,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
         author = "alice",
         body = table.concat(HOSTILE, "\n"),
         database_id = 4242,
-        url = rw.URL .. "/pull/142#discussion_r4242",
+        url = content.URL .. "/pull/142#discussion_r4242",
       },
     }
     w:serve()
@@ -1302,15 +1308,15 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
   ---@return integer
   local function open_hostile_file(w)
     require("lookout").setup(w:setup_opts())
-    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(rw.PR) } }, {})
+    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(content.PR) } }, {})
     await(function()
-      local lines = rw.panel() and rw.panel_lines()
-      return lines and rw.file(lines, HOSTILE_PATH) ~= nil and rw.find(lines, "hostile%.lua:2") ~= nil
+      local lines = screen.panel() and screen.panel_lines()
+      return lines and screen.file(lines, HOSTILE_PATH) ~= nil and screen.find(lines, "hostile%.lua:2") ~= nil
     end, 2 * world.WAIT_MS, "the review panel listing " .. HOSTILE_PATH .. " and its thread")
-    rw.focus_file(HOSTILE_PATH)
+    screen.focus_file(HOSTILE_PATH)
     driver.press("<CR>")
     return await(function()
-      local win, buf = rw.pane()
+      local win, buf = screen.pane()
       return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. HOSTILE_PATH) and vim.api.nvim_buf_line_count(buf) == #HOSTILE_FILE and win
     end, nil, "the pane to show " .. HOSTILE_PATH)
   end
@@ -1318,7 +1324,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
   ---Waits for the composer a key opened (an editable lookout float holding the cursor).
   local function composer()
     await(function()
-      return rw.in_float() and cw.editing() ~= nil
+      return screen.in_float() and cw.editing() ~= nil
     end, nil, "the composer float")
     return vim.api.nvim_get_current_win()
   end
@@ -1329,20 +1335,20 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     marks = recorded(function()
       pane = open_hostile_file(w)
       cw.wait_signs(pane, { 2 }) -- the hostile thread placed before K asks for it
-      rw.focus(pane, 2)
+      screen.focus(pane, 2)
       driver.press("K")
       await(function()
-        return rw.float_with("bell") ~= nil
+        return screen.float_with("bell") ~= nil
       end, nil, "K's peek float")
     end)
     assert_clean_floats(marks, 1)
-    local _, pane_buf = rw.pane()
+    local _, pane_buf = screen.pane()
     assert_clean_buffer(assert(pane_buf), marks)
     close_floats()
 
     -- The panel's thread entry, and the thread view <CR> opens on it.
     marks = recorded(function()
-      rw.focus_panel("hostile%.lua:2")
+      screen.focus_panel("hostile%.lua:2")
       driver.press("<CR>")
       await(function()
         return cw.editing() ~= nil and cw.conversation("bell") ~= nil
@@ -1356,7 +1362,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
 
     -- c: the line's code over the composer; the text set to DRAFT_TEXT and saved.
     marks = recorded(function()
-      rw.focus(pane, PLAIN)
+      screen.focus(pane, PLAIN)
       driver.press("c")
       composer()
     end)
@@ -1373,11 +1379,11 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
 
     -- S: the composer prefilled with the line itself.
     marks = recorded(function()
-      rw.focus(pane, PLAIN + 1)
+      screen.focus(pane, PLAIN + 1)
       driver.press("S")
       composer()
     end)
-    truthy(rw.find(rw.buf_lines(vim.api.nvim_get_current_buf()), "^```suggestion$"), "prefilled as a suggestion")
+    truthy(screen.find(screen.buf_lines(vim.api.nvim_get_current_buf()), "^```suggestion$"), "prefilled as a suggestion")
     assert_clean_floats(marks, 1)
     vim.api.nvim_cmd({ cmd = "quit", bang = true }, {})
     await(function()
@@ -1387,20 +1393,20 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     -- The Pending entry of the hostile draft, and the submit view `s` opens on it.
     local page = vim.api.nvim_get_current_tabpage()
     await(function()
-      local lines = rw.panel_lines(page)
-      return rw.find(lines, "^Pending  1 draft$") ~= nil and rw.find(lines, ("hostile%%.lua:%d  draft title"):format(PLAIN)) ~= nil
+      local lines = screen.panel_lines(page)
+      return screen.find(lines, "^Pending  1 draft$") ~= nil and screen.find(lines, ("hostile%%.lua:%d  draft title"):format(PLAIN)) ~= nil
     end, nil, "the draft pending in the panel")
-    local _, panel = rw.panel(page)
+    local _, panel = screen.panel(page)
     assert_clean_buffer(assert(panel))
     marks = recorded(function()
-      rw.focus(assert(rw.panel(page)), 1)
+      screen.focus(assert(screen.panel(page)), 1)
       driver.press("s")
       await(function()
         return float_titled("submit review") ~= nil and cw.editing() ~= nil
       end, nil, "the submit view")
     end)
     assert_clean_floats(marks, 2)
-    local summary = table.concat(rw.buf_lines(vim.api.nvim_win_get_buf(assert(float_titled("submit review")))), "\n")
+    local summary = table.concat(screen.buf_lines(vim.api.nvim_win_get_buf(assert(float_titled("submit review")))), "\n")
     truthy(summary:find("draft title", 1, true), "the summary lists the draft:\n" .. summary)
     close_floats()
     vim.api.nvim_cmd({ cmd = "Review", args = { "close" } }, {})
@@ -1413,7 +1419,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
 
     -- c on CONTROL_LINE: the composer's code is the line as the object buffer shows it.
     local marks = recorded(function()
-      rw.focus(pane, CONTROL_LINE)
+      screen.focus(pane, CONTROL_LINE)
       driver.press("c")
       composer()
     end)
@@ -1427,7 +1433,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     -- c on CONTROL_RANGE: every line of it holds a control character; saved, the draft quotes git's lines.
     local first, last = CONTROL_RANGE[1], CONTROL_RANGE[2]
     marks = recorded(function()
-      rw.focus(pane, first)
+      screen.focus(pane, first)
       driver.press("V" .. ("j"):rep(last - first) .. "c")
       composer()
     end)
@@ -1454,10 +1460,10 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     local w = hostile_world()
     world.use_deps({ "vim-fugitive" })
     open_hostile_file(w)
-    local _, head = rw.pane()
+    local _, head = screen.pane()
     head = assert(head)
     truthy(vim.startswith(vim.api.nvim_buf_get_name(head), "fugitive://"), "fugitive's object: " .. vim.api.nvim_buf_get_name(head))
-    eq(HOSTILE_FILE, rw.buf_lines(head), "fugitive's read of the hostile blob")
+    eq(HOSTILE_FILE, screen.buf_lines(head), "fugitive's read of the hostile blob")
     eq(nil, unsafe_reason(head))
     eq(false, modeline_applied(head), "a HOSTILE modeline applied while it loaded")
     provoke_modelines(head)
@@ -1468,7 +1474,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     local w = hostile_world()
     world.use_deps({ "vim-fugitive" })
     open_hostile_file(w)
-    local _, first = rw.pane()
+    local _, first = screen.pane()
     first = assert(first)
     local name = vim.api.nvim_buf_get_name(first)
     truthy(vim.startswith(name, "fugitive://"), "fugitive's object: " .. name)
@@ -1479,10 +1485,10 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     eq(0, vim.fn.bufexists(name), "no buffer keeps the object's name with its protections dropped")
 
     open_hostile_file(w)
-    local _, again = rw.pane()
+    local _, again = screen.pane()
     again = assert(again)
     eq(name, vim.api.nvim_buf_get_name(again), "the same object, read again")
-    eq(HOSTILE_FILE, rw.buf_lines(again), "fugitive's read of the hostile blob")
+    eq(HOSTILE_FILE, screen.buf_lines(again), "fugitive's read of the hostile blob")
     eq(nil, unsafe_reason(again))
     eq(false, modeline_applied(again), "a HOSTILE modeline applied while it reloaded")
     provoke_modelines(again)
@@ -1497,7 +1503,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     vim.g.fugitive_browse_handlers = {
       function(opts) -- a provider (rhubarb) stand-in: records what :GBrowse hands it
         seen[#seen + 1] = { opts.commit, opts.path, opts.type }
-        return ("%s/blob/%s/%s"):format(rw.URL, opts.commit, opts.path)
+        return ("%s/blob/%s/%s"):format(content.URL, opts.commit, opts.path)
       end,
     }
     require("support.cleanup").after_this_testcase(function()
@@ -1509,7 +1515,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
     vim.api.nvim_set_current_win(pane)
     vim.api.nvim_cmd({ cmd = "GBrowse", bang = true, range = { 1, #HOSTILE_FILE } }, { output = true })
     eq({ { w:pr().head, HOSTILE_PATH, "blob" } }, seen, "fugitive browses the head's blob of the hostile file")
-    eq(HOSTILE_FILE, rw.buf_lines(head), "fugitive's read of the hostile blob, unchanged")
+    eq(HOSTILE_FILE, screen.buf_lines(head), "fugitive's read of the hostile blob, unchanged")
     eq(nil, unsafe_reason(head))
     eq(false, modeline_applied(head), "a HOSTILE modeline applied while :GBrowse ran")
     provoke_modelines(head)
@@ -1530,7 +1536,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
                   {
                     number = 120,
                     title = HOSTILE_TEXT,
-                    url = rw.URL .. "/pull/120",
+                    url = content.URL .. "/pull/120",
                     state = "MERGED",
                     merged = true,
                     mergedAt = "2025-12-11T23:00:00Z",
@@ -1558,7 +1564,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
   }) do
     it(row.id .. ": <leader>rb on a line of " .. row.where .. " shows a PR titled HOSTILE_TEXT clean in the peek float, modelines unapplied", function()
       local w = rw.new()
-      w:serve({ responses = { [rw.OPS.commit_prs] = HOSTILE_COMMIT_PRS } })
+      w:serve({ responses = { [github.OPS.commit_prs] = HOSTILE_COMMIT_PRS } })
       w:enter()
       if row.fugitive then
         world.use_deps({ "vim-fugitive" })
@@ -1575,7 +1581,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
         -- makes. lookout's guarantee here is the peek float it shows, which stays judged.
         vim.b[vim.api.nvim_win_get_buf(win)].lookout_test_foreign = true
       end
-      rw.focus(win, 40)
+      screen.focus(win, 40)
       await(function()
         local m = vim.fn.maparg("<leader>rb", "n", false, true)
         return type(m.desc) == "string" and vim.startswith(m.desc:lower(), "lookout")
@@ -1584,7 +1590,7 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
       local marks = recorded(function()
         driver.press("<leader>rb")
         float = await(function()
-          return rw.float_with("#120")
+          return screen.float_with("#120")
         end, 2 * world.WAIT_MS, "PR #120 in the peek float")
       end)
       truthy(table.concat(float.lines, "\n"):find("refactor", 1, true), "the float shows the PR's title:\n" .. table.concat(float.lines, "\n"))

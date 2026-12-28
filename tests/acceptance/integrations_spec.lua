@@ -39,6 +39,9 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
 local agent = require("acceptance.support.relay_agent")
@@ -46,11 +49,11 @@ local use_relay, delivered, send_lines, peek_thread = agent.use_relay, agent.del
 local lines_of, line_index, expect_line, block_after, pr_line = agent.lines_of, agent.line_index, agent.expect_line, agent.block_after, agent.pr_line
 
 local FILE = "src/auth.lua"
-local HEAD = rw.lines("head", FILE)
-local BASE = rw.lines("base", FILE)
+local HEAD = content.lines("head", FILE)
+local BASE = content.lines("base", FILE)
 local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the stand-in clock where a case fixes the time
 local MAP_MODES = { "n", "x", "s", "o", "i" }
-local short, iso, texts = rw.short, rw.iso, rw.texts
+local short, iso, texts = rw.short, github.iso, content.texts
 
 -- Production triggers ----------------------------------------------------------------------------------
 
@@ -97,12 +100,12 @@ end
 ---@param path string
 ---@return integer?
 local function panel_row(path)
-  local _, buf = rw.panel()
+  local _, buf = screen.panel()
   if buf == nil then
     return nil
   end
-  local lines = rw.buf_lines(buf)
-  local f = rw.file(lines, path)
+  local lines = screen.buf_lines(buf)
+  local f = screen.file(lines, path)
   if f then
     return f.row
   end
@@ -128,7 +131,7 @@ end
 local function open_file(path, lines)
   return rd.open_file(path, lines, {
     focus = function(p)
-      rw.focus(assert(rw.panel(), "no review panel"), assert(panel_row(p), "the panel lists no " .. p))
+      screen.focus(assert(screen.panel(), "no review panel"), assert(panel_row(p), "the panel lists no " .. p))
     end,
   })
 end
@@ -137,12 +140,12 @@ end
 
 ---An associated pull request as GitHub's commit -> PRs answer lists it: merged into main an hour ago.
 local function merged_pr_node(number, title, author)
-  return rw.commit_pr_node({ number = number, title = title, author = author, state = "MERGED", merged_at = T0 - 3600 })
+  return github.commit_pr_node({ number = number, title = title, author = author, state = "MERGED", merged_at = T0 - 3600 })
 end
 
 ---Every commit's PRs answered with `nodes`.
 local function every_commit(nodes)
-  return rw.commit_prs_answers({}, nodes)
+  return github.commit_prs_answers({}, nodes)
 end
 
 ---One open thread on head line 40 of src/auth.lua with these comments ({ author, body, id }), oldest
@@ -152,7 +155,7 @@ local function thread_answer(id, comments)
   for i, c in ipairs(comments) do
     list[i] = { id = c.id, author = c.author, body = c.body, created_at = T0 - 600 + i * 60 }
   end
-  return { { stdout = rw.threads_answer({ { id = id, path = FILE, line = 40, resolved = false, comments = list } }), repeats = true } }
+  return { { stdout = github.threads_answer({ { id = id, path = FILE, line = 40, resolved = false, comments = list } }), repeats = true } }
 end
 
 -- Worlds ---------------------------------------------------------------------------------------------------------
@@ -167,7 +170,7 @@ end
 
 local AUTH_LOGIN = vim.list_extend({ "-- login", "local login = true" }, vim.deepcopy(BASE)) -- 62 lines
 local AUTH_TIDY = with(AUTH_LOGIN, { [50] = "local v48 = 480" })
-local USER_DIRECT = with(rw.lines("base", "src/user.lua"), { [5] = 'local u5 = "direct"' })
+local USER_DIRECT = with(content.lines("base", "src/user.lua"), { [5] = 'local u5 = "direct"' })
 
 ---main gains, after `from`, a squash of PR #7 "Add login" by carol (src/auth.lua), a direct push
 ---(src/user.lua) and a squash of PR #8 "Tidy auth" by dave (src/auth.lua); pushed. GitHub associates
@@ -184,7 +187,7 @@ local function catch_up_world()
   r:push("main")
   w:serve({
     responses = {
-      [rw.OPS.commit_prs] = rw.commit_prs_answers({
+      [github.OPS.commit_prs] = github.commit_prs_answers({
         { oid = c7, nodes = { merged_pr_node(7, "Add login", "carol") } },
         { oid = direct, nodes = {} },
         { oid = c8, nodes = { merged_pr_node(8, "Tidy auth", "dave") } },
@@ -253,7 +256,7 @@ local function browse_handler()
   vim.g.fugitive_browse_handlers = {
     function(opts)
       seen[#seen + 1] = opts
-      return ("%s/blob/%s/%s#L%d-L%d"):format(rw.URL, opts.commit, opts.path, opts.line1, opts.line2)
+      return ("%s/blob/%s/%s#L%d-L%d"):format(content.URL, opts.commit, opts.path, opts.line1, opts.line2)
     end,
   }
   require("support.cleanup").after_this_testcase(function()
@@ -269,7 +272,7 @@ local function diff_windows()
   local out = {}
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     if vim.wo[win].diff then
-      out[#out + 1] = rw.buf_lines(vim.api.nvim_win_get_buf(win))
+      out[#out + 1] = screen.buf_lines(vim.api.nvim_win_get_buf(win))
     end
   end
   return out
@@ -310,7 +313,7 @@ describe("relay: real files send a ref and the target's context line", function(
     setup(w)
     open_review(FILE, "142")
     local win, buf = open_file(FILE, HEAD)
-    eq(w:path(FILE), rw.buf_path(buf), "precondition: the pane shows the real, checked-out file")
+    eq(w:path(FILE), screen.buf_path(buf), "precondition: the pane shows the real, checked-out file")
 
     send_lines(win, 40, 62)
     local d = delivered(deliveries)
@@ -327,11 +330,11 @@ describe("relay: real files send a ref and the target's context line", function(
     open_review(FILE, "142")
     review("worktree")
     wait_for("the private checkout's file in the pane", function()
-      local _, shown = rw.pane()
-      return shown and panel_row(FILE) and vim.startswith(rw.buf_path(shown), w.git_dir .. "/lookout/worktrees/")
+      local _, shown = screen.pane()
+      return shown and panel_row(FILE) and vim.startswith(screen.buf_path(shown), w.git_dir .. "/lookout/worktrees/")
     end, world.WAIT_MS * 2)
     local win, buf = open_file(FILE, HEAD)
-    local reviewed = rw.buf_path(buf)
+    local reviewed = screen.buf_path(buf)
     truthy(vim.startswith(reviewed, w.git_dir .. "/lookout/worktrees/"), "precondition: the private checkout's file: " .. reviewed)
     eq(w.root, vim.uv.fs_realpath(vim.fn.getcwd()), "precondition: Neovim is in the main checkout, which holds the private one under .git")
     truthy(vim.uv.fs_stat(w:path(FILE)), "precondition: the main checkout holds a file of the same name")
@@ -377,7 +380,7 @@ describe("relay: real files send a ref and the target's context line", function(
     setup(w)
     open_review(FILE, "since", range.from)
     local win, buf = open_file(FILE, AUTH_TIDY)
-    eq(w:path(FILE), rw.buf_path(buf), "precondition: a catch-up shows the real file")
+    eq(w:path(FILE), screen.buf_path(buf), "precondition: a catch-up shows the real file")
 
     send_lines(win, 40, 62)
     local d = delivered(deliveries)
@@ -431,7 +434,7 @@ describe("relay: real files send a ref and the target's context line", function(
     setup(w)
     open_review(FILE) -- `:Review` on a branch without a PR
     local win, buf = open_file(FILE, topic)
-    eq(w:path(FILE), rw.buf_path(buf), "precondition: a branch review shows the real file")
+    eq(w:path(FILE), screen.buf_path(buf), "precondition: a branch review shows the real file")
 
     send_lines(win, 40, 62)
     expect_ref(delivered(deliveries), FILE, 40, 62)
@@ -484,7 +487,7 @@ describe("relay: read-only content goes as text with its origin, hunk and contex
       error("no fenced block after the origin line:\n" .. d.text)
     end
     eq("diff", block.info, "the hunk is fenced as a diff")
-    truthy(rw.find(block.lines, "^@@ ") ~= nil, "the hunk keeps its @@ header:\n" .. d.text)
+    truthy(screen.find(block.lines, "^@@ ") ~= nil, "the hunk keeps its @@ header:\n" .. d.text)
     truthy(vim.list_contains(block.lines, '+local samesite = "strict"'), "the change on head line 47:\n" .. d.text)
     eq(false, vim.list_contains(block.lines, "+local secure = true"), "a hunk outside lines 40-62 is not sent")
     expect_line(d, pr_line(pr, FILE), "the PR's context line")
@@ -566,7 +569,7 @@ describe("relay: read-only content goes as text with its origin, hunk and contex
       { id = 2002, author = "bob", body = "Agreed, and Secure too." },
     }
     local w = rw.new()
-    w:serve({ responses = { [rw.OPS.threads] = thread_answer("PRRT_relay", comments) } })
+    w:serve({ responses = { [github.OPS.threads] = thread_answer("PRRT_relay", comments) } })
     w:enter()
     local deliveries = use_relay()
     setup(w)
@@ -601,7 +604,7 @@ describe("relay: read-only content goes as text with its origin, hunk and contex
       { id = 2102, author = "bob", body = "Second \27]0;title\7look" },
     }
     local w = rw.new()
-    w:serve({ responses = { [rw.OPS.threads] = thread_answer("PRRT_hostile", comments) } })
+    w:serve({ responses = { [github.OPS.threads] = thread_answer("PRRT_hostile", comments) } })
     w:enter()
     local deliveries = use_relay()
     setup(w)
@@ -632,15 +635,15 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
     wait_for("the panel's count of the file's threads", function() -- they load after the file list
-      return rw.panel_lines()[panel_row(FILE)]:find("💬2", 1, true)
+      return screen.panel_lines()[panel_row(FILE)]:find("💬2", 1, true)
     end)
-    local panel_before = rw.panel_lines()
+    local panel_before = screen.panel_lines()
 
     send_lines(win, 40, 62)
     wait_for("the selection's delivery", function()
       return deliveries[1]
     end)
-    local peek = peek_thread(win, 40, rw.THREADS[1].body)
+    local peek = peek_thread(win, 40, content.THREADS[1].body)
     vim.api.nvim_set_current_win(peek)
     press("<leader>as")
     wait_for("the thread's delivery", function()
@@ -651,12 +654,12 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     eq(2, #deliveries, "two deliveries")
     local mutations = {}
     for _, c in ipairs(gh.calls()) do
-      if vim.tbl_contains(rw.MUTATIONS, c.operationName) or (type(c.stdin) == "string" and c.stdin:find("mutation", 1, true)) then
+      if vim.tbl_contains(github.MUTATIONS, c.operationName) or (type(c.stdin) == "string" and c.stdin:find("mutation", 1, true)) then
         mutations[#mutations + 1] = c.operationName or c.key
       end
     end
     eq({}, mutations, "no GitHub mutation")
-    eq(panel_before, rw.panel_lines(), "no draft, reply or note appeared in the panel")
+    eq(panel_before, screen.panel_lines(), "no draft, reply or note appeared in the panel")
   end)
 
   it("FR-151: lookout adds no key of its own: with relay, review buffers and peek floats gain only buffer-local shadows of relay's own keys, and relay is left unchanged", function()
@@ -667,9 +670,9 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     local function review_buffers()
       open_review(FILE, "142")
       local win = open_file(FILE, HEAD)
-      local _, panel = rw.panel()
+      local _, panel = screen.panel()
       local pane = vim.api.nvim_win_get_buf(win)
-      local peek = vim.api.nvim_win_get_buf(peek_thread(win, 40, rw.THREADS[1].body))
+      local peek = vim.api.nvim_win_get_buf(peek_thread(win, 40, content.THREADS[1].body))
       return { panel = buffer_maps(assert(panel)), pane = buffer_maps(pane), peek = buffer_maps(peek) }
     end
 
@@ -715,7 +718,7 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     setup(w)
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
-    peek_thread(win, 40, rw.THREADS[1].body)
+    peek_thread(win, 40, content.THREADS[1].body)
     settle(300)
 
     eq(nil, package.loaded["relay"], "relay is not loaded")
@@ -798,7 +801,7 @@ describe("fugitive: read-only files are fugitive objects, blame buffers reach th
           virtual = virtual + #(m[4].virt_lines or {})
         end
       end
-      eq(#rw.lines("base", gone), virtual, "the deleted lines")
+      eq(#content.lines("base", gone), virtual, "the deleted lines")
     end)
   end
 
@@ -823,7 +826,7 @@ describe("fugitive: read-only files are fugitive objects, blame buffers reach th
       { remote_name = o.remote_name, commit = o.commit, path = o.path, type = o.type, line1 = o.line1, line2 = o.line2 },
       "what fugitive hands the provider"
     )
-    truthy(out:find(("%s/blob/%s/%s#L40-L62"):format(rw.URL, head, FILE), 1, true), ":GBrowse! answers the URL: " .. out)
+    truthy(out:find(("%s/blob/%s/%s#L40-L62"):format(content.URL, head, FILE), 1, true), ":GBrowse! answers the URL: " .. out)
   end)
 
   it("FR-154: with the PR head missing locally, opening the file refetches it once before the fugitive buffer loads the head's content", function()
@@ -838,14 +841,14 @@ describe("fugitive: read-only files are fugitive objects, blame buffers reach th
 
     -- a file other than the first: the pane shows the first file before the panel draws (FR-075)
     local other = "src/user.lua"
-    local _, buf = open_file(other, rw.lines("head", other))
+    local _, buf = open_file(other, content.lines("head", other))
     eq(1, #world.git_calls("fetch"), "one refetch")
     eq({ dir = w.git_dir, commit = w:pr().head, path = other }, fugitive_object(buf), "fugitive's object of the head")
   end)
 
   it("AS-075: <leader>rb on a line of a fugitive blame buffer shows the line's PR in the peek float", function()
     local w = rw.new()
-    w:serve({ responses = { [rw.OPS.commit_prs] = every_commit({ merged_pr_node(120, "Add auth module", "carol") }) } })
+    w:serve({ responses = { [github.OPS.commit_prs] = every_commit({ merged_pr_node(120, "Add auth module", "carol") }) } })
     w:enter()
     world.use_deps({ "vim-fugitive" })
     setup(w)
@@ -859,29 +862,29 @@ describe("fugitive: read-only files are fugitive objects, blame buffers reach th
       end
       return nil
     end)
-    rw.focus(blame, 40)
+    screen.focus(blame, 40)
     blame_key_ready()
 
     press("<leader>rb")
     local float = wait_for("PR #120 in the peek float", function()
-      return rw.float_with("#120")
+      return screen.float_with("#120")
     end)
     truthy(table.concat(float.lines, "\n"):find("Add auth module", 1, true), "the PR's title:\n" .. table.concat(float.lines, "\n"))
   end)
 
   it("AS-076: without fugitive, read-only files are lookout's own buffers and blame-to-PR still works", function()
     local w = rw.new()
-    w:serve({ responses = { [rw.OPS.commit_prs] = every_commit({ merged_pr_node(120, "Add auth module", "carol") }) } })
+    w:serve({ responses = { [github.OPS.commit_prs] = every_commit({ merged_pr_node(120, "Add auth module", "carol") }) } })
     w:enter()
     eq(0, vim.fn.exists(":Gdiffsplit"), "precondition: fugitive is not installed")
     setup(w)
 
     vim.api.nvim_cmd({ cmd = "edit", args = { w:path(FILE) } }, {})
-    rw.focus(vim.api.nvim_get_current_win(), 40)
+    screen.focus(vim.api.nvim_get_current_win(), 40)
     blame_key_ready()
     press("<leader>rb")
     local float = wait_for("PR #120 in the peek float", function()
-      return rw.float_with("#120")
+      return screen.float_with("#120")
     end)
     truthy(table.concat(float.lines, "\n"):find("Add auth module", 1, true), "the PR's title")
 

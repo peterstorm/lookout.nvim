@@ -13,11 +13,13 @@
 -- counts every file, generated ones included.
 
 local world = require("support.world")
+local content = require("acceptance.support.review_content")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
 
 local WAIT = world.WAIT_MS
-local HEAD = rw.lines("head", "src/auth.lua")
+local HEAD = content.lines("head", "src/auth.lua")
 
 -- The production-path driver (support.driver through review_driver): `:Review` through Neovim's command
 -- dispatcher, keys through Neovim's input queue with mappings applied, every wait bounded. start's
@@ -42,7 +44,7 @@ local THREAD_RESOLVED = { "src/auth.lua:52", "bob", "use a constant here" }
 ---tag (the entry's exact layout is CT-6's): `<thread src/auth.lua:40>`.
 local function masked_panel()
   local out = {}
-  for i, line in ipairs(rw.panel_lines()) do
+  for i, line in ipairs(screen.panel_lines()) do
     out[i] = line
     for _, t in ipairs({ THREAD_OPEN, THREAD_RESOLVED }) do
       local all = vim.startswith(line, "  ")
@@ -86,18 +88,18 @@ describe("review panel", function()
   it("AS-024: the description is collapsed by default and <CR> expands and collapses it", function()
     start()
     open_review("142")
-    rw.focus_panel("^▸ Description$")
+    screen.focus_panel("^▸ Description$")
     press("<CR>")
     wait_eq("the expanded description", { "Description", "  Moves session handling into auth.", "  Adds a token module." }, function()
-      local lines = rw.panel_lines()
+      local lines = screen.panel_lines()
       return vim.list_slice(lines, 3, 5)
     end)
-    rw.focus_panel("^Description$")
+    screen.focus_panel("^Description$")
     press("<CR>")
     wait_eq("the collapsed description", "▸ Description", function()
-      return rw.panel_lines()[3]
+      return screen.panel_lines()[3]
     end)
-    truthy(rw.find(rw.panel_lines(), "Moves session handling", 1) == nil, "the body is hidden again")
+    truthy(screen.find(screen.panel_lines(), "Moves session handling", 1) == nil, "the body is hidden again")
   end)
 
   it("AS-024: the commit list is collapsed by default and <CR> lists every commit, oldest first", function()
@@ -105,22 +107,22 @@ describe("review panel", function()
     open_review("142")
     local commits = w:pr().commits
     wait_eq("the commits header", "▸ Commits (2)", function()
-      local lines = rw.panel_lines()
+      local lines = screen.panel_lines()
       return lines[#lines]
     end)
-    rw.focus_panel("^▸ Commits")
+    screen.focus_panel("^▸ Commits")
     press("<CR>")
     wait_eq("the expanded commit list", {
       "Commits (2)",
       "  " .. rw.short(commits[1]) .. " Harden session cookie",
       "  " .. rw.short(commits[2]) .. " Add token module",
     }, function()
-      return rw.panel_block("Commits")
+      return screen.panel_block("Commits")
     end)
-    rw.focus_panel("^Commits")
+    screen.focus_panel("^Commits")
     press("<CR>")
     wait_eq("the collapsed commit list", { "▸ Commits (2)" }, function()
-      return rw.panel_block("Commits")
+      return screen.panel_block("Commits")
     end)
   end)
 
@@ -128,26 +130,26 @@ describe("review panel", function()
     local w = start()
     open_review("142")
     local pane = open_file("src/auth.lua", HEAD)
-    rw.focus(pane, 40)
+    screen.focus(pane, 40)
     press("c")
     compose("nit: rename")
-    rw.focus(rw.pane(), 32)
+    screen.focus(screen.pane(), 32)
     press("c")
     compose("check secure")
     wait_for("two pending drafts", function()
-      local block = rw.panel_block("Pending")
+      local block = screen.panel_block("Pending")
       return block[1] == "Pending  2 drafts" and #block == 3
     end)
 
-    local pushed = rw.lines("head", "src/auth.lua")
+    local pushed = content.lines("head", "src/auth.lua")
     pushed[32] = 'local secure = os.getenv("SECURE") == "1"'
     w:push({ ["src/auth.lua"] = pushed }, "Read secure from the environment")
     w:serve()
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("R")
     wait_for("the rewritten line's draft to become outdated", function()
-      local lines = rw.panel_lines()
-      local pending, outdated = rw.panel_block("Pending"), rw.panel_block("Outdated")
+      local lines = screen.panel_lines()
+      local pending, outdated = screen.panel_block("Pending"), screen.panel_block("Outdated")
       return pending[1] == "Pending  1 draft"
         and #pending == 2
         and pending[2]:find("src/auth.lua:40", 1, true) ~= nil
@@ -170,12 +172,12 @@ describe("review panel", function()
       end
       open_review("142")
       wait_eq("the panel", GOLDEN, masked_panel)
-      local text = rw.panel_lines()[i]
-      rw.focus(assert(rw.panel()), i)
-      local before = rw.observe()
+      local text = screen.panel_lines()[i]
+      screen.focus(assert(screen.panel()), i)
+      local before = screen.observe()
       press("<CR>")
       wait_for(("an effect of <CR> on panel line %d %q"):format(i, text), function()
-        return not vim.deep_equal(before, rw.observe())
+        return not vim.deep_equal(before, screen.observe())
       end)
     end
   end)
@@ -199,12 +201,12 @@ describe("panel header and sections", function()
       open_review("142")
       local want = "alice → main · " .. case.part .. " · snapshot"
       wait_eq("line 2", want, function()
-        return rw.panel_lines()[2]
+        return screen.panel_lines()[2]
       end)
-      local _, buf = rw.panel()
+      local _, buf = screen.panel()
       local col = want:find(case.part, 1, true) - 1
       wait_eq("line 2's check highlight", { { col = col, end_col = col + #case.part, hl = case.hl } }, function()
-        return rw.hl_marks(assert(buf), 2, "LookoutChecks")
+        return screen.hl_marks(assert(buf), 2, "LookoutChecks")
       end)
     end)
   end
@@ -217,10 +219,10 @@ describe("panel header and sections", function()
     })
     open_review("142")
     wait_eq("line 2", "alice → main · snapshot", function()
-      return rw.panel_lines()[2]
+      return screen.panel_lines()[2]
     end)
-    local _, buf = rw.panel()
-    eq({}, rw.hl_marks(assert(buf), 2, "LookoutChecks"))
+    local _, buf = screen.panel()
+    eq({}, screen.hl_marks(assert(buf), 2, "LookoutChecks"))
   end)
 
   it("FR-031: a rollup on a commit other than the head reads ● checks", function()
@@ -233,7 +235,7 @@ describe("panel header and sections", function()
     })
     open_review("142")
     wait_eq("line 2", "alice → main · ● checks · snapshot", function()
-      return rw.panel_lines()[2]
+      return screen.panel_lines()[2]
     end)
   end)
 
@@ -245,14 +247,14 @@ describe("panel header and sections", function()
     })
     open_review("142")
     wait_eq("line 2", "alice → main · ● checks · snapshot", function()
-      return rw.panel_lines()[2]
+      return screen.panel_lines()[2]
     end)
     w:pr().checks = "SUCCESS"
     w:serve()
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("R")
     wait_eq("line 2 after R", "alice → main · ✓ checks · snapshot", function()
-      return rw.panel_lines()[2]
+      return screen.panel_lines()[2]
     end)
   end)
 
@@ -260,7 +262,7 @@ describe("panel header and sections", function()
     start({ checkout = {} })
     open_review()
     wait_eq("line 2", "alice → main · ✓ checks · checked out", function()
-      return rw.panel_lines()[2]
+      return screen.panel_lines()[2]
     end)
   end)
 
@@ -270,7 +272,7 @@ describe("panel header and sections", function()
     review("worktree")
     wait_eq("line 2", "alice → main · ✓ checks · checked out · private", function()
       -- the poll spans the reopening: no panel yet is "not yet", the read after it fails on the mismatch
-      return rw.panel() ~= nil and rw.panel_lines()[2] or nil
+      return screen.panel() ~= nil and screen.panel_lines()[2] or nil
     end, WAIT * 2)
   end)
 
@@ -278,19 +280,19 @@ describe("panel header and sections", function()
     start()
     open_review("142")
     wait_for("the Commits section", function()
-      return rw.section(rw.panel_lines(), "Commits") ~= nil
+      return screen.section(screen.panel_lines(), "Commits") ~= nil
     end)
-    local lines = rw.panel_lines()
+    local lines = screen.panel_lines()
     eq({ "#142 Refactor auth", "alice → main · ✓ checks · snapshot", "▸ Description" }, vim.list_slice(lines, 1, 3))
     local rows = {}
     for _, name in ipairs({ "Description", "Files", "Threads", "Pending", "Outdated", "Commits" }) do
-      rows[#rows + 1] = rw.section(lines, name) or -1
+      rows[#rows + 1] = screen.section(lines, name) or -1
     end
     local sorted = vim.deepcopy(rows)
     table.sort(sorted)
     eq(sorted, rows, "the sections Description, Files, Threads, Pending, Outdated, Commits in order")
     truthy(not vim.tbl_contains(rows, -1), "every section is present: " .. vim.inspect(lines))
-    eq(nil, rw.find(lines, "^⚠"), "no divergence line on a snapshot review")
+    eq(nil, screen.find(lines, "^⚠"), "no divergence line on a snapshot review")
   end)
 
   it("FR-031: the Files, Threads, Pending and Outdated sections collapse to their header and expand back", function()
@@ -303,15 +305,15 @@ describe("panel header and sections", function()
       { name = "Pending", header = "Pending  0 drafts", entries = 0 },
       { name = "Outdated", header = "Outdated  0", entries = 0 },
     }) do
-      rw.focus_panel("^" .. vim.pesc(s.header) .. "$")
+      screen.focus_panel("^" .. vim.pesc(s.header) .. "$")
       press("<CR>")
       wait_eq(s.name .. " collapsed", { "▸ " .. s.header }, function()
-        return rw.panel_block(s.name)
+        return screen.panel_block(s.name)
       end)
-      rw.focus_panel("^▸ " .. vim.pesc(s.header) .. "$")
+      screen.focus_panel("^▸ " .. vim.pesc(s.header) .. "$")
       press("<CR>")
       wait_for(s.name .. " expanded again", function()
-        local block = rw.panel_block(s.name)
+        local block = screen.panel_block(s.name)
         return block[1] == s.header and #block == 1 + s.entries
       end)
     end
@@ -323,7 +325,7 @@ describe("generated files", function()
     start()
     open_review("142")
     wait_eq("the Files section", FILES_GOLDEN, function()
-      return rw.panel_block("Files")
+      return screen.panel_block("Files")
     end)
   end)
 
@@ -331,19 +333,19 @@ describe("generated files", function()
     start()
     open_review("142")
     wait_eq("the Files section", FILES_GOLDEN, function()
-      return rw.panel_block("Files")
+      return screen.panel_block("Files")
     end)
-    rw.focus_panel("2 generated")
+    screen.focus_panel("2 generated")
     press("<CR>")
     wait_for("the generated files listed", function()
-      local lines = rw.panel_lines()
-      local schema, lock = rw.file(lines, "gen/schema.lua"), rw.file(lines, "package-lock.json")
+      local lines = screen.panel_lines()
+      local schema, lock = screen.file(lines, "gen/schema.lua"), screen.file(lines, "package-lock.json")
       return schema ~= nil and lock ~= nil and schema.text == "    M gen/schema.lua  +1 −1" and lock.text == "    M package-lock.json  +1 −1"
     end)
-    rw.focus_panel("generated")
+    screen.focus_panel("generated")
     press("<CR>")
     wait_eq("the Files section collapsed again", FILES_GOLDEN, function()
-      return rw.panel_block("Files")
+      return screen.panel_block("Files")
     end)
   end)
 end)
@@ -354,7 +356,7 @@ describe("inline file pane", function()
     open_review("142")
     local _, buf = open_file("src/auth.lua", HEAD)
     wait_for("the deleted lines above head line 32", function()
-      for _, v in ipairs(rw.virt_lines(buf)) do
+      for _, v in ipairs(screen.virt_lines(buf)) do
         local texts = vim.tbl_map(function(s)
           return (s:gsub("%s+$", ""))
         end, v.lines)
@@ -365,7 +367,7 @@ describe("inline file pane", function()
       end
       return false
     end)
-    eq(HEAD, rw.buf_lines(buf), "the buffer holds exactly the head's 62 lines")
+    eq(HEAD, screen.buf_lines(buf), "the buffer holds exactly the head's 62 lines")
   end)
 
   it("AS-025: added lines are highlighted", function()
@@ -373,10 +375,10 @@ describe("inline file pane", function()
     open_review("142")
     local _, buf = open_file("src/auth.lua", HEAD)
     wait_for("head lines 1, 2 and 47 highlighted as added", function()
-      return rw.line_highlighted(buf, 1, "DiffAdd") and rw.line_highlighted(buf, 2, "DiffAdd") and rw.line_highlighted(buf, 47, "DiffAdd")
+      return screen.line_highlighted(buf, 1, "DiffAdd") and screen.line_highlighted(buf, 2, "DiffAdd") and screen.line_highlighted(buf, 47, "DiffAdd")
     end)
-    eq(false, rw.line_highlighted(buf, 10, "DiffAdd"), "an unchanged line is not")
-    eq(false, rw.line_highlighted(buf, 40, "DiffAdd"), "an unchanged line is not")
+    eq(false, screen.line_highlighted(buf, 10, "DiffAdd"), "an unchanged line is not")
+    eq(false, screen.line_highlighted(buf, 40, "DiffAdd"), "an unchanged line is not")
   end)
 
   it("AS-025: changed words inside a line are highlighted", function()
@@ -385,7 +387,7 @@ describe("inline file pane", function()
     local _, buf = open_file("src/auth.lua", HEAD)
     -- `local secure = false` became `local secure = true`: only `true` (bytes 15-18) changed
     wait_eq("the word spans of head line 32", { { 15, 19 } }, function()
-      return rw.spans(buf, 32, "DiffText")
+      return screen.spans(buf, 32, "DiffText")
     end)
   end)
 
@@ -397,7 +399,7 @@ describe("inline file pane", function()
     local function folds()
       local out = {}
       for _, line in ipairs({ 1, 5, 6, 28, 29, 32, 35, 36, 43, 44, 47, 50, 51, 62 }) do
-        out[#out + 1] = ("%d:%s"):format(line, rw.foldclosed(win, line) == -1 and "open" or "folded")
+        out[#out + 1] = ("%d:%s"):format(line, screen.foldclosed(win, line) == -1 and "open" or "folded")
       end
       return out
     end
@@ -423,7 +425,7 @@ describe("inline file pane", function()
     start()
     open_review("142")
     local win = open_file("src/auth.lua", HEAD)
-    eq(2, #rw.windows(), "the panel and one pane")
+    eq(2, #screen.windows(), "the panel and one pane")
     eq(false, vim.wo[win].diff, "the pane is not a diff window")
   end)
 
@@ -431,26 +433,26 @@ describe("inline file pane", function()
     start()
     open_review("142")
     local win = open_file("src/auth.lua", HEAD)
-    rw.focus(win, 40)
+    screen.focus(win, 40)
     press("t")
     wait_for("the side-by-side diff", function()
-      local s = rw.split()
+      local s = screen.split()
       return s ~= nil and vim.wo[s.base].diff and vim.wo[s.head].diff
     end)
-    local s = assert(rw.split())
-    eq(rw.lines("base", "src/auth.lua"), rw.buf_lines(vim.api.nvim_win_get_buf(s.base)), "base on the left")
-    eq(HEAD, rw.buf_lines(vim.api.nvim_win_get_buf(s.head)), "head on the right")
+    local s = assert(screen.split())
+    eq(content.lines("base", "src/auth.lua"), screen.buf_lines(vim.api.nvim_win_get_buf(s.base)), "base on the left")
+    eq(HEAD, screen.buf_lines(vim.api.nvim_win_get_buf(s.head)), "head on the right")
     eq(40, vim.api.nvim_win_get_cursor(s.head)[1], "the cursor line carried over")
-    truthy(rw.foldclosed(s.head, 10) ~= -1, "an unchanged run stays folded")
-    eq(-1, rw.foldclosed(s.head, 32), "the change stays open")
+    truthy(screen.foldclosed(s.head, 10) ~= -1, "an unchanged run stays folded")
+    eq(-1, screen.foldclosed(s.head, 32), "the change stays open")
 
     vim.api.nvim_set_current_win(s.head)
     press("t")
     wait_for("the inline pane again", function()
-      return rw.split() == nil and #rw.windows() == 2
+      return screen.split() == nil and #screen.windows() == 2
     end)
-    local back = assert(rw.pane())
+    local back = assert(screen.pane())
     eq(40, vim.api.nvim_win_get_cursor(back)[1], "the cursor line carried back")
-    truthy(rw.foldclosed(back, 10) ~= -1, "the unchanged run is folded inline again")
+    truthy(screen.foldclosed(back, 10) ~= -1, "the unchanged run is folded inline again")
   end)
 end)

@@ -38,7 +38,8 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local ow = require("acceptance.support.overlay_world")
-local rw = require("acceptance.support.review_world")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 
 local AUTH = ow.AUTH
 local NOW = ow.T0 + 2 * 86400 + 3600 -- each fixture update is between 2 days 1 hour and 2 days 2 hours before this
@@ -229,7 +230,7 @@ local function serve_with_reviews(prs)
   local detail, threads = {}, {}
   for _, n in ipairs(prs) do
     local node = pr_node(n)
-    local body = rw.detail_body({
+    local body = github.detail_body({
       number = n,
       title = node.title,
       body = "",
@@ -246,7 +247,7 @@ local function serve_with_reviews(prs)
     })
     body.data.repository.pullRequest.url = node.url
     body.data.repository.pullRequest.updatedAt = node.updatedAt
-    local when = { [rw.NUMBER_VAR] = n }
+    local when = { [github.NUMBER_VAR] = n }
     detail[#detail + 1] = { stdout = body, when = when, repeats = true }
     local none = { totalCount = 0, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = {} }
     threads[#threads + 1] = { stdout = { data = { repository = { pullRequest = { reviewThreads = none } } } }, when = when, repeats = true }
@@ -255,10 +256,10 @@ local function serve_with_reviews(prs)
     responses = {
       [ow.OP.index] = { { stdout = ow.index(prs), repeats = true } },
       [ow.OP.viewer] = { { stdout = { data = { viewer = { login = ow.VIEWER } } }, repeats = true } },
-      [rw.OPS.detail] = detail,
-      [rw.OPS.threads] = threads,
+      [github.OPS.detail] = detail,
+      [github.OPS.threads] = threads,
       user = { { stdout = { login = ow.VIEWER }, repeats = true } },
-      [rw.OPS.commit_prs] = {
+      [github.OPS.commit_prs] = {
         { stdout = { data = { repository = { object = { associatedPullRequests = { nodes = {} } } } } }, repeats = true },
       },
     },
@@ -476,7 +477,7 @@ local function preview_float()
   return nil
 end
 
-local select_texts = rw.select_texts
+local select_texts = screen.select_texts
 
 ---The preview float's sections: each heading line "<i>. #<n> …" with the lines under it.
 ---@param lines string[]
@@ -625,16 +626,16 @@ describe("overlay peek float", function()
     keys("o")
     local header = ("#%d %s"):format(other, pr_node(other).title)
     wait_until("the review panel of #" .. other, function()
-      return rw.panel() ~= nil and rw.panel_lines()[1] == header
+      return screen.panel() ~= nil and screen.panel_lines()[1] == header
     end, REVIEW_WAIT_MS, function()
-      return rw.panel() and rw.panel_lines()
+      return screen.panel() and screen.panel_lines()
     end)
     eq(2, #vim.api.nvim_list_tabpages(), "the review opens in its own tab")
     local win = wait_until(AUTH .. " at line 41 in the review's file pane", function()
-      local w, b = rw.pane()
+      local w, b = screen.pane()
       return w ~= nil and vim.endswith(vim.api.nvim_buf_get_name(b), "/" .. AUTH) and vim.api.nvim_win_get_cursor(w)[1] == 41 and w
     end, REVIEW_WAIT_MS, function()
-      local w, b = rw.pane()
+      local w, b = screen.pane()
       return w and { name = vim.api.nvim_buf_get_name(b), cursor = vim.api.nvim_win_get_cursor(w) }
     end)
     local buf = vim.api.nvim_win_get_buf(win)

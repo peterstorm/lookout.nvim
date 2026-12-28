@@ -512,12 +512,15 @@ end)
 -- item store_parse dropped becomes one line of the Session's log (`store <file> dropped <section> <id>:
 -- <reason>`), read here through health_deps().session_for, as :Lookout log reads it.
 
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local gh = require("support.gh")
 
 local AUTH = "src/auth.lua"
-local AUTH_HEAD = rw.lines("head", AUTH)
+local AUTH_HEAD = content.lines("head", AUTH)
 local SUBMIT_OP = "LookoutAddPullRequestReview"
 local MY_REVIEWS_OP = "LookoutMyReviews"
 local SUBMIT_FIXTURE = "graphql/submit/my_reviews.json"
@@ -580,7 +583,7 @@ end
 ---The composer float a key opened (it holds the cursor).
 local function composer()
   await(function()
-    return rw.in_float() and cw.editing() ~= nil
+    return screen.in_float() and cw.editing() ~= nil
   end, nil, "the composer float")
 end
 
@@ -591,22 +594,22 @@ end
 
 ---`c` on a line of the pane's file, `text` typed, :w, the composer closed.
 local function comment_at(line, text)
-  rw.focus(assert(rw.pane(), "no file pane"), line)
+  screen.focus(assert(screen.pane(), "no file pane"), line)
   driver.press("c")
   composer()
   type_text(text)
   vim.api.nvim_cmd({ cmd = "write" }, {})
-  if rw.in_float() then
+  if screen.in_float() then
     vim.api.nvim_cmd({ cmd = "close" }, {})
   end
 end
 
 ---`c` on a line holding a draft or note, which the composer resumes; `:q!` discards it.
 local function discard_at(line, text)
-  rw.focus(assert(rw.pane(), "no file pane"), line)
+  screen.focus(assert(screen.pane(), "no file pane"), line)
   driver.press("c")
   composer()
-  eq({ text }, rw.buf_lines(vim.api.nvim_get_current_buf()), "the composer resumed " .. text)
+  eq({ text }, screen.buf_lines(vim.api.nvim_get_current_buf()), "the composer resumed " .. text)
   vim.api.nvim_cmd({ cmd = "quit", bang = true }, {})
 end
 
@@ -614,16 +617,16 @@ end
 local function open_review(arg)
   vim.api.nvim_cmd({ cmd = "Review", args = { arg } }, {})
   await(function()
-    return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
+    return screen.panel() ~= nil and screen.section(screen.panel_lines(), "Files") ~= nil
   end, nil, "the review panel of " .. arg)
 end
 
 ---<CR> on a file's panel line; waits until the pane shows it.
 local function open_file(path)
-  rw.focus_file(path)
+  screen.focus_file(path)
   driver.press("<CR>")
   await(function()
-    local _, buf = rw.pane()
+    local _, buf = screen.pane()
     return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
   end, nil, "the pane to show " .. path)
 end
@@ -654,10 +657,10 @@ local function submit_editor()
   local editor, summary
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local buf = vim.api.nvim_win_get_buf(win)
-    if rw.is_safe(buf) then
+    if screen.is_safe(buf) then
       if vim.bo[buf].buftype == "acwrite" then
         editor = editor or win
-      elseif rw.find(rw.buf_lines(buf), "^Event: ") then
+      elseif screen.find(screen.buf_lines(buf), "^Event: ") then
         summary = win
       end
     end
@@ -667,7 +670,7 @@ end
 
 ---`s` in the panel, a body typed into the submit view, <C-s>.
 local function submit()
-  rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+  screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
   driver.press("s")
   await(submit_editor, nil, "the submit view")
   vim.api.nvim_set_current_win(assert(submit_editor()))
@@ -687,9 +690,9 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
     cw.serve(w, { reply = "locked", review = { responses = submissions() } })
     w:enter()
     require("lookout").setup(w:setup_opts())
-    open_review(tostring(rw.PR))
+    open_review(tostring(content.PR))
     open_file(AUTH)
-    eq(AUTH_HEAD, rw.buf_lines(select(2, rw.pane())), "the pane shows #142's head of " .. AUTH)
+    eq(AUTH_HEAD, screen.buf_lines(select(2, screen.pane())), "the pane shows #142's head of " .. AUTH)
     comment_at(45, "seed draft")
     await(function()
       return #cw.review_files(w) == 1 and cw.draft(w, "seed draft") ~= nil
@@ -728,7 +731,7 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
       {
         what = "a reply GitHub refuses (put_refused)",
         act = function()
-          rw.focus_panel("should this be httpOnly%?$")
+          screen.focus_panel("should this be httpOnly%?$")
           driver.press("<CR>")
           await(function()
             return cw.editing() ~= nil
@@ -759,7 +762,7 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
           vim.api.nvim_set_current_win(reply_win)
           driver.press("q") -- the thread view closes
           await(function()
-            return cw.editing() == nil and not rw.in_float()
+            return cw.editing() == nil and not screen.in_float()
           end, nil, "the thread view closed")
           submit()
         end,
@@ -831,7 +834,7 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
     cw.serve(w, {})
     w:enter()
     require("lookout").setup(w:setup_opts())
-    open_review(tostring(rw.PR))
+    open_review(tostring(content.PR))
     open_file(AUTH)
     comment_at(45, "seed draft")
     await(function()
@@ -867,13 +870,13 @@ local UTIL = "src/util.lua"
 ---@return review_world.World, string[]
 local function history_world(n)
   local w = rw.new()
-  local lines = rw.lines("base", UTIL)
+  local lines = content.lines("base", UTIL)
   local shas = {}
   for i = 1, n do
     lines[i] = ("local t%d = %d0"):format(i, i)
-    shas[i] = w.repo:commit({ [UTIL] = rw.text(lines) }, "util " .. i)
+    shas[i] = w.repo:commit({ [UTIL] = content.text(lines) }, "util " .. i)
   end
-  w:serve({ responses = { [rw.OPS.commit_prs] = { { stdout = fixture(COMMIT_PRS_FIXTURE), repeats = true } } } })
+  w:serve({ responses = { [github.OPS.commit_prs] = { { stdout = fixture(COMMIT_PRS_FIXTURE), repeats = true } } } })
   w:enter()
   require("lookout").setup(w:setup_opts())
   return w, shas
@@ -894,7 +897,7 @@ end
 ---The blame float naming #120 (in its title), or nil.
 ---@return integer? win
 local function blame_float()
-  for _, f in ipairs(rw.floats()) do
+  for _, f in ipairs(screen.floats()) do
     if f.safe and cw.title(f.win):find("#120", 1, true) then
       return f.win
     end
@@ -909,7 +912,7 @@ local function close_blame()
   vim.api.nvim_set_current_win(assert(blame_float()))
   driver.press("q")
   await(function()
-    return #rw.floats() == 0
+    return #screen.floats() == 0
   end, nil, "the blame float closed")
 end
 
@@ -956,10 +959,10 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     eq({}, tmp_files(file), "no .tmp left")
 
     replaced = watch_replaced(file)
-    local lookups = gh.count(rw.OPS.commit_prs)
+    local lookups = gh.count(github.OPS.commit_prs)
     blame(w, 1)
     driver.settle(200)
-    eq(lookups, gh.count(rw.OPS.commit_prs), "a cached commit asks GitHub nothing")
+    eq(lookups, gh.count(github.OPS.commit_prs), "a cached commit asks GitHub nothing")
     eq(false, replaced(), "a cached commit writes nothing")
   end)
 
@@ -978,7 +981,7 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     local early = false
     press_blame(w, 1)
     await(function()
-      return gh.count(rw.OPS.commit_prs) >= 1
+      return gh.count(github.OPS.commit_prs) >= 1
     end, nil, "the commit's PR lookup")
     vim.wait(HOLD_MS, function()
       early = early or cache_entries(file)[shas[1]] ~= nil

@@ -17,7 +17,7 @@
 --                    (checkout, threads, before, serve, setup). comments_spec/store_spec/
 --                    comments_wiring start: start({ comments = true, serve = ... }) (comments_world's
 --                    world and serve); store_spec's setup(w, at) is start({ comments = true,
---                    setup = { repos = { [at] = rw.SLUG } } }). history_wiring start(setup) is
+--                    setup = { repos = { [at] = content.SLUG } } }). history_wiring start(setup) is
 --                    start({ setup = setup }). target_spec start(o): o.serve(w) is accepted as is (a
 --                    function of the world), and o.deps maps to `deps` plus a `before_setup` hook for
 --                    its telescope configuration. history_spec's and submit_spec's starts build their own
@@ -39,8 +39,8 @@
 --                    every `open_file` copy: focuses the panel row, presses the open key, waits for the
 --                    pane to show `path` (and `lines` when given), answers win, buf. `lines` is a list
 --                    of the lines expected, or a revision name of review_world ("base", "c1", "head")
---                    read through rw.lines(rev, path). opts.key is setup_health's open_lhs (default "<CR>");
---                    opts.ms its 2 * WAIT; opts.focus(path) replaces rw.focus_file (integrations'
+--                    read through content.lines(rev, path). opts.key is setup_health's open_lhs (default "<CR>");
+--                    opts.ms its 2 * WAIT; opts.focus(path) replaces screen.focus_file (integrations'
 --                    panel_row focus, history's focus_path). target_spec's open_file answered only the
 --                    buffer: `local _, buf = rd.open_file(path)`. The copies that answered nothing
 --                    (submit, store_writes) ignore the answers.
@@ -68,6 +68,8 @@
 
 local driver = require("support.driver")
 local world = require("support.world")
+local content = require("acceptance.support.review_content")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 
 local M = {}
@@ -77,7 +79,7 @@ M.WAIT_MS = driver.WAIT_MS
 M.press, M.review, M.wait_for, M.wait_eq, M.settle = driver.press, driver.review, driver.wait_for, driver.wait_eq, driver.settle
 
 ---The panel title of review_world's PR.
-M.TITLE = ("#%d Refactor auth"):format(rw.PR)
+M.TITLE = ("#%d Refactor auth"):format(content.PR)
 
 ---@class review_driver.StartOpts
 ---@field comments boolean?                    comments_world's world and serve (threads, replies, store)
@@ -135,18 +137,18 @@ end
 ---@return boolean
 function M.panel_ready(opts)
   opts = opts or {}
-  if rw.panel() == nil then
+  if screen.panel() == nil then
     return false -- polled from right after `:Review`, before the tab exists
   end
-  local lines = rw.panel_lines()
+  local lines = screen.panel_lines()
   local title = opts.title == nil and M.TITLE or opts.title
   if title and lines[1] ~= title then
     return false
   end
   if opts.file then
-    return rw.file(lines, opts.file) ~= nil
+    return screen.file(lines, opts.file) ~= nil
   end
-  return rw.section(lines, "Files") ~= nil
+  return screen.section(lines, "Files") ~= nil
 end
 
 ---Runs `:Review ...` and waits (2 * WAIT_MS) for the panel; answers the review's tabpage.
@@ -154,8 +156,8 @@ end
 ---@return integer tab
 function M.open_review(...)
   driver.review(...)
-  driver.wait_for(("the review panel of #%d"):format(rw.PR), M.panel_ready, 2 * driver.WAIT_MS, function()
-    return rw.panel() and rw.panel_lines() or "no review panel"
+  driver.wait_for(("the review panel of #%d"):format(content.PR), M.panel_ready, 2 * driver.WAIT_MS, function()
+    return screen.panel() and screen.panel_lines() or "no review panel"
   end)
   return vim.api.nvim_get_current_tabpage()
 end
@@ -165,22 +167,22 @@ end
 ---@return string[]?
 local function expected_lines(path, lines)
   if type(lines) == "string" then
-    return (assert(rw.lines(lines, path), ("%s has no %s"):format(lines, path)))
+    return (assert(content.lines(lines, path), ("%s has no %s"):format(lines, path)))
   end
   return lines
 end
 
 ---Whether the pane shows `path` (its buffer named …/path), and exactly `lines` when given (a list, or a
----revision name read through rw.lines(rev, path)).
+---revision name read through content.lines(rev, path)).
 ---@param path string
 ---@param lines string[]|string|nil
 ---@return boolean
 function M.pane_shows(path, lines)
   local want = expected_lines(path, lines)
-  local _, buf = rw.pane()
+  local _, buf = screen.pane()
   return buf ~= nil
     and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
-    and (want == nil or vim.deep_equal(want, rw.buf_lines(buf)))
+    and (want == nil or vim.deep_equal(want, screen.buf_lines(buf)))
 end
 
 ---Waits (default WAIT_MS) for the pane to show `path` (and `lines`); answers its window and buffer.
@@ -193,17 +195,17 @@ function M.wait_pane(path, lines, ms)
   driver.wait_for("the pane to show " .. path, function()
     return M.pane_shows(path, lines)
   end, ms, function()
-    local _, buf = rw.pane()
-    return buf and { name = vim.api.nvim_buf_get_name(buf), lines = rw.buf_lines(buf) } or "no pane"
+    local _, buf = screen.pane()
+    return buf and { name = vim.api.nvim_buf_get_name(buf), lines = screen.buf_lines(buf) } or "no pane"
   end)
-  local win, buf = rw.pane()
+  local win, buf = screen.pane()
   return assert(win), assert(buf)
 end
 
 ---@class review_driver.OpenFileOpts
 ---@field key string?                      the open key (default "<CR>")
 ---@field ms integer?                      the wait (default WAIT_MS)
----@field focus fun(path: string)?         puts the panel cursor on `path`'s row (default rw.focus_file)
+---@field focus fun(path: string)?         puts the panel cursor on `path`'s row (default screen.focus_file)
 
 ---Opens `path` from the panel (focus its row, press the open key) and waits for the pane to show it
 ---(and `lines`); answers the pane's window and buffer.
@@ -214,7 +216,7 @@ end
 ---@return integer buf
 function M.open_file(path, lines, opts)
   opts = opts or {}
-  local focus = opts.focus or rw.focus_file
+  local focus = opts.focus or screen.focus_file
   focus(path)
   driver.press(opts.key or "<CR>")
   return M.wait_pane(path, lines, opts.ms)
@@ -222,10 +224,10 @@ end
 
 ---Unfolds the panel's commit list (the Commits section starts folded) and waits for review_world's commits.
 function M.expand_commits()
-  rw.focus_panel("^▸ Commits")
+  screen.focus_panel("^▸ Commits")
   driver.press("<CR>")
   driver.wait_for("the commit list", function()
-    return rw.find(rw.panel_lines(), "Harden session cookie", 1) ~= nil
+    return screen.find(screen.panel_lines(), "Harden session cookie", 1) ~= nil
   end)
 end
 
@@ -236,7 +238,7 @@ end
 function M.composer()
   local editing = require("acceptance.support.comments_world").editing
   driver.wait_for("the composer float", function()
-    return rw.in_float() and editing() ~= nil
+    return screen.in_float() and editing() ~= nil
   end)
   local win = vim.api.nvim_get_current_win()
   return win, vim.api.nvim_win_get_buf(win)
@@ -264,7 +266,7 @@ end
 
 ---Closes the current window when it is a lookout float (a composer that stayed open).
 function M.close_composer()
-  if rw.in_float() then
+  if screen.in_float() then
     vim.api.nvim_cmd({ cmd = "close" }, {})
   end
 end
@@ -278,7 +280,7 @@ end
 ---Types `text` into the composer float the last key opened, writes it and closes it.
 ---@param text string
 function M.compose(text)
-  driver.wait_for("the composer float", rw.in_float)
+  driver.wait_for("the composer float", screen.in_float)
   M.type_text(text)
   M.save()
 end
@@ -295,7 +297,7 @@ end
 ---@return number at_ms
 function M.draft_at(line, text, opts)
   opts = opts or {}
-  rw.focus(assert((rw.pane()), "no file pane"), line)
+  screen.focus(assert((screen.pane()), "no file pane"), line)
   if opts.last then
     vim.cmd("normal! zR") -- the unchanged runs' folds (FR-033) open, so each j moves one line
     driver.press("V" .. ("j"):rep(opts.last - line) .. "c")

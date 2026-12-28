@@ -7,14 +7,15 @@
 --
 --   local sv = require("acceptance.support.submit_view")
 --   local tab = sv.open_review()
---   sv.open_file("src/auth.lua", rw.lines("head", "src/auth.lua"))
+--   sv.open_file("src/auth.lua", content.lines("head", "src/auth.lua"))
 --   sv.draft_at({ line = 32, body = "draft at 32" })
 --   local view = sv.open_submit(); sv.type_body(view, "Overall"); sv.confirm(view)
 --
 -- The submit view's surface is declared in lua/lookout/types/submit.lua ("On screen: the submit view").
 
 local driver = require("support.driver")
-local rw = require("acceptance.support.review_world")
+local content = require("acceptance.support.review_content")
+local screen = require("acceptance.support.review_screen")
 local rd = require("acceptance.support.review_driver")
 
 local M = {}
@@ -25,7 +26,7 @@ local M = {}
 ---PR) and answers the review's tab.
 ---@return integer tab
 function M.open_review()
-  driver.review(tostring(rw.PR))
+  driver.review(tostring(content.PR))
   driver.wait_for("the review panel of #142", function()
     return rd.panel_ready({ title = false })
   end)
@@ -49,11 +50,11 @@ end
 ---@param tab integer?
 ---@return string[]?
 function M.pending(tab)
-  if rw.panel(tab) == nil then
+  if screen.panel(tab) == nil then
     return nil
   end
-  local lines = rw.panel_lines(tab)
-  local first = rw.section(lines, "Pending")
+  local lines = screen.panel_lines(tab)
+  local first = screen.section(lines, "Pending")
   if first == nil then
     return nil
   end
@@ -84,7 +85,7 @@ end
 
 ---Focuses the panel's first line and presses `s`.
 function M.press_s()
-  rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+  screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
   driver.press("s")
 end
 
@@ -100,10 +101,10 @@ function M.submit_view()
   local summary, editor
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local buf = vim.api.nvim_win_get_buf(win)
-    if rw.is_safe(buf) then
+    if screen.is_safe(buf) then
       if vim.bo[buf].buftype == "acwrite" then
         editor = editor or { win = win, buf = buf }
-      elseif vim.api.nvim_win_get_config(win).relative ~= "" and rw.find(rw.buf_lines(buf), "^Event: ") then
+      elseif vim.api.nvim_win_get_config(win).relative ~= "" and screen.find(screen.buf_lines(buf), "^Event: ") then
         summary = summary or { win = win, buf = buf }
       end
     end
@@ -122,8 +123,8 @@ end
 ---@param view submit.View
 ---@return { labels: string[], chosen: string? }
 function M.events_of(view)
-  local lines = rw.buf_lines(view.summary.buf)
-  local line = lines[assert(rw.find(lines, "^Event: "), "no Event: line")]
+  local lines = screen.buf_lines(view.summary.buf)
+  local line = lines[assert(screen.find(lines, "^Event: "), "no Event: line")]
   local out = { labels = {} }
   for part in vim.gsplit(line:sub(#"Event: " + 1), "  ", { plain = true }) do
     local chosen = part:match("^%[(.+)%]$")
@@ -138,7 +139,7 @@ end
 ---@param name string
 ---@return { count: integer, entries: string[], quoted: string[] }?
 function M.section(view, name)
-  local lines = rw.buf_lines(view.summary.buf)
+  local lines = screen.buf_lines(view.summary.buf)
   for i, line in ipairs(lines) do
     local n = line:match("^" .. vim.pesc(name) .. "  (%d+)$")
     if n then

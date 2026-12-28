@@ -815,6 +815,8 @@ local function update_ref_args(argv)
 end
 
 describe("sibling: orchestrator/history.lua, through setup", function()
+  local content = require("acceptance.support.review_content")
+  local screen = require("acceptance.support.review_screen")
   local rw = require("acceptance.support.review_world")
   local WAIT = 2 * world.WAIT_MS
   local LAST_LOOK = "refs/lookout/last-look/main"
@@ -827,7 +829,7 @@ describe("sibling: orchestrator/history.lua, through setup", function()
   local function wait_catch_up(from, to)
     local header = ("main · %s..%s"):format(rw.short(from), rw.short(to))
     await(function()
-      return rw.panel() ~= nil and rw.find(rw.panel_lines(), vim.pesc(header)) ~= nil
+      return screen.panel() ~= nil and screen.find(screen.panel_lines(), vim.pesc(header)) ~= nil
     end, WAIT, "the catch-up panel showing " .. header)
   end
 
@@ -845,9 +847,9 @@ describe("sibling: orchestrator/history.lua, through setup", function()
     local r = w.repo
     local base = r:rev("main")
     local function tuned(rel, tag)
-      return { [rel] = rw.text(vim.tbl_map(function(l)
+      return { [rel] = content.text(vim.tbl_map(function(l)
         return l .. " -- " .. tag
-      end, rw.lines("base", rel))) }
+      end, content.lines("base", rel))) }
     end
     local d1 = r:commit(tuned("src/user.lua", "d1"), "Tune user")
     w:serve()
@@ -888,17 +890,17 @@ describe("sibling: orchestrator/history.lua, through setup", function()
           if #rec.specs ~= seen then
             seen, quiet_since = #rec.specs, vim.uv.now()
           end
-          return refs(r)[rw.REFS.pr(rw.PR)] ~= nil and vim.uv.now() - quiet_since >= QUIET_MS
+          return refs(r)[rw.REFS.pr(content.PR)] ~= nil and vim.uv.now() - quiet_since >= QUIET_MS
         end, 3 * WAIT, "the Session's first index to settle")
       end)
       eq({ "fetch" }, writes(p.ops), "the index's sync of #142's head")
-      eq({ rw.REFS.pr(rw.PR) }, p.changed)
+      eq({ rw.REFS.pr(content.PR) }, p.changed)
 
       p = phase("blame", function()
         vim.api.nvim_win_set_cursor(0, { 3, 0 })
         press("<leader>rb")
         await(function()
-          return vim.iter(rw.floats()):any(function(f)
+          return vim.iter(screen.floats()):any(function(f)
             return vim.startswith(win_title(f.win), rw.short(base))
           end)
         end, WAIT, "the blame float naming " .. rw.short(base))
@@ -925,7 +927,7 @@ describe("sibling: orchestrator/history.lua, through setup", function()
       eq({ LAST_LOOK }, p.changed)
       eq(d1, refs(r)[LAST_LOOK])
 
-      rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+      screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
       press("q")
       await(function()
         return #vim.api.nvim_list_tabpages() == 1
@@ -941,7 +943,7 @@ describe("sibling: orchestrator/history.lua, through setup", function()
       eq({}, p.changed, "the catch-up changed a ref")
 
       p = phase("D", function()
-        rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+        screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
         press("D")
         wait_notified(vim.log.levels.INFO, "caught up on main at " .. rw.short(d2))
       end)
@@ -958,7 +960,7 @@ describe("sibling: orchestrator/history.lua, through setup", function()
         end
       end
       p = phase("D, the point moved meanwhile", function()
-        rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+        screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
         press("D")
         wait_notified(vim.log.levels.WARN, "the last look at main moved meanwhile (now " .. rw.short(base))
       end)

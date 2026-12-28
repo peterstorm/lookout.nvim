@@ -40,6 +40,9 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
 
@@ -48,20 +51,20 @@ local DAY = 86400
 local BASE_TIME = 1765411200 -- 2025-12-11T00:00:00Z
 local T120 = BASE_TIME + 2 * 3600 -- #120 merged (tests/fixtures/graphql/history/commit_prs.json's mergedAt)
 local T121 = BASE_TIME + 3 * 3600
-local OID_VAR = rw.COMMIT_VAR
+local OID_VAR = github.COMMIT_VAR
 local COMMIT_PRS_FIXTURE = "graphql/history/commit_prs.json"
 local BRANCH = "feature/notes" -- the branch without a PR
-local REVIEWED = rw.REFS.reviewed(rw.PR)
+local REVIEWED = rw.REFS.reviewed(content.PR)
 local OPS = {
   reply = "LookoutAddPullRequestReviewThreadReply",
   submit = "LookoutAddPullRequestReview",
   my_reviews = "LookoutMyReviews",
 }
-local iso, texts = rw.iso, rw.texts
+local iso, texts = github.iso, content.texts
 
 -- Content (pure) -------------------------------------------------------------------------------------------
 
-local numbered = rw.numbered
+local numbered = content.numbered
 
 local USER_120 = numbered("u", 20, { [3] = 'local u3 = "login"', [7] = 'local u7 = "form"' })
 local UTIL_121 = numbered("t", 10, { [4] = "local t4 = 44" })
@@ -99,7 +102,7 @@ local function find_plain(lines, needle)
 end
 
 local function panel_has(needle)
-  return rw.panel() ~= nil and find_plain(rw.panel_lines(), needle) ~= nil
+  return screen.panel() ~= nil and find_plain(screen.panel_lines(), needle) ~= nil
 end
 
 ---Waits for the current tab's panel to hold `needle` (polled from before the tab exists).
@@ -110,7 +113,7 @@ local function wait_panel(needle)
 end
 
 local function panel_text()
-  return rw.panel() and table.concat(rw.panel_lines(), "\n") or ""
+  return screen.panel() and table.concat(screen.panel_lines(), "\n") or ""
 end
 
 ---A panel file line at any indentation: `<mark> <change> <path>` (mark ✓, • or a space).
@@ -147,7 +150,7 @@ end
 ---The distinct paths of the panel's file lines, sorted (none while the tab has no panel).
 local function listed(lines)
   local seen, out = {}, {}
-  for _, line in ipairs(lines or (rw.panel() and rw.panel_lines()) or {}) do
+  for _, line in ipairs(lines or (screen.panel() and screen.panel_lines()) or {}) do
     local f = file_line(line)
     if f and not seen[f.path] then
       seen[f.path] = true
@@ -159,10 +162,10 @@ local function listed(lines)
 end
 
 local function status_of(path)
-  if rw.panel() == nil then
+  if screen.panel() == nil then
     return nil
   end
-  local lines = rw.panel_lines()
+  local lines = screen.panel_lines()
   local row = path_row(lines, path)
   return row and file_line(lines[row]).status
 end
@@ -194,7 +197,7 @@ end
 
 ---The first lookout float whose title or lines hold `needle`.
 local function float_showing(needle)
-  for _, f in ipairs(rw.floats()) do
+  for _, f in ipairs(screen.floats()) do
     if f.safe and float_text(f):find(needle, 1, true) then
       return f
     end
@@ -211,7 +214,7 @@ end
 
 local function all_floats_text()
   local parts = {}
-  for _, f in ipairs(rw.floats()) do
+  for _, f in ipairs(screen.floats()) do
     parts[#parts + 1] = float_text(f)
   end
   return table.concat(parts, "\n")
@@ -219,7 +222,7 @@ end
 
 ---Closes every float of the current tab (a user's <Esc> or q), leaving the cursor in a normal window.
 local function close_floats()
-  for _, f in ipairs(rw.floats()) do
+  for _, f in ipairs(screen.floats()) do
     pcall(vim.api.nvim_win_close, f.win, true)
   end
 end
@@ -229,7 +232,7 @@ end
 local function editor_win()
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local buf = vim.api.nvim_win_get_buf(win)
-    if rw.is_safe(buf) and vim.bo[buf].buftype == "acwrite" then
+    if screen.is_safe(buf) and vim.bo[buf].buftype == "acwrite" then
       return win
     end
   end
@@ -259,17 +262,17 @@ end
 ---How many logged gh calls named a GraphQL mutation lookout posts to GitHub.
 local function mutations()
   local n = 0
-  for _, op in ipairs(rw.MUTATIONS) do
+  for _, op in ipairs(github.MUTATIONS) do
     n = n + gh.count(op)
   end
   return n
 end
 
 local function commit_prs_calls()
-  return gh.count(rw.OPS.commit_prs)
+  return gh.count(github.OPS.commit_prs)
 end
 
-local select_texts = rw.select_texts
+local select_texts = screen.select_texts
 
 -- The world ---------------------------------------------------------------------------------------------------
 
@@ -357,15 +360,15 @@ local function commit_prs_answers(w, h)
       commits[#commits + 1] = { oid = oid, body = fixture(COMMIT_PRS_FIXTURE) }
     end
     for _, oid in ipairs({ h.x121, h.m121 }) do
-      commits[#commits + 1] = { oid = oid, nodes = { rw.commit_pr_node(w:pr(121)) } }
+      commits[#commits + 1] = { oid = oid, nodes = { github.commit_pr_node(w:pr(121)) } }
     end
   end
-  return rw.commit_prs_answers(commits)
+  return github.commit_prs_answers(commits)
 end
 
 ---GitHub's answers to the review-work mutations on #142 (reply, submission) and my-reviews reads.
 local function mutation_answers()
-  local url = rw.URL .. "/pull/" .. rw.PR
+  local url = content.URL .. "/pull/" .. content.PR
   return {
     [OPS.reply] = {
       {
@@ -376,7 +379,7 @@ local function mutation_answers()
                 id = "PRRC_9001",
                 databaseId = 9001,
                 body = "Fixed, thanks.",
-                author = { login = rw.VIEWER },
+                author = { login = content.VIEWER },
                 createdAt = iso(BASE_TIME + 7200),
                 url = url .. "#discussion_r9001",
               },
@@ -412,7 +415,7 @@ Case.__index = Case
 ---Points the stand-in gh at the model as it is now (a fresh call log).
 function Case:serve()
   local responses = mutation_answers()
-  responses[rw.OPS.commit_prs] = commit_prs_answers(self.w, self.h)
+  responses[github.OPS.commit_prs] = commit_prs_answers(self.w, self.h)
   self.w:serve({ responses = vim.tbl_extend("force", responses, self.extra) })
 end
 
@@ -483,21 +486,21 @@ local function open_pr(c, n)
   review(tostring(pr.number))
   local first = ("#%d %s"):format(pr.number, pr.title)
   wait_for("the review panel of #" .. pr.number, function()
-    if rw.panel() == nil then
+    if screen.panel() == nil then
       return false
     end
-    local lines = rw.panel_lines()
-    return lines[1] == first and rw.section(lines, "Files") ~= nil
+    local lines = screen.panel_lines()
+    return lines[1] == first and screen.section(lines, "Files") ~= nil
   end)
 end
 
 local function focus_path(path)
-  local win = assert(rw.panel(), "no review panel in the current tab")
-  local row = path_row(rw.panel_lines(), path)
+  local win = assert(screen.panel(), "no review panel in the current tab")
+  local row = path_row(screen.panel_lines(), path)
   if row == nil then
     error(("the panel lists no %s:\n%s"):format(path, panel_text()), 2)
   end
-  rw.focus(win, row)
+  screen.focus(win, row)
 end
 
 ---<CR> on a file's panel line; waits for the pane to show it. Returns the pane's window and buffer.
@@ -516,7 +519,7 @@ end
 
 ---A local note through the comment key on a line of the pane.
 local function note(win, line, text, key)
-  rw.focus(win, line)
+  screen.focus(win, line)
   press(key or "c")
   compose(text)
 end
@@ -528,7 +531,7 @@ local function copy_notes(expect)
   local deadline = vim.uv.hrtime() / 1e6 + WAIT
   repeat
     vim.fn.setreg('"', "")
-    rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+    screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
     press("y")
     vim.wait(expect and 150 or 300, function()
       return expect ~= nil and vim.fn.getreg('"') ~= ""
@@ -539,7 +542,7 @@ local function copy_notes(expect)
 end
 
 local function close_tab()
-  rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+  screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
   press("q")
   wait_for("the review tab closed", function()
     return #vim.api.nvim_list_tabpages() == 1
@@ -548,10 +551,10 @@ end
 
 ---Pushes three commits on #142 (src/util.lua twice, src/token.lua once) and re-serves the stand-in.
 local function push_three(c)
-  local util = rw.lines("head", "src/util.lua")
+  local util = content.lines("head", "src/util.lua")
   util[3] = "local t3 = 33"
   c.w:push({ ["src/util.lua"] = util }, "Tune util")
-  local token = rw.lines("head", "src/token.lua")
+  local token = content.lines("head", "src/token.lua")
   token[1] = "local k1 = 100"
   c.w:push({ ["src/token.lua"] = token }, "Tune token")
   util[9] = "local t9 = 99"
@@ -561,7 +564,7 @@ end
 local SINCE_3 = "^↻ 3 commits since your last look %[i%]$"
 
 local function has_line(pattern)
-  return rw.panel() ~= nil and rw.find(rw.panel_lines(), pattern) ~= nil
+  return screen.panel() ~= nil and screen.find(screen.panel_lines(), pattern) ~= nil
 end
 
 ---After review work at #142's head `head`: the ref is that head; three pushes later, a new session's
@@ -576,7 +579,7 @@ local function assert_recorded(c, head)
   wait_for("the ↻ line", function()
     return has_line(SINCE_3)
   end)
-  rw.focus(assert(rw.panel()), 1)
+  screen.focus(assert(screen.panel()), 1)
   press("i")
   wait_eq("the interdiff's files", { "src/token.lua", "src/util.lua" }, listed)
 end
@@ -591,7 +594,7 @@ describe("blame to PR", function()
     truthy(float_text(f):find("Add login form", 1, true), "the float names #120's title:\n" .. float_text(f))
     open_from(f)
     wait_for("the review of #120", function()
-      return rw.panel() ~= nil and rw.panel_lines()[1] == "#120 Add login form"
+      return screen.panel() ~= nil and screen.panel_lines()[1] == "#120 Add login form"
     end)
     wait_panel("merged by bob")
     eq({ "src/user.lua" }, listed(), "#120's files")
@@ -603,7 +606,7 @@ describe("blame to PR", function()
     local f = wait_float("#120")
     eq(nil, float_text(f):find("#125", 1, true), "not the backport into release/1.x:\n" .. float_text(f))
     local calls = vim.tbl_filter(function(call)
-      return call.operationName == rw.OPS.commit_prs
+      return call.operationName == github.OPS.commit_prs
     end, gh.calls())
     eq(1, #calls, "one commit→PR lookup")
     eq(c.h.x120, (calls[1].variables or {})[OID_VAR], "asked for the line's last commit")
@@ -643,7 +646,7 @@ describe("blame to PR", function()
     local c = start({ history = true })
     blame(c.w, "src/user.lua", 3)
     wait_float("#120")
-    c.extra[rw.OPS.commit_prs] = {
+    c.extra[github.OPS.commit_prs] = {
       { stdout = "", stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true },
     }
     c:session()
@@ -659,7 +662,7 @@ describe("blame to PR", function()
     local c = start({
       history = true,
       extra = {
-        [rw.OPS.commit_prs] = {
+        [github.OPS.commit_prs] = {
           { stdout = "", stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true },
         },
       },
@@ -675,10 +678,10 @@ describe("blame to PR", function()
     eq(vim.log.levels.ERROR, notes[1].level, "at ERROR")
     truthy(notes[1].msg:find("502", 1, true), "names GitHub's failure: " .. notes[1].msg)
     eq(1, commit_prs_calls(), "asked GitHub once, no retry")
-    eq({}, rw.floats(), "no answer float:\n" .. all_floats_text())
+    eq({}, screen.floats(), "no answer float:\n" .. all_floats_text())
     eq("", vim.v.errmsg, "no Lua error")
 
-    c.extra[rw.OPS.commit_prs] = nil
+    c.extra[github.OPS.commit_prs] = nil
     c:session()
     blame(c.w, "src/user.lua", 3)
     wait_float("#120")
@@ -711,7 +714,7 @@ describe("merged, closed and commit reviews", function()
     wait_panel("merged by bob · 3d ago")
     local _, buf = open_file("src/user.lua")
     eq(false, vim.bo[buf].modifiable, "a merged PR's file is read-only")
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("s")
     wait_float("Comment")
     local shown = all_floats_text()
@@ -734,7 +737,7 @@ describe("merged, closed and commit reviews", function()
   ---Closed, unmerged PR #130 by dave (src/util.lua line 5), closed by carol, with one open thread.
   local function with_closed(c)
     local w = c.w
-    local util = rw.lines("base", "src/util.lua")
+    local util = content.lines("base", "src/util.lua")
     util[5] = 'local t5 = "five"'
     local head = w.repo:pr_head(130, { files = texts({ ["src/util.lua"] = util }), message = "Rewrite util", branch = "legacy" })
     w.prs[130] = {
@@ -764,7 +767,7 @@ describe("merged, closed and commit reviews", function()
           author = "bob",
           body = "why drop the cache here?",
           database_id = 1301,
-          url = rw.URL .. "/pull/130#discussion_r1301",
+          url = content.URL .. "/pull/130#discussion_r1301",
         },
       },
     }
@@ -778,7 +781,7 @@ describe("merged, closed and commit reviews", function()
     wait_panel("why drop the cache here?") -- its thread is visible
     local _, buf = open_file("src/util.lua")
     eq(false, vim.bo[buf].modifiable, "a closed PR's file is read-only")
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("s")
     wait_float("Comment")
     local shown = all_floats_text()
@@ -801,17 +804,17 @@ describe("merged, closed and commit reviews", function()
     local c = start({ history = true })
     review(c.h.x121)
     wait_panel("Speed up util")
-    local lines = rw.panel_lines()
-    local files_row = rw.section(lines, "Files") or path_row(lines, "src/util.lua")
+    local lines = screen.panel_lines()
+    local files_row = screen.section(lines, "Files") or path_row(lines, "src/util.lua")
     local subject_row = find_plain(lines, "Speed up util")
     truthy(files_row and subject_row < files_row, "the subject is in the header, above the files:\n" .. panel_text())
     truthy(find_plain(lines, rw.short(c.h.x121)), "the header names the commit:\n" .. panel_text())
     eq({ "src/util.lua" }, listed(), "the commit's files")
     local _, buf = open_file("src/util.lua")
     wait_for("line 4 shown as added", function()
-      return rw.line_highlighted(buf, 4, "DiffAdd")
+      return screen.line_highlighted(buf, 4, "DiffAdd")
     end)
-    eq(false, rw.line_highlighted(buf, 3, "DiffAdd"), "an unchanged line is not")
+    eq(false, screen.line_highlighted(buf, 3, "DiffAdd"), "an unchanged line is not")
   end)
 
   it("AS-058: a comment in a direct-push commit review is a local note, and y copies it as markdown with path:line and the quoted code", function()
@@ -872,7 +875,7 @@ describe("catch-up", function()
     })
     review()
     wait_panel(range("main", c.h.m120, c.h.d1))
-    local lines = rw.panel_lines()
+    local lines = screen.panel_lines()
     truthy(group_holds(lines, "#121 Speed up util", "src/util.lua"), "#121's section holds its file:\n" .. panel_text())
     eq(nil, find_plain(lines, "#120 Add login form"), "#120 landed before the last look:\n" .. panel_text())
     eq({ "src/old.lua", "src/util.lua" }, listed(lines), "the range's files: #121's and the direct push's")
@@ -898,7 +901,7 @@ describe("catch-up", function()
     end), "#121's merge is offered:\n" .. table.concat(shown, "\n"))
     sel.choose(at120)
     wait_panel(range("main", c.h.base, c.h.d1))
-    local lines = rw.panel_lines()
+    local lines = screen.panel_lines()
     truthy(group_holds(lines, "#120 Add login form", "src/user.lua"), "#120's section:\n" .. panel_text())
     truthy(group_holds(lines, "#121 Speed up util", "src/util.lua"), "#121's section:\n" .. panel_text())
     eq(false, group_holds(lines, "#120 Add login form", "src/util.lua"), "#121's file is not under #120:\n" .. panel_text())
@@ -938,7 +941,7 @@ describe("catch-up", function()
     local c = start({ history = true })
     review("since", c.h.base)
     wait_panel(range("main", c.h.base, c.h.d1))
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("D")
     wait_eq("the last-look point", c.h.d1, function()
       return last_look(c.w, "main")
@@ -969,7 +972,7 @@ describe("catch-up", function()
     })
     review("since", c.h.m120)
     wait_panel(range("main", c.h.m120, c.h.d1))
-    local lines = rw.panel_lines()
+    local lines = screen.panel_lines()
     truthy(group_holds(lines, "#121 Speed up util", "src/util.lua"), "#121's section:\n" .. panel_text())
     eq({ "src/old.lua", "src/util.lua" }, listed(lines))
     eq(c.h.d1, last_look(c.w, "main"), "the stored point is unchanged")
@@ -1123,13 +1126,13 @@ describe("interdiff", function()
     close_tab()
     settle(300)
     eq("", ref_at(c.w, REVIEWED), "no reviewed ref after a look")
-    local util = rw.lines("head", "src/util.lua")
+    local util = content.lines("head", "src/util.lua")
     util[3] = "local t3 = 33"
     c.w:push({ ["src/util.lua"] = util }, "Tune util")
     c:session()
     open_pr(c)
     settle(300)
-    eq(nil, rw.find(rw.panel_lines(), "^↻"), "no ↻ line:\n" .. panel_text())
+    eq(nil, screen.find(screen.panel_lines(), "^↻"), "no ↻ line:\n" .. panel_text())
   end)
 
   it("AS-064: <Space> records the tab's head; three pushes later a new session shows ↻ 3 commits since your last look [i]", function()
@@ -1154,7 +1157,7 @@ describe("interdiff", function()
     open_pr(c)
     local head = c.w:pr().head
     wait_panel("should this be httpOnly?")
-    rw.focus_panel("should this be httpOnly%?")
+    screen.focus_panel("should this be httpOnly%?")
     press("<CR>")
     wait_for("the thread view's reply area", function()
       return editor_win() ~= nil
@@ -1171,7 +1174,7 @@ describe("interdiff", function()
     local c = start()
     open_pr(c)
     local head = c.w:pr().head
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("s")
     wait_for("the submit view's body editor", function()
       return editor_win() ~= nil
@@ -1199,19 +1202,19 @@ describe("interdiff", function()
     end)
     local whole = listed()
     eq(true, vim.tbl_contains(whole, "src/auth.lua"), "the whole PR before i")
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("i")
     wait_eq("the interdiff's files", { "src/token.lua", "src/util.lua" }, listed)
     local _, buf = open_file("src/util.lua")
     wait_for("lines 3 and 9 shown as changed since the last look", function()
-      return rw.line_highlighted(buf, 3, "DiffAdd") and rw.line_highlighted(buf, 9, "DiffAdd")
+      return screen.line_highlighted(buf, 3, "DiffAdd") and screen.line_highlighted(buf, 9, "DiffAdd")
     end)
-    eq(false, rw.line_highlighted(buf, 2, "DiffAdd"), "line 2 changed before the last look: not shown as changed")
+    eq(false, screen.line_highlighted(buf, 2, "DiffAdd"), "line 2 changed before the last look: not shown as changed")
     local _, token = open_file("src/token.lua")
     wait_for("line 1 shown as changed since the last look", function()
-      return rw.line_highlighted(token, 1, "DiffAdd")
+      return screen.line_highlighted(token, 1, "DiffAdd")
     end)
-    eq(false, rw.line_highlighted(token, 2, "DiffAdd"), "the PR adds the file, but it was there at the last look")
+    eq(false, screen.line_highlighted(token, 2, "DiffAdd"), "the PR adds the file, but it was there at the last look")
   end)
 
   it("AS-066: after a rebase the interdiff's header says the PR was rebased and that it includes base-branch changes", function()
@@ -1223,21 +1226,21 @@ describe("interdiff", function()
     end)
     -- main moves on (a new file and a change to a PR file), and #142 is rebuilt on it
     local r = c.w.repo
-    local user_b1 = rw.lines("base", "src/user.lua")
+    local user_b1 = content.lines("base", "src/user.lua")
     user_b1[10] = 'local u10 = "ten"'
     r:commit(texts({ ["docs/guide.md"] = { "# Guide" }, ["src/user.lua"] = user_b1 }), "Add the guide")
     r:push("main")
     local b1 = r:rev("main")
-    local c2 = vim.deepcopy(rw.COMMITS[2].files)
-    local user_head = rw.lines("head", "src/user.lua")
+    local c2 = vim.deepcopy(content.COMMITS[2].files)
+    local user_head = content.lines("head", "src/user.lua")
     user_head[10] = 'local u10 = "ten"'
     c2["src/user.lua"] = user_head
     local pr = c.w:pr()
-    local head = r:pr_head(rw.PR, {
+    local head = r:pr_head(content.PR, {
       base = b1,
       commits = {
-        { files = texts(rw.COMMITS[1].files), message = rw.COMMITS[1].message },
-        { files = texts(c2), message = rw.COMMITS[2].message },
+        { files = texts(content.COMMITS[1].files), message = content.COMMITS[1].message },
+        { files = texts(c2), message = content.COMMITS[2].message },
       },
       branch = pr.head_ref,
     })
@@ -1249,7 +1252,7 @@ describe("interdiff", function()
     wait_for("the ↻ line", function()
       return has_line("^↻ %d+ commits? since your last look %[i%]$")
     end)
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("i")
     wait_for("the rebased interdiff's header", function()
       local text = panel_text():lower()
@@ -1259,7 +1262,7 @@ describe("interdiff", function()
     eq(false, vim.tbl_contains(files, "docs/guide.md"), "a base-only file is outside the PR's files:\n" .. panel_text())
     truthy(vim.tbl_contains(files, "src/user.lua"), "the base change to a PR file is in the interdiff:\n" .. panel_text())
     for _, path in ipairs(files) do
-      truthy(path_row(rw.panel_lines(), path) and vim.tbl_contains({
+      truthy(path_row(screen.panel_lines(), path) and vim.tbl_contains({
         "gen/schema.lua", "package-lock.json", "src/auth.lua", "src/old.lua", "src/token.lua", "src/user.lua", "src/util.lua",
       }, path), path .. " is one of the PR's files")
     end
@@ -1290,13 +1293,13 @@ describe("interdiff", function()
       return vim.tbl_contains(call.argv, REVIEWED)
     end, world.git_calls("update-ref"))
     eq(1, #writes, "one update-ref of " .. REVIEWED .. " per head")
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("i")
     wait_eq("the interdiff still from the earlier head", { "src/token.lua", "src/util.lua" }, listed)
     close_tab()
     open_pr(c)
     settle(300)
-    eq(nil, rw.find(rw.panel_lines(), "^↻"), "after close the ref is at the head: no ↻ line:\n" .. panel_text())
+    eq(nil, screen.find(screen.panel_lines(), "^↻"), "after close the ref is at the head: no ↻ line:\n" .. panel_text())
   end)
 
   it("FR-063: review work in commit, catch-up and branch reviews records no reviewed head", function()
@@ -1328,11 +1331,11 @@ describe("branch review", function()
     wait_panel(("%s → %s"):format(BRANCH, rw.short(base)))
     eq({ "src/notes.lua", "src/util.lua" }, listed(), "the branch's files")
     local _, buf = open_file("src/util.lua")
-    eq(c.w:path("src/util.lua"), rw.buf_path(buf), "the real file")
-    eq(false, rw.is_safe(buf), "not a lookout object buffer")
+    eq(c.w:path("src/util.lua"), screen.buf_path(buf), "the real file")
+    eq(false, screen.is_safe(buf), "not a lookout object buffer")
     eq(true, vim.bo[buf].modifiable, "editable")
     wait_for("line 2 shown as changed on the branch", function()
-      return rw.line_highlighted(buf, 2, "DiffAdd")
+      return screen.line_highlighted(buf, 2, "DiffAdd")
     end)
   end)
 
@@ -1359,15 +1362,15 @@ describe("branch review", function()
     review()
     wait_panel(("%s → %s"):format(BRANCH, rw.short(base)))
     eq({ "src/notes.lua", "src/user.lua", "src/util.lua" }, listed(), "committed, uncommitted and unsaved changes")
-    local lines = rw.panel_lines()
+    local lines = screen.panel_lines()
     local row = assert(path_row(lines, "src/util.lua"))
     truthy(lines[row]:find("+2 −1", 1, true), "src/util.lua counts the unsaved line: " .. lines[row])
     local _, buf = open_file("src/util.lua")
     eq(util, buf, "the pane shows the loaded buffer, unsaved edit included")
     wait_for("lines 2 and 5 shown as changed", function()
-      return rw.line_highlighted(buf, 2, "DiffAdd") and rw.line_highlighted(buf, 5, "DiffAdd")
+      return screen.line_highlighted(buf, 2, "DiffAdd") and screen.line_highlighted(buf, 5, "DiffAdd")
     end)
-    eq(false, rw.line_highlighted(buf, 3, "DiffAdd"), "an unchanged line is not")
+    eq(false, screen.line_highlighted(buf, 3, "DiffAdd"), "an unchanged line is not")
   end)
 
   it("FR-064: entering the working file and editing it updates that file's diff once after the pause, with no git call for other files", function()
@@ -1376,13 +1379,13 @@ describe("branch review", function()
     review()
     wait_panel(("%s → %s"):format(BRANCH, rw.short(base)))
     local win, buf = open_file("src/util.lua")
-    local events = rw.record_events()
+    local events = screen.record_events()
     world.git_log()
     vim.api.nvim_set_current_win(win)
     vim.api.nvim_exec_autocmds("BufEnter", { buffer = buf, modeline = false })
     edit_buffer(buf, 6, 6, { "local live = 1" })
     wait_for("the new line 7 shown as added", function()
-      return rw.line_highlighted(buf, 7, "DiffAdd")
+      return screen.line_highlighted(buf, 7, "DiffAdd")
     end)
     settle(400)
     local file_updates = vim.tbl_filter(function(e)
@@ -1410,7 +1413,7 @@ describe("branch review", function()
       return status_of("src/util.lua") == "changed"
     end)
     wait_for("the Outdated section", function()
-      return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Outdated") ~= nil
+      return screen.panel() ~= nil and screen.section(screen.panel_lines(), "Outdated") ~= nil
     end)
     local copied = copy_notes("src/util.lua:10")
     truthy(copied:find("src/util.lua:10", 1, true), "the moved note at its new line:\n" .. copied)
@@ -1426,7 +1429,7 @@ describe("branch review", function()
       if panel_text():find("↷", 1, true) then
         return true
       end
-      return vim.iter(rw.marks(buf)):any(function(m)
+      return vim.iter(screen.marks(buf)):any(function(m)
         local d = m.details
         return has_arrow(d.virt_text)
           or vim.iter(d.virt_lines or {}):any(has_arrow)

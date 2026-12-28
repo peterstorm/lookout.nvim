@@ -27,7 +27,9 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local driver = require("support.driver")
-local rw = require("acceptance.support.review_world")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local cw = require("acceptance.support.comments_world")
 local rd = require("acceptance.support.review_driver")
 local sv = require("acceptance.support.submit_view")
@@ -35,9 +37,9 @@ local submit_peer = require("acceptance.support.submit_peer")
 
 local WAIT = world.WAIT_MS
 local PEER_WAIT = submit_peer.WAIT_MS -- one peer command
-local PR = rw.PR
+local PR = content.PR
 local AUTH = "src/auth.lua"
-local HEAD = rw.lines("head", AUTH)
+local HEAD = content.lines("head", AUTH)
 local OPS = { submit = "LookoutAddPullRequestReview", my_reviews = "LookoutMyReviews" }
 local FIXTURE = "graphql/submit/my_reviews.json"
 local REVIEWS = "reviews" -- the stand-in's server-state list of reviews that reached GitHub
@@ -306,7 +308,7 @@ describe("the submit view", function()
     seed_drafts(w)
     local view = open_submit()
     eq(view.editor.win, vim.api.nvim_get_current_win(), "the body editor holds the cursor")
-    eq({ "" }, rw.buf_lines(view.editor.buf), "the body editor starts empty")
+    eq({ "" }, screen.buf_lines(view.editor.buf), "the body editor starts empty")
     eq({ labels = { "Comment", "Approve", "Request changes" }, chosen = "Comment" }, events_of(view))
     wait_eq("the 3 drafts listed", sorted(vim.tbl_map(entry, DRAFTS)), function()
       local inline, body = section(view, "Inline"), section(view, "Into the body")
@@ -362,7 +364,7 @@ local NOT_APPROVABLE = {
   {
     name = "a PR I authored",
     pr = function(pr)
-      pr.author = rw.VIEWER
+      pr.author = content.VIEWER
       pr.viewer_did_author = true
     end,
   },
@@ -391,7 +393,7 @@ describe("events on PRs that cannot be approved", function()
       open_review()
       local view = open_submit()
       eq({ labels = { "Comment" }, chosen = "Comment" }, events_of(view))
-      local text = table.concat(rw.buf_lines(view.summary.buf), "\n")
+      local text = table.concat(screen.buf_lines(view.summary.buf), "\n")
       truthy(not text:find("Approve", 1, true) and not text:find("Request changes", 1, true), "the view offers no other event:\n" .. text)
     end)
   end
@@ -561,7 +563,7 @@ describe("a successful submission", function()
     eq(1, #stored, "one live record while the mutation runs")
     local r = stored[1]
     eq({
-      login = rw.VIEWER,
+      login = content.VIEWER,
       pr = PR,
       commit = w:pr().head,
       event = "COMMENT",

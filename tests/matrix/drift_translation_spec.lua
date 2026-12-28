@@ -646,6 +646,8 @@ end)
 -- range (↷ when moved); each whose lines changed or went is outdated, quoting the code it was written on.
 describe("sibling: core/placement through setup (Review and Comments placing drafts at R)", function()
   local world = require("support.world")
+  local content = require("acceptance.support.review_content")
+  local screen = require("acceptance.support.review_screen")
   local rw = require("acceptance.support.review_world")
   local cw = require("acceptance.support.comments_world")
 
@@ -681,28 +683,28 @@ describe("sibling: core/placement through setup (Review and Comments placing dra
     w:serve()
     w:enter()
     require("lookout").setup(w:setup_opts())
-    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(rw.PR) } }, {})
+    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(content.PR) } }, {})
     await(function()
-      return rw.panel() ~= nil and rw.file(rw.panel_lines(), paths[#paths]) ~= nil
+      return screen.panel() ~= nil and screen.file(screen.panel_lines(), paths[#paths]) ~= nil
     end, 2 * world.WAIT_MS, "the review panel listing the drift scripts")
 
     local total = 0
     for i, script in ipairs(SCRIPTS) do
-      rw.focus_file(paths[i])
+      screen.focus_file(paths[i])
       driver.press("<CR>")
       local win = await(function()
-        local pane, buf = rw.pane()
-        return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. paths[i]) and vim.deep_equal(script.old, rw.buf_lines(buf)) and pane
+        local pane, buf = screen.pane()
+        return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. paths[i]) and vim.deep_equal(script.old, screen.buf_lines(buf)) and pane
       end, nil, "the pane to show " .. paths[i])
       for j, case in ipairs(script.cases) do
         local r = case.range
-        rw.focus(win, r.first)
+        screen.focus(win, r.first)
         vim.api.nvim_win_call(win, function()
           vim.cmd("normal! zR")
         end)
         driver.press(r.first == r.last and "c" or ("V" .. ("j"):rep(r.last - r.first) .. "c"))
         await(function()
-          return rw.in_float() and cw.editing() ~= nil
+          return screen.in_float() and cw.editing() ~= nil
         end, nil, ("the composer on %s:%s"):format(paths[i], span(r)))
         driver.press(("<Esc>ggcGs%dc%d<Esc>"):format(i, j))
         vim.api.nvim_cmd({ cmd = "write" }, {})
@@ -742,11 +744,11 @@ describe("sibling: core/placement through setup (Review and Comments placing dra
       outdated = { header = ("Outdated  %d"):format(#outdated), entries = sorted(outdated) },
     }
     local function shown()
-      local p, o = rw.panel_block("Pending"), rw.panel_block("Outdated")
+      local p, o = screen.panel_block("Pending"), screen.panel_block("Outdated")
       return { pending = { header = p[1], entries = entries(p) }, outdated = { header = o[1], entries = entries(o) } }
     end
 
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     driver.press("R")
     vim.wait(2 * world.WAIT_MS, function()
       return vim.deep_equal(want, shown())
@@ -762,6 +764,8 @@ end)
 -- first line, or for a gone line the line it followed, clamped onto line 1 (a buffer always has one).
 describe("sibling: orchestrator/review (gF)", function()
   local world = require("support.world")
+  local content = require("acceptance.support.review_content")
+  local screen = require("acceptance.support.review_screen")
   local rw = require("acceptance.support.review_world")
 
   ---@param i integer
@@ -795,29 +799,29 @@ describe("sibling: orchestrator/review (gF)", function()
     w.repo:git(vim.list_extend({ "add", "--" }, paths))
     w:enter()
     require("lookout").setup(w:setup_opts())
-    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(rw.PR) } }, {})
+    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(content.PR) } }, {})
     await(function()
-      return rw.panel() ~= nil and rw.file(rw.panel_lines(), paths[#paths]) ~= nil
+      return screen.panel() ~= nil and screen.file(screen.panel_lines(), paths[#paths]) ~= nil
     end, 2 * world.WAIT_MS, "the review panel listing the drift scripts")
     local review_tab = vim.api.nvim_get_current_tabpage()
 
     local got, want = {}, {}
     for i, script in ipairs(SCRIPTS) do
-      rw.focus_file(paths[i])
+      screen.focus_file(paths[i])
       driver.press("<CR>")
       local win = await(function()
-        local pane, buf = rw.pane()
+        local pane, buf = screen.pane()
         return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. paths[i])
-          and vim.deep_equal(script.old, rw.buf_lines(buf)) and pane
+          and vim.deep_equal(script.old, screen.buf_lines(buf)) and pane
       end, nil, "the pane to show " .. paths[i] .. " at the head")
       local d = drift.compute(script.old, script.new)
       for n = 1, #script.old do
         local case = ("%s, head line %d"):format(script.name, n)
         local tabs = #vim.api.nvim_list_tabpages()
-        rw.focus(win, n)
+        screen.focus(win, n)
         driver.press("gF")
         await(function()
-          return #vim.api.nvim_list_tabpages() == tabs + 1 and rw.buf_path(vim.api.nvim_get_current_buf()) == w:path(paths[i])
+          return #vim.api.nvim_list_tabpages() == tabs + 1 and screen.buf_path(vim.api.nvim_get_current_buf()) == w:path(paths[i])
         end, nil, "gF's tab for " .. case)
         got[case], want[case] = vim.api.nvim_win_get_cursor(0)[1], landing(d, n)
         vim.cmd("tabclose")

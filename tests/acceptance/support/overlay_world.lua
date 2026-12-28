@@ -418,7 +418,7 @@ end
 function M.floats()
   return vim.tbl_map(function(f)
     return { win = f.win, title = f.title, lines = f.lines }
-  end, require("acceptance.support.review_world").floats({ all_tabs = true }))
+  end, require("acceptance.support.review_screen").floats({ all_tabs = true }))
 end
 
 ---@class lookout.test.OverlayEvents

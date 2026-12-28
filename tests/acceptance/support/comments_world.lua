@@ -17,13 +17,16 @@
 -- again for the stand-in to answer the new state, as when someone else resolved a thread meanwhile.
 
 local gh = require("support.gh")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 
 local M = {}
 
 ---The CT-6 GitHub operations (lookout.CommentsGhOperation in types/comments.lua).
 M.OPS = {
-  threads = rw.OPS.threads, -- LookoutReviewThreads
+  threads = github.OPS.threads, -- LookoutReviewThreads
   reply = "LookoutAddPullRequestReviewThreadReply", -- variables { threadId, body }
   resolve = "LookoutResolveReviewThread", -- variables { threadId }
   unresolve = "LookoutUnresolveReviewThread", -- variables { threadId }
@@ -46,7 +49,7 @@ M.REASONS = {
 
 ---The threads on #142 as the model holds them: CT-5's (review_world.THREADS), whose ids the fixture's
 ---nodes carry; serve answers them from the fixture.
-M.THREADS = rw.THREADS
+M.THREADS = content.THREADS
 
 ---A fresh review world (review_world.new) whose #142 carries M.THREADS.
 ---@return review_world.World
@@ -111,10 +114,10 @@ local function accepted_template(op, w)
     local c = field.comment
     c.id = "PRRC_reply_${seq}"
     c.databaseId = "$seq"
-    c.author = { login = rw.VIEWER }
+    c.author = { login = content.VIEWER }
     c.body = "$variables.body"
     c.createdAt = "$now"
-    c.url = ("%s/pull/%d#discussion_r${seq}"):format(rw.URL, w:pr().number)
+    c.url = ("%s/pull/%d#discussion_r${seq}"):format(content.URL, w:pr().number)
     c.commit.oid = w:pr().head
     c.originalCommit.oid = w:pr().head
   else
@@ -400,7 +403,7 @@ end
 ---@return { line: integer, hl: string, text: string }[]
 function M.signs(buf)
   local out = {}
-  for _, m in ipairs(rw.marks(buf)) do
+  for _, m in ipairs(screen.marks(buf)) do
     local hl = m.details.sign_hl_group
     if type(hl) == "string" and vim.startswith(hl, "LookoutThread") then
       out[#out + 1] = { line = m.row + 1, hl = hl, text = vim.trim(m.details.sign_text or "") }
@@ -465,8 +468,8 @@ function M.lookout_windows()
   local out = {}
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local buf = vim.api.nvim_win_get_buf(win)
-    if rw.is_safe(buf) then
-      out[#out + 1] = { win = win, buf = buf, lines = rw.buf_lines(buf) }
+    if screen.is_safe(buf) then
+      out[#out + 1] = { win = win, buf = buf, lines = screen.buf_lines(buf) }
     end
   end
   return out
@@ -491,7 +494,7 @@ end
 ---@return integer?
 function M.editing()
   local buf = vim.api.nvim_get_current_buf()
-  if rw.is_safe(buf) and vim.bo[buf].buftype == "acwrite" then
+  if screen.is_safe(buf) and vim.bo[buf].buftype == "acwrite" then
     return buf
   end
   return nil
@@ -504,10 +507,10 @@ end
 function M.composer_code(composer_win)
   local buf = vim.api.nvim_win_get_buf(composer_win)
   local lines = {}
-  for _, v in ipairs(rw.virt_lines(buf)) do
+  for _, v in ipairs(screen.virt_lines(buf)) do
     vim.list_extend(lines, v.lines)
   end
-  for _, f in ipairs(rw.floats()) do
+  for _, f in ipairs(screen.floats()) do
     if f.win ~= composer_win and f.safe then
       vim.list_extend(lines, f.lines)
     end

@@ -27,7 +27,7 @@ local function run_peer()
   dofile(vim.fs.dirname(SCRIPT) .. "/peer_boot.lua")
   local world = require("support.world")
   local driver = require("support.driver")
-  local rw = require("acceptance.support.review_world")
+  local content = require("acceptance.support.review_content")
   local sv = require("acceptance.support.submit_view")
 
   local dir = assert(vim.env.LOOKOUT_SUBMIT_PEER_DIR, "LOOKOUT_SUBMIT_PEER_DIR is not set")
@@ -72,7 +72,7 @@ local function run_peer()
       sv.open_review()
     end,
     open_file = function()
-      sv.open_file(AUTH, rw.lines("head", AUTH))
+      sv.open_file(AUTH, content.lines("head", AUTH))
     end,
     open_submit = function(c)
       sv.type_body(sv.open_submit(), c.body)

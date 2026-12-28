@@ -14,7 +14,8 @@
 
 local world = require("support.world")
 local budget = require("support.budget")
-local rw = require("acceptance.support.review_world")
+local content = require("acceptance.support.review_content")
+local screen = require("acceptance.support.review_screen")
 local cw = require("acceptance.support.comments_world")
 local peer = require("acceptance.support.peer")
 local rd = require("acceptance.support.review_driver")
@@ -23,7 +24,7 @@ local tick_monitor, timed = nb.tick_monitor, nb.timed
 
 local WAIT = world.WAIT_MS
 local AUTH = "src/auth.lua"
-local HEAD = rw.lines("head", AUTH)
+local HEAD = content.lines("head", AUTH)
 
 local THREAD_OPEN = "  ● src/auth.lua:40  alice: should this be httpOnly?"
 local THREAD_OPEN_RESOLVED = "  ✓ src/auth.lua:40  alice: should this be httpOnly?"
@@ -64,7 +65,7 @@ end
 
 ---Scrolls a window so `line` is its top line (room below it for a composer).
 local function to_top(win, line)
-  rw.focus(win, line)
+  screen.focus(win, line)
   vim.api.nvim_win_call(win, function()
     vim.cmd("normal! zt")
   end)
@@ -87,15 +88,15 @@ end
 -- The panel ----------------------------------------------------------------------------------------------------
 
 local function threads_block(tab)
-  return rw.panel_block("Threads", tab)
+  return screen.panel_block("Threads", tab)
 end
 
 local function pending_block(tab)
-  return rw.panel_block("Pending", tab)
+  return screen.panel_block("Pending", tab)
 end
 
 local function outdated_block(tab)
-  return rw.panel_block("Outdated", tab)
+  return screen.panel_block("Outdated", tab)
 end
 
 -- The composer and the thread view ---------------------------------------------------------------------------
@@ -103,7 +104,7 @@ end
 ---<CR> on a thread's panel entry; waits for the reply area (the current window) beside the
 ---conversation holding `needle`. Answers the reply area's buffer.
 local function open_thread(pattern, needle)
-  rw.focus_panel(pattern)
+  screen.focus_panel(pattern)
   press("<CR>")
   wait_for("the thread view", function()
     return cw.editing() ~= nil and cw.conversation(needle) ~= nil
@@ -113,7 +114,7 @@ end
 
 ---The pane's thread and draft sign lines by state; nil while there is no pane.
 local function pane_signs()
-  local _, buf = rw.pane()
+  local _, buf = screen.pane()
   if buf == nil then
     return nil
   end
@@ -162,7 +163,7 @@ describe("threads on their lines", function()
     draft_at(45, "a draft at 45")
     wait_eq("the signs by state", { open = { 40 }, resolved = { 52 }, pending = { 45 } }, pane_signs)
 
-    local _, buf = rw.pane()
+    local _, buf = screen.pane()
     local text = {}
     for _, s in ipairs(cw.signs(assert(buf))) do
       text[s.hl] = s.text
@@ -187,7 +188,7 @@ describe("threads on their lines", function()
     draft_at(45, "a draft at 45")
     -- every sign first: ]t only moves between threads already placed (they are read after the file shows)
     wait_eq("the signs by state", { open = { 40 }, resolved = { 52 }, pending = { 45 } }, pane_signs)
-    rw.focus(assert(rw.pane()), 1)
+    screen.focus(assert(screen.pane()), 1)
     press("]t")
     eq(40, cursor_line(), "]t to the open thread")
     press("]t")
@@ -213,10 +214,10 @@ describe("threads on their lines", function()
     open_review("142")
     local win = open_file(AUTH, HEAD)
     cw.wait_signs(win, { 40, 52 })
-    rw.focus(win, 40)
+    screen.focus(win, 40)
     press("K")
     wait_for("a lookout float showing the thread", function()
-      local f = rw.float_with(OPEN_TEXT)
+      local f = screen.float_with(OPEN_TEXT)
       local text = f and table.concat(f.lines, "\n") or ""
       return f ~= nil and f.safe and text:find("alice", 1, true) ~= nil and text:find("SameSite", 1, true) ~= nil
     end)
@@ -230,13 +231,13 @@ describe("threads on their lines", function()
     local win, buf = open_file(AUTH)
     eq("", vim.bo[buf].buftype, "precondition: the pane shows the real file")
     wait_eq("the signs where lines 40 and 52 are now", { open = { 43 }, resolved = { 55 }, pending = {} }, pane_signs)
-    rw.focus(win, 43)
+    screen.focus(win, 43)
     press("K")
     wait_for("a lookout float showing the thread", function()
-      return rw.float_with(OPEN_TEXT) ~= nil
+      return screen.float_with(OPEN_TEXT) ~= nil
     end)
     eq(0, #world.hovers())
-    rw.focus(win, 40)
+    screen.focus(win, 40)
     press("K")
     wait_for("the LSP hover stand-in: no thread is on this line", function()
       return #world.hovers() > 0
@@ -248,14 +249,14 @@ describe("threads on their lines", function()
     open_review("142")
     local win = open_file(AUTH, HEAD)
     cw.wait_signs(win, { 40, 52 }) -- the threads placed: line 10 has none because none is there
-    rw.focus(win, 10)
+    screen.focus(win, 10)
     press("K")
     wait_for("the LSP hover stand-in", function()
       return #world.hovers() > 0
     end)
     settle(100)
     eq(1, #world.hovers(), "one hover")
-    eq(nil, rw.float_with(OPEN_TEXT), "no thread shown")
+    eq(nil, screen.float_with(OPEN_TEXT), "no thread shown")
   end)
 end)
 
@@ -272,7 +273,7 @@ describe("the thread view", function()
     local first, second = text:find(OPEN_TEXT, 1, true), text:find("SameSite", 1, true)
     truthy(first and second and first < second, "the conversation, oldest first:\n" .. text)
     truthy(conv.buf ~= reply, "the reply area is its own buffer")
-    eq({ "" }, rw.buf_lines(reply), "the reply area starts empty")
+    eq({ "" }, screen.buf_lines(reply), "the reply area starts empty")
   end)
 
   it("AS-040: <C-s> in the reply area posts the reply to GitHub at once", function()
@@ -288,7 +289,7 @@ describe("the thread view", function()
     eq(1, #calls, "one reply mutation")
     eq({ threadId = "PRRT_open", body = "thanks, done" }, { threadId = calls[1].variables.threadId, body = calls[1].variables.body })
     wait_eq("the reply area emptied", { "" }, function()
-      return rw.buf_lines(reply)
+      return screen.buf_lines(reply)
     end)
     eq({ "Pending  0 drafts" }, pending_block(tab), "a reply is no draft")
     eq(0, #cw.drafts(w), "nothing stored as a draft")
@@ -328,7 +329,7 @@ describe("GitHub refuses a reply or a resolve", function()
     local shown = messages_since(before)
     eq(1, #shown, "one message")
     truthy(shown[1].msg:find(cw.REASONS.locked, 1, true), "GitHub's reason in: " .. shown[1].msg)
-    eq({ "please reconsider" }, rw.buf_lines(reply), "the text stays in the reply area")
+    eq({ "please reconsider" }, screen.buf_lines(reply), "the text stays in the reply area")
     eq(nil, cw.conversation("please reconsider"), "nothing posted")
     wait_for("the refused reply stored", function()
       local r = cw.refused(w)
@@ -350,7 +351,7 @@ describe("GitHub refuses a reply or a resolve", function()
     open_review("142")
     local reply = open_thread(OPEN_ENTRY, OPEN_TEXT)
     wait_eq("the kept text", { "please reconsider" }, function()
-      return rw.buf_lines(reply)
+      return screen.buf_lines(reply)
     end)
     press("<Esc><C-s>")
     wait_for("the retried reply posted", function()
@@ -463,7 +464,7 @@ describe("the composer", function()
     local top_row = vim.api.nvim_win_get_position(cwin)[1] + 1
     truthy(top_row > line_row, ("the composer (screen row %d) opens below line 40 (screen row %d)"):format(top_row, line_row))
     truthy(contains(cw.composer_code(cwin), HEAD[40]), "the line's code is shown")
-    eq({ "" }, rw.buf_lines(cbuf), "the composer's text is only what I write")
+    eq({ "" }, screen.buf_lines(cbuf), "the composer's text is only what I write")
   end)
 
   it("AS-042: c on a visual range is titled path:first-last (side) and shows at most 5 lines of its code", function()
@@ -498,8 +499,8 @@ describe("the composer", function()
     press("VjS")
     local cwin, cbuf = composer()
     eq("src/auth.lua:40-41 (RIGHT)", cw.title(cwin))
-    local lines = rw.buf_lines(cbuf)
-    local fence = rw.find(lines, "^```suggestion$")
+    local lines = screen.buf_lines(cbuf)
+    local fence = screen.find(lines, "^```suggestion$")
     truthy(fence, "a suggestion block in:\n" .. table.concat(lines, "\n"))
     eq({ "```suggestion", HEAD[40], HEAD[41], "```" }, vim.list_slice(lines, fence, fence + 3), "prefilled with the selected lines")
 
@@ -557,10 +558,10 @@ describe("the composer", function()
     end)
     close_composer()
 
-    rw.focus(assert(rw.pane()), 40)
+    screen.focus(assert(screen.pane()), 40)
     press("c")
     local _, cbuf = composer()
-    eq({ "nit: rename" }, rw.buf_lines(cbuf), "the draft resumed")
+    eq({ "nit: rename" }, screen.buf_lines(cbuf), "the draft resumed")
     eq(1, #cw.drafts(w), "still one draft")
   end)
 
@@ -580,17 +581,17 @@ describe("the composer", function()
     type_text("second words")
     press("q")
     wait_for("the composer closed by q", function()
-      return not rw.in_float()
+      return not screen.in_float()
     end)
     wait_for("q kept the text", function()
       return cw.draft(w, "second words") ~= nil
     end)
     eq(1, #cw.drafts(w), "one draft")
 
-    rw.focus(assert(rw.pane()), 45)
+    screen.focus(assert(screen.pane()), 45)
     press("c")
     local _, cbuf = composer()
-    eq({ "second words" }, rw.buf_lines(cbuf), "the draft resumed")
+    eq({ "second words" }, screen.buf_lines(cbuf), "the draft resumed")
     force_quit()
     wait_for("the draft discarded", function()
       return #cw.drafts(w) == 0
@@ -598,7 +599,7 @@ describe("the composer", function()
     wait_eq("no pending draft", { "Pending  0 drafts" }, function()
       return pending_block(tab)
     end)
-    eq(false, rw.in_float(), "the composer closed")
+    eq(false, screen.in_float(), "the composer closed")
   end)
 
   it("FR-052: a range draft is stored with its range and resumed only when the same range is selected", function()
@@ -616,16 +617,16 @@ describe("the composer", function()
       return d ~= nil and d.kind == "range" and vim.deep_equal({ first = 33, last = 35 }, d.range)
     end)
 
-    rw.focus(assert(rw.pane()), 33)
+    screen.focus(assert(screen.pane()), 33)
     press("Vjjc")
     local _, cbuf = composer()
-    eq({ "these three" }, rw.buf_lines(cbuf), "the same range resumes its draft")
+    eq({ "these three" }, screen.buf_lines(cbuf), "the same range resumes its draft")
     close_composer()
 
-    rw.focus(assert(rw.pane()), 34)
+    screen.focus(assert(screen.pane()), 34)
     press("c")
     _, cbuf = composer()
-    eq({ "" }, rw.buf_lines(cbuf), "a line inside the range starts a new draft")
+    eq({ "" }, screen.buf_lines(cbuf), "a line inside the range starts a new draft")
   end)
 
   it("FR-105: a draft is stored with the code it was written against", function()
@@ -663,7 +664,7 @@ describe("the composer", function()
       end, key = "<C-s>" },
       { line = 50, text = "third", save = write, key = ":w" },
     }) do
-      rw.focus(assert(rw.pane()), case.line)
+      screen.focus(assert(screen.pane()), case.line)
       press("c")
       composer()
       type_text(case.text)
@@ -701,7 +702,7 @@ describe("drafts after a push", function()
     cw.serve(w)
     eq(HEAD[40], pushed[42], "the pushed head moved line 40 to 42")
     local before = #world.notifications()
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("R")
     wait_eq("the draft on its moved line", { "Pending  1 draft", "  src/auth.lua:42 ↷  follow me" }, function()
       return pending_block(tab)
@@ -726,7 +727,7 @@ describe("drafts after a push", function()
 
     push_relocating(w)
     cw.serve(w)
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("R")
     wait_eq("the draft outdated", { "Outdated  1", "  src/auth.lua:32  check secure", "    > local secure = true" }, function()
       return outdated_block(tab)
@@ -777,16 +778,16 @@ describe("drafts after a push", function()
     end)
     push_relocating(w)
     cw.serve(w)
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("R")
     wait_for("both drafts outdated", function()
       return outdated_block(tab)[1] == "Outdated  2"
     end)
 
-    rw.focus_panel("check secure$")
+    screen.focus_panel("check secure$")
     press("<CR>")
     local _, cbuf = composer()
-    eq({ "check secure" }, rw.buf_lines(cbuf), "the outdated draft in the composer")
+    eq({ "check secure" }, screen.buf_lines(cbuf), "the outdated draft in the composer")
     type_text("check secure, edited")
     write()
     close_composer()
@@ -797,11 +798,11 @@ describe("drafts after a push", function()
         and contains(outdated, "  src/auth.lua:32  check secure, edited")
     end)
 
-    rw.focus_panel("v44 changes$")
+    screen.focus_panel("v44 changes$")
     press("C")
     local fwin, fbuf = composer()
     eq("src/auth.lua (file)", cw.title(fwin))
-    local prefilled = table.concat(rw.buf_lines(fbuf), "\n")
+    local prefilled = table.concat(screen.buf_lines(fbuf), "\n")
     truthy(prefilled:find("v44 changes", 1, true) and prefilled:find("local v44 = 44", 1, true), "prefilled with the body and its code:\n" .. prefilled)
     write()
     close_composer()
@@ -817,7 +818,7 @@ describe("drafts after a push", function()
         and contains(pending_block(tab), "  src/auth.lua  v44 changes")
     end)
 
-    rw.focus_panel("check secure, edited$")
+    screen.focus_panel("check secure, edited$")
     press("<CR>")
     composer()
     force_quit()

@@ -39,9 +39,11 @@ local gh = require("support.gh")
 local patch = require("support.patch")
 local scan = require("support.source_scan")
 local source = require("architecture.source")
-local rw = require("acceptance.support.review_world")
+local content = require("acceptance.support.review_content")
+local screen = require("acceptance.support.review_screen")
 local cw = require("acceptance.support.comments_world")
 local rd = require("acceptance.support.review_driver")
+local rw = require("acceptance.support.review_world")
 local sv = require("acceptance.support.submit_view")
 
 local press, wait_for, wait_eq, settle = rd.press, rd.wait_for, rd.wait_eq, rd.settle
@@ -49,12 +51,12 @@ local press, wait_for, wait_eq, settle = rd.press, rd.wait_for, rd.wait_eq, rd.s
 local AUTH, UTIL = "src/auth.lua", "src/util.lua"
 local SUBMIT = "LookoutAddPullRequestReview"
 
-local B_AUTH = assert(rw.lines("base", AUTH))
+local B_AUTH = assert(content.lines("base", AUTH))
 local TIP_AUTH = vim.list_extend({ "-- main moved on" }, B_AUTH)
 local C1_AUTH = vim.list_extend({ "-- session handling", "local M = {}" }, B_AUTH)
 local C2_AUTH = vim.list_extend({}, C1_AUTH)
 C2_AUTH[7] = 'local v5 = "five"'
-local C1_UTIL = assert(rw.lines("base", UTIL))
+local C1_UTIL = assert(content.lines("base", UTIL))
 C1_UTIL[2] = "local t2 = 22"
 
 ---The panel's Pending section, in every view.
@@ -121,16 +123,16 @@ end
 ---@param show fun()
 ---@return { base: integer, head: integer }
 local function split_after(base, head, show)
-  local events = rw.record_events()
+  local events = screen.record_events()
   show()
   wait_for("the pane drawn", function()
     return vim.iter(events.changes):any(function(c)
       return c.what == "file"
     end)
   end)
-  local s = assert(rw.split(), "src/auth.lua is not shown side by side")
-  eq(base, rw.buf_lines(vim.api.nvim_win_get_buf(s.base)), "the base side")
-  eq(head, rw.buf_lines(vim.api.nvim_win_get_buf(s.head)), "the head side")
+  local s = assert(screen.split(), "src/auth.lua is not shown side by side")
+  eq(base, screen.buf_lines(vim.api.nvim_win_get_buf(s.base)), "the base side")
+  eq(head, screen.buf_lines(vim.api.nvim_win_get_buf(s.head)), "the head side")
   return s
 end
 
@@ -140,7 +142,7 @@ end
 local function split_whole(head)
   local win = rd.wait_pane(AUTH, head)
   return split_after(B_AUTH, head, function()
-    rw.focus(win, 1)
+    screen.focus(win, 1)
     press("t")
   end)
 end
@@ -153,7 +155,7 @@ end
 ---@return integer win
 ---@return integer buf
 local function comment_on(win, first, last)
-  rw.focus(win, first)
+  screen.focus(win, first)
   vim.cmd("normal! zR")
   press(first == last and "c" or ("V" .. ("j"):rep(last - first) .. "c"))
   return rd.composer()
@@ -182,7 +184,7 @@ local function open_with_drafts()
   local w = cw.new()
   local pr = w:pr()
   local b = pr.base
-  local tip = w.repo:commit_on(b, rw.texts({ [AUTH] = TIP_AUTH }), "Move main on")
+  local tip = w.repo:commit_on(b, content.texts({ [AUTH] = TIP_AUTH }), "Move main on")
   w.repo:origin_git({ "update-ref", "refs/heads/main", tip })
   pr.head, pr.commits = b, {}
   ---A commit on the PR's head; GitHub's file counts run from the merge base, its base OID is main's tip.
@@ -203,7 +205,7 @@ local function open_with_drafts()
   wait_eq("the first commit recorded as reviewed", first, function()
     return vim.trim(w.repo:query({ "rev-parse", "--verify", "-q", rw.REFS.reviewed(142) }, { allow_failure = true }))
   end)
-  rw.focus(assert(rw.panel()), 1)
+  screen.focus(assert(screen.panel()), 1)
   press("q")
   wait_for("the review tab closed", function()
     return #vim.api.nvim_list_tabpages() == 1
@@ -223,7 +225,7 @@ end
 ---Waits until the panel lists exactly `paths`: the view is drawn.
 local function wait_files(what, paths)
   wait_eq(what, paths, function()
-    return rw.paths(rw.panel_lines())
+    return screen.paths(screen.panel_lines())
   end)
 end
 
@@ -232,18 +234,18 @@ local VIEWS = {
   {
     name = "the view narrowed to the second commit",
     enter = function()
-      if not rw.find(rw.panel_lines(), "Change v5") then
-        rw.focus_panel("^▸ Commits")
+      if not screen.find(screen.panel_lines(), "Change v5") then
+        screen.focus_panel("^▸ Commits")
         press("<CR>")
       end
-      rw.focus_panel("Change v5")
+      screen.focus_panel("Change v5")
       press("<CR>")
     end,
   },
   {
     name = "the interdiff since the last-reviewed head",
     enter = function()
-      rw.focus_panel("^↻ 1 commit since your last look %[i%]$")
+      screen.focus_panel("^↻ 1 commit since your last look %[i%]$")
       press("i")
     end,
   },
@@ -255,7 +257,7 @@ local function enter(view)
 end
 
 local function widen()
-  rw.focus(assert(rw.panel()), 1)
+  screen.focus(assert(screen.panel()), 1)
   press("<BS>")
   wait_files("the whole PR again", { AUTH, UTIL })
 end
@@ -264,8 +266,8 @@ end
 local function assert_drafts_stand(where)
   settle()
   eq(PENDING, sv.pending(), where)
-  local lines = rw.panel_lines()
-  eq("Outdated  0", lines[rw.section(lines, "Outdated")], where)
+  local lines = screen.panel_lines()
+  eq("Outdated  0", lines[screen.section(lines, "Outdated")], where)
 end
 
 -- What was read and sent -----------------------------------------------------------------------------------
@@ -318,7 +320,7 @@ for _, view in ipairs(VIEWS) do
       world.git_log()
       local win, buf = comment_on(s.base, 5, 7)
       truthy(cw.title(win):find("src/auth.lua:3-5 (LEFT)", 1, true), "the composer's title: " .. cw.title(win))
-      eq({ "left on the merge base" }, rw.buf_lines(buf), "the draft resumed")
+      eq({ "left on the merge base" }, screen.buf_lines(buf), "the draft resumed")
       local composing = reads()
       rd.save()
       truthy(vim.tbl_contains(composing.merge_bases, pr.tip .. " " .. pr.head), "c read the PR's merge base: " .. vim.inspect(composing))
@@ -328,7 +330,7 @@ for _, view in ipairs(VIEWS) do
 
       -- placeable_of: s and its confirm.
       world.git_log()
-      eq({ AUTH }, rw.paths(rw.panel_lines()), "still " .. view.name)
+      eq({ AUTH }, screen.paths(screen.panel_lines()), "still " .. view.name)
       local submit = sv.open_submit()
       sv.type_body(submit, "Overall")
       sv.confirm(submit)
@@ -365,7 +367,7 @@ describe("a file the PR renamed", function()
     rd.open_review("142")
     local win = rd.wait_pane(MOVED, C1_AUTH)
     local s = split_after(B_AUTH, C1_AUTH, function()
-      rw.focus(win, 1)
+      screen.focus(win, 1)
       press("t")
     end)
     local composer = comment_on(s.base, 3, 5)
@@ -374,7 +376,7 @@ describe("a file the PR renamed", function()
     rd.save()
     local pending = { "Pending  1 draft", "  src/session.lua:3-5  left on the old path" }
     wait_eq("the draft pending", pending, sv.pending)
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("q")
     wait_for("the review tab closed", function()
       return #vim.api.nvim_list_tabpages() == 1
@@ -386,8 +388,8 @@ describe("a file the PR renamed", function()
     rd.wait_pane(MOVED, C2_AUTH)
     settle()
     eq(pending, sv.pending(), "after the push")
-    local lines = rw.panel_lines()
-    eq("Outdated  0", lines[rw.section(lines, "Outdated")])
+    local lines = screen.panel_lines()
+    eq("Outdated  0", lines[screen.section(lines, "Outdated")])
   end)
 end)
 
