@@ -40,7 +40,9 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 |---|---|---|
 | `git_parse` (new) | the readers of git's output (diff sections are `hunks`') and of the exits that are themselves an answer, and the wording of every failing exit | `shell/git.lua` |
 | `gh_mutation` | how a mutation ended: `ending`, `rejection`, `refusal`, `posted_review`, `posted_comment`; what a thread mutation answers: `thread_outcome`, `unknown`, `THREAD` | `shell/gh.lua` |
-| `gh_parse` | `logged_in_as` and the readers `decode`, `at`, `is_name`, `is_integer`, `clean`, `thread_comment` | `shell/gh.lua` |
+| `gh_json` (new) | how gh's JSON is read: `decode`, `at`, `list`, `is_name`, `is_integer`, `clean`, `one_line` | `shell/gh.lua`, and in core |
+| `gh_run` (new) | what a gh run says of itself: `failure`, `rate_limit`, `logged_in_as`, and why an answer holds no data | `shell/gh.lua`, `core/gh_parse.lua`, `core/gh_mutation.lua` |
+| `gh_parse` | `thread_comment` | `core/gh_mutation.lua` |
 | `time` | `parse_utc_lenient`, for a posted review's `submittedAt`; `ago` | through `gh_mutation`; `orchestrator/{overlay,review}.lua` and `core/panel.lua` |
 | `store_parse` | `parse_saved` | `shell/store.lua` |
 | `store_merge` | `overlay`, `winners`, `SECTIONS` | `shell/store.lua` |

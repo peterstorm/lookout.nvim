@@ -6,10 +6,8 @@
 -- core/submit.lua's header), the PRs of a commit (types/history.lua), the viewer and the fork parent.
 -- `actor` is the one parser of a GitHub account node into an Actor, for every answer that names one, and
 -- `thread_comment` the one parser of a comment, read from a thread or just posted by a reply.
--- `logged_in_as` reads the account `gh auth status` reports for a host. A failed gh run is classified
--- into the closed error set by `failure` (AD-7, AD-13). The reading helpers `decode`, `at`, `is_name`,
--- `is_integer` and `clean` are exported for shell/gh.lua and core/gh_mutation.lua, and the closed set
--- `REVIEW_STATES` for core/gh_mutation.lua, so every reader of gh's answers reads them one way.
+-- The JSON is read by core/gh_json; a run that failed, and gh's own reports, by core/gh_run. The closed set
+-- `REVIEW_STATES` is core/gh_mutation.lua's too.
 --
 -- Laws every parser keeps:
 --   * It never raises on any stdout: every answer is a Result. A whole answer without its data is
@@ -24,6 +22,8 @@
 --     (core/text) before it is held to a login's shape: one holding a control character is kept
 --     cleaned, never dropped for it (FR-152); one still malformed once cleaned fails its record.
 
+local gh_json = require("lookout.core.gh_json")
+local gh_run = require("lookout.core.gh_run")
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local text = require("lookout.core.text")
@@ -52,24 +52,6 @@ local time = require("lookout.core.time")
 ---@field unread integer        the page's threads that could not be read
 ---@field next_cursor string?
 
----A gh run that exited non-zero, as shell/process.lua answers it.
----@class lookout.GhRun
----@field code integer
----@field stdout string
----@field stderr string
-
----What the failed run was: its op, the host gh talked to, and the PR it read (if any).
----@class lookout.GhReadContext
----@field op string
----@field host string
----@field number integer?   a PR read: GitHub's NOT_FOUND is pr_not_found{number}
-
----A failed run, classified. A rate limit carries no reset time: the shell reads it next with
----`gh api rate_limit` and `rate_limit` (types/overlay.lua's GitHub boundary).
----@alias lookout.GhFailure
----| { kind: "rate_limited" }
----| { kind: "error", error: lookout.LoudError }
-
 local M = {}
 
 local OP = {
@@ -80,81 +62,10 @@ local OP = {
   commit_prs = "LookoutCommitPrs",
   viewer = "LookoutViewer",
   fork_parent = "fork_parent",
-  rate_limit = "rate_limit",
 }
 
-local DETAIL_MAX = 300
-
--- Reading decoded JSON (shared with shell/gh.lua and core/gh_mutation.lua) ----------------------------------
-
----@param stdout any
----@return any  nil when stdout is not JSON
-local function decode(stdout)
-  if type(stdout) ~= "string" then
-    return nil
-  end
-  -- Not luanil.array: a null in a nodes list would become a hole, and ipairs would stop at it,
-  -- silently dropping every later record.
-  local ok, v = pcall(vim.json.decode, stdout, { luanil = { object = true } })
-  return ok and v or nil
-end
-
----The value at `v.k1.k2...`, or nil where a step is not a table.
----@return any
-local function at(v, ...)
-  for i = 1, select("#", ...) do
-    if type(v) ~= "table" then
-      return nil
-    end
-    v = v[(select(i, ...))]
-  end
-  return v
-end
-
----@param v any
----@return table
-local function list(v)
-  return type(v) == "table" and v or {}
-end
-
----@param v any
----@return boolean
-local function is_name(v)
-  return type(v) == "string" and v ~= ""
-end
-
----@param v any
----@return boolean
-local function is_integer(v)
-  return type(v) == "number" and v == math.floor(v) and v > -math.huge and v < math.huge
-end
-
----GitHub's text, one line without control characters (core/text), at any length.
----@param s string
----@return string
-local function clean(s)
-  return text.single_line(text.sanitize(s))
-end
-
-M.decode, M.at, M.is_name, M.is_integer, M.clean = decode, at, is_name, is_integer, clean
-
----GitHub text made safe for one log or notification line, at most DETAIL_MAX bytes.
----@param s string
----@return string
-local function one_line(s)
-  local line = clean(s)
-  if #line <= DETAIL_MAX then
-    return line
-  end
-  -- Cut on a character boundary: while the byte after the cut continues a UTF-8 character (0x80..0xBF),
-  -- that character straddles the cut, so the cut moves back to just before its lead byte. A whole
-  -- character that ends at the cut is kept.
-  local cut = DETAIL_MAX
-  while cut > 0 and line:byte(cut + 1) >= 0x80 and line:byte(cut + 1) <= 0xBF do
-    cut = cut - 1
-  end
-  return line:sub(1, cut)
-end
+local decode, at, list, is_name, is_integer = gh_json.decode, gh_json.at, gh_json.list, gh_json.is_name, gh_json.is_integer
+local clean, one_line = gh_json.clean, gh_json.one_line
 
 -- Field parsers: each answers (accepted, value) -----------------------------------------------------------
 
@@ -288,46 +199,6 @@ local function drop(dropped, what, id, reason)
   dropped[#dropped + 1] = { record = what, id = label, reason = reason }
 end
 
----@param op string
----@param detail string
----@return lookout.LoudError
-local function fetch_failed(op, detail)
-  return { kind = "fetch_failed", from = "github", op = op, detail = one_line(detail) }
-end
-
----@param errors any  GraphQL's errors list
----@param kind string
----@return boolean
-local function has_error_type(errors, kind)
-  for _, e in ipairs(list(errors)) do
-    if at(e, "type") == kind then
-      return true
-    end
-  end
-  return false
-end
-
----@param errors any
----@return string?
-local function first_message(errors)
-  local message = at(errors, 1, "message")
-  return is_name(message) and message or nil
-end
-
----Why an answer holds no `what`: GitHub's NOT_FOUND for a PR read, else its first error message.
----@param decoded any
----@param op string
----@param what string
----@param number integer?
----@return lookout.LoudError
-local function answer_error(decoded, op, what, number)
-  local errors = at(decoded, "errors")
-  if number and has_error_type(errors, "NOT_FOUND") then
-    return { kind = "pr_not_found", number = number }
-  end
-  return fetch_failed(op, first_message(errors) or ("the answer holds no " .. what))
-end
-
 ---The next page's cursor; false when GitHub has more but names no cursor.
 ---@param connection table
 ---@return boolean ok, string? cursor
@@ -438,14 +309,14 @@ function M.index_page(stdout, viewer)
   local decoded = decode(stdout)
   local connection = at(decoded, "data", "repository", "pullRequests")
   if type(at(connection, "nodes")) ~= "table" then
-    return result.err(answer_error(decoded, OP.index, "data.repository.pullRequests"))
+    return result.err(gh_run.answer_error(decoded, OP.index, "data.repository.pullRequests"))
   end
   local total = connection.totalCount
   local cursor_ok, cursor = next_cursor(connection)
   if not F.count(total) then
-    return result.err(fetch_failed(OP.index, "totalCount is missing or malformed"))
+    return result.err(gh_run.fetch_failed(OP.index, "totalCount is missing or malformed"))
   elseif not cursor_ok then
-    return result.err(fetch_failed(OP.index, "a next page without its cursor"))
+    return result.err(gh_run.fetch_failed(OP.index, "a next page without its cursor"))
   end
   local prs, dropped = {}, {}
   for _, node in ipairs(connection.nodes) do
@@ -581,7 +452,7 @@ function M.pr_detail(stdout, number)
   if node == nil and type(at(decoded, "data", "repository")) == "table" and #list(at(decoded, "errors")) == 0 then
     return result.err({ kind = "pr_not_found", number = number })
   elseif type(node) ~= "table" then
-    return result.err(answer_error(decoded, OP.detail, "data.repository.pullRequest", number))
+    return result.err(gh_run.answer_error(decoded, OP.detail, "data.repository.pullRequest", number))
   end
   local core, why = record(node, CORE)
   local state
@@ -589,9 +460,9 @@ function M.pr_detail(stdout, number)
     state, why = pr_state(node)
   end
   if not state then
-    return result.err(fetch_failed(OP.detail, ("PR #%d: %s"):format(number, why)))
+    return result.err(gh_run.fetch_failed(OP.detail, ("PR #%d: %s"):format(number, why)))
   elseif core.number ~= number then
-    return result.err(fetch_failed(OP.detail, ("answered PR #%d for #%d"):format(core.number, number)))
+    return result.err(gh_run.fetch_failed(OP.detail, ("answered PR #%d for #%d"):format(core.number, number)))
   end
   local dropped = {}
   local unknown
@@ -724,11 +595,11 @@ function M.threads_page(stdout)
   local decoded = decode(stdout)
   local connection = at(decoded, "data", "repository", "pullRequest", "reviewThreads")
   if type(at(connection, "nodes")) ~= "table" then
-    return result.err(answer_error(decoded, OP.threads, "data.repository.pullRequest.reviewThreads"))
+    return result.err(gh_run.answer_error(decoded, OP.threads, "data.repository.pullRequest.reviewThreads"))
   end
   local cursor_ok, cursor = next_cursor(connection)
   if not cursor_ok then
-    return result.err(fetch_failed(OP.threads, "a next page without its cursor"))
+    return result.err(gh_run.fetch_failed(OP.threads, "a next page without its cursor"))
   end
   local threads, unread, dropped = {}, 0, {}
   for _, node in ipairs(connection.nodes) do
@@ -814,7 +685,7 @@ function M.my_reviews(stdout, login)
   local connection = at(decoded, "data", "repository", "pullRequest", "reviews")
   local nodes = at(connection, "nodes")
   if type(nodes) ~= "table" then
-    return result.err(answer_error(decoded, OP.my_reviews, "data.repository.pullRequest.reviews"))
+    return result.err(gh_run.answer_error(decoded, OP.my_reviews, "data.repository.pullRequest.reviews"))
   end
   local me = login:lower()
   local reviews, unread, dropped = {}, {}, {}
@@ -876,7 +747,7 @@ function M.commit_prs(stdout)
   end
   local nodes = at(repository, "object", "associatedPullRequests", "nodes")
   if type(nodes) ~= "table" then
-    return result.err(answer_error(decoded, OP.commit_prs, "data.repository.object.associatedPullRequests"))
+    return result.err(gh_run.answer_error(decoded, OP.commit_prs, "data.repository.object.associatedPullRequests"))
   end
   local prs, dropped = {}, {}
   for _, node in ipairs(nodes) do
@@ -903,7 +774,7 @@ function M.viewer(stdout)
   if login then
     return result.ok(login)
   end
-  return result.err(answer_error(decoded, OP.viewer, "data.viewer.login"))
+  return result.err(gh_run.answer_error(decoded, OP.viewer, "data.viewer.login"))
 end
 
 ---`gh repo view --json parent`: the repository origin was forked from, nil when origin is no fork.
@@ -912,7 +783,7 @@ end
 function M.fork_parent(stdout)
   local decoded = decode(stdout)
   if type(decoded) ~= "table" then
-    return result.err(fetch_failed(OP.fork_parent, "the answer is not a JSON object"))
+    return result.err(gh_run.fetch_failed(OP.fork_parent, "the answer is not a JSON object"))
   end
   local parent = decoded.parent
   if parent == nil then
@@ -922,85 +793,7 @@ function M.fork_parent(stdout)
   if owner and type(name) == "string" and name:find("^[%w_.%-]+$") then
     return result.ok({ owner = owner, name = name })
   end
-  return result.err(fetch_failed(OP.fork_parent, "parent.owner.login or parent.name is missing or malformed"))
-end
-
--- gh auth status -----------------------------------------------------------------------------------------------------
-
----The account `gh auth status` reports for `host`: the active one when gh holds several, else the first
----named; nil when it names none it can read. gh prints `Logged in to <host> account <login>` (older: `as <login>`).
----@param output string  stdout and stderr: older gh writes the report to stderr
----@param host string
----@return string?
-function M.logged_in_as(output, host)
-  local lead = "Logged in to " .. vim.pesc(host)
-  local login_pat = "([%w][%w_.%-%[%]]*)"
-  local first, last, active
-  for line in output:gmatch("[^\n]+") do
-    local login = line:match(lead .. " account " .. login_pat) or line:match(lead .. " as " .. login_pat)
-    if login then
-      first, last = first or login, login
-    elseif last and not active and line:find("Active account: true", 1, true) then
-      active = last
-    end
-  end
-  return active or first
-end
-
--- A failed gh run (AD-7, AD-13) ------------------------------------------------------------------------------------
-
----`gh api rate_limit`: the GraphQL limit's reset time, as the rate_limited error it completes.
----@param stdout string
----@return lookout.Result  Result<{ kind: "rate_limited", reset_at: integer }>
-function M.rate_limit(stdout)
-  local reset = at(decode(stdout), "resources", "graphql", "reset")
-  if is_integer(reset) and reset > 0 then
-    return result.ok({ kind = "rate_limited", reset_at = reset })
-  end
-  return result.err(fetch_failed(OP.rate_limit, "resources.graphql.reset is missing or malformed"))
-end
-
----@param s string
----@return string?
-local function first_line(s)
-  for line in s:gmatch("[^\n]+") do
-    local shown = one_line(line)
-    if shown ~= "" then
-      return shown
-    end
-  end
-end
-
----A gh run that exited non-zero, in the closed set: the primary rate limit (GitHub's RATE_LIMITED, or
----REST's "API rate limit exceeded"; a secondary limit has no reset in rate_limit, so it is a fetch
----failure); gh logged out (gh's exit 4, "gh auth login", or auth status's exit 1 "You are not logged
----into any accounts on <host>" / "... any GitHub hosts") or a rejected token (HTTP 401) is
----gh_unauthenticated{host};
----GitHub's NOT_FOUND on a PR read is pr_not_found{number}; anything else fetch_failed{from = "github"}.
----@param run lookout.GhRun
----@param ctx lookout.GhReadContext
----@return lookout.GhFailure
-function M.failure(run, ctx)
-  assert(type(ctx.op) == "string" and type(ctx.host) == "string", "failure needs ctx.op and ctx.host")
-  local decoded = decode(run.stdout)
-  local errors = at(decoded, "errors")
-  local stderr = type(run.stderr) == "string" and run.stderr or ""
-  local message = first_message(errors) or at(decoded, "message")
-  local said = (stderr .. "\n" .. (type(message) == "string" and message or "")):lower()
-  if has_error_type(errors, "RATE_LIMITED") or (said:find("api rate limit", 1, true) and not said:find("secondary", 1, true)) then
-    return { kind = "rate_limited" }
-  elseif run.code == 4
-    or said:find("gh auth login", 1, true)
-    or said:find("not logged into any", 1, true)
-    or said:find("bad credentials", 1, true)
-    or said:find("http 401", 1, true)
-  then
-    return { kind = "error", error = { kind = "gh_unauthenticated", host = ctx.host } }
-  elseif ctx.number and has_error_type(errors, "NOT_FOUND") then
-    return { kind = "error", error = { kind = "pr_not_found", number = ctx.number } }
-  end
-  local detail = (type(message) == "string" and message) or first_line(stderr) or ("gh exited " .. tostring(run.code))
-  return { kind = "error", error = fetch_failed(ctx.op, detail) }
+  return result.err(gh_run.fetch_failed(OP.fork_parent, "parent.owner.login or parent.name is missing or malformed"))
 end
 
 return M

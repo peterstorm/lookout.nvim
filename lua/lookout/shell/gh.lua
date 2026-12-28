@@ -2,7 +2,7 @@
 -- The only file that passes exe = "gh" to shell/process.lua. Every GraphQL call is the request
 -- core/gh_query builds (core/gh_mutation for the mutations, loaded on first use): `gh api graphql
 -- --hostname <host> --input -` with the body on stdin, never a value in argv. Reads are parsed by
--- core/gh_parse, which also classifies a failed run and reads gh auth status; core/gh_mutation
+-- core/gh_parse; core/gh_run classifies a failed run and reads gh auth status; core/gh_mutation
 -- classifies how a mutation's run ended, what GitHub refused or posted and what a reply or resolve answers.
 -- This file runs gh, arms each run's timeout and answers what those pure rules decide.
 -- `new({ cwd, repo, on_dropped }, timeouts)` binds a port to one GitHub repository; every method answers its
@@ -14,7 +14,7 @@
 --     resolve whose gh ran (below);
 --   * a read, a reply or a resolve past timeouts.gh_ms → fetch_failed{from = "github", op}, its detail
 --     naming the timeout;
---   * a failed run is classified by gh_parse.failure: gh_unauthenticated{host}, pr_not_found{number} on a
+--   * a failed run is classified by gh_run.failure: gh_unauthenticated{host}, pr_not_found{number} on a
 --     PR read, fetch_failed{from = "github"}; a rate limit is rate_limited{reset_at}, its reset read next
 --     with `gh api rate_limit` under gh_ms (fetch_failed{op = "rate_limit"} when that read fails). A failed
 --     run is a read that exits non-zero, a mutation that exits non-zero without GitHub's `errors`, and one
@@ -45,8 +45,10 @@
 -- (`gh --version`) and `auth_status_for(host, cwd, timeouts, cb)`, which answers as auth_status does.
 
 local async = require("lookout.async")
+local gh_json = require("lookout.core.gh_json")
 local gh_parse = require("lookout.core.gh_parse")
 local gh_query = require("lookout.core.gh_query")
+local gh_run = require("lookout.core.gh_run")
 local process = require("lookout.shell.process")
 local result = require("lookout.core.result")
 
@@ -80,7 +82,7 @@ local OP = {
   version = "version",
 }
 
-local at, is_name, is_integer, clean = gh_parse.at, gh_parse.is_name, gh_parse.is_integer, gh_parse.clean
+local at, is_name, is_integer, clean = gh_json.at, gh_json.is_name, gh_json.is_integer, gh_json.clean
 
 ---core/gh_mutation, loaded on first use: it builds the mutations and classifies how they ended.
 local function mutations()
@@ -183,10 +185,10 @@ local function reader(cwd, host, gh_ms)
     elseif r.value.timed_out then
       return timed_out(OP.rate_limit, gh_ms)
     elseif r.value.code ~= 0 then
-      local again = gh_parse.failure(r.value, { op = OP.rate_limit, host = host })
+      local again = gh_run.failure(r.value, { op = OP.rate_limit, host = host })
       return again.kind == "error" and result.err(again.error) or fetch_failed(OP.rate_limit, "reading the rate limit was rate limited")
     end
-    local limit = gh_parse.rate_limit(r.value.stdout) -- ok(the rate_limited error it completes)
+    local limit = gh_run.rate_limit(r.value.stdout) -- ok(the rate_limited error it completes)
     return limit.ok and result.err(limit.value) or limit
   end
 
@@ -195,7 +197,7 @@ local function reader(cwd, host, gh_ms)
   ---@param ctx lookout.GhReadContext
   ---@return lookout.Err
   local function failed(out, ctx)
-    return completed(gh_parse.failure(out, ctx))
+    return completed(gh_run.failure(out, ctx))
   end
 
   ---Inside a flow: the output of a read that exited 0, armed with gh_ms; else the error it ended with.
@@ -223,7 +225,7 @@ local function reader(cwd, host, gh_ms)
     if not r.ok then
       return r
     end
-    local login = gh_parse.logged_in_as(r.value.stdout .. "\n" .. r.value.stderr, host)
+    local login = gh_run.logged_in_as(r.value.stdout .. "\n" .. r.value.stderr, host)
     return login and result.ok({ host = host, login = login }) or fetch_failed(OP.auth_status, "gh auth status names no account it can read for " .. host)
   end
 
