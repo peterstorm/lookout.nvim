@@ -31,8 +31,9 @@
 -- Recorded OIDs: each PR's head and the base fetched with it, replaced whole by every record (fetch_pr,
 -- sync_heads), so a head-only record leaves no base of an older head behind.
 --
--- Retention: `pin(need)` and `unpin(need)` count holds on a need's PR and on each of its distinct OIDs
--- (two tabs of one PR hold it twice; a need naming an OID twice holds it once), in `ports.shared.retained`: a tab
+-- Retention: `pin(need)` takes a hold on a need's PR and on each of its distinct OIDs (a need naming an OID twice
+-- holds it once) and answers its lease, which lets go of that hold and no other. Two tabs of one PR hold it twice.
+-- The holds are counted in `ports.shared.retained`: a tab
 -- opened from another worktree holds the same refs; `prune(index)` CAS-deletes
 -- the pr and base refs of PRs neither in the index nor held, the commit refs of OIDs not held, and the
 -- reviewed refs of PRs a complete index proves closed, and forgets the recorded OIDs of PRs neither in the
@@ -59,6 +60,7 @@
 -- answers every request that joined it, and a request's callback that raises keeps no other from its answer.
 
 local async = require("lookout.async")
+local index_machine = require("lookout.core.index_machine")
 local refs_core = require("lookout.core.refs")
 local result = require("lookout.core.result")
 
@@ -210,24 +212,31 @@ local function why_unfetched(e)
 end
 
 ---Whether PR n's pr and base refs and recorded OIDs stay: it is in the index or held.
----@param open table<integer, true>
+---@param open table<integer, lookout.Sha>
 ---@param retained lookout.Retained
 ---@param refs lookout.PrRefs
 ---@param n integer
 ---@return boolean
 local function kept(open, retained, refs, n)
-  return open[n] == true or retained.prs[refs.pr(n)] ~= nil
+  return open[n] ~= nil or retained.prs[refs.pr(n)] ~= nil
 end
 
----The open PRs of an index, as a set.
----@param index lookout.PrIndex
----@return table<integer, true>
-local function open_prs(index)
-  local open = {}
-  for _, pr in ipairs(index.prs) do
-    open[pr.number] = true
+---Takes one more hold on each of `keys`.
+---@param holds table<string, integer>
+---@param keys string[]
+local function take_hold(holds, keys)
+  for _, key in ipairs(keys) do
+    holds[key] = (holds[key] or 0) + 1
   end
-  return open
+end
+
+---Lets go of one hold on each of `keys`.
+---@param holds table<string, integer>
+---@param keys string[]
+local function let_go(holds, keys)
+  for _, key in ipairs(keys) do
+    holds[key] = holds[key] > 1 and holds[key] - 1 or nil
+  end
 end
 
 ---Whether prune deletes `ref` (AD-14): a pr or base ref of a PR not kept, a commit ref of an OID not held,
@@ -235,7 +244,7 @@ end
 ---repository's PR refs included.
 ---@param ref string
 ---@param refs lookout.PrRefs                the index's repository's
----@param open table<integer, true>  the index's PRs
+---@param open table<integer, lookout.Sha>  the index's PRs' heads
 ---@param complete boolean           the index lists every open PR
 ---@param retained lookout.Retained
 ---@return boolean
@@ -566,35 +575,17 @@ function M.new(facts, ports)
 
   function objects:pin(need)
     local pr, oids = need_parts(need)
-    if pr then
-      local held = refs.pr(pr)
-      retained.prs[held] = (retained.prs[held] or 0) + 1
-    end
-    for _, oid in ipairs(oids) do
-      retained.oids[oid] = (retained.oids[oid] or 0) + 1
-    end
-  end
-
-  ---Raises, releasing nothing, when any part of the need (its PR or one of its OIDs) is not held: an unpin
-  ---without its pin is the caller's defect.
-  function objects:unpin(need)
-    local pr, oids = need_parts(need)
-    if pr and not objects:pinned(pr) then
-      error(("object_store: unpin of PR #%d, which is not pinned"):format(pr), 2)
-    end
-    for _, oid in ipairs(oids) do
-      if not retained.oids[oid] then
-        error(("object_store: unpin of %s, which is not pinned"):format(oid), 2)
+    local prs = pr and { refs.pr(pr) } or {}
+    take_hold(retained.prs, prs)
+    take_hold(retained.oids, oids)
+    local released = false
+    return function()
+      if released then
+        return
       end
-    end
-    local function release(holds, key)
-      holds[key] = holds[key] > 1 and holds[key] - 1 or nil
-    end
-    if pr then
-      release(retained.prs, refs.pr(pr))
-    end
-    for _, oid in ipairs(oids) do
-      release(retained.oids, oid)
+      released = true
+      let_go(retained.prs, prs)
+      let_go(retained.oids, oids)
     end
   end
 
@@ -603,7 +594,7 @@ function M.new(facts, ports)
   end
 
   function objects:prune(index, cb)
-    local open, complete = open_prs(index), index.total_open == index.shown
+    local open, complete = index_machine.open_heads(index), index.total_open == index.shown
     for n in pairs(recorded) do
       if not kept(open, retained, refs, n) then
         recorded[n] = nil

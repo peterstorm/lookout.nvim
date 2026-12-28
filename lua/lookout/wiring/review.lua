@@ -81,21 +81,6 @@ local CHECKS_HL = {
 
 -- Pure --------------------------------------------------------------------------------------------------
 
----The PR numbers a good index holds open; nil while there is none (nothing is known closed).
----@param state lookout.IndexState
----@return table<integer, true>?
-local function open_prs(state)
-  local index = index_machine.good_index(state)
-  if not index then
-    return nil
-  end
-  local open = {}
-  for _, pr in ipairs(index.prs) do
-    open[pr.number] = true
-  end
-  return open
-end
-
 -- Shell ---------------------------------------------------------------------------------------------------
 
 ---@param tab integer
@@ -170,11 +155,8 @@ function M.attach(deps)
       config = cfg,
     })
     checkouts_of[session] = checkouts
-    session:on_refreshed(function(state)
-      local open = open_prs(state)
-      if open then
-        checkouts:cleanup_closed(open, function() end) -- Checkouts passes its failures to `background`
-      end
+    session:on_refreshed(function()
+      checkouts:cleanup_closed(function() end) -- Checkouts passes its failures to `background`
     end)
   end)
 

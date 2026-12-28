@@ -1543,6 +1543,12 @@ describe("effect flow", function()
     })
   end
 
+  ---@param resolved lookout.ResolvedTarget
+  ---@return lookout.ReviewTarget
+  local function target_of(resolved)
+    return resolved.target
+  end
+
   ---Targets over `ports` ({ log?, catch_up? }).
   local function targets(ports)
     return require("lookout.orchestrator.targets").new(objects_with({ log = ports.log }), {
@@ -1722,7 +1728,7 @@ describe("effect flow", function()
       op = "checkouts.cleanup_closed",
       answers = {},
       start = function(port, cb)
-        checkouts(port):cleanup_closed({}, cb)
+        checkouts(port):cleanup_closed(cb)
       end,
     },
     {
@@ -1740,6 +1746,7 @@ describe("effect flow", function()
       op = "targets.resolve",
       answers = { COMMIT },
       value = { kind = "commit", sha = HEAD, parent = OLDER, subject = "Split util", message = "Split util", author = "Ada" },
+      seen = target_of,
       start = function(port, cb)
         targets({ log = port }):resolve({ kind = "commit", rev = { kind = "full", sha = HEAD } }, cb)
       end,
@@ -1750,6 +1757,7 @@ describe("effect flow", function()
       op = "targets.resolve",
       answers = { kind = "since_last_look", branch = "main", from = OLDER, to = HEAD, groups = {} },
       value = { kind = "since_last_look", branch = "main", from = OLDER, to = HEAD, groups = {} },
+      seen = target_of,
       start = function(port, cb)
         targets({ catch_up = port }):resolve({ kind = "since" }, cb)
       end,

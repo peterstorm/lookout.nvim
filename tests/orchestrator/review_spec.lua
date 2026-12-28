@@ -56,8 +56,7 @@ describe("Review:open", function()
     end
     w.new():open({ kind = "pr", number = 142 })
     eq(0, #w.view.tabs)
-    w.objects:pin(need.pr(142))
-    held(ok(pr_target()))
+    held(ok({ target = pr_target(), release = w.objects:pin(need.pr(142)) }))
     eq(1, #w.view.tabs)
   end)
 
@@ -201,7 +200,7 @@ describe("Review:open", function()
     w.store.fail_load = e
     open_pr(w)
     eq(0, #w.view.tabs)
-    eq({ need.pr(142) }, w.objects.unpins)
+    eq({ need.pr(142) }, w.objects.released)
     eq({ { msg = result.describe(e), level = vim.log.levels.ERROR } }, w.notes)
   end)
 
@@ -211,7 +210,7 @@ describe("Review:open", function()
       error("E36: Not enough room", 0)
     end
     open_pr(w)
-    eq({ need.pr(142) }, w.objects.unpins)
+    eq({ need.pr(142) }, w.objects.released)
     eq(1, #w.notes)
     truthy(w.notes[1].msg:find("Not enough room", 1, true), w.notes[1].msg)
   end)
@@ -416,7 +415,7 @@ describe("Review:open", function()
     w.g.release()
     eq(draws, w.view.draws)
     eq(0, #w.view.shown)
-    eq({ need.pr(142) }, w.objects.unpins)
+    eq({ need.pr(142) }, w.objects.released)
   end)
 
   it("a commit reads through need.oids of the commit and its parent and lists the commit's files", function()
@@ -433,7 +432,7 @@ describe("Review:open", function()
     truthy(has_line(w.view.panels[tab], "M src/a.lua"), vim.inspect(texts(w.view.panels[tab])))
     eq("commit " .. short(C2) .. " · alice", texts(w.view.panels[tab])[2])
     w.review:close(tab)
-    eq({}, w.objects.unpins, "a commit holds no pin")
+    eq({}, w.objects.released, "a commit holds no pin")
     eq({}, w.released)
   end)
 
@@ -908,7 +907,7 @@ describe("Review's view flows", function()
         local at = ("closed after %d answers, of %s"):format(answered, table.concat(w.asked, " "))
         eq(before, seen(w), at)
         eq(asked, w.asked, at .. ": it asks nothing more, but for what the stored work owes")
-        eq(#w.objects.pins, #w.objects.unpins, at)
+        eq(#w.objects.pins, #w.objects.released, at)
         if out == 0 then
           break
         end
@@ -926,7 +925,7 @@ describe("Review's view flows", function()
       while answer() do
       end
       eq(seen(w), seen(held))
-      eq(#w.objects.unpins, #held.objects.unpins)
+      eq(#w.objects.released, #held.objects.released)
     end)
   end
 
@@ -941,9 +940,9 @@ describe("Review's view flows", function()
       end
       local tab = w.view.tabs[1]
       if tab then
-        eq({}, w.objects.unpins, "the tab holds the pin")
+        eq({}, w.objects.released, "the tab holds the pin")
         w.review:close(tab)
-        eq(1, #w.objects.unpins)
+        eq(1, #w.objects.released)
       else
         before_tab = before_tab + 1
         w.stale()
@@ -955,7 +954,7 @@ describe("Review's view flows", function()
       end
       local at = ("stale after %d answers, of %s"):format(answered, table.concat(w.asked, " "))
       eq(before, seen(w), at)
-      eq({ need.pr(142) }, w.objects.unpins, at)
+      eq({ need.pr(142) }, w.objects.released, at)
       eq(tab and 1 or 0, #w.view.tabs, at)
       if w.states[1] then
         local refused
@@ -997,7 +996,7 @@ describe("Review's view flows", function()
         while answer() do
         end
         eq(stale and {} or { { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes, case.name)
-        eq({ case.pins, 0 }, { #w.objects.unpins, #w.view.tabs }, case.name)
+        eq({ case.pins, 0 }, { #w.objects.released, #w.view.tabs }, case.name)
       end
     end
   end)
@@ -1008,7 +1007,7 @@ describe("Review's view flows", function()
     w.objects.answers.rev_list_count = err(failed)
     open_pr(w)
     eq({ { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes)
-    eq({ { need.pr(142) }, {} }, { w.objects.unpins, w.view.tabs })
+    eq({ { need.pr(142) }, {} }, { w.objects.released, w.view.tabs })
   end)
 
   it("a tab an on_open subscriber closes loads nothing and releases its pin once", function()
@@ -1017,7 +1016,7 @@ describe("Review's view flows", function()
       w.review:close(h.tab)
     end)
     open_pr(w)
-    eq({ need.pr(142) }, w.objects.unpins)
+    eq({ need.pr(142) }, w.objects.released)
     eq({ {}, {}, {} }, { w.objects.calls, w.view.log, w.notes })
   end)
 

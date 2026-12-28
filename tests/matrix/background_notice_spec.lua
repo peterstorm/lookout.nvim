@@ -574,7 +574,7 @@ describe("row: orchestrator/checkouts.lua", function()
     local msgs = shown(function()
       for _ = 1, 2 do
         local failed = results.error_of(fixtures.answer_of(function(cb)
-          checkouts:cleanup_closed({}, cb)
+          checkouts:cleanup_closed(cb)
         end, "checkouts:cleanup_closed"), "cleanup_closed", "worktree_failed")
         first = first or failed
       end

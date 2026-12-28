@@ -80,10 +80,10 @@
 --                        "reloaded" draws. R does not forget them again at its "reloaded": the span it
 --                        loaded may just have read them, and each would be read a second time.
 --
--- The lease (AD-22): Targets pins a PR it resolves; the tab holds that one pin until close, and every
--- open that ends before its tab exists releases it: where it fails, or by the await's dispose and
--- async.on_stale when it goes stale. `R` resolves the PR again (one more pin) and releases one, by dispose
--- when the tab closed meanwhile, so the tab keeps one. Only PR targets are pinned.
+-- The lease (AD-22): Targets answers a target with the lease of the pin it took. The tab holds it until close,
+-- and every open that ends before its tab exists releases it: where it fails, or by the await's dispose and
+-- async.on_stale when it goes stale. `R` resolves the PR again and releases that lease at once, by dispose
+-- when the tab closed meanwhile: the tab keeps its own. Only a PR's resolution pins.
 --
 -- Spans: every object read runs through objects:reads(span.need): need.pr(n) for a PR (from the merge
 -- base of its base and head), need.oids for a commit (from its parent), a catch-up (from `from`) and a
@@ -180,6 +180,7 @@ local ACTIONS = {
 ---@field page integer
 ---@field key table                                       its Generations key
 ---@field live lookout.Token
+---@field release lookout.Lease                         lets go of what its target's resolution pinned
 ---@field state lookout.ReviewState
 ---@field handle lookout.ReviewHandle
 ---@field placements lookout.Placements                     the whole of it; the handle offers `placed` alone
@@ -591,23 +592,16 @@ function M.new(deps, ports)
     end)
   end
 
-  ---The pin Targets took for a PR target (AD-22).
-  ---@param target lookout.ReviewTarget
-  local function release(target)
-    if target.pr then
-      objects:unpin(need.pr(target.pr.number))
-    end
-  end
-
   ---Awaits the target `request` names; the pin it took is released when the flow ends stale here.
   ---@param request lookout.TargetRequest
-  ---@return lookout.Result<lookout.ReviewTarget>
+  ---@return lookout.Result<lookout.ResolvedTarget>
   local function resolve(request)
     return async.await(function(cb)
       targets:resolve(request, cb)
     end, function(answer)
       if answer.ok then
-        release(answer.value)
+        local late = answer.value ---@type lookout.ResolvedTarget
+        late.release()
       end
     end)
   end
@@ -1501,8 +1495,9 @@ function M.new(deps, ports)
   local function resolve_again(t)
     local again = resolve({ kind = "pr", number = t.review.target.pr.number })
     if again.ok then
-      release(again.value) -- the tab keeps the one pin it holds
-      again = in_checkout_of(t, again.value)
+      local resolved = again.value ---@type lookout.ResolvedTarget
+      resolved.release() -- the tab holds its own
+      again = in_checkout_of(t, resolved.target)
     end
     if again.ok then
       return again.value
@@ -1725,12 +1720,14 @@ function M.new(deps, ports)
   ---@param live lookout.Token
   ---@param state lookout.ReviewState
   ---@param target lookout.ReviewTarget
+  ---@param release lookout.Lease
   ---@return lookout.review.Tab
-  local function new_tab(page, key, live, state, target)
+  local function new_tab(page, key, live, state, target, release)
     local t = {
       page = page,
       key = key,
       live = live,
+      release = release,
       state = state,
       review = review_core.new(target, {}),
       diffs = {},
@@ -1806,16 +1803,16 @@ function M.new(deps, ports)
     if request.kind == "default" then
       read_open_prs()
     end
-    local resolved = resolve(request)
-    if not resolved.ok then
-      return report(resolved.error)
+    local answer = resolve(request)
+    if not answer.ok then
+      return report(answer.error)
     end
-    local pin_owned = async.on_stale(function()
-      release(resolved.value)
-    end)
-    local moded = with_checkout(resolved.value, nil)
+    local resolved = answer.value ---@type lookout.ResolvedTarget
+    local release = resolved.release
+    local pin_owned = async.on_stale(release)
+    local moded = with_checkout(resolved.target, nil)
     if not moded.ok then
-      release(resolved.value)
+      release()
       return report(moded.error)
     end
     local target = moded.value
@@ -1826,7 +1823,7 @@ function M.new(deps, ports)
     ---@param e lookout.Error
     local function abandon(e)
       state:close()
-      release(target)
+      release()
       report(e)
     end
     local loaded = async.await(function(cb)
@@ -1839,7 +1836,7 @@ function M.new(deps, ports)
     if not opened then
       return abandon(local_failed("review.open_tab", tostring(page)))
     end
-    local t = new_tab(page, key, live, state, target)
+    local t = new_tab(page, key, live, state, target, release)
     tabs[page] = t
     pin_owned() -- from here self:close releases both
     state_owned()
@@ -1873,9 +1870,9 @@ function M.new(deps, ports)
     end
     t.unsubscribe()
     t.state:close()
+    t.release()
     local pr = t.review.target.pr
     if pr then
-      release(t.review.target)
       -- its failures are passed to `background` by Checkouts
       checkouts:release(pr.number, function() end)
     end

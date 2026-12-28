@@ -33,8 +33,8 @@ Three problems follow. Every fake world for a review test had to provide all 10 
 ## Decision
 **Target resolution, the reviewed head, branch-review relocation and the interdiff are Review's collaborators. Review keeps the tab and runs the effects a pure `review_core.decide` returns.**
 
-- **Targets** (`lua/lookout/orchestrator/targets.lua`, `Targets.new(objects, TargetsPorts)`): `targets:resolve(request, cb)` is total over `lookout.TargetRequest` (`default | pr | commit | since`, `types/target.lua`); a request outside it is a caller defect and raises. Commands that open nothing (`pick`, `worktree`, `refresh`, `close`, `done`, `invalid`) are `ReviewCommand` variants handled by `wiring/review.lua`, so they never reach `resolve`.
-  - A PR runs `gh.pr`, then `core/target.of_detail`, pins the PR before `objects:fetch_pr` (and unpins when the fetch fails). A merged or closed PR also calls `objects:drop_reviewed`.
+- **Targets** (`lua/lookout/orchestrator/targets.lua`, `Targets.new(objects, TargetsPorts)`): `targets:resolve(request, cb)` answers `{ target, release }`, the target with the lease of the pin its resolution took, and is total over `lookout.TargetRequest` (`default | pr | commit | since`, `types/target.lua`); a request outside it is a caller defect and raises. Commands that open nothing (`pick`, `worktree`, `refresh`, `close`, `done`, `invalid`) are `ReviewCommand` variants handled by `wiring/review.lua`, so they never reach `resolve`.
+  - A PR runs `gh.pr`, then `core/target.of_detail`, pins the PR before `objects:fetch_pr` (and lets go when the fetch fails). A merged or closed PR also calls `objects:drop_reviewed`.
   - A commit resolves a short `RevArg` through `git.resolve_rev` before any use (ADR-0008), then reads the commit through `objects:reads`.
   - `since` hands the branch and resolved start to the injected `catch_up` (History's).
   - `default` reads `git.facts` and calls `core/target.choose_default` over `session.default_branch()` and `session.open_prs()`, which yields a PR, a catch-up, a branch review (merge base with the local default branch, files from the working-tree root) or an unborn-branch error.

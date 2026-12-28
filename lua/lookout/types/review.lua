@@ -403,7 +403,7 @@
 ---@class lookout.Checkouts
 ---@field create fun(self: lookout.Checkouts, pr: integer, head: lookout.Sha, cb: lookout.Callback<{ root: string }>)   -- worktree_failed on failure
 ---@field kept fun(self: lookout.Checkouts): lookout.KeptCheckout[]   by directory
----@field cleanup_closed fun(self: lookout.Checkouts, open: table<integer, true>, cb: lookout.Callback<nil>)
+---@field cleanup_closed fun(self: lookout.Checkouts, cb: lookout.Callback<nil>)
 ---@field release fun(self: lookout.Checkouts, pr: integer, cb: lookout.Callback<nil>)
 
 ---A branch review's file edited: its lines now and, to tell where its notes' code went, before (nil: not known).

@@ -9,15 +9,14 @@
 --                         is: object_missing reaches the refetch, worktree_failed the user. Commits of the
 --                         user's that such a gone one stood on are not lost: the new one stands there
 --                         (see rescued, below).
---   cleanup_closed(open)  on refreshed: each checkout of a PR not in `open` is removed when that loses
+--   cleanup_closed()      on refreshed: each checkout of a PR the last good index does not hold open is removed when that loses
 --                         nothing, and kept when it has uncommitted changes, files git ignores (a `.env`),
 --                         a file with unsaved edits in this Neovim (`:w` could not write it any more) or
 --                         commits of the user's (below);
 --                         `kept` lists it, for the health check. One whose directory is gone holds no
 --                         change, so only its commits are asked for. One whose PR an open review tab pins
---                         (objects:pinned) is skipped: the tab's buffers live there. The caller passes the
---                         PRs its index holds open.
---   release(n)            Review:close, after unpin: the same removal for one PR, when the Session's last
+--                         (objects:pinned) is skipped: the tab's buffers live there.
+--   release(n)            Review:close, once its pin is released: the same removal for one PR, when the Session's last
 --                         good index does not hold n open and no other tab pins it. Before any index
 --                         (or while none is good) nothing is known closed and nothing is removed.
 --   kept()                the checkouts of closed PRs the last cleanup or release kept, by directory,
@@ -101,21 +100,6 @@ local function kept_after(done, prior)
   return done.value
 end
 
----The heads of the PRs the last good index holds open; nil while there is none (nothing is known closed).
----@param state lookout.IndexState
----@return table<integer, lookout.Sha>?
-local function open_heads(state)
-  local index = index_machine.good_index(state)
-  if not index then
-    return nil
-  end
-  local open = {}
-  for _, pr in ipairs(index.prs) do
-    open[pr.number] = pr.head_oid
-  end
-  return open
-end
-
 -- Shell ---------------------------------------------------------------------------------------------
 
 ---@param session lookout.Session
@@ -148,6 +132,13 @@ function M.new(session, ports)
   local function list()
     local entries, facts = async.await(git.worktree_list), session:facts()
     return entries.ok and result.ok(private_checkouts.among(facts.common_dir, facts.github.repo, entries.value)) or entries
+  end
+
+  ---The heads of the PRs the last good index holds open; nil while there is none (nothing is known closed).
+  ---@return table<integer, lookout.Sha>?
+  local function open_heads()
+    local index = index_machine.good_index(session:index_state())
+    return index and index_machine.open_heads(index)
   end
 
   ---A background failure: passed on, then answered.
@@ -389,17 +380,21 @@ function M.new(session, ports)
     end, cb)
   end
 
-  function checkouts:cleanup_closed(open, cb)
+  function checkouts:cleanup_closed(cb)
     serially("cleanup_closed", function()
+      local open = open_heads()
+      if not open then
+        return result.ok(nil)
+      end
       local found = list()
       if not found.ok then
         return noticed(found)
       end
-      local objects, heads = session:objects(), open_heads(session:index_state()) or {}
+      local objects = session:objects()
       local now_kept, first = {}, nil ---@type table<string, lookout.KeptCheckout>, lookout.Err?
       for _, c in ipairs(found.value) do
         if open[c.pr] then
-          remember_at(c, heads[c.pr])
+          remember_at(c, open[c.pr])
         elseif objects:pinned(c.pr) then
           now_kept[c.dir] = kept[c.dir]
         else
@@ -419,7 +414,7 @@ function M.new(session, ports)
   function checkouts:release(pr, cb)
     local n = pr_number(pr)
     serially("release", function()
-      local open = open_heads(session:index_state())
+      local open = open_heads()
       if not open or open[n] or session:objects():pinned(n) then
         return result.ok(nil)
       end

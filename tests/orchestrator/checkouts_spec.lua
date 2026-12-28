@@ -4,7 +4,7 @@
 --                         whose directory is gone is removed and added again, at the user's own commits
 --                         when it stood on some that no ref holds: a ref of its own holds them meanwhile,
 --                         so an attempt that fails loses none and the next one stands there
---   cleanup_closed(open)  on refreshed: clean checkouts of PRs not in `open` are removed, unless their
+--   cleanup_closed()      on refreshed: clean checkouts of PRs the last good index does not hold open are removed, unless their
 --                         HEAD holds commits no ref does; those and dirty ones are kept
 --                         (kept lists them, and why), those of pinned PRs (an open review tab) skipped, those
 --                         whose directory is gone removed without asking whether they are clean
@@ -321,7 +321,7 @@ describe("checkouts:cleanup_closed", function()
     git.trees[dir_of(5)] = { head = OLDER, clean = true } -- closed, pinned by a tab: skipped
     git.trees[FOREIGN] = { head = OLDER, clean = true }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({ 3, 4 }), { [5] = true }))
-    eq(ok(nil), call(checkouts, "cleanup_closed", { [3] = true, [4] = true }))
+    eq(ok(nil), call(checkouts, "cleanup_closed"))
     eq({ { "worktree_remove", dir_of(1) } }, calls_of(git, "worktree_remove"), "worktree_remove")
     local probed = vim.tbl_map(function(c)
       return c[2]
@@ -351,7 +351,7 @@ describe("checkouts:cleanup_closed", function()
         open[n], pins[n] = p.open or nil, p.pinned or nil
       end
       local checkouts, notices = checkouts_over(git, fake_session(fresh(vim.tbl_keys(open)), pins))
-      eq(ok(nil), call(checkouts, "cleanup_closed", open))
+      eq(ok(nil), call(checkouts, "cleanup_closed"))
       local removals, dirty = 0, {}
       for n, p in pairs(prs) do
         local closed_unpinned = not p.open and not p.pinned
@@ -374,7 +374,7 @@ describe("checkouts:cleanup_closed", function()
   it("removes a closed PR's checkout whose directory is gone without asking whether it is clean, as release does", function()
     for _, run in ipairs({
       function(checkouts)
-        return call(checkouts, "cleanup_closed", {})
+        return call(checkouts, "cleanup_closed")
       end,
       function(checkouts)
         return call(checkouts, "release", 1)
@@ -395,21 +395,23 @@ describe("checkouts:cleanup_closed", function()
     local git = fake_git()
     git.trees[dir_of(1)] = { head = OLDER, clean = false }
     git.trees[dir_of(2)] = { head = OLDER, clean = false }
-    local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
+    local session = fake_session(fresh({}), {})
+    local checkouts = checkouts_over(git, session)
     local function cleanup(open)
-      return call(checkouts, "cleanup_closed", open)
+      session.state = fresh(open)
+      return call(checkouts, "cleanup_closed")
     end
     eq(ok(nil), cleanup({}))
     eq({ uncommitted(dir_of(1)), uncommitted(dir_of(2)) }, checkouts:kept(), "both kept")
 
     git.trees[dir_of(1)].clean = true -- the user committed or discarded the edits
-    eq(ok(nil), cleanup({ [2] = true })) -- #2 reopened
+    eq(ok(nil), cleanup({ 2 })) -- #2 reopened
     eq(nil, git.trees[dir_of(1)], "#1 removed once clean")
     eq({}, checkouts:kept(), "nothing kept dirty: #1 removed, #2 open")
   end)
 
   it("keeps and lists a checkout holding only files git ignores, by a cleanup and by a release: its removal would delete them", function()
-    for op, args in pairs({ cleanup_closed = { {} }, release = { 142 } }) do
+    for op, args in pairs({ cleanup_closed = {}, release = { 142 } }) do
       local git = fake_git()
       git.trees[dir_of(142)] = { head = HEAD, ignored = true }
       local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
@@ -427,13 +429,45 @@ describe("checkouts:cleanup_closed", function()
     local pins = {}
     local checkouts = checkouts_over(git, fake_session(fresh({}), pins))
     eq(ok(nil), answer(function(cb)
-      checkouts:cleanup_closed({}, cb)
+      checkouts:cleanup_closed(cb)
     end, "first cleanup"))
     pins[1] = true
     eq(ok(nil), answer(function(cb)
-      checkouts:cleanup_closed({}, cb)
+      checkouts:cleanup_closed(cb)
     end, "cleanup while pinned"))
     eq({ uncommitted(dir_of(1)) }, checkouts:kept(), "still kept dirty")
+  end)
+
+  it("removes nothing and asks git nothing while no index is good: no PR is known closed", function()
+    local failed = { kind = "fetch_failed", detail = "x" }
+    for _, state in ipairs({ { kind = "empty" }, { kind = "failing", tried_at = 1, error = failed }, { kind = "off", error = failed } }) do
+      local git = fake_git()
+      git.trees[dir_of(1)] = { head = OLDER, clean = true }
+      local checkouts, notices = checkouts_over(git, fake_session(state, {}))
+      eq(ok(nil), call(checkouts, "cleanup_closed"), state.kind)
+      eq({ {}, {} }, { git.calls, notices }, state.kind)
+    end
+  end)
+
+  it("goes by the index as its turn comes, not as it was asked: a PR reopened meanwhile keeps its checkout", function()
+    local git = fake_git()
+    git.trees[dir_of(1)] = { head = OLDER, clean = true }
+    git.held = {}
+    local session = fake_session(fresh({}), {})
+    local checkouts = checkouts_over(git, session)
+    local answered = {}
+    checkouts:create(2, HEAD, function(r)
+      answered[1] = r
+    end)
+    checkouts:cleanup_closed(function(r)
+      answered[2] = r
+    end)
+    session.state = fresh({ 1, 2 })
+    while #git.held > 0 do
+      table.remove(git.held, 1)()
+    end
+    eq({ ok({ root = dir_of(2) }), ok(nil) }, answered)
+    truthy(git.trees[dir_of(1)] ~= nil, "#1's checkout stays")
   end)
 
   it("passes every failure to background, carries on with the other checkouts, and answers the first", function()
@@ -446,7 +480,7 @@ describe("checkouts:cleanup_closed", function()
     git.fail.worktree_state = { [dir_of(1)] = probe }
     git.fail.worktree_remove = { [dir_of(2)] = remove }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(err(probe), call(checkouts, "cleanup_closed", {}))
+    eq(err(probe), call(checkouts, "cleanup_closed"))
     eq({ probe, remove }, notices, "background notices, in checkout order")
     eq(nil, git.trees[dir_of(3)], "#3 removed all the same")
     eq({}, checkouts:kept(), "nothing known dirty")
@@ -458,7 +492,7 @@ describe("checkouts:cleanup_closed", function()
     git.trees[dir_of(2)] = { head = OLDER, clean = false }
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
     local function cleanup()
-      return call(checkouts, "cleanup_closed", {})
+      return call(checkouts, "cleanup_closed")
     end
     eq(ok(nil), cleanup())
     eq({ uncommitted(dir_of(1)), uncommitted(dir_of(2)) }, checkouts:kept(), "both kept")
@@ -480,7 +514,7 @@ describe("checkouts:cleanup_closed", function()
     local failure = { kind = "local_failed", op = "worktree_list", detail = "git exited 128" }
     git.fail.worktree_list = failure
     local checkouts, notices = checkouts_over(git, fake_session(fresh({}), {}))
-    eq(err(failure), call(checkouts, "cleanup_closed", {}))
+    eq(err(failure), call(checkouts, "cleanup_closed"))
     eq({ failure }, notices, "background notices")
     eq({}, calls_of(git, "worktree_remove"), "worktree_remove")
   end)
@@ -577,7 +611,7 @@ end)
 
 describe("a private checkout with unsaved edits in Neovim", function()
   it("is kept and listed when its PR closed, by a cleanup and by a release; removed once they are written off", function()
-    for op, args in pairs({ cleanup_closed = { {} }, release = { 142 } }) do
+    for op, args in pairs({ cleanup_closed = {}, release = { 142 } }) do
       local git = fake_git()
       git.trees[dir_of(142)] = { head = HEAD, clean = true }
       git.trees[dir_of(151)] = { head = HEAD, clean = true }
@@ -606,7 +640,7 @@ describe("a private checkout with unsaved edits in Neovim", function()
       end)
     end
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}), nil, unsaved)
-    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq(ok(nil), call(checkouts, "cleanup_closed"))
     eq({}, calls_of(git, "worktree_remove"))
   end)
 
@@ -614,7 +648,7 @@ describe("a private checkout with unsaved edits in Neovim", function()
     local git = fake_git()
     git.trees[dir_of(142)] = { head = HEAD, gone = true }
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}), nil, { [dir_of(142)] = true })
-    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq(ok(nil), call(checkouts, "cleanup_closed"))
     eq({}, git.trees)
   end)
 end)
@@ -640,7 +674,7 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
     for _, gone in ipairs({ false, true }) do
       for op, run in pairs({
         cleanup_closed = function(checkouts)
-          return call(checkouts, "cleanup_closed", {})
+          return call(checkouts, "cleanup_closed")
         end,
         release = function(checkouts)
           return call(checkouts, "release", 142)
@@ -663,11 +697,11 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
   it("is kept when git cannot tell, the failure answered; a HEAD git no longer has holds none", function()
     local git, checkouts, notices = world_at_mine()
     git.fail.on_a_ref = { kind = "local_failed", op = "on_a_ref", detail = "git exited 128" }
-    eq(err(git.fail.on_a_ref), call(checkouts, "cleanup_closed", {}))
+    eq(err(git.fail.on_a_ref), call(checkouts, "cleanup_closed"))
     eq({ git.fail.on_a_ref }, notices)
     truthy(git.trees[dir_of(142)] ~= nil, "not removed on a guess")
     git.fail.on_a_ref = { kind = "object_missing", sha = MINE }
-    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq(ok(nil), call(checkouts, "cleanup_closed"))
     eq(nil, git.trees[dir_of(142)], "nothing left to keep")
   end)
 
@@ -699,7 +733,7 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
         eq(MINE, git.refs[RESCUED_REF], what)
       end
       session.state = fresh({})
-      eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+      eq(ok(nil), call(checkouts, "cleanup_closed"))
       eq(MINE, git.refs[RESCUED_REF], what .. ": a refresh leaves them, the PR closed too")
       git.fail.worktree_add = nil
       eq(ok({ root = dir_of(142) }), call(checkouts, "create", 142, HEAD))
@@ -769,13 +803,13 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
     eq(HEAD, git.refs[CHECKOUT_REF], "at create")
     git.trees[dir_of(142)].head = MINE -- the user committed, then pushed to the PR
     session.state.index.prs[1].head_oid = MINE
-    eq(ok(nil), call(checkouts, "cleanup_closed", { [142] = true }))
+    eq(ok(nil), call(checkouts, "cleanup_closed"))
     eq(MINE, git.refs[CHECKOUT_REF], "moved with the PR on a refresh")
     git.trees[dir_of(142)].head = OLDER -- and work of their own is not the PR's
-    eq(ok(nil), call(checkouts, "cleanup_closed", { [142] = true }))
+    eq(ok(nil), call(checkouts, "cleanup_closed"))
     eq(MINE, git.refs[CHECKOUT_REF], "left where the PR was")
     session.state = fresh({})
-    eq(ok(nil), call(checkouts, "cleanup_closed", {}))
+    eq(ok(nil), call(checkouts, "cleanup_closed"))
     eq({ nil, nil }, { git.trees[dir_of(142)], git.refs[CHECKOUT_REF] }, "the ref goes with the checkout")
     eq({}, notices)
   end)
@@ -837,7 +871,7 @@ describe("checkouts serialize their work", function()
     git.trees[dir_of(142)] = { head = HEAD, clean = true }
     local checkouts = checkouts_over(git, fake_session(fresh({}), {}))
     local order = {}
-    checkouts:cleanup_closed({}, function(r)
+    checkouts:cleanup_closed(function(r)
       order[#order + 1] = { "cleanup", r }
     end)
     checkouts:create(142, HEAD, function(r)
@@ -867,7 +901,7 @@ describe("checkouts serialize their work", function()
     cleanup_closed = {
       ports = { "worktree_list", "worktree_state", "on_a_ref", "worktree_remove", "read_ref" },
       start = function(checkouts, cb)
-        checkouts:cleanup_closed({}, cb)
+        checkouts:cleanup_closed(cb)
       end,
     },
     release = {
@@ -979,7 +1013,7 @@ describe("the Checkouts of two worktrees of one repository", function()
     for i = 1, 2 do
       local c, said = checkouts_over(git, fake_session(fresh({}), {}), turns)
       notices[i] = said
-      c:cleanup_closed({}, function(r)
+      c:cleanup_closed(function(r)
         answered[i] = r
       end)
     end
@@ -1031,7 +1065,8 @@ describe("Checkouts over a temp repository", function()
   it("creates a detached checkout, keeps it while open, keeps and lists it dirty once closed, removes it clean", function()
     local w = temp_world()
     local function cleanup(open)
-      return call(w.checkouts, "cleanup_closed", open)
+      w.session.state = fresh(open)
+      return call(w.checkouts, "cleanup_closed")
     end
 
     eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
@@ -1044,7 +1079,7 @@ describe("Checkouts over a temp repository", function()
     end, "create again"))
     eq({ w.root }, private_trees(w), "still one checkout")
 
-    eq(ok(nil), cleanup({ [142] = true }))
+    eq(ok(nil), cleanup({ 142 }))
     eq({ w.root }, private_trees(w), "kept while open")
 
     write_file(w.root .. "/src/auth.lua", "return 1\n-- my unfinished fix\n")
@@ -1064,19 +1099,20 @@ describe("Checkouts over a temp repository", function()
     local w = temp_world()
     w.r:query({ "update-ref", "-d", "refs/lookout/pr/142" }, { allow_failure = true })
     eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
-    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    w.session.state = fresh({})
+    eq(ok(nil), call(w.checkouts, "cleanup_closed"))
     eq({}, private_trees(w), "at the PR's head: removed")
 
     eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
     write_file(w.root .. "/src/auth.lua", "return 2\n")
     w.r:query({ "-C", w.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "my fix" })
     local mine = vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" })))
-    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq(ok(nil), call(w.checkouts, "cleanup_closed"))
     eq({ w.root }, private_trees(w), "kept: only its HEAD holds the commit")
     eq({ { kind = "commits", dir = w.root, head = mine } }, w.checkouts:kept())
 
     w.r:query({ "tag", "saved", mine })
-    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq(ok(nil), call(w.checkouts, "cleanup_closed"))
     eq({}, private_trees(w), "removed once a tag holds it")
     eq({}, w.checkouts:kept())
     w.r:query({ "tag", "-d", "saved" })
@@ -1093,7 +1129,8 @@ describe("Checkouts over a temp repository", function()
     eq(w.head, vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" }))), "at the head")
 
     vim.fn.delete(w.root, "rf")
-    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    w.session.state = fresh({})
+    eq(ok(nil), call(w.checkouts, "cleanup_closed"))
     eq({}, private_trees(w), "git lists it no more")
     eq({}, w.notices, "background notices")
   end)
@@ -1118,7 +1155,8 @@ describe("Checkouts over a temp repository", function()
     eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
     eq(mine, vim.trim((w.r:query({ "-C", w.root, "rev-parse", "HEAD" }))), "at the user's commit")
     eq("", vim.trim((w.r:query({ "for-each-ref", held }))), "the checkout holds it now")
-    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    w.session.state = fresh({})
+    eq(ok(nil), call(w.checkouts, "cleanup_closed"))
     eq({ { kind = "commits", dir = w.root, head = mine } }, w.checkouts:kept())
     eq({}, w.notices)
   end)
@@ -1128,7 +1166,7 @@ describe("Checkouts over a temp repository", function()
     eq(ok({ root = w.root }), call(w.checkouts, "create", 142, w.head))
     w.pins[142] = true
     w.session.state = fresh({})
-    eq(ok(nil), call(w.checkouts, "cleanup_closed", {}))
+    eq(ok(nil), call(w.checkouts, "cleanup_closed"))
     eq({ w.root }, private_trees(w), "a pinned PR's checkout survives the refresh")
 
     w.pins[142] = nil

@@ -353,13 +353,15 @@
 ---@class lookout.ShownErr : lookout.Err
 ---@field shown true
 
+---What `pin` answers: called, it lets go of that pin. Called again it changes nothing.
+---@alias lookout.Lease fun()
+
 ---@class lookout.ObjectStore
 ---@field fetch_pr fun(self: lookout.ObjectStore, pr: integer, oids: { head: lookout.Sha, base: lookout.Sha? }, cb: lookout.Callback<nil>)
 ---@field sync_heads fun(self: lookout.ObjectStore, changed: { pr: integer, head: lookout.Sha }[], cb: fun(r: lookout.Result<nil> | lookout.ShownErr))  a plain Err is logged and the caller's to show; a ShownErr is a git fetch that raised
 ---@field read_objects fun(self: lookout.ObjectStore, need: lookout.ObjectNeed, read: fun(cb: lookout.Callback<any>), cb: lookout.Callback<any>)  answers what `read` answers; a failure is only logged: the caller shows it
 ---@field reads fun(self: lookout.ObjectStore, need: lookout.ObjectNeed): lookout.ObjectReads
----@field pin fun(self: lookout.ObjectStore, need: lookout.ObjectNeed)
----@field unpin fun(self: lookout.ObjectStore, need: lookout.ObjectNeed)
+---@field pin fun(self: lookout.ObjectStore, need: lookout.ObjectNeed): lookout.Lease
 ---@field pinned fun(self: lookout.ObjectStore, pr: integer): boolean
 ---@field prune fun(self: lookout.ObjectStore, index: lookout.PrIndex, cb: fun(r: lookout.Result<nil> | lookout.ShownErr))
 ---@field drop_reviewed fun(self: lookout.ObjectStore, pr: integer, cb: fun(r: lookout.Result<nil> | lookout.ShownErr))

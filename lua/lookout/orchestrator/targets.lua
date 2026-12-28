@@ -3,9 +3,10 @@
 --
 --   pr       gh.pr, then core/target.of_detail (the variant follows the PR's state); the PR is pinned
 --            before its head and base are fetched (objects:fetch_pr), so no prune between the fetch and
---            the pin can delete them, and unpinned again when the fetch fails. A merged or closed PR
+--            the pin can delete them, and let go when the fetch fails. A merged or closed PR
 --            also drops its reviewed ref (objects:drop_reviewed; AD-20: only open PRs read it). An
---            unknown PR is gh's pr_not_found. Review unpins the PR when its tab closes.
+--            unknown PR is gh's pr_not_found. The pin's lease is answered with the target: Review
+--            releases it when its tab closes.
 --   commit   a `short` RevArg resolved by git.resolve_rev before any other use (AD-8), then the commit
 --            itself read through objects:reads(need.oids({ sha })), so a commit the repository lacks is
 --            fetched by OID once (FR-074). Its message is the subject, then a blank line and the body
@@ -26,9 +27,8 @@
 -- caller's defect and raises.
 --
 -- A resolution is an effect flow: no tab starts it, it draws nothing, and staleness is that of Review's view
--- flow awaiting it (tests/matrix/stale_work_spec.lua). A defect in one unpins the PR it pinned, answers
--- local_failed{op = "targets.resolve"} and surfaces (async.effect). A resolution holds one pin: a second
--- is such a defect.
+-- flow awaiting it (tests/matrix/stale_work_spec.lua). A defect in one lets go of what it pinned, answers
+-- local_failed{op = "targets.resolve"} and surfaces (async.effect).
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -37,8 +37,7 @@ local target = require("lookout.core.target")
 
 local M = {}
 
----Pins what the resolution's target needs, until it fails. Called at most once per resolution: a second
----call raises, pinning nothing.
+---Pins what the resolution's target needs: let go when it fails, else by whoever is answered the target.
 ---@alias lookout.targets.Pin fun(need: lookout.ObjectNeed)
 
 ---@param op string
@@ -67,25 +66,6 @@ end
 local function message_of(c)
   local body = (c.body:gsub("%s+$", ""))
   return body == "" and c.subject or c.subject .. "\n\n" .. body
-end
-
----The one pin a resolution may hold: `pin`, and `release`, which drops what it pinned, if anything.
----@param objects lookout.ObjectStore
----@return lookout.targets.Pin pin
----@return fun() release
-function M.one_pin(objects)
-  local held ---@type lookout.ObjectNeed?
-  return function(wanted)
-    if held then
-      error("targets: a resolution pinned twice")
-    end
-    objects:pin(wanted)
-    held = wanted
-  end, function()
-    if held then
-      objects:unpin(held)
-    end
-  end
 end
 
 ---@param objects lookout.ObjectStore
@@ -254,13 +234,22 @@ function M.new(objects, ports)
     if not resolve then
       error("targets: no resolution for request " .. vim.inspect(request), 2)
     end
-    local pin, release = M.one_pin(objects)
+    local leases = {} ---@type lookout.Lease[]
+    local function pin(wanted)
+      leases[#leases + 1] = objects:pin(wanted)
+    end
+    local function release()
+      for _, lease in ipairs(leases) do
+        lease()
+      end
+    end
     async.effect("targets.resolve", function()
       return resolve(request, pin)
     end, function(r)
-      if not r.ok then
-        release() -- what is pinned is an answered target's
+      if r.ok then
+        return cb(result.ok({ target = r.value, release = release }))
       end
+      release()
       cb(r)
     end)
   end

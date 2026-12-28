@@ -582,3 +582,12 @@ describe("index_machine.good_index", function()
     end)
   end)
 end)
+
+describe("index_machine.open_heads", function()
+  it("answers each PR the index holds open with its head, and none for an index of none", function()
+    local m = require("lookout.core.index_machine")
+    local idx = { prs = { { number = 7, head_oid = "a" }, { number = 12, head_oid = "b" } }, total_open = 9, shown = 2 }
+    eq({ [7] = "a", [12] = "b" }, m.open_heads(idx))
+    eq({}, m.open_heads({ prs = {}, total_open = 0, shown = 0 }))
+  end)
+end)
