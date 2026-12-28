@@ -1,9 +1,8 @@
 -- CT-2 acceptance: the kind of every flow, read from the shipped source (AS-027, FR-031, FR-032; SC-008).
 --
 -- The runtime (lua/lookout/async.lua) owns the rules: async.view ends a flow at its first stale answer,
--- async.effect runs to its end, both raise without a handler, and async.answering answers the caller on a
--- defect. These scans hold what no runtime check can see: which constructor a module starts its flows
--- with, a hand check left behind after an await, and where an effect flow's handler comes from.
+-- async.effect runs to its end and answers its caller with what it returns. These scans hold what no runtime check
+-- can see: which constructor a module starts its flows with, and a hand check left behind after an await.
 --
 -- What is read, from tokens (tests/architecture/source.lua), so comments and strings never count:
 --   async.<member>  through the name `async`, any name bound to require("lookout.async"), or that require
@@ -15,10 +14,6 @@
 --                   where control can come from it: not in another arm of its `if`, nor beyond a block that
 --                   returns. A nested function is scanned as a body of its own, even when the flow calls it
 --                   synchronously.
---   a handler       async.effect's second argument: a name given a value once, the second value of an
---                   async.answering call. A name assigned anything else, wherever in its scope, is refused.
---                   A helper's parameter is followed to every call of the helper. A missing handler is the
---                   runtime's to raise, not judged here.
 --
 -- Outside this rule, because no await precedes them in their function: Comments' tab_of, Review's
 -- key-dispatch guards, and Placements' take(), which checks as it starts, between callers and before each
@@ -55,16 +50,17 @@ local EFFECT_MODULES = {
   "lua/lookout/orchestrator/reviewed.lua",
   "lua/lookout/shell/git.lua",
   "lua/lookout/shell/gh.lua",
+  "lua/lookout/shell/store.lua",
 }
 
 local TOKEN_NAMES = { live = true, current = true, token = true }
 local HAND_CHECKING_HELPERS = { await_current = true, answer_unless_stale = true }
 
 ---The members of async these scans read.
----@alias flow_kinds.Member "run" | "view" | "effect" | "await" | "all" | "answering"
+---@alias flow_kinds.Member "run" | "view" | "effect" | "await" | "all"
 
 ---@type table<string, flow_kinds.Member>
-local MEMBERS = { run = "run", view = "view", effect = "effect", await = "await", all = "all", answering = "answering" }
+local MEMBERS = { run = "run", view = "view", effect = "effect", await = "await", all = "all" }
 
 local OPENS = { ["("] = true, ["["] = true, ["{"] = true }
 local CLOSES = { [")"] = true, ["]"] = true, ["}"] = true }
@@ -186,7 +182,6 @@ end
 ---@field place integer              its place among the names bound together
 ---@field value integer?             the first token of what they are given; nil for a parameter or a bare `local a`
 ---@field scope flow_kinds.Span?     where the name it declares is visible; nil for an assignment
----@field helper flow_kinds.Block?   the function it is a parameter of
 
 ---The first tokens of the variables of the assignment beginning at tokens[k], and its `=`; nil when none
 ---begins there.
@@ -227,9 +222,8 @@ local function bindings_of(tokens, at)
   ---@param place integer
   ---@param value integer?
   ---@param scope flow_kinds.Span?
-  ---@param helper flow_kinds.Block?
-  local function bind(k, place, value, scope, helper)
-    bindings[#bindings + 1] = { name = tokens[k].value, at = k, place = place, value = value, scope = scope, helper = helper }
+  local function bind(k, place, value, scope)
+    bindings[#bindings + 1] = { name = tokens[k].value, at = k, place = place, value = value, scope = scope }
   end
 
   ---The names `a, b` from tokens[k], and the token after them.
@@ -264,7 +258,7 @@ local function bindings_of(tokens, at)
       end
       for p = params + 1, closing(tokens, params) - 1, 2 do
         if is(tokens[p], "name") then
-          bind(p, (p - params + 1) / 2, nil, { first = p, last = at[k].last }, at[k])
+          bind(p, (p - params + 1) / 2, nil, { first = p, last = at[k].last })
         end
       end
       bound_to = params
@@ -492,82 +486,6 @@ end
 
 -- Handlers --------------------------------------------------------------------------------------------------
 
----The name a function is declared with (`function f(`, `function t:f(`, `f = function(`), nil for one
----passed on or returned.
----@param m flow_kinds.Module
----@param body flow_kinds.Block
----@return string?
-local function declared_name(m, body)
-  local tokens, k = m.tokens, body.first
-  if is(tokens[k + 1], "op", "(") then
-    return is(tokens[k - 1], "op", "=") and is(tokens[k - 2], "name") and tokens[k - 2].value or nil
-  end
-  while not is(tokens[k + 1], "op", "(") do
-    k = k + 1
-  end
-  return tokens[k].value
-end
-
----The one binding that gives `declared` its value; nil when there is none, or a second one anywhere in its
----scope (nested blocks and functions too).
----@param m flow_kinds.Module
----@param declared flow_kinds.Binding
----@return flow_kinds.Binding?
-local function only_giving(m, declared)
-  local giving = (declared.value or declared.helper) and declared or nil
-  for _, b in ipairs(m.bindings) do
-    if not b.scope and b.name == declared.name and declaration(m.tokens, m.bindings, b.at) == declared then
-      if giving then
-        return nil
-      end
-      giving = b
-    end
-  end
-  return giving
-end
-
----Whether the argument `arg` is one name holding the second value of an async.answering call.
----@param m flow_kinds.Module
----@param arg flow_kinds.Span?
----@param followed table<flow_kinds.Block, true>  the helpers whose parameter led here
----@return boolean
-local function from_answering(m, arg, followed)
-  if not (arg and arg.first == arg.last and is(m.tokens[arg.first], "name")) then
-    return false
-  end
-  local declared = declaration(m.tokens, m.bindings, arg.first)
-  local giving = declared and only_giving(m, declared)
-  if not giving then
-    return false
-  end
-
-  local body = giving.helper
-  if not body then
-    return giving.place == 2 and vim.iter(calls(m, "answering")):any(function(call)
-      -- a comma after the call would give the second name another value
-      return call.first == giving.value and not is(m.tokens[closing(m.tokens, call.open) + 1], "op", ",")
-    end)
-  end
-
-  local helper = declared_name(m, body)
-  if not helper or followed[body] then
-    return false
-  end
-  followed = vim.tbl_extend("force", followed, { [body] = true })
-  local called = false
-  for k = 1, #m.tokens do
-    local call = is(m.tokens[k], "name", helper) and call_of(m.tokens, k, k)
-    local declared_here = k > body.first and k < giving.at
-    if call and not declared_here then
-      called = true
-      if not from_answering(m, arguments(m, call)[giving.place], followed) then
-        return false
-      end
-    end
-  end
-  return called
-end
-
 -- Rules -----------------------------------------------------------------------------------------------------
 
 ---Every use of async.run, v1's start: it does not require a handler and binds no token.
@@ -604,20 +522,6 @@ local function hand_checks(m)
     end
     if after > 0 then
       problems[#problems + 1] = found(m, k, ("%s() after the await ending on line %d"):format(tok.value, tokens[after].line))
-    end
-  end
-  return problems
-end
-
----Every async.effect call given a handler that is not the one async.answering returns.
----@param m flow_kinds.Module
----@return string[]
-local function unanswering_handlers(m)
-  local problems = {}
-  for _, call in ipairs(calls(m, "effect")) do
-    local handler = arguments(m, call)[2]
-    if handler and not from_answering(m, handler, {}) then
-      problems[#problems + 1] = found(m, call.at, "async.effect's handler is not the second value of async.answering")
     end
   end
   return problems
@@ -679,7 +583,7 @@ local KINDED_STARTS = {
   fixtures = {
     { name = "the two kinds", found = {}, src = [[
 async.view(token, fn, async.surface) -- async.run(fn)
-async.effect(fn, on_error)
+async.effect("op", fn, cb)
 log("async.run(fn)")
 ]] },
     { name = "async.run, called, named and under other names", src = [[
@@ -779,94 +683,6 @@ answer_unless_stale(flow, cb)
   },
 }
 
-local UNANSWERING = "async.effect's handler is not the second value of async.answering"
-
----@type flow_kinds.Rule
-local ANSWERING_HANDLERS = {
-  problems = unanswering_handlers,
-  fixtures = {
-    { name = "the second value, bound at once or later", found = {}, src = [[
-local answer, on_error = async.answering(cb, "op", log)
-async.effect(function() answer(read(a, b)) end, on_error)
-local reply, handler
-reply, handler = async.answering(cb, "op")
-start(function()
-  async.effect(fn, handler)
-end)
-]] },
-    { name = "a helper's parameter, given the second value at every call", found = {}, src = [[
-local function flow(fn, on_error)
-  async.effect(fn, on_error)
-end
-local answer, handler = async.answering(cb, "op")
-flow(function() answer(one()) end, handler)
-flow(function() answer(two()) end, handler)
-]] },
-    { name = "another variable of the same name assigned", found = {}, src = [[
-local answer, on_error = async.answering(cb, "op")
-do
-  local on_error
-  on_error = async.surface
-end
-local opts = { on_error = async.surface }
-opts.on_error = nil
-for _, on_error in ipairs(handlers) do on_error = nil end
-if on_error == nil then return end
-async.effect(fn, on_error)
-]] },
-    { name = "a missing handler, the runtime's to raise", found = {}, src = "async.effect(fn)\nasync.effect{ fn, async.surface }" },
-    { name = "async.surface, direct and through a name", src = [[
-async.effect(fn, async.surface)
-local on_error = async.surface
-async.effect(fn, on_error)
-]], found = { "1: " .. UNANSWERING, "3: " .. UNANSWERING } },
-    { name = "async.surface through a helper's parameter, at one of its calls", src = [[
-local function flow(fn, on_error)
-  async.effect(fn, on_error)
-end
-local answer, handler = async.answering(cb, "op")
-flow(fn, handler)
-flow(fn, async.surface)
-]], found = { "2: " .. UNANSWERING } },
-    { name = "the first value, and a second value that is not the call's", src = [[
-local answer, on_error = async.answering(cb, "op")
-async.effect(fn, answer)
-local reply, handler = async.answering(cb, "op"), async.surface
-async.effect(fn, handler)
-]], found = { "2: " .. UNANSWERING, "4: " .. UNANSWERING } },
-    { name = "assigned again", src = [[
-local answer, on_error = async.answering(cb, "op")
-on_error = async.surface
-async.effect(fn, on_error)
-]], found = { "3: " .. UNANSWERING } },
-    { name = "assigned again in a nested block, beside a field", src = [[
-local answer, on_error = async.answering(cb, "op")
-if quiet then
-  while busy() do
-    opts[1], on_error, opts.b = 1, async.surface, 2
-  end
-end
-async.effect(fn, on_error)
-]], found = { "7: " .. UNANSWERING } },
-    { name = "assigned again in a nested function, or by a function statement", src = [[
-local answer, on_error = async.answering(cb, "op")
-call(function() on_error = async.surface end)
-async.effect(fn, on_error)
-local reply, handler = async.answering(cb, "op")
-function handler() end
-async.effect(fn, handler)
-]], found = { "3: " .. UNANSWERING, "6: " .. UNANSWERING } },
-    { name = "a helper's parameter assigned again", src = [[
-local function flow(fn, on_error)
-  if quiet then on_error = async.surface end
-  async.effect(fn, on_error)
-end
-local answer, handler = async.answering(cb, "op")
-flow(fn, handler)
-]], found = { "3: " .. UNANSWERING } },
-  },
-}
-
 local TOKENLESS = "async.view is not given the tab's token"
 
 ---@type flow_kinds.Rule
@@ -945,11 +761,11 @@ describe("flow kinds", function()
   end
 
   for _, rel in ipairs(EFFECT_MODULES) do
-    it(("FR-032: %s runs its flows as async.effect with the handler async.answering returns"):format(vim.fs.basename(rel)), function()
-      proven(KINDED_STARTS, ANSWERING_HANDLERS)
+    it(("FR-032: %s starts every flow through async.effect(op, fn, cb)"):format(vim.fs.basename(rel)), function()
+      proven(KINDED_STARTS)
       local m = flow_module(rel)
-      local problems = vim.list_extend(KINDED_STARTS.problems(m), ANSWERING_HANDLERS.problems(m))
-      none(and_uncalled(problems, m, "effect"), "every flow is an async.effect whose handler answers the caller on a defect")
+      eq({}, calls(m, "view"), rel .. " belongs to no tab, so it starts no view flow")
+      none(and_uncalled(KINDED_STARTS.problems(m), m, "effect"), "every flow is an async.effect, none an async.run")
     end)
   end
 

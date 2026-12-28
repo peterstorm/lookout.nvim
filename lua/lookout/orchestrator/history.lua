@@ -68,10 +68,7 @@ end
 ---@param flow fun(): lookout.Result<T>
 ---@param cb lookout.Callback<T>
 local function run_catch_up(flow, cb)
-  local answer, on_error = async.answering(cb, "catch_up")
-  async.effect(function()
-    answer(flow())
-  end, on_error)
+  async.effect("catch_up", flow, cb)
 end
 
 -- Pure: a catch-up's file entries ------------------------------------------------------------------

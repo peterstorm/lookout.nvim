@@ -257,20 +257,13 @@ local function take_turn(op, path, work, cb)
   unfinished = unfinished + 1
   lanes[path](function(done)
     local turn = { path = path } ---@type lookout.store.Turn
-    local answer, on_error = async.answering(cb, op)
-    local function over()
+    async.effect(op, function()
+      return work(turn)
+    end, function(r)
+      unlock(turn)
+      async.surfacing(cb, r) -- a raise there must not keep the lane
       unfinished = unfinished - 1
       done()
-    end
-    async.effect(function()
-      local r = work(turn)
-      unlock(turn)
-      answer(r)
-      over()
-    end, function(msg)
-      unlock(turn)
-      on_error(msg)
-      over()
     end)
   end)
 end

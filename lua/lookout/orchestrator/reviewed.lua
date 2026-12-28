@@ -16,7 +16,7 @@
 --
 -- Both are effect flows: no tab starts them, they draw nothing, and staleness is the awaiting view flow's
 -- (tests/matrix/stale_work_spec.lua). A defect in one answers its caller local_failed{op =
--- "reviewed.<read|record>"} and surfaces (async.answering).
+-- "reviewed.<read|record>"} and surfaces (async.effect).
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -65,10 +65,7 @@ function M.new(objects, ports)
   ---@param body fun(): lookout.Result<T>
   ---@param cb lookout.Callback<T>
   local function flow(op, body, cb)
-    local answer, on_error = async.answering(cb, "reviewed." .. op)
-    async.effect(function()
-      answer(body())
-    end, on_error)
+    async.effect("reviewed." .. op, body, cb)
   end
 
   local reviewed = {}

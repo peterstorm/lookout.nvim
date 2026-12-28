@@ -34,7 +34,7 @@
 -- fresh, and a defect in it is only logged and surfaced.
 --
 -- The choice and a refresh are effect flows: no tab starts them, and they run to their end. A defect in one
--- is logged with its traceback, answered as local_failed{op} and surfaced (async.answering), so no waiter is
+-- is logged with its traceback, answered as local_failed{op} and surfaced (async.effect), so no waiter is
 -- left unanswered and no later refresh joins a flight that will never land. A notice, a subscriber or a
 -- caller that raises surfaces too, and keeps no other from its answer.
 
@@ -285,16 +285,15 @@ function M.for_dir(cwd, ports, cb)
   ---@param body fun(): lookout.session.Ended<T>
   ---@param done fun(ended: lookout.session.Ended<T>)
   local function run(op, body, done)
-    local answer, on_error = async.answering(function(ended)
+    async.effect(op, body, function(ended)
       vim.schedule(function()
         done(ended)
       end)
-    end, op, function(line)
-      ports.log(line) -- wrapped: the LogPort is a callable table, and answering takes a function
-    end)
-    async.effect(function()
-      answer(body())
-    end, on_error)
+    end, {
+      log = function(line)
+        ports.log(line) -- wrapped: the LogPort is a callable table, and effect takes a function
+      end,
+    })
   end
 
   ---Calls every refreshed subscriber with the state, over a copy (one may unsubscribe while called).

@@ -401,11 +401,10 @@ end
 ---Runs fn as an async flow and the loop until it returns; returns its result.
 local function run_flow(L, fn, what, ms)
   local done, result, failure = false, nil, nil
-  L.async.effect(function()
-    result = fn()
-    done = true
-  end, function(msg)
-    failure, done = msg, true
+  L.async.effect("test", function()
+    return { ok = true, value = fn() }
+  end, function(r)
+    result, failure, done = r.value, r.error and r.error.detail, true
   end)
   vim.wait(ms or world.WAIT_MS, function()
     return done
@@ -438,6 +437,19 @@ local function bench_world()
   return w
 end
 
+---Runs `fn` as a flow and calls `done` once it is over; a defect in it is one of `wrong`.
+local function timed_flow(L, wrong, done, fn)
+  L.async.effect("test", function()
+    fn()
+    return { ok = true }
+  end, function(r)
+    if not r.ok then
+      wrong[#wrong + 1] = r.error.detail
+    end
+    done()
+  end)
+end
+
 ---Starts every hunk_cache:hunks call of the 5 touching PRs on src/big.lua in the cache `cache_of()` gives;
 ---done once all answered. The PR summaries are read from the index before any sample.
 local function hunks_dispatch(L, w, session, cache_of, wrong)
@@ -446,7 +458,7 @@ local function hunks_dispatch(L, w, session, cache_of, wrong)
   end, bench.TOUCHING)
   return function(done)
     local cache = cache_of()
-    L.async.effect(function()
+    timed_flow(L, wrong, done, function()
       local starts = {}
       for i, pr in ipairs(touching) do
         starts[i] = function(cb)
@@ -461,10 +473,6 @@ local function hunks_dispatch(L, w, session, cache_of, wrong)
           wrong[#wrong + 1] = ("PR %d: merge base %s, path %s"):format(n, tostring(r.value.merge_base), tostring(r.value.diff.path))
         end
       end
-      done()
-    end, function(msg)
-      wrong[#wrong + 1] = msg
-      done()
     end)
   end
 end
@@ -956,13 +964,13 @@ describe("CT-15 budget share (AD-16)", function()
       label = "gh.pr, fetch_pr, diff_files + check_attr + log",
       budget_ms = 350,
       dispatch = function(done)
-        L.async.effect(function()
+        timed_flow(L, wrong, done, function()
           local detail = L.async.await(function(cb)
             session_ports.gh.pr(pr.number, cb)
           end)
           if not detail.ok or detail.value.core.head_oid ~= pr.head_oid then
             wrong[#wrong + 1] = "gh.pr: " .. vim.inspect(detail.ok and detail.value.core.head_oid or detail.error)
-            return done()
+            return
           end
           local core = detail.value.core
           local fetched = L.async.await(function(cb)
@@ -970,7 +978,7 @@ describe("CT-15 budget share (AD-16)", function()
           end)
           if not fetched.ok then
             wrong[#wrong + 1] = "fetch_pr: " .. vim.inspect(fetched.error)
-            return done()
+            return
           end
           local reads = objects:reads(L.need.pr(core.number))
           local answers = L.async.all({
@@ -992,10 +1000,6 @@ describe("CT-15 budget share (AD-16)", function()
           if answers[1].ok and not has_text(answers[1].value, "src/mod24.lua") then
             wrong[#wrong + 1] = "diff_files lacks src/mod24.lua"
           end
-          done()
-        end, function(msg)
-          wrong[#wrong + 1] = msg
-          done()
         end)
       end,
     }, wrong)
@@ -1015,7 +1019,7 @@ describe("CT-15 budget share (AD-16)", function()
       label = "show base and head of src/big.lua",
       budget_ms = 200,
       dispatch = function(done)
-        L.async.effect(function()
+        timed_flow(L, wrong, done, function()
           local answers = L.async.all({
             function(cb)
               reads.show(pr.base_oid, bench.BIG, cb)
@@ -1030,10 +1034,6 @@ describe("CT-15 budget share (AD-16)", function()
           if not (answers[2].ok and has_text(answers[2].value, ("pr%d_new1"):format(pr.number))) then
             wrong[#wrong + 1] = "head show: " .. vim.inspect(answers[2].ok and "content mismatch" or answers[2].error)
           end
-          done()
-        end, function(msg)
-          wrong[#wrong + 1] = msg
-          done()
         end)
       end,
     }, wrong)

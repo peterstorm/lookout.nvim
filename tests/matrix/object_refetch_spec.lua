@@ -294,14 +294,14 @@ describe("parallel-miss", function()
     local n = KINDS[1].setup(repo, objects, true)
     repo.fetch_log = {}
     local results
-    async.effect(function()
+    async.effect("test", function()
       local reads = objects:reads(n)
       local function read(cb)
         reads.show(sha(1), "a.lua", cb)
       end
-      results = async.all({ read, read, read })
-    end, function(msg)
-      error("unexpected defect in the reads' flow: " .. msg, 0)
+      return ok(async.all({ read, read, read }))
+    end, function(r)
+      results = r.value
     end)
     await(function()
       return results

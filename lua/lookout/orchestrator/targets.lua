@@ -27,7 +27,7 @@
 --
 -- A resolution is an effect flow: no tab starts it, it draws nothing, and staleness is that of Review's view
 -- flow awaiting it (tests/matrix/stale_work_spec.lua). A defect in one unpins the PR it pinned, answers
--- local_failed{op = "targets.resolve"} and surfaces (async.answering). A resolution holds one pin: a second
+-- local_failed{op = "targets.resolve"} and surfaces (async.effect). A resolution holds one pin: a second
 -- is such a defect.
 
 local async = require("lookout.async")
@@ -255,15 +255,14 @@ function M.new(objects, ports)
       error("targets: no resolution for request " .. vim.inspect(request), 2)
     end
     local pin, release = M.one_pin(objects)
-    local answer, on_error = async.answering(function(r)
+    async.effect("targets.resolve", function()
+      return resolve(request, pin)
+    end, function(r)
       if not r.ok then
         release() -- what is pinned is an answered target's
       end
       cb(r)
-    end, "targets.resolve")
-    async.effect(function()
-      answer(resolve(request, pin))
-    end, on_error)
+    end)
   end
 
   return targets

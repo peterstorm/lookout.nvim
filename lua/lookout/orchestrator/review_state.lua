@@ -137,25 +137,17 @@ function M.new(key, ports, token)
 
   local function run_next()
     local head = queue[1] ---@type lookout.review_state.Pending
-    local returned = false -- whether the body did: an answer before that is a defect's
-    local answer, on_error = async.answering(function(r)
-      if not returned and not r.ok and r.error.kind == "local_failed" then
-        r = refused(head.op, "stopped on a defect: " .. r.error.detail)
-      end
-      local good, raised = xpcall(head.cb, debug.traceback, r)
+    async.effect(head.op, head.body, function(r)
+      async.surfacing(head.cb, r) -- a raise there must not stop the queue
       table.remove(queue, 1)
       if queue[1] then
         run_next()
       end
-      if not good then
-        error(raised, 0)
-      end
-    end, head.op)
-    async.effect(function()
-      local r = head.body()
-      returned = true
-      answer(r)
-    end, on_error)
+    end, {
+      defect = function(e)
+        return refused(head.op, "stopped on a defect: " .. e.detail)
+      end,
+    })
   end
 
   ---Runs `body` after the tab's earlier store operations and answers `cb` with its Result.

@@ -21,7 +21,7 @@
 --
 -- Each computation of a kept answer is an effect flow: no tab starts it, it draws nothing, and staleness is
 -- the awaiting view flow's (tests/matrix/stale_work_spec.lua). A defect in one answers every caller that
--- joined it local_failed{op = "hunks"} and surfaces (async.answering); nothing stays in flight, so the next
+-- joined it local_failed{op = "hunks"} and surfaces (async.effect); nothing stays in flight, so the next
 -- call reads again. A caller that raises on its answer surfaces too, and keeps no other from its answer.
 
 local async = require("lookout.async")
@@ -100,7 +100,7 @@ local function memo()
       return
     end
     waiting[key] = { cb }
-    local answer, on_error = async.answering(function(r)
+    async.effect("hunks", compute, function(r)
       local cbs = waiting[key]
       waiting[key] = nil
       if r.ok then
@@ -109,10 +109,7 @@ local function memo()
       for _, waiter in ipairs(cbs) do
         async.surfacing(waiter, r)
       end
-    end, "hunks")
-    async.effect(function()
-      answer(compute())
-    end, on_error)
+    end)
   end
 end
 

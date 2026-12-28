@@ -51,7 +51,7 @@
 -- one (`ports.turns`). Each is an effect flow: no tab owns it and it draws nothing. create's staleness is that of
 -- Review's view flow awaiting it (tests/matrix/stale_work_spec.lua); no flow awaits cleanup_closed or
 -- release. A defect in one is logged with its traceback, answered as local_failed{op = "checkouts.<op>"} and surfaces
--- (async.answering), a raise in its caller's callback surfaces, and the next operation runs either way.
+-- (async.effect), a raise in its caller's callback surfaces, and the next operation runs either way.
 
 local async = require("lookout.async")
 local index_machine = require("lookout.core.index_machine")
@@ -132,15 +132,14 @@ function M.new(session, ports)
   ---@param cb lookout.Callback<T>
   local function serially(op, body, cb)
     ports.turns(function(done)
-      local answer, on_error = async.answering(function(r)
+      async.effect("checkouts." .. op, body, function(r)
         done() -- before `cb`: a raise there must not stop the queue
         cb(r)
-      end, "checkouts." .. op, function(line)
-        ports.log(line) -- wrapped: the LogPort is a callable table, and answering takes a function
-      end)
-      async.effect(function()
-        answer(body())
-      end, on_error)
+      end, {
+        log = function(line)
+          ports.log(line) -- wrapped: the LogPort is a callable table, and effect takes a function
+        end,
+      })
     end)
   end
 

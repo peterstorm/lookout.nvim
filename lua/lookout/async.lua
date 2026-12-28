@@ -4,19 +4,20 @@
 -- `await` suspends it until the port answers, or returns at once when the port answered synchronously;
 -- `all` starts several ports together. A second answer is a bug in that port: it raises in the port and
 -- never resumes the flow. A port must be a function: `await` and `all` raise at the call for anything else,
--- a callable table included. So must a `dispose`. `answering` holds its log to the same rule, so a LogPort,
--- which is a callable table, goes in wrapped in a function.
+-- a callable table included. So must a `dispose`. `effect` holds its callback and its log to the same rule, so a
+-- LogPort, which is a callable table, goes in wrapped in a function.
 --
 -- What `all` cannot see is a nil at the end of its list: to Lua `{ port, nil }` is `{ port }`, so the flow
 -- would go on with an answer too few. A list is therefore built from functions written in it, or from a port
 -- checked where it is taken (orchestrator/session's facts reader).
 --
--- A flow starts as one of two kinds, each with the handler that is given its defects:
+-- A flow starts as one of two kinds:
 --   view    work for a tab or buffer, bound to its lookout.Token. The runtime calls the token as each
 --           awaited answer arrives; once one arrives stale the flow is never resumed. It ends there without a
---           word, after the await's `dispose` and the `on_stale` cleanups ran.
---   effect  work that must finish: it runs to its end whatever any tab does. One that answers a caller
---           takes its answer and its handler from `answering`, so a defect never leaves the caller waiting.
+--           word, after the await's `dispose` and the `on_stale` cleanups ran. Its handler is given its defects.
+--   effect  work that must finish: it runs to its end whatever any tab does. It answers its caller once, with
+--           the Result it returns, or with local_failed on a defect, so no way out of it leaves the caller
+--           waiting. Only a port that never answers does.
 --
 -- `Generations` makes the tokens: one current generation per key (a bufnr, a tab).
 --
@@ -140,15 +141,6 @@ function M.view(token, fn, on_error)
   if token() then
     start_flow(fn, on_error, token)
   end
-end
-
----Starts a flow that runs to its end whatever happens to the tab or buffer that started it.
----@param fn fun()
----@param on_error fun(msg: string)  receives a defect with the flow's traceback
-function M.effect(fn, on_error)
-  expect("effect", fn, "function", "flow")
-  expect("effect", on_error, "function", "error handler")
-  start_flow(fn, on_error)
 end
 
 ---The end of a view flow at an await: its `dispose`, then the flow's cleanups, latest first. A raise in one
@@ -295,41 +287,59 @@ function M.surfacing(fn, ...)
   guarded(M.surface, fn, ...)
 end
 
----For an effect flow that answers a caller: the callback the flow answers through, in place of `cb`, and the
----flow's handler. The handler logs a defect, answers local_failed{op} if the flow had not answered yet, and
----surfaces the defect, so a defect never leaves the caller waiting nor answers it twice. A flow that ends
----without raising must have called `answer` itself: nothing answers for it. A second answer raises.
+---@param r unknown
+---@return boolean
+local function is_result(r)
+  return type(r) == "table" and type(r.ok) == "boolean"
+end
+
+---@class lookout.async.EffectOpts<T>
+---@field log (fun(line: string))?                        is given each defect with its traceback
+---@field defect (fun(e: lookout.err.LocalFailed): lookout.Result<T>)?  what a defect answers, when not local_failed{op} as it is
+
+---Starts a flow that runs to its end whatever happens to the tab or buffer that started it, and answers `cb` once
+---with the Result `fn` returns. A raise in `fn`, or a return that is no Result, is a defect: it is logged, answered as
+---local_failed{op} and surfaced. A raise in `cb` is logged and surfaced too, and answers nothing more.
 ---@generic T
----@param cb fun(r: lookout.Result<T>)
 ---@param op string
----@param log fun(line: string)?
----@return fun(r: lookout.Result<T>) answer
----@return fun(msg: string) on_error
-function M.answering(cb, op, log)
-  expect("answering", cb, "function", "callback")
-  expect("answering", op, "string", "op")
-  expect_optional("answering", log, "log")
-  local answer, answered = once(cb)
-  return answer, function(msg)
+---@param fn fun(): lookout.Result<T>
+---@param cb fun(r: lookout.Result<T>)
+---@param opts lookout.async.EffectOpts<T>?
+function M.effect(op, fn, cb, opts)
+  local log, defect = (opts or {}).log, (opts or {}).defect
+  expect("effect", op, "string", "op")
+  expect("effect", fn, "function", "flow")
+  expect("effect", cb, "function", "callback")
+  expect_optional("effect", log, "log")
+  expect_optional("effect", defect, "defect")
+  local answered = false
+  start_flow(function()
+    local r = fn()
+    if not is_result(r) then
+      error(("async.effect: the flow of %s returned %s, not a Result"):format(op, vim.inspect(r)), 0)
+    end
+    answered = true
+    cb(r)
+  end, function(msg)
     -- Guarded: neither a log nor a caller that raises may hide `msg`, nor a log leave the caller unanswered.
-    guarded(M.surface, function()
-      if log then
-        log(msg)
-      end
-    end)
-    if not answered() then
+    if log then
+      guarded(M.surface, log, msg)
+    end
+    if not answered then
+      answered = true
       guarded(M.surface, function()
-        answer(result.err({ kind = "local_failed", op = op, detail = vim.split(msg, "\n", { plain = true })[1] }))
+        local e = { kind = "local_failed", op = op, detail = vim.split(msg, "\n", { plain = true })[1] }
+        cb(defect and defect(e) or result.err(e))
       end)
     end
     M.surface(msg)
-  end
+  end)
 end
 
 ---Turns taken one at a time, first come first served. A lane is called with what to do once its turn comes: at
 ---once when no turn is running, else when the turns asked for before it are over. `start` gets `done`, which it
----calls once when its work is over; the next turn starts inside that call. `start` hands its work to a flow, whose
----handler calls `done` too: a turn that never ends holds the lane for good.
+---calls once when its work is over; the next turn starts inside that call. `start` hands its work to an effect flow,
+---whose callback calls `done`: a turn that never ends holds the lane for good.
 ---@return lookout.Lane
 function M.lane()
   local running, waiting = false, {} ---@type boolean, (fun(done: fun()))[]

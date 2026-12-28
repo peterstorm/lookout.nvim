@@ -105,19 +105,6 @@ end
 
 -- Shell ------------------------------------------------------------------------------------------------
 
----Runs `fn` as an effect flow and answers `cb` with what it returns; a defect in it is answered
----local_failed{op}, then surfaced.
----@generic T
----@param cb lookout.Callback<T>
----@param op string
----@param fn fun(): lookout.Result<T>
-local function flow(cb, op, fn)
-  local answer, on_error = async.answering(cb, op)
-  async.effect(function()
-    answer(fn())
-  end, on_error)
-end
-
 ---`fn` as a port call, for async.all.
 ---@generic T
 ---@param op string
@@ -125,7 +112,7 @@ end
 ---@return fun(cb: lookout.Callback<T>)
 local function started(op, fn)
   return function(cb)
-    flow(cb, op, fn)
+    async.effect(op, fn, cb)
   end
 end
 
@@ -252,7 +239,7 @@ end
 ---@param cb lookout.Callback<vim.Version>
 function M.version(cwd, timeouts, cb)
   check_run("gh.version", cwd, timeouts, { "gh_ms" })
-  flow(cb, OP.version, function()
+  async.effect(OP.version, function()
     local r = run(cwd, OP.version, { "--version" }, nil, timeouts.gh_ms)
     if not r.ok then
       return r
@@ -270,7 +257,7 @@ function M.version(cwd, timeouts, cb)
     local named = out.stdout:match("^gh version (%d+%.%d+%.%d+)%f[^%d]")
     local version = named and vim.version.parse(named, { strict = true })
     return version and result.ok(version) or local_failed("unexpected gh output: " .. clean(vim.inspect(out.stdout)))
-  end)
+  end, cb)
 end
 
 ---What `gh auth status` reports for `host`, as a GhPort's auth_status reads it, run in `cwd` (no
@@ -283,7 +270,7 @@ end
 function M.auth_status_for(host, cwd, timeouts, cb)
   assert(is_name(host), "gh.auth_status_for: host must be a non-empty string")
   check_run("gh.auth_status_for", cwd, timeouts, { "gh_ms" })
-  flow(cb, OP.auth_status, reader(cwd, host, timeouts.gh_ms).auth_status)
+  async.effect(OP.auth_status, reader(cwd, host, timeouts.gh_ms).auth_status, cb)
 end
 
 ---The GhPort over `binding.repo`, run in `binding.cwd`, each call armed with its kind's timeout
@@ -378,26 +365,26 @@ function M.new(binding, timeouts)
   local port = {}
 
   function port.viewer(cb)
-    flow(cb, OP.viewer, function()
+    async.effect(OP.viewer, function()
       return query(OP.viewer, gh_query.viewer(host), gh_parse.viewer)
-    end)
+    end, cb)
   end
 
   function port.auth_status(cb)
-    flow(cb, OP.auth_status, auth_status)
+    async.effect(OP.auth_status, auth_status, cb)
   end
 
   function port.fork_parent(cb)
-    flow(cb, OP.fork_parent, function()
+    async.effect(OP.fork_parent, function()
       local slug = ("%s/%s/%s"):format(host, repo.owner, repo.name)
       local r = read(OP.fork_parent, { "repo", "view", slug, "--json", "parent" })
       return r.ok and gh_parse.fork_parent(r.value.stdout) or r
-    end)
+    end, cb)
   end
 
   function port.open_prs(max_prs, cb)
     assert(is_integer(max_prs) and max_prs >= 1, "gh.open_prs: max_prs must be a positive integer")
-    flow(cb, OP.open_prs, function()
+    async.effect(OP.open_prs, function()
       local function stdout_of(after)
         return function()
           return query(OP.open_prs, gh_query.open_prs(repo, after), result.ok)
@@ -420,19 +407,19 @@ function M.new(binding, timeouts)
         return n >= max_prs
       end)
       return pages.ok and result.ok(gh_parse.index(pages.value, max_prs)) or pages
-    end)
+    end, cb)
   end
 
   function port.pr(number, cb)
-    flow(cb, OP.pr, function()
+    async.effect(OP.pr, function()
       return parsed(OP.pr, query(OP.pr, gh_query.pr_detail(repo, number), function(stdout)
         return gh_parse.pr_detail(stdout, number)
       end, number))
-    end)
+    end, cb)
   end
 
   function port.threads(number, cb)
-    flow(cb, OP.threads, function()
+    async.effect(OP.threads, function()
       local function page(after)
         return parsed(OP.threads, query(OP.threads, gh_query.threads(repo, number, after), gh_parse.threads_page, number))
       end
@@ -448,44 +435,44 @@ function M.new(binding, timeouts)
         unread = unread + p.unread
       end
       return result.ok({ threads = threads, unread = unread })
-    end)
+    end, cb)
   end
 
   function port.my_reviews(number, login, cb)
-    flow(cb, OP.my_reviews, function()
+    async.effect(OP.my_reviews, function()
       return parsed(OP.my_reviews, query(OP.my_reviews, gh_query.my_reviews(repo, number, login), function(stdout)
         return gh_parse.my_reviews(stdout, login)
       end, number))
-    end)
+    end, cb)
   end
 
   function port.commit_prs(sha, cb)
-    flow(cb, OP.commit_prs, function()
+    async.effect(OP.commit_prs, function()
       return parsed(OP.commit_prs, query(OP.commit_prs, gh_query.commit_prs(repo, sha), gh_parse.commit_prs))
-    end)
+    end, cb)
   end
 
   function port.reply(thread_id, body, cb)
     local gm = mutations()
     local m, req = gm.THREAD.reply, gm.reply(host, thread_id, body)
-    flow(cb, m.op, function()
+    async.effect(m.op, function()
       return thread_mutation(m, req)
-    end)
+    end, cb)
   end
 
   function port.set_resolved(thread_id, resolved, cb)
     local gm = mutations()
     local req = gm.set_resolved(host, thread_id, resolved) -- raises unless `resolved` is a boolean
     local m = resolved and gm.THREAD.resolve or gm.THREAD.unresolve
-    flow(cb, m.op, function()
+    async.effect(m.op, function()
       return thread_mutation(m, req)
-    end)
+    end, cb)
   end
 
   function port.submit_review(plan, cb)
     local gm = mutations()
     local req = gm.submit_review(host, plan)
-    flow(cb, OP.submit, function()
+    async.effect(OP.submit, function()
       local r = run(binding.cwd, OP.submit, req.argv, req.stdin, timeouts.submit_ms)
       if not r.ok then
         return r
@@ -502,7 +489,7 @@ function M.new(binding, timeouts)
         end
       end
       return result.err({ kind = "submit_unknown", pr = plan.pr, cause = gm.no_outcome(ending, timeouts.submit_ms) })
-    end)
+    end, cb)
   end
 
   return port
