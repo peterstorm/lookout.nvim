@@ -26,7 +26,8 @@ local LIMITS = require("support.budget").nfr001(DELAY_MS)
 local driver = require("support.driver")
 local nb = require("acceptance.support.nonblocking")
 local open, peeked_pr = ow.open, ow.peeked_pr
-local tick_monitor, timed = nb.tick_monitor, nb.timed
+local loop_monitor = require("support.loop_monitor")
+local timed = nb.timed
 local autocmd, keys, review, wait_until, settle = driver.fire, driver.press, driver.review, driver.wait_for, driver.settle
 
 local wait_marks = ow.wait_marks
@@ -420,7 +421,7 @@ describe("overlay refresh and recompute triggers", function()
         review("refresh")
       end),
     }
-    local monitor = tick_monitor()
+    local monitor = loop_monitor.start()
     wait_marks(t.buf, { [40] = { "exact:open" }, [41] = { "exact:open" } }, DELAYED_WAIT_MS)
     local gap, ticks = monitor.stop()
     for what, ms in pairs(took) do
@@ -442,7 +443,7 @@ describe("overlay refresh and recompute triggers", function()
     local enter_ms = timed(function()
       autocmd("BufEnter", t.buf)
     end)
-    local monitor = tick_monitor()
+    local monitor = loop_monitor.start()
     -- Neovim shifts the extmarks with the inserted line at once, so the marks alone cannot show the remap
     -- landed: keep the loop monitored past the debounce and the slow git diff, then check them.
     settle(DELAY_MS + 500)

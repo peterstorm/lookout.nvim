@@ -50,8 +50,8 @@ local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the stand-in clock wherever a cas
 local TIMEOUTS = { gh_ms = 300, fetch_ms = 400, git_ms = 200, submit_ms = 500 } -- CT-10's short timeouts
 local DELAY_MS = 1000 -- a delayed process in the non-blocking cases
 local LATE_MS = 1500 -- a delayed process past its kind's timeout
--- NFR-001: a dispatch returns within LIMITS.return_ms, and nonblocking's 10 ms timer never goes LIMITS.gap_ms
--- without firing while lookout works (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua)
+-- NFR-001: a dispatch returns within LIMITS.return_ms, and the loop is never blocked for more than LIMITS.gap_ms
+-- (support/loop_monitor.lua) while lookout works (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua)
 local LIMITS = require("support.budget").nfr001(DELAY_MS)
 local SETTLE_MS = 300 -- after an outcome: long enough for a further line or call to show up
 local QUIET_MS = 500 -- a quiet error has no outcome to wait for: the time it gets to break silence
@@ -380,7 +380,7 @@ end
 
 -- Non-blocking dispatches (NFR-001) --------------------------------------------------------------------------------
 
----support/nonblocking.lua's observer with this file's delay: runs `dispatch` with its 10 ms timer going,
+---support/nonblocking.lua's observer with this file's delay: runs `dispatch` with the loop monitored,
 ---then the event loop until the delayed process has exited.
 local function observe(dispatch, exits_at, what)
   return nb.observe(dispatch, exits_at, what, { delay_ms = DELAY_MS })

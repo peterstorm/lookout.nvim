@@ -29,6 +29,7 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local loop_monitor = require("support.loop_monitor")
 
 local PR = 7
 local FILE = "src/app.lua"
@@ -37,12 +38,11 @@ local GITHUB_URL = ("https://github.com/%s.git"):format(SLUG)
 local INDEX_OP = "LookoutOpenPrs"
 
 local DELAY_MS = 1000 -- the stand-in's or the shim's delay in the non-blocking cases
--- NFR-001: a call returns within RETURN_MS, and the repeating TICK_MS timer never goes GAP_MS without
--- firing while it is in flight (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua;
+-- NFR-001: a call returns within RETURN_MS, and the loop is never blocked for more than GAP_MS
+-- (support/loop_monitor.lua) while it is in flight (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua;
 -- 50 ms and 100 ms on an idle editor, the bounds the testcase titles name)
 local LIMITS = require("support.budget").nfr001(DELAY_MS)
 local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
-local TICK_MS = 10
 local SETTLE_MS = 250 -- after the first answer: long enough for a second one to arrive
 
 -- The world -------------------------------------------------------------------------------------------
@@ -161,54 +161,39 @@ end
 ---@field returned_ms number        how long the call took to return
 ---@field answered_ms number?       from just before the call to its first answer (nil: none within the cap)
 ---@field answers { result: any, fast: boolean }[]   every answer, through SETTLE_MS after the first
----@field max_gap_ms number         the longest the 10 ms timer went without firing until the first answer
+---@field max_gap_ms number         the longest the loop was blocked until the first answer
 
----Runs `call(cb)` with a 10 ms repeating timer going, and waits up to `cap_ms` for the first answer,
+---Runs `call(cb)` with the loop monitored, and waits up to `cap_ms` for the first answer,
 ---then SETTLE_MS more for a second one.
 ---@param call fun(cb: fun(res: any))
 ---@param cap_ms integer
 ---@return ct16.Observation
 local function observe(call, cap_ms)
-  local ticks, answers = {}, {}
-  local timer = assert(vim.uv.new_timer())
+  local answers = {}
+  local monitor = loop_monitor.start()
   local t0 = vim.uv.hrtime()
-  timer:start(TICK_MS, TICK_MS, function()
-    ticks[#ticks + 1] = vim.uv.hrtime()
-  end)
   local called, call_error = pcall(call, function(res)
     answers[#answers + 1] = { result = res, fast = vim.in_fast_event(), at = vim.uv.hrtime() }
   end)
   local returned = vim.uv.hrtime()
   if not called then
-    timer:stop()
-    timer:close()
+    monitor.stop()
     error(call_error, 0)
   end
   local answered = vim.wait(cap_ms, function()
     return #answers > 0
   end, 5)
-  local until_ns = answered and answers[1].at or vim.uv.hrtime()
+  local max_gap_ms = monitor.stop()
   vim.wait(SETTLE_MS, function()
     return false
   end, 5)
-  timer:stop()
-  timer:close()
-  local gap, last = 0, t0
-  for _, t in ipairs(ticks) do
-    if t > until_ns then
-      break
-    end
-    gap = math.max(gap, t - last)
-    last = t
-  end
-  gap = math.max(gap, until_ns - last)
   return {
     returned_ms = (returned - t0) / 1e6,
-    answered_ms = answered and (until_ns - t0) / 1e6 or nil,
+    answered_ms = answered and (answers[1].at - t0) / 1e6 or nil,
     answers = vim.tbl_map(function(a)
       return { result = a.result, fast = a.fast }
     end, answers),
-    max_gap_ms = gap / 1e6,
+    max_gap_ms = max_gap_ms,
   }
 end
 
@@ -238,12 +223,12 @@ local function assert_timed_out(res, kind, from, what)
   truthy(detail:find("timed? ?out") ~= nil, what .. ": the error does not name the timeout: " .. vim.inspect(res.error))
 end
 
----NFR-001: the call returned at once, the timer kept firing until it answered, and its callback ran
+---NFR-001: the call returned at once, the loop kept running until it answered, and its callback ran
 ---once, outside a fast event.
 local function assert_non_blocking(o, what, cap_ms)
   only_answer(o, what, cap_ms)
   truthy(o.returned_ms <= RETURN_MS, ("%s took %.1f ms to return (at most %d)"):format(what, o.returned_ms, RETURN_MS))
-  truthy(o.max_gap_ms <= GAP_MS, ("the %d ms timer went %.1f ms without firing while %s was in flight (at most %d)"):format(TICK_MS, o.max_gap_ms, what, GAP_MS))
+  truthy(o.max_gap_ms <= GAP_MS, ("the loop was blocked for %.1f ms while %s was in flight (at most %d)"):format(o.max_gap_ms, what, GAP_MS))
   eq(false, o.answers[1].fast, what .. "'s callback ran inside a fast event")
   truthy(o.answered_ms >= DELAY_MS, ("%s answered after %.1f ms: it never waited on the %d ms delayed process"):format(what, o.answered_ms, DELAY_MS))
 end

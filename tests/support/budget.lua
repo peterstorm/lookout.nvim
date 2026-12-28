@@ -16,7 +16,7 @@ end
 
 M.WAIT_MS = tonumber(vim.env.LOOKOUT_WAIT_MS) or 1500
 
----NFR-001's limits, 50 ms for a dispatch to return and 100 ms for the longest wait of a 10 ms timer,
+---NFR-001's limits, 50 ms for a dispatch to return and 100 ms for the longest block of the loop (support.loop_monitor),
 ---hold on an idle editor; a loaded host stretches every dispatch and tick without any lookout
 ---regression. The slack scales with WAIT_MS against its 1500 ms default (CI's 5000 gives 166 and 333 ms)
 ---and is capped at a quarter and a half of `delay_ms`, the slow process's answer time. A dispatch that
