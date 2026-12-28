@@ -1255,7 +1255,7 @@ local DIRECT = {
       }):resolve({ kind = "default" }, cb)
     end,
     answers = function(w, v)
-      eq({ "branch", w.base }, { v.kind, v.merge_base }, "a branch review from the merge base")
+      eq({ "branch", w.base }, { v.target.kind, v.target.merge_base }, "a branch review from the merge base")
     end,
   },
   {
