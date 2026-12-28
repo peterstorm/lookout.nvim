@@ -474,6 +474,8 @@
 ---@field translate fun(render: lookout.InlineRender, from: string[], to: string[]): lookout.InlineRender, lookout.PaneStop[]   -- a render over `from` drawn on `to`: marks on lines `to` changed are dropped
 ---@field line_map fun(from: string[], to: string[]): fun(line: integer): integer   -- where a line of `from` is in `to`
 ---@field line_in fun(from: string[], to: string[], line: integer): integer         -- line_map for one line
+---@field base_hunks fun(render: lookout.InlineRender, base_count: integer): integer[]   -- the base lines ]c / [c land on, one per base side of a change
+---@field base_folds fun(render: lookout.InlineRender): lookout.LineRange[]        -- the render's folds in the base's lines
 
 ---core/content.lua
 ---@class lookout.ContentModule

@@ -22,7 +22,7 @@ local MOVED_RULE_SPECS = vim.tbl_map(function(name)
 end, {
   "git_parse", "gh_mutation", "gh_parse", "time", "store_parse", "store_merge", "relay_item", "threads", "target",
   "history", "review", "drift", "hunks", "placement", "placement_span", "first_ranges", "submit_machine",
-  "submit", "compose", "drafts", "notes", "content", "review_span", "private_checkouts",
+  "submit", "compose", "drafts", "notes", "content", "review_span", "private_checkouts", "inline",
 })
 
 local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "architecture.source" }
@@ -47,6 +47,7 @@ local EDGE_INPUTS = {
   ["tests/orchestrator/history_spec.lua"] = { "history" }, -- its fake cache joins lists by the adapter's own rule
   ["tests/orchestrator/review_state_spec.lua"] = { "store_merge" },
   ["tests/orchestrator/targets_spec.lua"] = { "target" },
+  ["tests/shell/file_pane_spec.lua"] = { "inline" },
   ["tests/shell/gh_spec.lua"] = { "submit" },
   ["tests/shell/ports_spec.lua"] = { "submit" },
   ["tests/shell/relay_spec.lua"] = { "relay_item" },

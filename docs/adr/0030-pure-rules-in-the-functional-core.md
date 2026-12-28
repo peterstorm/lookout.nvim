@@ -49,7 +49,9 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `target` | `is_pr`, `side_commits`, `diff_key` | `wiring/integrations.lua`, `orchestrator/review.lua` |
 | `history` | `foreign_blame`, `join_prs` | `wiring/history.lua`, `shell/store.lua` |
 | `review` | `worktree_candidates`, `worktree_file`, `worktree_merge`, `with_view`, `at_head` | `orchestrator/review.lua` |
-| `inline` | `translate`, `line_in` | `shell/file_pane.lua`, `orchestrator/review.lua` |
+| `inline` | `translate`, `line_in`, `base_hunks`, `base_folds` | `shell/file_pane.lua`, `orchestrator/review.lua` |
+| `review_span` (new) | what a review's diffs run between: `of_pr`, `of_target`, `of_commit`, `of_reviewed` | `orchestrator/review.lua` |
+| `private_checkouts` (new) | where private checkouts are and which PR each is of: `root`, `common_of`, `dir`, `among` | `orchestrator/checkouts.lua`, `core/gitcmd.lua` |
 | `content` (new) | `of_buffer`, `text` | `orchestrator/review.lua` |
 | `compose` (new) | where a comment may be written: `origin`, `refusal`, `on_file`, `unanchored` | `orchestrator/comments.lua` |
 | `drafts`, `notes` | which item a key resumes, and a note's start, save and rebase (`resume`, `start`, `as_draft`, `follow`); what a composer keeps and what a submission takes (`drafts.is_blank`, `drafts.follow`) | `orchestrator/comments.lua` |

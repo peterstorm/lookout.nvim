@@ -21,6 +21,8 @@
 -- about the text there. `line_map` is where the lines of one version are in the other, wherever its text went:
 -- where the pane puts its cursor (`line_in`, for one line) and a thread's or draft's sign, which K finds again,
 -- where gF opens the working tree's file, and which line of the version gx names.
+--
+-- `base_hunks` and `base_folds` are the same hunks and folds in the base's own lines, for a split's base window.
 
 local drift = require("lookout.core.drift")
 
@@ -167,6 +169,67 @@ end
 ---@return integer
 function M.line_in(from, to, line)
   return M.line_map(from, to)(line)
+end
+
+---The changes of `render`, top down: the head line each starts at (its first added line, or the line its
+---deleted lines show above) and how many base lines more than head lines it has. A head line is in the base at
+---itself plus the `shift` of every change above it.
+---@param render lookout.InlineRender
+---@return { at: integer, shift: integer }[]
+local function changes_of(render)
+  local size = {} -- head line a change starts at -> { deleted, added }
+  local function change(at)
+    size[at] = size[at] or { deleted = 0, added = 0 }
+    return size[at]
+  end
+  for _, v in ipairs(render.virt_lines) do
+    change(v.above).deleted = #v.lines
+  end
+  local run, prev -- a change's added lines are one run of consecutive lines
+  for _, line in ipairs(render.added) do
+    run = line == (prev or -1) + 1 and run or line
+    change(run).added = change(run).added + 1
+    prev = line
+  end
+  local starts = vim.tbl_keys(size)
+  table.sort(starts)
+  return vim.tbl_map(function(at)
+    return { at = at, shift = size[at].deleted - size[at].added }
+  end, starts)
+end
+
+---The base lines ]c / [c land on in the split's base window, strictly ascending, one per base side of a
+---change in `render`: its first deleted base line, or for an insertion the base line after it, clamped to
+---1 .. max(1, `base_count`); changes whose sides clamp to one line (an insertion ending the file after a
+---change on the base's last line) share one stop.
+---@param render lookout.InlineRender
+---@param base_count integer
+---@return integer[]
+function M.base_hunks(render, base_count)
+  local hunks, shift = {}, 0
+  for _, c in ipairs(changes_of(render)) do
+    local line = math.max(1, math.min(c.at + shift, base_count))
+    if line ~= hunks[#hunks] then
+      hunks[#hunks + 1] = line
+    end
+    shift = shift + c.shift
+  end
+  return hunks
+end
+
+---The base's lines of each of `render`'s folds, in order: both windows of a split fold the same code, so they
+---stay level.
+---@param render lookout.InlineRender
+---@return lookout.LineRange[]
+function M.base_folds(render)
+  local changes, next_change, shift = changes_of(render), 1, 0
+  return vim.tbl_map(function(f)
+    while changes[next_change] and changes[next_change].at <= f.first do
+      shift = shift + changes[next_change].shift
+      next_change = next_change + 1
+    end
+    return { first = f.first + shift, last = f.last + shift }
+  end, render.folds)
 end
 
 return M

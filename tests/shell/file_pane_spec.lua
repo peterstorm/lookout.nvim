@@ -3,8 +3,8 @@
 -- changed words highlighted, unchanged runs folded, ]c / [c on the render's hunks (following edits).
 -- Split: base left, head right, both in diff mode, the cursor line and the open/closed folds carried
 -- both ways, ]c / [c on the render's hunks in the head window and on each hunk's base side in the base
--- window: one stop per hunk, as inline, where Vim's linematch would stop on every changed line of one;
--- base_hunks, the base window's stops, on plain renders (clamped to the base, one per base side).
+-- window: one stop per hunk, as inline, where Vim's linematch would stop on every changed line of one.
+-- Where a comment key acts (place).
 -- Thread and draft signs per (tab, path), drawn whenever the path is shown, and ]t / [t onto the signed
 -- lines; of two tabs on one buffer the marks are those of the one on screen. The user's own windows on the
 -- pane's file, which have the user's look. Autocommands of the user's that raise, and what Neovim refuses.
@@ -1105,129 +1105,62 @@ describe("file_pane split", function()
   end)
 end)
 
--- The base's hunk stops ---------------------------------------------------------------------------------------
+-- Where a comment key acts -------------------------------------------------------------------------------------
 
----Lines over a small alphabet, so duplicates are common and the diff has real choices to make.
-local function random_lines(rand, max_len)
-  local lines = {}
-  for i = 1, rand(0, max_len) do
-    lines[i] = ({ "a", "b", "local x = 1", "local x = 2", "end", "" })[rand(1, 6)]
+describe("file_pane place", function()
+  ---`file` at `base`, as Review hands it: with the commit its base side is at.
+  local function at_base(file)
+    file.base = ("b"):rep(40)
+    return file
   end
-  return lines
-end
 
----`old` randomly edited: lines kept, changed, deleted, inserted above, and appended at the end.
-local function edited(rand, old)
-  local new = {}
-  for _, line in ipairs(old) do
-    local roll = rand(1, 10)
-    if roll <= 6 then
-      new[#new + 1] = line
-    elseif roll == 7 then
-      new[#new + 1] = line .. " -- edited"
-    elseif roll == 8 then
-      new[#new + 1] = "fresh " .. rand(1, 1000)
-      new[#new + 1] = line
-    end -- 9, 10: deleted
-  end
-  for _ = 1, rand(0, 2) do
-    new[#new + 1] = "tail " .. rand(1, 1000)
-  end
-  return new
-end
-
-local function random_case(rand)
-  if rand(1, 3) == 1 then
-    return { base = random_lines(rand, 20), head = random_lines(rand, 20) }
-  end
-  local base = random_lines(rand, 30)
-  return { base = base, head = edited(rand, base) }
-end
-
----Each change's base side, found by walking head and base together through the render: a deletion's
----first deleted base line, an insertion's following base line (#base + 1 past the end).
----@param head string[]
----@param r lookout.InlineRender
----@return integer[] sides
----@return integer walked   the base lines the walk passed, #base when the render is whole
-local function base_sides(head, r)
-  local virt_above, added = {}, {}
-  for _, v in ipairs(r.virt_lines) do
-    virt_above[v.above] = v.lines
-  end
-  for _, n in ipairs(r.added) do
-    added[n] = true
-  end
-  local sides, walked = {}, 0
-  for i = 1, #head + 1 do
-    local deleted = virt_above[i]
-    if deleted then
-      sides[#sides + 1] = walked + 1
-      walked = walked + #deleted
+  it("names the side, window and line it was pressed in; from the panel, the pane's head", function()
+    local page, pane = fresh()
+    eq(nil, pane:place(page), "the pane shows no file")
+    pane:show_file(page, at_base(object("src/a.lua")), "split")
+    local panel, base, head = unpack(windows(page))
+    vim.api.nvim_win_set_cursor(base, { 4, 0 })
+    vim.api.nvim_win_set_cursor(head, { 9, 0 })
+    local function place_in(win)
+      vim.api.nvim_set_current_win(win)
+      return pane:place(page)
     end
-    if added[i] and not deleted and not added[i - 1] then
-      sides[#sides + 1] = walked + 1
-    elseif i <= #head and not added[i] then
-      walked = walked + 1
+    local function expected(side, win)
+      return { path = "src/a.lua", base = ("b"):rep(40), side = side, win = win, line = vim.api.nvim_win_get_cursor(win)[1] }
     end
-  end
-  return sides, walked
-end
-
-describe("file_pane.base_hunks", function()
-  it("clamps an insertion ending the file to the base's last line", function()
-    local base, head = { "a", "b", "c" }, { "a", "b", "c", "d" }
-    eq({ 3 }, file_pane().base_hunks(inline.render(base, head), #base))
+    eq(expected("LEFT", base), place_in(base))
+    eq(expected("RIGHT", head), place_in(head))
+    eq(expected("RIGHT", head), place_in(panel))
   end)
 
-  it("gives two hunks with one base side a single stop", function()
-    -- X goes in above c (base side: c, line 3); Y ends the file (base side past the end, clamped to 3)
-    local base, head = { "a", "b", "c" }, { "a", "b", "X", "c", "Y" }
-    local r = inline.render(base, head)
-    eq({ 3, 5 }, r.hunks, "two hunks in the head")
-    eq({ 3 }, file_pane().base_hunks(r, #base))
+  it("from the panel, is the pane and not another window of the user's on its file", function()
+    local page, pane = fresh()
+    pane:show_file(page, at_base(object("src/a.lua")), "inline")
+    local panel, head = unpack(windows(page))
+    local buf = vim.api.nvim_win_get_buf(head)
+    local mine = vim.api.nvim_open_win(buf, true, { split = "left", win = panel })
+    eq(mine, vim.api.nvim_tabpage_list_wins(page)[1], "the user's comes first in the tab")
+    eq(mine, pane:place(page).win, "pressed in it, the key acts there")
+    vim.api.nvim_set_current_win(panel)
+    eq(head, pane:place(page).win)
+    vim.api.nvim_win_close(head, true)
+    eq(mine, pane:place(page).win, "with the pane closed, the window that still shows the file")
   end)
 
-  it("stops on line 1 of an empty base", function()
-    eq({ 1 }, file_pane().base_hunks(inline.render({}, { "x", "y" }), 0))
-  end)
-
-  it("answers no stop for an unchanged file", function()
-    eq({}, file_pane().base_hunks(inline.render(BASE, BASE), #BASE))
-  end)
-
-  it("stops once on each change's base side, strictly ascending, never past the base", function()
-    property(random_case, function(case)
-      local r = inline.render(case.base, case.head)
-      local sides, walked = base_sides(case.head, r)
-      eq(#case.base, walked, "the walk passed every base line")
-      local last = math.max(1, #case.base)
-      local stops = file_pane().base_hunks(r, #case.base)
-      local want = {}
-      for _, side in ipairs(sides) do
-        want[math.min(side, last)] = true
-      end
-      local got = {}
-      for i, line in ipairs(stops) do
-        truthy(1 <= line and line <= last, ("stop %d outside the base's 1..%d"):format(line, last))
-        truthy(i == 1 or stops[i - 1] < line, "stops not strictly ascending: " .. vim.inspect(stops))
-        got[line] = true
-      end
-      eq(want, got, "one stop per base side")
-    end)
-  end)
-end)
-
-describe("file_pane.base_folds", function()
-  it("property: each fold holds the same code in the base as in the head, in order", function()
-    property(random_case, function(case)
-      local r = inline.render(case.base, case.head)
-      local folds = file_pane().base_folds(r)
-      eq(#r.folds, #folds)
-      for i, f in ipairs(r.folds) do
-        eq(vim.list_slice(case.head, f.first, f.last), vim.list_slice(case.base, folds[i].first, folds[i].last), "fold " .. i)
-      end
-    end)
+  it("is nowhere once no window shows the file, the pane was emptied, or the tab is gone", function()
+    local page, pane = fresh()
+    pane:show_file(page, at_base(object("src/a.lua")), "inline")
+    local panel, head = unpack(windows(page))
+    vim.api.nvim_set_current_win(panel)
+    vim.api.nvim_win_set_buf(head, vim.api.nvim_create_buf(true, false))
+    eq(nil, pane:place(page), "the user opened another file there")
+    pane:show_file(page, at_base(object("src/a.lua")), "inline")
+    truthy(pane:place(page), "shown again")
+    pane:clear(page)
+    eq(nil, pane:place(page), "emptied")
+    pane:show_file(page, at_base(object("src/a.lua")), "inline")
+    vim.cmd("tabclose")
+    eq(nil, pane:place(page), "the tab is gone")
   end)
 end)
 

@@ -86,8 +86,9 @@
 -- when the tab closed meanwhile: the tab keeps its own. Only a PR's resolution pins.
 --
 -- Spans (core/review_span): the whole target's, a narrowed view's of its commit's own diff, the interdiff's from
--- the reviewed head. Every object read runs through objects:reads(span.need). A failure is one line through `notify` at ERROR, at every key or command it
--- ends; an object_missing too, which the ObjectStore only logs (FR-074).
+-- the reviewed head. Every object read runs through objects:reads(span.need). A failure is one line through
+-- `notify` at ERROR, at every key or command it ends; an object_missing too, which the ObjectStore only logs
+-- (FR-074).
 --
 -- Files are read whole or not at all: a path of a branch review counts as absent at the merge base only when
 -- git says so, never because reading it failed.
