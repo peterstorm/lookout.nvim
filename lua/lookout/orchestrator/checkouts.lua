@@ -56,18 +56,11 @@
 local async = require("lookout.async")
 local index_machine = require("lookout.core.index_machine")
 local path = require("lookout.core.path")
+local private_checkouts = require("lookout.core.private_checkouts")
 local refs_core = require("lookout.core.refs")
-local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 
 local M = {}
-
----One private checkout of this repository.
----@class lookout.checkouts.Checkout
----@field pr integer
----@field dir string
----@field head lookout.Sha?  nil: no commit checked out
----@field gone boolean  git lists it, but its directory is gone from the disk
 
 -- Pure ----------------------------------------------------------------------------------------------
 
@@ -86,35 +79,10 @@ local function pr_number(pr)
   return n.value
 end
 
----What every private checkout directory of the chosen repository starts with; the PR number follows.
----@param facts lookout.RepoFacts
----@return string
-local function dir_prefix(facts)
-  return ("%s/lookout/worktrees/%s-"):format(facts.common_dir, repo.repo_key(facts.github.repo))
-end
-
----This repository's private checkouts among git's worktrees, in PR order.
----@param prefix string
----@param entries lookout.WorktreeEntry[]
----@return lookout.checkouts.Checkout[]
-local function private_checkouts(prefix, entries)
-  local found = {}
-  for _, e in ipairs(entries) do
-    local n = vim.startswith(e.dir, prefix) and e.dir:sub(#prefix + 1):match("^[1-9]%d*$")
-    if n then
-      found[#found + 1] = { pr = tonumber(n), dir = e.dir, head = e.head, gone = e.prunable }
-    end
-  end
-  table.sort(found, function(a, b)
-    return a.pr < b.pr
-  end)
-  return found
-end
-
 ---PR `n`'s checkout among `checkouts`, if it has one.
----@param checkouts lookout.checkouts.Checkout[]
+---@param checkouts lookout.PrivateCheckout[]
 ---@param n integer
----@return lookout.checkouts.Checkout?
+---@return lookout.PrivateCheckout?
 local function checkout_of(checkouts, n)
   return vim.iter(checkouts):find(function(c)
     return c.pr == n
@@ -177,10 +145,10 @@ function M.new(session, ports)
   end
 
   ---Inside a flow: this repository's private checkouts.
-  ---@return lookout.Result<lookout.checkouts.Checkout[]>
+  ---@return lookout.Result<lookout.PrivateCheckout[]>
   local function list()
-    local entries = async.await(git.worktree_list)
-    return entries.ok and result.ok(private_checkouts(dir_prefix(session:facts()), entries.value)) or entries
+    local entries, facts = async.await(git.worktree_list), session:facts()
+    return entries.ok and result.ok(private_checkouts.among(facts.common_dir, facts.github.repo, entries.value)) or entries
   end
 
   ---A background failure: passed on, then answered.
@@ -246,7 +214,7 @@ function M.new(session, ports)
 
   ---Inside a flow: `c`'s checkout ref moved to the PR's `head` when `c` stands there: whatever led to it, its
   ---commits are the PR's now (the user pushed theirs, or reset to a newer head).
-  ---@param c lookout.checkouts.Checkout
+  ---@param c lookout.PrivateCheckout
   ---@param head lookout.Sha?
   local function remember_at(c, head)
     if head and c.head == head then
@@ -282,7 +250,7 @@ function M.new(session, ports)
 
   ---Inside a flow: `c` removed, unless that would lose something: then what. A gone one is not asked for
   ---changes: git status fails in a missing directory.
-  ---@param c lookout.checkouts.Checkout
+  ---@param c lookout.PrivateCheckout
   ---@return lookout.Result<lookout.KeptCheckout?>
   local function remove_unless_lossy(c)
     if not c.gone then
@@ -314,7 +282,7 @@ function M.new(session, ports)
   ---Inside a flow: the user's commits a new checkout of PR `n` must stand on, held by nothing but `gone`, git's
   ---entry of the one before it, or by the rescued ref of an attempt that failed; nil: there are none.
   ---@param n integer
-  ---@param gone lookout.checkouts.Checkout?
+  ---@param gone lookout.PrivateCheckout?
   ---@return lookout.Result<lookout.Sha?>
   local function commits_to_keep(n, gone)
     local last = holds_commits(gone and gone.head)
@@ -346,7 +314,7 @@ function M.new(session, ports)
 
   ---Inside a flow: git's entry of the gone checkout `c` dropped, the user's commits `mine` held by the rescued ref
   ---first.
-  ---@param c lookout.checkouts.Checkout
+  ---@param c lookout.PrivateCheckout
   ---@param mine lookout.Sha?
   ---@return lookout.Result<nil>
   local function drop_gone(c, mine)
@@ -406,7 +374,8 @@ function M.new(session, ports)
           return dropped
         end
       end
-      local made = { pr = n, dir = dir_prefix(session:facts()) .. n, head = mine or head, gone = false }
+      local facts = session:facts()
+      local made = { pr = n, dir = private_checkouts.dir(facts.common_dir, facts.github.repo, n), head = mine or head, gone = false }
       local added = async.await(function(answer)
         git.worktree_add(made.dir, made.head, answer)
       end)

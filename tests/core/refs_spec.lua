@@ -1,6 +1,7 @@
 -- core/refs: the names of lookout's refs (AD-14, ADR-0032). A PR ref carries the GitHub repository it is of, so two
 -- worktrees of one clone that chose different repositories never read or prune each other's. Pure.
 
+local path = require("lookout.core.path")
 local refs = require("lookout.core.refs")
 
 local DEMO = { host = "github.com", owner = "lookout", name = "demo" }
@@ -55,6 +56,40 @@ describe("refs.commit", function()
     eq(OID, refs.commit_oid(refs.commit(OID)))
     for _, ref in ipairs({ "refs/lookout/pr/" .. OID, "refs/lookout/commit/x/" .. OID, refs.of(DEMO).pr(1) }) do
       eq(nil, refs.commit_oid(ref), ref)
+    end
+  end)
+end)
+
+describe("refs.last_look", function()
+  it("names a branch's last-look ref, one lookout may write", function()
+    eq("refs/lookout/last-look/main", refs.last_look("main"))
+    eq("refs/lookout/last-look/feature/login", refs.last_look("feature/login"))
+    eq(true, path.ref_name(refs.last_look("feature/login")).ok)
+  end)
+
+  it("raises for no branch", function()
+    for _, none in ipairs({ "", false }) do
+      local good, why = pcall(refs.last_look, none or nil)
+      eq(false, good)
+      truthy(tostring(why):find("needs a branch name", 1, true), tostring(why))
+    end
+  end)
+end)
+
+describe("refs.is_movable", function()
+  it("holds for a PR's head and base alone: a force-push moves them", function()
+    local of = refs.of(DEMO)
+    for ref, movable in pairs({
+      [of.pr(1)] = true,
+      [of.base(1)] = true,
+      [of.reviewed(1)] = false,
+      [of.checkout(1)] = false,
+      [of.rescued(1)] = false,
+      [refs.commit(OID)] = false,
+      [refs.last_look("pr/1")] = false,
+      ["refs/heads/pr/1"] = false,
+    }) do
+      eq(movable, refs.is_movable(ref), ref)
     end
   end)
 end)

@@ -620,7 +620,7 @@ function M.new(facts, ports)
     local answer, on_error = async.answering(cb, "objects.prune", log)
     async.effect(function()
       local listed = async.await(function(done)
-        git.list_refs("refs/lookout/", done)
+        git.list_refs(refs_core.ROOT, done)
       end)
       if not listed.ok then
         return answer_noticed(answer, { listed })

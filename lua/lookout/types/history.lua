@@ -196,5 +196,4 @@
 ---@field choose_pr fun(prs: lookout.PrRef[], default_branch: string): lookout.PrRef?   -- the PR merged into default_branch; earliest merge wins
 ---@field group fun(commits: lookout.LogCommit[], prs_by_commit: table<lookout.Sha, lookout.PrRef[]>, files_by_commit: table<lookout.Sha, lookout.FileEntry[]>, branch: string): lookout.MergedPrGroup[]   -- commits newest first (git log); groups oldest first
 ---@field recent_merges fun(log: lookout.LogCommit[], limit: integer): lookout.RecentMerge[]   -- merge commits only, newest first
----@field last_look_ref fun(branch: string): string                   -- "refs/lookout/last-look/<branch>"
 ---@field foreign_blame fun(dir: lookout.BlameDir?, common_dir: string): lookout.Error?   -- nil: a blame of the repository whose common dir is common_dir

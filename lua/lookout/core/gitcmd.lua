@@ -36,6 +36,7 @@
 
 local generated = require("lookout.core.generated")
 local path = require("lookout.core.path")
+local private_checkouts = require("lookout.core.private_checkouts")
 local refs = require("lookout.core.refs")
 local result = require("lookout.core.result")
 
@@ -76,13 +77,6 @@ local M = {}
 ---| "version"
 
 local GLOBAL = { "--literal-pathspecs", "--no-optional-locks" }
-local REF_ROOT = "refs/lookout/"
-local COMMIT_REFS = REF_ROOT .. "commit/"
--- The refs a force-push moves non-fast-forward: a PR's head and base. Only a fetch into one of them
--- forces ("+"); any other ref, refs/lookout/commit/<oid> above all (named by the oid it holds, it never
--- moves), is fetched unforced (FR-071).
-local MOVABLE_REFS = { REF_ROOT .. "pr/", REF_ROOT .. "base/" }
-local WORKTREES = "/lookout/worktrees/"
 local LOG_FORMAT = "--format=%H%x00%P%x00%ct%x00%an%x00%s%x00%b"
 local CONTROL = "[%z\1-\31\127]"
 
@@ -172,27 +166,25 @@ local function fetch_spec(v)
     return invalid("oid: " .. oid.error.detail)
   elseif not ref.ok then
     return invalid("ref: " .. ref.error.detail)
-  elseif vim.startswith(ref.value, COMMIT_REFS) and ref.value ~= COMMIT_REFS .. oid.value then
+  elseif vim.startswith(ref.value, refs.COMMITS) and ref.value ~= refs.commit(oid.value) then
     return invalid(("ref: %s is not named by its oid %s"):format(ref.value, oid.value))
   end
   return result.ok({ oid = oid.value, ref = ref.value })
 end
 
----The refspec fetching `spec`: forced ("+") only into a ref a force-push moves.
+---The refspec fetching `spec`: forced ("+") only into a ref a force-push moves. Any other,
+---refs/lookout/commit/<oid> above all (named by the oid it holds, it never moves), is fetched unforced (FR-071).
 ---@param spec lookout.FetchSpec
 ---@return string
 local function refspec(spec)
-  local movable = vim.iter(MOVABLE_REFS):any(function(prefix)
-    return vim.startswith(spec.ref, prefix)
-  end)
-  return (movable and "+" or "") .. spec.oid .. ":" .. spec.ref
+  return (refs.is_movable(spec.ref) and "+" or "") .. spec.oid .. ":" .. spec.ref
 end
 
 ---A for-each-ref prefix: refs/lookout/ itself, or a ref under it, with or without a trailing "/".
 ---@param v any
 ---@return lookout.Result<string>
 local function ref_prefix(v)
-  if v == REF_ROOT then
+  if v == refs.ROOT then
     return result.ok(v)
   end
   local r = path.ref_name(type(v) == "string" and v:gsub("/$", "") or v)
@@ -315,7 +307,7 @@ local function worktree_dir(v)
   if not is_absolute_dir(v.common) then
     return invalid("common: not an absolute, normalized directory: " .. vim.inspect(v.common))
   end
-  local under = v.common .. WORKTREES
+  local under = private_checkouts.root(v.common)
   local name = type(v.dir) == "string" and vim.startswith(v.dir, under) and v.dir:sub(#under + 1) or ""
   if not name:find("^[%w_][%w._-]*$") then
     return invalid(("not a directory under %s: %s"):format(under, vim.inspect(v.dir)))
@@ -569,7 +561,7 @@ end
 ---@return lookout.Result<lookout.GitCmd>
 function M.off_refs(oid)
   return command("off_refs", { { "oid", path.sha, oid } }, function(v)
-    return { "rev-list", "--max-count=1", v[1], "--not", "--branches", "--tags", "--remotes", "--exclude=" .. refs.RESCUED .. "*", "--glob=" .. REF_ROOT .. "*", "--" }
+    return { "rev-list", "--max-count=1", v[1], "--not", "--branches", "--tags", "--remotes", "--exclude=" .. refs.RESCUED .. "*", "--glob=" .. refs.ROOT .. "*", "--" }
   end)
 end
 
@@ -642,13 +634,6 @@ local function operands(list, from, to)
   return vim.tbl_filter(function(e)
     return e:sub(1, 1) ~= "-"
   end, vim.list_slice(list, from, to))
-end
-
----The common directory a private worktree's directory names.
----@param dir string?
----@return string?
-local function common_of(dir)
-  return dir and dir:match("^(.*)" .. vim.pesc(WORKTREES) .. "[^/]+$")
 end
 
 ---Per op, the arguments that might have built `r` (the argv after GLOBAL), or nil. Loose on purpose:
@@ -726,10 +711,10 @@ local DECODERS = {
   end },
   { "worktree_add", function(r)
     local dir = r[#r - 1]
-    return pack(common_of(dir), dir, r[#r])
+    return pack(dir and private_checkouts.common_of(dir), dir, r[#r])
   end },
   { "worktree_remove", function(r)
-    return pack(common_of(r[#r]), r[#r])
+    return pack(private_checkouts.common_of(r[#r]), r[#r])
   end },
   { "worktree_list", function()
     return pack()
@@ -738,7 +723,7 @@ local DECODERS = {
     return pack(r[3])
   end },
   { "status_porcelain", function(r)
-    return pack(common_of(r[2]), r[2])
+    return pack(r[2] and private_checkouts.common_of(r[2]), r[2])
   end },
   { "hash_object_stdin", function()
     return pack()

@@ -354,20 +354,6 @@ describe("recent_merges", function()
   end)
 end)
 
-describe("last_look_ref", function()
-  it("names the branch's last-look ref under refs/lookout/", function()
-    local path = require("lookout.core.path")
-    eq("refs/lookout/last-look/main", history.last_look_ref("main"))
-    eq("refs/lookout/last-look/feature/login", history.last_look_ref("feature/login"))
-    truthy(path.ref_name(history.last_look_ref("feature/login")).ok, "a ref lookout may write")
-  end)
-
-  it("raises for no branch", function()
-    raises_precondition("last_look_ref", history.last_look_ref, "")
-    raises_precondition("last_look_ref", history.last_look_ref, nil)
-  end)
-end)
-
 describe("foreign_blame", function()
   local COMMON = "/home/carol/lookout/.git"
 

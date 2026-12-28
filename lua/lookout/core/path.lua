@@ -25,7 +25,8 @@ local PR_MAX = 2147483647
 local CONTROL = "[%z\1-\31\127]"
 local C1 = "\194[\128-\159]"
 
-local REF_PREFIX = "refs/lookout/"
+---What every ref lookout writes starts with. core/refs names the refs under it.
+M.REF_ROOT = "refs/lookout/"
 
 ---@param s string
 ---@return boolean
@@ -108,8 +109,8 @@ end)
 M.ref_name = parser("ref_name", function(v)
   if type(v) ~= "string" then
     return "not a ref name"
-  elseif not vim.startswith(v, REF_PREFIX) or #v == #REF_PREFIX then
-    return "not under " .. REF_PREFIX
+  elseif not vim.startswith(v, M.REF_ROOT) or #v == #M.REF_ROOT then
+    return "not under " .. M.REF_ROOT
   elseif has_control(v) or v:find("[ ~^:?*%[\\]") then
     return "holds a control character, a space or one of ~^:?*[\\"
   elseif v:find("..", 1, true) or v:find("@{", 1, true) then
