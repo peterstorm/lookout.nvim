@@ -995,86 +995,7 @@ end)
 
 -- The static catch-all -------------------------------------------------------------------------------------
 
----@class confinement.Token
----@field type "name" | "string" | "op"
----@field value string
----@field line integer
-
-local MULTI_OPS = { "...", "..", "==", "~=", "<=", ">=", "::", "//", "<<", ">>" }
-local SHORT_ESCAPES = { n = "\n", t = "\t", r = "\r", a = "\a", b = "\b", f = "\f", v = "\v", ["\\"] = "\\", ['"'] = '"', ["'"] = "'" }
-
----Lua source -> tokens, comments dropped; a string token's value is its content (simple escapes decoded).
----@param src string
----@return confinement.Token[]
-local function tokenize(src)
-  local tokens, i, line, n = {}, 1, 1, #src
-  local function push(type, value, at)
-    tokens[#tokens + 1] = { type = type, value = value, line = at }
-  end
-  local function long_level(at)
-    local eqs = src:match("^%[(=*)%[", at)
-    return eqs and #eqs or nil
-  end
-  local function skip_long(from, level)
-    local close = "]" .. ("="):rep(level) .. "]"
-    local stop = src:find(close, from, true) or n + 1
-    local body = src:sub(from, stop - 1)
-    local _, breaks = body:gsub("\n", "")
-    line = line + breaks
-    i = stop + #close
-    return body
-  end
-  while i <= n do
-    local c = src:sub(i, i)
-    if c == "\n" then
-      line, i = line + 1, i + 1
-    elseif c:find("%s") then
-      i = i + 1
-    elseif src:sub(i, i + 1) == "--" then
-      local level = long_level(i + 2)
-      if level then
-        skip_long(i + 4 + level, level)
-      else
-        i = src:find("\n", i, true) or n + 1
-      end
-    elseif c == "[" and long_level(i) then
-      local level, at = long_level(i), line
-      push("string", (skip_long(i + 2 + level, level):gsub("^\n", "")), at)
-    elseif c == '"' or c == "'" then
-      local out, k = {}, i + 1
-      while k <= n do
-        local d = src:sub(k, k)
-        if d == "\\" then
-          local e = src:sub(k + 1, k + 1)
-          out[#out + 1] = SHORT_ESCAPES[e] or e
-          k = k + 2
-        elseif d == c or d == "\n" then
-          break
-        else
-          out[#out + 1] = d
-          k = k + 1
-        end
-      end
-      push("string", table.concat(out), line)
-      i = k + 1
-    elseif c:find("[%w_]") then
-      local word = src:match("^[%w_]+", i)
-      push("name", word, line)
-      i = i + #word
-    else
-      local op = c
-      for _, m in ipairs(MULTI_OPS) do
-        if src:sub(i, i + #m - 1) == m then
-          op = m
-          break
-        end
-      end
-      push("op", op, line)
-      i = i + #op
-    end
-  end
-  return tokens
-end
+local tokenize = require("support.lua_lexer").tokens
 
 ---The write and forbidden git subcommands.
 local WORDS = {}
@@ -1091,8 +1012,8 @@ local CLOSE = { ["{"] = "}", ["("] = ")", ["["] = "]" }
 ---({ "checkout", sha }) passes this tripwire; the guarantee is dynamic: only shell/git.lua runs git
 ---(the exe catch-all), and its row drives every adapter method and checks every argv it runs is a
 ---table a gitcmd constructor built (the scanner's own case below pins that this literal is unflagged).
----@param tokens confinement.Token[]
----@return confinement.Token[]
+---@param tokens support.lua_lexer.Token[]
+---@return support.lua_lexer.Token[]
 local function subcommand_literals(tokens)
   local hits, stack = {}, {}
   local function end_element(ctx)
@@ -1147,8 +1068,8 @@ local function subcommand_literals(tokens)
 end
 
 ---Where `exe` (or ["exe"]) is assigned the string "git".
----@param tokens confinement.Token[]
----@return confinement.Token[]
+---@param tokens support.lua_lexer.Token[]
+---@return support.lua_lexer.Token[]
 local function exe_git(tokens)
   local hits = {}
   for k, t in ipairs(tokens) do
@@ -1167,7 +1088,7 @@ local PROCESS_MODULE = "lookout.shell.process"
 
 ---The index of the token after a `require` of shell/process starting at `k` (require "m", require("m")),
 ---or nil when the tokens at `k` are not one.
----@param tokens confinement.Token[]
+---@param tokens support.lua_lexer.Token[]
 ---@param k integer
 ---@return integer?
 local function after_process_require(tokens, k)
@@ -1197,9 +1118,9 @@ end
 ---`local GIT = "git"; process.run({ exe = GIT })`, `process.run(spec, cb)`, `local run = process.run`,
 ---`process["run"](...)` and `require("lookout.shell.process").run(...)` are all flagged. A second alias
 ---of the module (`local p = process`) is beyond this scan; the adapter rows check every argv git runs.
----@param tokens confinement.Token[]
+---@param tokens support.lua_lexer.Token[]
 ---@param allowed table<string, true>   the exe literals this file may pass
----@return confinement.Token[]
+---@return support.lua_lexer.Token[]
 local function unproven_runs(tokens, allowed)
   local hits = {}
   local function flag(at, what)

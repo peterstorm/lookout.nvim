@@ -12,11 +12,7 @@
 --
 -- Masking keeps every byte position and line break: a comment (and, with `strings`, a string's
 -- contents) becomes spaces, so a position in the masked text is the same position in the source and
--- line_of answers the source line. It reads Lua's lexical forms the way the best of the copies did
--- (stale_work_spec's mask): `--` line comments, `--[=*[ ... ]=*]` long comments, quoted strings with
--- backslash escapes (an escaped newline continues the string), `[=*[ ... ]=*]` long strings, and a
--- quoted string left unterminated at a line break or a long bracket left open at the end of the file
--- (masked to where it stops, never past the end).
+-- line_of answers the source line. Where a comment or a string ends is support/lua_lexer's to say.
 --
 -- One contract replaces the per-spec copies (round-2 review, SUP rows of s15, s18-s20):
 --   shipped_lua()      every matrix spec's shipped_lua (lua/, plugin/, ftplugin/, after/; repo-relative,
@@ -43,6 +39,8 @@
 --   offenders(files, allowed, scan)
 --                      object_refetch's offenders: "file line N: text" for each hit `scan(read(file))`
 --                      answers in a file not in the `allowed` set.
+
+local lexer = require("support.lua_lexer")
 
 local M = {}
 
@@ -91,64 +89,15 @@ end
 ---@return string
 function M.mask(src, opts)
   opts = opts or {}
-  local out, i, n = {}, 1, #src
-  while i <= n do
-    local j = src:find("[-\"'%[]", i)
-    if not j then
-      out[#out + 1] = src:sub(i)
-      break
+  return table.concat(vim.tbl_map(function(p)
+    local text = src:sub(p.from, p.to)
+    if p.type == "comment" then
+      return (opts.annotations and not p.long and text:match("^%-%-%-@")) and text or blank(text)
+    elseif p.type == "string" and opts.strings then
+      return src:sub(p.from, p.body_from - 1) .. blank(src:sub(p.body_from, p.body_to)) .. src:sub(p.body_to + 1, p.to)
     end
-    out[#out + 1] = src:sub(i, j - 1)
-    i = j
-    local c = src:sub(i, i)
-    local long = src:match("^%[(=*)%[", c == "[" and i or i + 2)
-    if c == "-" and src:sub(i + 1, i + 1) ~= "-" then
-      out[#out + 1] = c
-      i = i + 1
-    elseif c == "-" then -- a comment: long, a ---@ annotation, or to the end of the line
-      local stop
-      if long then
-        local _, e = src:find("]" .. long .. "]", i + 4 + #long, true)
-        stop = e or n
-      else
-        stop = (src:find("\n", i, true) or n + 1) - 1
-      end
-      local text = src:sub(i, stop)
-      out[#out + 1] = (opts.annotations and not long and text:match("^%-%-%-@")) and text or blank(text)
-      i = stop + 1
-    elseif c == "[" and long then -- a long string
-      local open = #long + 2
-      local _, e = src:find("]" .. long .. "]", i + open, true)
-      local body, close
-      if e then
-        body, close = src:sub(i + open, e - open), src:sub(e - open + 1, e)
-      else -- left open: its contents run to the end of the file
-        e = n
-        body, close = src:sub(i + open), ""
-      end
-      out[#out + 1] = src:sub(i, i + open - 1) .. (opts.strings and blank(body) or body) .. close
-      i = e + 1
-    elseif c == "[" then
-      out[#out + 1] = c
-      i = i + 1
-    else -- a quoted string, to its closing quote or an (unescaped) line break
-      local k = i + 1
-      while k <= n do
-        local d = src:sub(k, k)
-        if d == "\\" then
-          k = k + 2
-        elseif d == c or d == "\n" then
-          break
-        else
-          k = k + 1
-        end
-      end
-      local body = src:sub(i + 1, math.min(k - 1, n))
-      out[#out + 1] = c .. (opts.strings and blank(body) or body) .. src:sub(k, k)
-      i = k + 1
-    end
-  end
-  return table.concat(out)
+    return text
+  end, lexer.pieces(src)))
 end
 
 ---The 1-based line of byte position `pos` in `src`.

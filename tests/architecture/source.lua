@@ -18,14 +18,13 @@
 --   alias_members(src, name)  the string literals of a LuaLS `---@alias <name>` union: its own line and
 --                         each `---|` line right after it (nil when src declares no such alias)
 
+local lexer = require("support.lua_lexer")
+
 local M = {}
 
 M.ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h"))
 
----@class arch.Token
----@field type "name" | "string" | "op"
----@field value string
----@field line integer
+---@alias arch.Token support.lua_lexer.Token
 
 ---@class arch.Require
 ---@field name string?   the module named by a string literal; nil when the name is computed
@@ -36,87 +35,8 @@ M.ROOT = vim.fs.normalize(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2)
 ---@field chain string
 ---@field line integer
 
----Lua source → tokens, comments dropped. Numbers come out as names; nothing here reads them.
----@param src string
----@return arch.Token[]
-function M.tokenize(src)
-  local tokens, i, line, n = {}, 1, 1, #src
-  local function push(type, value, at_line)
-    tokens[#tokens + 1] = { type = type, value = value, line = at_line }
-  end
-  ---The long bracket opening at `at` (`[`, `=`*, `[`): its level, or nil.
-  local function long_open(at)
-    local eqs = src:match("^%[(=*)%[", at)
-    return eqs and #eqs or nil
-  end
-  ---Skips a long bracket of `level` whose opener ends just before `from`; returns its content.
-  local function long_body(from, level)
-    local close = "]" .. ("="):rep(level) .. "]"
-    local stop = src:find(close, from, true)
-    local body = src:sub(from, (stop or n + 1) - 1)
-    local _, newlines = body:gsub("\n", "")
-    line = line + newlines
-    i = stop and stop + #close or n + 1
-    return body
-  end
-  while i <= n do
-    local c = src:sub(i, i)
-    local bracket = c == "[" and long_open(i)
-    if c == "\n" then
-      line = line + 1
-      i = i + 1
-    elseif c:match("%s") then
-      i = i + 1
-    elseif src:sub(i, i + 1) == "--" then
-      local level = long_open(i + 2)
-      if level then
-        long_body(i + 2 + level + 2, level)
-      else
-        i = src:find("\n", i, true) or n + 1
-      end
-    elseif bracket then
-      local at_line = line
-      push("string", long_body(i + bracket + 2, bracket), at_line)
-    elseif c == '"' or c == "'" then
-      local j, parts, at_line = i + 1, {}, line
-      while j <= n do
-        local d = src:sub(j, j)
-        if d == "\\" then
-          local e = src:sub(j + 1, j + 1)
-          if e == "\n" then
-            line = line + 1
-          end
-          parts[#parts + 1] = d .. e
-          j = j + 2
-        elseif d == c then
-          break
-        else
-          if d == "\n" then
-            line = line + 1
-          end
-          parts[#parts + 1] = d
-          j = j + 1
-        end
-      end
-      push("string", table.concat(parts), at_line)
-      i = j + 1
-    elseif c:match("[%w_]") then
-      local word = src:match("^[%w_]+", i)
-      push("name", word, line)
-      i = i + #word
-    elseif src:sub(i, i + 2) == "..." then
-      push("op", "...", line)
-      i = i + 3
-    elseif src:sub(i, i + 1) == ".." or src:sub(i, i + 1) == "::" then
-      push("op", src:sub(i, i + 1), line)
-      i = i + 2
-    else
-      push("op", c, line)
-      i = i + 1
-    end
-  end
-  return tokens
-end
+---Lua source → tokens, comments dropped (support/lua_lexer). Numbers come out as names; nothing here reads them.
+M.tokenize = lexer.tokens
 
 ---@param tok arch.Token?
 ---@param type string
