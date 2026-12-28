@@ -111,39 +111,11 @@ end
 
 ---One GitHub thread on head line 40 of src/auth.lua, with these comments ({ author, body, id }).
 local function thread_answer(comments)
-  local nodes = {}
+  local list = {}
   for i, c in ipairs(comments) do
-    nodes[i] = {
-      id = "PRRC_" .. c.id,
-      databaseId = c.id,
-      author = { login = c.author },
-      body = c.body,
-      createdAt = os.date("!%Y-%m-%dT%H:%M:%SZ", 1765411200 + i * 60),
-      url = ("%s/pull/%d#discussion_r%d"):format(content.URL, content.PR, c.id),
-    }
+    list[i] = { id = c.id, author = c.author, body = c.body, created_at = content.BASE_TIME + i * 60 }
   end
-  local thread = {
-    id = "PRRT_wiring",
-    isResolved = false,
-    isOutdated = false,
-    subjectType = "LINE",
-    path = FILE,
-    line = 40,
-    originalLine = 40,
-    startLine = vim.NIL,
-    diffSide = "RIGHT",
-    comments = { totalCount = #nodes, nodes = nodes },
-  }
-  return {
-    {
-      stdout = { data = { repository = { pullRequest = { reviewThreads = {
-        totalCount = 1,
-        pageInfo = { hasNextPage = false, endCursor = vim.NIL },
-        nodes = { thread },
-      } } } } },
-      repeats = true,
-    },
-  }
+  return { { stdout = github.threads_answer({ { id = "PRRT_wiring", path = FILE, line = 40, resolved = false, comments = list } }), repeats = true } }
 end
 
 ---The one delivery a press made, waited for; the list is emptied for the next press.

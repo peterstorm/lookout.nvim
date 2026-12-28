@@ -11,12 +11,7 @@
                 "id": "PRRT_open",
                 "isResolved": false,
                 "isOutdated": false,
-                "isCollapsed": false,
                 "subjectType": "LINE",
-                "resolvedBy": null,
-                "viewerCanReply": true,
-                "viewerCanResolve": true,
-                "viewerCanUnresolve": false,
                 "path": "src/auth.lua",
                 "diffSide": "RIGHT",
                 "startDiffSide": null,
@@ -33,11 +28,7 @@
                       "author": { "login": "alice" },
                       "body": "should this be httpOnly?",
                       "createdAt": "2025-12-11T00:10:00Z",
-                      "url": "https://github.com/lookout/demo/pull/142#discussion_r1001",
-                      "outdated": false,
-                      "replyTo": null,
-                      "commit": { "oid": "0000000000000000000000000000000000000000" },
-                      "originalCommit": { "oid": "0000000000000000000000000000000000000000" }
+                      "url": "https://github.com/lookout/demo/pull/142#discussion_r1001"
                     },
                     {
                       "id": "PRRC_1003",
@@ -45,11 +36,7 @@
                       "author": { "login": "bob" },
                       "body": "Yes, and set `SameSite` too:\n\n```lua\nlocal samesite = \"strict\"\n```",
                       "createdAt": "2025-12-11T00:12:00Z",
-                      "url": "https://github.com/lookout/demo/pull/142#discussion_r1003",
-                      "outdated": false,
-                      "replyTo": { "id": "PRRC_1001" },
-                      "commit": { "oid": "0000000000000000000000000000000000000000" },
-                      "originalCommit": { "oid": "0000000000000000000000000000000000000000" }
+                      "url": "https://github.com/lookout/demo/pull/142#discussion_r1003"
                     }
                   ]
                 }
@@ -58,12 +45,7 @@
                 "id": "PRRT_resolved",
                 "isResolved": true,
                 "isOutdated": false,
-                "isCollapsed": true,
                 "subjectType": "LINE",
-                "resolvedBy": { "login": "alice" },
-                "viewerCanReply": true,
-                "viewerCanResolve": false,
-                "viewerCanUnresolve": true,
                 "path": "src/auth.lua",
                 "diffSide": "RIGHT",
                 "startDiffSide": null,
@@ -80,11 +62,7 @@
                       "author": { "login": "bob" },
                       "body": "use a constant here",
                       "createdAt": "2025-12-11T00:11:00Z",
-                      "url": "https://github.com/lookout/demo/pull/142#discussion_r1002",
-                      "outdated": false,
-                      "replyTo": null,
-                      "commit": { "oid": "0000000000000000000000000000000000000000" },
-                      "originalCommit": { "oid": "0000000000000000000000000000000000000000" }
+                      "url": "https://github.com/lookout/demo/pull/142#discussion_r1002"
                     }
                   ]
                 }
@@ -104,11 +82,7 @@
           "author": { "login": "octocat" },
           "body": "thanks, done",
           "createdAt": "2025-12-11T01:00:00Z",
-          "url": "https://github.com/lookout/demo/pull/142#discussion_r1100",
-          "outdated": false,
-          "replyTo": { "id": "PRRC_1001" },
-          "commit": { "oid": "0000000000000000000000000000000000000000" },
-          "originalCommit": { "oid": "0000000000000000000000000000000000000000" }
+          "url": "https://github.com/lookout/demo/pull/142#discussion_r1100"
         }
       }
     }

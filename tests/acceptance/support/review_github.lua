@@ -115,6 +115,55 @@ end
 ---@field resolved boolean
 ---@field comments review_world.ThreadComment[]   oldest first
 
+---@param c review_world.ThreadComment
+---@return table
+local function comment_node(c)
+  return {
+    id = "PRRC_" .. c.id,
+    databaseId = c.id,
+    author = actor(c.author),
+    body = c.body,
+    createdAt = iso(c.created_at),
+    url = c.url or ("%s/pull/%d#discussion_r%d"):format(content.URL, content.PR, c.id),
+  }
+end
+
+---GitHub's answer to a posted reply (LookoutAddPullRequestReviewThreadReply).
+---@param comment review_world.ThreadComment
+---@return table
+function M.reply_answer(comment)
+  return { data = { addPullRequestReviewThreadReply = { comment = comment_node(comment) } } }
+end
+
+---GitHub's answer to a posted review (LookoutAddPullRequestReview): a Comment of the viewer's.
+---@param review { id: string, author: string, body: string, commit: string, submitted_at: integer, inline: integer? }
+---@return table
+function M.submitted_answer(review)
+  return {
+    data = {
+      addPullRequestReview = {
+        pullRequestReview = {
+          id = review.id,
+          author = actor(review.author),
+          state = "COMMENTED",
+          body = review.body,
+          submittedAt = iso(review.submitted_at),
+          commit = { oid = review.commit },
+          comments = { totalCount = review.inline or 0 },
+        },
+      },
+    },
+  }
+end
+
+---GitHub's LookoutMyReviews answer for a PR the viewer has not reviewed.
+---@param number integer
+---@return table
+function M.no_reviews(number)
+  local none = { totalCount = 0, pageInfo = { hasPreviousPage = false, startCursor = vim.NIL }, nodes = {} }
+  return { data = { repository = { pullRequest = { number = number, reviews = none } } } }
+end
+
 ---GitHub's LookoutReviewThreads answer for `threads`: one page, every thread a LINE thread on the head
 ---side. The one builder of that shape (World:serve answers the model's threads through it).
 ---@param threads review_world.ThreadAnswer[]
@@ -124,14 +173,7 @@ function M.threads_answer(threads)
   for i, t in ipairs(threads) do
     local comments = {}
     for k, c in ipairs(t.comments) do
-      comments[k] = {
-        id = "PRRC_" .. c.id,
-        databaseId = c.id,
-        author = actor(c.author),
-        body = c.body,
-        createdAt = iso(c.created_at),
-        url = c.url or ("%s/pull/%d#discussion_r%d"):format(content.URL, content.PR, c.id),
-      }
+      comments[k] = comment_node(c)
     end
     nodes[i] = {
       id = t.id,
@@ -142,7 +184,9 @@ function M.threads_answer(threads)
       line = t.line,
       originalLine = t.line,
       startLine = vim.NIL,
+      originalStartLine = vim.NIL,
       diffSide = "RIGHT",
+      startDiffSide = vim.NIL,
       comments = { totalCount = #comments, nodes = comments },
     }
   end
@@ -181,7 +225,6 @@ function M.index_node(pr, overrides)
     url = ("%s/pull/%d"):format(content.URL, pr.number),
     isDraft = pr.is_draft,
     isCrossRepository = false,
-    state = pr.state,
     author = actor(pr.author),
     viewerDidAuthor = pr.viewer_did_author,
     reviewRequests = { nodes = {} },

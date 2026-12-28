@@ -75,7 +75,7 @@ end
 -- The stand-in gh's answers (pure over the model) ------------------------------------------------------------
 
 ---The LookoutReviewThreads answer: the fixture's nodes for the model's threads, with the model's
----resolved state and the PR head's commit.
+---resolved state.
 ---@param w review_world.World
 ---@return table
 local function threads_body(w)
@@ -89,12 +89,6 @@ local function threads_body(w)
   for _, t in ipairs(w:pr().threads) do
     local node = assert(by_id[t.id], "the fixture has no thread " .. t.id)
     node.isResolved = t.resolved
-    node.viewerCanResolve = not t.resolved
-    node.viewerCanUnresolve = t.resolved
-    for _, c in ipairs(node.comments.nodes) do
-      c.commit.oid = w:pr().head
-      c.originalCommit.oid = w:pr().head
-    end
     nodes[#nodes + 1] = node
   end
   conn.nodes = nodes
@@ -118,8 +112,6 @@ local function accepted_template(op, w)
     c.body = "$variables.body"
     c.createdAt = "$now"
     c.url = ("%s/pull/%d#discussion_r${seq}"):format(content.URL, w:pr().number)
-    c.commit.oid = w:pr().head
-    c.originalCommit.oid = w:pr().head
   else
     field.thread.id = "$variables.threadId"
   end

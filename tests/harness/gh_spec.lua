@@ -155,7 +155,7 @@ describe("stand-in gh", function()
         { exit = 1, stderr = "lost", append = { to = "reviews", value = { id = "R${seq}", body = "$variables.input.body" } } },
       },
       MyReviews = {
-        stdout_state = { list = "reviews", template = { data = { node = { reviews = { nodes = "$list" } } } } },
+        stdout_state = { list = "reviews", template = { data = { node = { reviews = { totalCount = "$count", nodes = "$list" } } } } },
         repeats = true,
       },
       Raw = { stdout_state = "reviews" },
@@ -171,7 +171,7 @@ describe("stand-in gh", function()
     truthy(reviews[1].at:match("^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$"), reviews[1].at)
     eq({ "R2", "@/etc/hostname" }, { reviews[2].id, reviews[2].body })
     local mine = vim.json.decode(graphql({ query = "query MyReviews { x }", variables = {} }).stdout)
-    eq(reviews, mine.data.node.reviews.nodes)
+    eq({ totalCount = 2, nodes = reviews }, mine.data.node.reviews)
     eq(reviews, vim.json.decode(graphql({ query = "query Raw { x }" }).stdout))
     eq(2, gh.count("SubmitReview"))
     eq(4, gh.server_state().seq, "one tick per call")

@@ -367,41 +367,15 @@ local function commit_prs_answers(w, h)
 end
 
 ---GitHub's answers to the review-work mutations on #142 (reply, submission) and my-reviews reads.
-local function mutation_answers()
-  local url = content.URL .. "/pull/" .. content.PR
+---@param head string  #142's head, the commit a submission is on
+local function mutation_answers(head)
+  local at = BASE_TIME + 7200
   return {
-    [OPS.reply] = {
-      {
-        stdout = {
-          data = {
-            addPullRequestReviewThreadReply = {
-              comment = {
-                id = "PRRC_9001",
-                databaseId = 9001,
-                body = "Fixed, thanks.",
-                author = { login = content.VIEWER },
-                createdAt = iso(BASE_TIME + 7200),
-                url = url .. "#discussion_r9001",
-              },
-            },
-          },
-        },
-        repeats = true,
-      },
-    },
+    [OPS.reply] = { { stdout = github.reply_answer({ id = 9001, author = content.VIEWER, body = "Fixed, thanks.", created_at = at }), repeats = true } },
     [OPS.submit] = {
-      {
-        stdout = {
-          data = {
-            addPullRequestReview = {
-              pullRequestReview = { id = "PRR_9002", databaseId = 9002, state = "COMMENTED", submittedAt = "2026-12-10T15:20:00Z", url = url .. "#pullrequestreview-9002" },
-            },
-          },
-        },
-        repeats = true,
-      },
+      { stdout = github.submitted_answer({ id = "PRR_9002", author = content.VIEWER, body = "a review", commit = head, submitted_at = at }), repeats = true },
     },
-    [OPS.my_reviews] = { { stdout = { data = { repository = { pullRequest = { reviews = { nodes = {} } } } } }, repeats = true } },
+    [OPS.my_reviews] = { { stdout = github.no_reviews(content.PR), repeats = true } },
   }
 end
 
@@ -414,7 +388,7 @@ Case.__index = Case
 
 ---Points the stand-in gh at the model as it is now (a fresh call log).
 function Case:serve()
-  local responses = mutation_answers()
+  local responses = mutation_answers(self.w:pr().head)
   responses[github.OPS.commit_prs] = commit_prs_answers(self.w, self.h)
   self.w:serve({ responses = vim.tbl_extend("force", responses, self.extra) })
 end

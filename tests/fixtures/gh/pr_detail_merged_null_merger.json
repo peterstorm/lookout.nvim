@@ -2,6 +2,7 @@
   "data": {
     "repository": {
       "pullRequest": {
+        "id": "PR_kwDOHx7Yk85b128",
         "number": 128,
         "title": "Drop legacy highlight groups",
         "body": "The `Widgets*Legacy` groups have been deprecated since 0.4.",

@@ -2,6 +2,7 @@
   "data": {
     "repository": {
       "pullRequest": {
+        "id": "PR_kwDOHx7Yk85b142",
         "number": 142,
         "title": "Parse nested tables in config loader",
         "body": "Nested tables in `widgets.toml` were flattened on load.\n\n- parse `[a.b.c]` headers into nested tables\n- keep the legacy flat form behind `compat = true`\n\nCloses #98.",
