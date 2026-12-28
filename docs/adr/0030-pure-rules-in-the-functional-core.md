@@ -50,6 +50,8 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `history` | `foreign_blame`, `join_prs` | `wiring/history.lua`, `shell/store.lua` |
 | `review` | `worktree_candidates`, `worktree_file`, `worktree_merge`, `with_view`, `at_head` | `orchestrator/review.lua` |
 | `inline` | `translate`, `line_in`, `base_hunks`, `base_folds` | `shell/file_pane.lua`, `orchestrator/review.lua` |
+| `overlay_buffer` (new) | one buffer's overlay: which PRs to ask about, what their answers draw and what a failed one tells, the peek, the picker's entries, what is known | `orchestrator/overlay.lua` |
+| `actor` (new) | how a GitHub actor is named: `name` | `orchestrator/review.lua`, `shell/peek.lua`, and in core |
 | `review_span` (new) | what a review's diffs run between: `of_pr`, `of_target`, `of_commit`, `of_reviewed` | `orchestrator/review.lua` |
 | `private_checkouts` (new) | where private checkouts are and which PR each is of: `root`, `common_of`, `dir`, `among` | `orchestrator/checkouts.lua`, `core/gitcmd.lua` |
 | `content` (new) | `of_buffer`, `text` | `orchestrator/review.lua` |

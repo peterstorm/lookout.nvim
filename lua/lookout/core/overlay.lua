@@ -6,6 +6,7 @@
 -- means, which is "no open PR changes it" only when every open PR was read. Types: lookout.Overlay and its parts, and
 -- lookout.IndexState, in types/overlay.lua; lookout.Mapping in types/mapping.lua.
 
+local actor = require("lookout.core.actor")
 local index_machine = require("lookout.core.index_machine")
 local result = require("lookout.core.result")
 local target = require("lookout.core.target")
@@ -60,7 +61,7 @@ end
 
 ---The buffer lines a mapping marks, clamped into 1..buf_len; an insert marks the line it follows
 ---(line 1 for an addition above the first line). The one rule build and every reader of a mark's
----hunks (orchestrator/overlay's peek) share.
+---hunks (overlay_buffer's peek) share.
 ---@param m lookout.Mapping
 ---@param buf_len integer
 ---@return integer first, integer last
@@ -146,10 +147,6 @@ local function group(runs)
   return groups
 end
 
-local function author_name(actor)
-  return actor.kind == "user" and actor.login or "unknown"
-end
-
 ---FR-004's label: "#n author · title", or "#n adds K lines" when the label PR only adds lines in the
 ---region; " +N" when N more PRs share it.
 ---@param pr lookout.PrSummary
@@ -163,7 +160,7 @@ local function label_text(pr, runs, others)
     added = added + run.added
   end
   local text = insert_only and ("#%d adds %d %s"):format(pr.number, added, added == 1 and "line" or "lines")
-    or ("#%d %s · %s"):format(pr.number, author_name(pr.author), pr.title)
+    or ("#%d %s · %s"):format(pr.number, actor.name(pr.author), pr.title)
   return others > 0 and ("%s +%d"):format(text, others) or text
 end
 

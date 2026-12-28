@@ -102,6 +102,7 @@
 
 local async = require("lookout.async")
 local branch_review = require("lookout.orchestrator.branch_review")
+local actor = require("lookout.core.actor")
 local content = require("lookout.core.content")
 
 local generated = require("lookout.core.generated")
@@ -411,12 +412,6 @@ local function private_root(target)
   return mode and mode.kind == "checked_out" and mode.owner == "private" and mode.root or nil
 end
 
----@param actor lookout.Actor
----@return string
-local function who(actor)
-  return actor.kind == "user" and actor.login or "unknown"
-end
-
 ---The viewer's login as the index tells it: the author of a PR the viewer authored ("" when none is).
 ---@param prs lookout.PrSummary[]
 ---@return string
@@ -440,7 +435,7 @@ local function pick_entry(p, now)
   end
   return {
     pr = p,
-    text = ("#%d %s · %s · %s · +%d −%d"):format(p.number, p.title, who(p.author), time.ago(now, p.updated_at), additions, deletions),
+    text = ("#%d %s · %s · %s · +%d −%d"):format(p.number, p.title, actor.name(p.author), time.ago(now, p.updated_at), additions, deletions),
     preview = preview,
   }
 end
