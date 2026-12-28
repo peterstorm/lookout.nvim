@@ -7,7 +7,8 @@
 --     vim.defer_fn and vim.uv.new_timer: the callbacks lookout's code hands them are wrapped to do nothing
 --     once restart() ends lookout's lifetime, and the timers it creates are registered for restart() to
 --     close (lookout/shell/process.lua spawns through vim.uv.spawn, looked up at each run, so a run still
---     in flight at a restart is never answered, and its timeout timer is closed): support/lifetime;
+--     in flight at a restart is never answered, and its timeout timer is closed): support/lifetime. It also counts
+--     lookout's file calls off the main loop, which settle and settle_processes wait for;
 --   * registers an after-each cleanup, world.cleanup (restart(), then support.repo's SC-002 check, then
 --     reset()), so each testcase starts clean; it raises when loaded outside tests/run.lua.
 -- It never calls setup, dispatches or waits (AD-9): specs do that themselves.
