@@ -15,7 +15,9 @@ local gh = require("support.gh")
 local ow = require("acceptance.support.overlay_world")
 
 local AUTH, OTHER, THIRD, OLD_NAME = ow.AUTH, ow.OTHER, ow.THIRD, ow.OLD_NAME
-local DELAYED_WAIT_MS = 2000 + world.WAIT_MS -- the NFR-001 cases delay gh and git 1,000 ms each
+local DELAY_MS = 1000 -- what the NFR-001 cases delay gh and git by, each
+local DELAYED_WAIT_MS = 2 * DELAY_MS + world.WAIT_MS
+local LIMITS = require("support.budget").nfr001(DELAY_MS)
 
 -- Triggers: Neovim's own dispatchers ---------------------------------------------------------------------------
 
@@ -451,8 +453,8 @@ describe("overlay refresh and recompute triggers", function()
   end)
 
   it("FR-008: NFR-001 FocusGained, BufEnter and :Review refresh return within 50 ms and never block the loop over 100 ms while gh and git are slow", function()
-    world.slow_git({ diff = 1000 })
-    local t = start({ index = { { prs = { 142 }, delay_ms = 1000 } } })
+    world.slow_git({ diff = DELAY_MS })
+    local t = start({ index = { { prs = { 142 }, delay_ms = DELAY_MS } } })
     local took = {
       FocusGained = timed(function()
         autocmd("FocusGained")
@@ -468,17 +470,17 @@ describe("overlay refresh and recompute triggers", function()
     wait_marks(t.buf, { [40] = { "exact:open" }, [41] = { "exact:open" } }, DELAYED_WAIT_MS)
     local gap, ticks = monitor.stop()
     for what, ms in pairs(took) do
-      truthy(ms < 50, ("%s returned after %.1f ms"):format(what, ms))
+      truthy(ms < LIMITS.return_ms, ("%s returned after %.1f ms"):format(what, ms))
     end
     truthy(ticks > 50, "the timer ran while waiting")
-    truthy(gap <= 100, ("the loop was blocked for %.1f ms"):format(gap))
+    truthy(gap <= LIMITS.gap_ms, ("the loop was blocked for %.1f ms"):format(gap))
   end)
 
   it("FR-009: NFR-001 TextChanged and BufEnter return within 50 ms and never block the loop over 100 ms until the marks are redrawn", function()
-    local t = start({ index = { { prs = { 142 }, delay_ms = 1000 } } })
+    local t = start({ index = { { prs = { 142 }, delay_ms = DELAY_MS } } })
     autocmd("BufEnter", t.buf)
     wait_marks(t.buf, { [40] = { "exact:open" }, [41] = { "exact:open" } }, DELAYED_WAIT_MS)
-    world.slow_git({ diff = 1000 })
+    world.slow_git({ diff = DELAY_MS })
     vim.api.nvim_buf_set_lines(t.buf, 0, 0, false, { "-- typed" })
     local edit_ms = timed(function()
       autocmd("TextChanged", t.buf)
@@ -488,14 +490,14 @@ describe("overlay refresh and recompute triggers", function()
     end)
     local monitor = tick_monitor()
     -- Neovim shifts the extmarks with the inserted line at once, so the marks alone cannot show the remap
-    -- landed: keep the loop monitored past the debounce and the slow (1,000 ms) git diff, then check them.
-    settle(1500)
+    -- landed: keep the loop monitored past the debounce and the slow git diff, then check them.
+    settle(DELAY_MS + 500)
     wait_marks(t.buf, { [41] = { "exact:open" }, [42] = { "exact:open" } }, DELAYED_WAIT_MS)
     local gap, ticks = monitor.stop()
-    truthy(edit_ms < 50, ("TextChanged returned after %.1f ms"):format(edit_ms))
-    truthy(enter_ms < 50, ("BufEnter returned after %.1f ms"):format(enter_ms))
+    truthy(edit_ms < LIMITS.return_ms, ("TextChanged returned after %.1f ms"):format(edit_ms))
+    truthy(enter_ms < LIMITS.return_ms, ("BufEnter returned after %.1f ms"):format(enter_ms))
     truthy(ticks > 10, "the timer ran while waiting")
-    truthy(gap <= 100, ("the loop was blocked for %.1f ms"):format(gap))
+    truthy(gap <= LIMITS.gap_ms, ("the loop was blocked for %.1f ms"):format(gap))
   end)
 end)
 

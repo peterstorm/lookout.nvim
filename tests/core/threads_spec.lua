@@ -101,11 +101,23 @@ describe("markdown", function()
   it("with_reply puts the posted reply at the end, once: a read of the threads may have brought it already", function()
     local t = thread("t", on_lines(40), { comments = { comment("c1", "alice", "why?") } })
     local reply = comment("c2", "bob", "because")
-    local once = threads().with_reply(t, reply)
+    local other = thread("u", on_lines(50))
+    local once = threads().with_reply({ other, t }, "t", reply)
     eq({ "c1", "c2" }, vim.tbl_map(function(c)
       return c.id
-    end, once.comments))
-    eq({ 1, once }, { #t.comments, threads().with_reply(once, reply) })
+    end, once[2].comments))
+    eq({ other, 1 }, { once[1], #t.comments }, "no other thread, and not the list it was given")
+    eq(once, threads().with_reply(once, "t", reply))
+    eq(once, threads().with_reply(once, "gone", reply))
+  end)
+
+  it("with_resolved takes the state GitHub answered; find answers the thread, or nil for one that is gone", function()
+    local list = { thread("t", on_lines(40)), thread("u", on_lines(50)) }
+    local after = threads().with_resolved(list, "u", true)
+    eq({ false, true }, { after[1].resolved, after[2].resolved })
+    eq(false, list[2].resolved, "not the list it was given")
+    eq(after[2], threads().find(after, "u"))
+    eq(nil, threads().find(after, "gone"))
   end)
 
   it("headers a resolved, a range, a LEFT, a file-level and an outdated thread (AS-040)", function()
@@ -464,5 +476,39 @@ describe("thread_selection", function()
     eq({ kind = "file" }, file.anchor)
     local outdated = { kind = "outdated", original = R(3, 5) }
     eq(outdated, threads().thread_selection(thread("o", outdated)).anchor)
+  end)
+end)
+
+describe("what the document keeps of a reply's text (FR-051)", function()
+  local review_doc = require("lookout.core.review_doc")
+  local fx = require("core.support.review_doc")
+  local results = require("support.results")
+  local EMPTY = review_doc.empty(fx.KEY)
+
+  it("a reply that did not post is kept with why: GitHub's reason, or what the call failed with", function()
+    for reason, e in pairs({
+      ["the thread is locked"] = { kind = "reply_refused", action = "reply", reason = "the thread is locked" },
+      ["timeout"] = { kind = "fetch_failed", from = "github", op = "reply", detail = "timeout" },
+    }) do
+      local changes = threads().after_reply(nil, "t", "my text", results.err(e))
+      eq(1, #changes)
+      eq({ "put_refused", "t", "my text" }, { changes[1].kind, changes[1].refused.id, changes[1].refused.text })
+      truthy(changes[1].refused.reason:find(reason, 1, true), changes[1].refused.reason)
+    end
+  end)
+
+  it("one that posted, and :q!, drop the text kept earlier, and edit nothing when none is", function()
+    local refused = threads().after_reply(EMPTY, "t", "my text", results.err({ kind = "reply_refused", action = "reply", reason = "no" }))
+    local kept = review_doc.apply(EMPTY, refused, fx.stamp(1, "r1"))
+    local drop = { { kind = "delete_refused", id = "t" } }
+    local posted = results.ok(comment("c", "bob", "my text"))
+    eq(drop, threads().after_reply(kept, "t", "my text", posted))
+    eq(drop, threads().forget_refused(kept, "t"))
+    for _, doc in ipairs({ EMPTY, review_doc.apply(kept, drop, fx.stamp(2, "r2")) }) do
+      eq({}, threads().after_reply(doc, "t", "my text", posted))
+      eq({}, threads().forget_refused(doc, "t"))
+    end
+    eq({}, threads().forget_refused(kept, "another"))
+    eq({}, threads().forget_refused(nil, "t"), "no document is loaded")
   end)
 end)

@@ -12,9 +12,17 @@
 --
 -- A failed read of stdout or stderr, or a failed write of stdin, makes `wait` raise instead of
 -- answering: the output it holds is then partial, and a snapshot built from it (SC-002's `git status`)
--- would decide on the wrong data. A process that exits without reading its stdin (EPIPE) is no failure.
+-- would decide on the wrong data. A process that exits without reading its stdin is no failure: the write is
+-- refused with EPIPE then, or on macOS also with ENOTCONN, and the exit code says how the process fared.
 
 local M = {}
+
+---Whether a write of stdin failed only because the process had closed it, or was gone.
+---@param e string
+---@return boolean
+local function reader_gone(e)
+  return e:find("EPIPE", 1, true) ~= nil or e:find("ENOTCONN", 1, true) ~= nil
+end
 
 ---@class support.system.Opts
 ---@field cwd string?
@@ -118,7 +126,7 @@ function M.run(cmd, opts)
     end)
   end
   stdin:write(opts.stdin or "", function(e)
-    if e and not tostring(e):find("EPIPE", 1, true) then
+    if e and not reader_gone(tostring(e)) then
       broken[#broken + 1] = ("stdin write failed: %s"):format(tostring(e))
     end
   end)

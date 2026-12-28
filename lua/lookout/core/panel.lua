@@ -23,6 +23,7 @@
 -- "drafts" or "notes" by target kind), and both entries act as `draft` with their id, since
 -- PanelAction has no note variant.
 
+local actor = require("lookout.core.actor")
 local inline = require("lookout.core.inline")
 local review_core = require("lookout.core.review")
 local threads_core = require("lookout.core.threads")
@@ -61,12 +62,6 @@ end
 ---@return string
 local function span(r)
   return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
-end
-
----@param actor lookout.Actor
----@return string
-local function who(actor)
-  return actor.kind == "user" and actor.login or "unknown"
 end
 
 -- Lines --------------------------------------------------------------------------------------------------------
@@ -130,7 +125,7 @@ end
 ---@param tail string
 ---@return lookout.panel.Part[]
 local function pr_parts(b, tail)
-  local parts = { ("%s → %s"):format(who(b.author), b.base) }
+  local parts = { ("%s → %s"):format(actor.name(b.author), b.base) }
   local checks = CHECKS[b.checks]
   if checks then
     vim.list_extend(parts, { " · ", checks })
@@ -146,10 +141,10 @@ local BYLINE = {
     return pr_parts(b, checkout_text(b.checkout))
   end,
   merged_pr = function(b, now)
-    return pr_parts(b, ("merged by %s · %s"):format(who(b.merged_by), time.ago(now, b.merged_at)))
+    return pr_parts(b, ("merged by %s · %s"):format(actor.name(b.merged_by), time.ago(now, b.merged_at)))
   end,
   closed_pr = function(b, now)
-    return pr_parts(b, ("closed without merging by %s · %s"):format(who(b.closed_by), time.ago(now, b.closed_at)))
+    return pr_parts(b, ("closed without merging by %s · %s"):format(actor.name(b.closed_by), time.ago(now, b.closed_at)))
   end,
   commit = function(b)
     return { ("commit %s · %s"):format(b.short_sha, b.author) }
@@ -296,7 +291,7 @@ end
 ---@param g lookout.MergedPrGroup
 ---@return lookout.panel.Entry
 local function group_entry(g)
-  local text = g.kind == "pr" and ("#%d %s · %s"):format(g.pr.number, g.pr.title, who(g.pr.author))
+  local text = g.kind == "pr" and ("#%d %s · %s"):format(g.pr.number, g.pr.title, actor.name(g.pr.author))
     or ("%s %s · direct push"):format(short(g.commit), g.subject)
   return entry(ENTRY .. text, { kind = "commit", sha = g.commit })
 end
@@ -410,7 +405,7 @@ local function threads(_, m)
       local t = row.t
       local opener = t.comments[1]
       local said = first_line(opener.body)
-      local text = ("%s%s %s%s%s:%s"):format(ENTRY, t.resolved and "✓" or "●", row.place, GAP, who(opener.author), said ~= "" and " " .. said or "")
+      local text = ("%s%s %s%s%s:%s"):format(ENTRY, t.resolved and "✓" or "●", row.place, GAP, actor.name(opener.author), said ~= "" and " " .. said or "")
       return entry(text, { kind = "thread", id = t.id })
     end, rows)
   end

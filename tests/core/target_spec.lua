@@ -674,6 +674,13 @@ describe("target sides", function()
     eq({ kind = "worktree", base = MB }, target().side_commits(TARGETS.branch))
   end)
 
+  it("tip is the commit a target ends at; a branch review's, which ends in the working tree, its HEAD", function()
+    for kind, tip in pairs({ open_pr = HEAD, commit = HEAD, root_commit = HEAD, since_last_look = TO }) do
+      eq(tip, target().tip(TARGETS[kind]), kind)
+    end
+    eq(TO, target().tip(vim.tbl_extend("force", TARGETS.branch, { head = { kind = "detached", oid = TO } })))
+  end)
+
   it("FR-152: a diff is kept under its span: a PR's three-dot range, a commit's and a catch-up's two-dot", function()
     eq(BASE .. "..." .. HEAD, target().diff_key(TARGETS.open_pr))
     eq(BASE .. "..." .. HEAD, target().diff_key(TARGETS.merged_pr))

@@ -11,6 +11,23 @@
 
 -- The span ---------------------------------------------------------------------------------------------------
 
+---What a review's diffs run between: the old side at `base`, and the new side at a commit or in a working tree.
+---Every read of it names `need`. Built only by core/review_span.
+---@alias lookout.ReviewSpan lookout.CommitsReviewSpan | lookout.WorktreeReviewSpan
+
+---@class lookout.CommitsReviewSpan
+---@field kind "commits"
+---@field need lookout.ObjectNeed
+---@field base lookout.Sha
+---@field head lookout.Sha
+
+---@class lookout.WorktreeReviewSpan
+---@field kind "worktree"
+---@field need lookout.ObjectNeed
+---@field base lookout.Sha
+---@field head nil       a git read given it reads the working tree
+---@field root string
+
 ---What the tab's items are placed against: the whole target's span, never a narrowed or interdiff view's.
 ---A closed union, so a span with both a head and a root, or with neither, cannot be written.
 ---  pr:       a pull request, from its merge base (`base`) to its head. `pr.base_oid` is the PR's recorded

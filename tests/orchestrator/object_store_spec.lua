@@ -925,25 +925,25 @@ describe("sync_heads", function()
   end)
 end)
 
--- Retention: pin, unpin, pinned ------------------------------------------------------------------------------
+-- Retention: pin, its lease, pinned ---------------------------------------------------------------------------
 
-describe("pin, unpin, pinned", function()
-  it("a pinned PR is pinned until unpinned", function()
+describe("pin", function()
+  it("a PR is pinned until its lease is released", function()
     local objects = store(fake_git())
     eq(false, objects:pinned(7))
-    objects:pin(need().pr(7))
+    local release = objects:pin(need().pr(7))
     eq(true, objects:pinned(7))
-    objects:unpin(need().pr(7))
+    release()
     eq(false, objects:pinned(7))
   end)
 
-  it("two tabs of one PR: closing one keeps it pinned, closing both releases it", function()
+  it("a lease lets go of its own pin alone, once: called twice it leaves another tab's", function()
     local objects = store(fake_git())
-    objects:pin(need().pr(7))
-    objects:pin(need().pr(7))
-    objects:unpin(need().pr(7))
+    local one, other = objects:pin(need().pr(7)), objects:pin(need().pr(7))
+    one()
+    one()
     eq(true, objects:pinned(7))
-    objects:unpin(need().pr(7))
+    other()
     eq(false, objects:pinned(7))
   end)
 
@@ -955,34 +955,43 @@ describe("pin, unpin, pinned", function()
     eq(false, objects:pinned(2))
   end)
 
-  it("unpinning a need that is not pinned raises (the caller's defect)", function()
-    local objects = store(fake_git())
-    raises(function()
-      objects:unpin(need().pr(7))
-    end, "not pinned")
-    objects:pin(need().oids({ sha(1) }).value)
-    raises(function()
-      objects:unpin(need().oids({ sha(1), sha(2) }).value)
-    end, "not pinned")
-  end)
-
-  it("a need repeating an OID holds it once and releases it whole, never failing midway", function()
+  it("a need repeating an OID holds it once, and its lease lets go of it whole", function()
     local git = fake_git({ auto = true })
     git.refs[commit_ref(sha(1))] = sha(1)
     local objects = store(git)
-    objects:pin({ kind = "pr_oids", pr = 7, oids = { sha(1), sha(1) } })
-    objects:unpin(need().pr_oids(7, { sha(1) }).value) -- the one hold the repeated need took
+    local release = objects:pin({ kind = "pr_oids", pr = 7, oids = { sha(1), sha(1) } })
+    release()
     eq(false, objects:pinned(7))
-    raises(function()
-      objects:unpin(need().oids({ sha(1) }).value)
-    end, "not pinned")
-
-    objects:pin(need().oids({ sha(1) }).value)
-    objects:unpin({ kind = "oids", oids = { sha(1), sha(1) } }) -- once held, released whole
     local got, cb = answers()
     objects:prune(index_of({}, 1), cb)
     eq({ ok(nil) }, got)
     eq(nil, git.refs[commit_ref(sha(1))])
+  end)
+
+  it("property: whatever leases are released, and however often, a PR is pinned exactly while one of its own is out", function()
+    property(function(rand)
+      local prs, releases = {}, {}
+      for i = 1, rand(1, 8) do
+        prs[i] = rand(1, 3)
+      end
+      for i = 1, rand(0, 12) do
+        releases[i] = rand(1, #prs)
+      end
+      return { prs = prs, releases = releases }
+    end, function(c)
+      local objects = store(fake_git())
+      local leases, out = {}, {}
+      for i, pr in ipairs(c.prs) do
+        leases[i], out[i] = objects:pin(need().pr(pr)), pr
+      end
+      for _, i in ipairs(c.releases) do
+        leases[i]()
+        out[i] = nil
+      end
+      for pr = 1, 3 do
+        eq(vim.list_contains(vim.tbl_values(out), pr), objects:pinned(pr), "#" .. pr)
+      end
+    end)
   end)
 end)
 
@@ -1446,14 +1455,13 @@ describe("the ObjectStores of two worktrees of one repository", function()
     local git = fake_git()
     git.refs = { [pr_ref(1)] = sha(1), [commit_ref(sha(2))] = sha(2), [pr_ref(3)] = sha(3) }
     local a, b = two(git)
-    a:pin(need().pr(1))
-    a:pin(need().oids({ sha(2) }).value)
+    local release_pr, release_oid = a:pin(need().pr(1)), a:pin(need().oids({ sha(2) }).value)
     eq({ true, true }, { a:pinned(1), b:pinned(1) })
     local got, cb = answers()
     b:prune(index_of({}), cb)
     eq({ [pr_ref(1)] = sha(1), [commit_ref(sha(2))] = sha(2) }, git.refs)
-    a:unpin(need().pr(1))
-    a:unpin(need().oids({ sha(2) }).value)
+    release_pr()
+    release_oid()
     eq(false, b:pinned(1))
     b:prune(index_of({}), cb)
     eq({}, git.refs)

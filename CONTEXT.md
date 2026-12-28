@@ -50,6 +50,13 @@ A review tab's one owner of placement: it reads each item drift once for the spa
 _Avoid_: drift cache, placement service
 _Mechanics_: built by Review when a tab opens and handed to Comments through the ReviewHandle, as the ReviewState is (`orchestrator/placements.lua`). Items are placed on the whole target's span, so narrowing to a commit, widening back and the interdiff read nothing and move nothing. Placements asked for before the first span is loaded wait for it. `forget_unreadable` (on R or FocusGained) lets the item drifts that could not be read be read again, and said again; a newly loaded span reads every item drift afresh. Placements and item drifts are never stored: they go with the span or the tab.
 
+### Reading a pull request's objects
+
+**Lease**:
+What a holder of a pull request's pinned objects has: letting go of it, once, lets git prune them again.
+_Avoid_: unpin (nobody but the holder can end a pin)
+_Mechanics_: answered by the ObjectStore's `pin`, handed on by Targets with the target it resolved, and held by the review tab until it closes.
+
 ### Asynchronous work
 
 **Stale work**:

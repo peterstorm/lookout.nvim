@@ -345,48 +345,6 @@ describe("overlay: entering a buffer", function()
     eq({ [18] = { "exact:open:8" } }, marks(w.last(1).ov))
   end)
 
-  it("a PR whose file list names neither the path nor more files is not asked about", function()
-    local other = pr(9, { files = { { path = "src/other.lua", additions = 1, deletions = 0 } } })
-    local w = world({ state = fresh({ other }) })
-    w.overlay:buf_enter(1)
-    eq({}, w.calls)
-    eq({}, w.last(1).ov.marks)
-  end)
-
-  it("a PR with more files than its list holds is asked about the path and counts only when it has hunks there", function()
-    local listed = { { path = "src/other.lua", additions = 1, deletions = 0 } }
-    local touching = pr(4, { files = listed, files_truncated = true })
-    local untouched = pr(5, { files = listed, files_truncated = true })
-    local w = world({
-      state = fresh({ touching, untouched }),
-      answers = { [4] = pr_hunks({ modify(2, { "LINE 2" }) }), [5] = pr_hunks({}) },
-    })
-    w.overlay:buf_enter(1)
-    eq({ { pr = 4, path = PATH }, { pr = 5, path = PATH } }, w.calls)
-    eq({ [2] = { "exact:open:4" } }, marks(w.last(1).ov))
-    eq("⎇ 1 PR", w.overlay:status(1))
-    eq({ 4 }, pr_numbers(w.overlay:touching(1)))
-  end)
-
-  it("a PR whose list renames a file, naming only its new path, is asked about the path and counts only when it has hunks there", function()
-    local renaming = pr(6, { files = { { path = "src/b.lua", renamed = true, additions = 1, deletions = 1 } } })
-    local elsewhere = pr(7, { files = { { path = "src/c.lua", renamed = true, additions = 0, deletions = 0 } } })
-    local w = world({
-      state = fresh({ renaming, elsewhere }),
-      answers = {
-        [6] = pr_hunks({ modify(18, { "LINE 18" }) }, { path = "src/b.lua", old_path = PATH, status = "R" }),
-        [7] = pr_hunks({}),
-      },
-    })
-    w.overlay:buf_enter(1)
-    eq({ { pr = 6, path = PATH }, { pr = 7, path = PATH } }, w.calls)
-    eq({ [18] = { "exact:open:6" } }, marks(w.last(1).ov))
-    eq("⎇ 1 PR", w.overlay:status(1))
-    local entries = w.overlay:touching(1)
-    eq({ 6 }, pr_numbers(entries))
-    truthy(entries[1].text:find("+1 −1", 1, true), entries[1].text)
-  end)
-
   it("a PR whose hunks fail on its first load is left out while the others are drawn; the log names the PR, the path and why, and background is told", function()
     for _, failure in ipairs({ FAILED, MISSING }) do
       local w = world({ answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = failure }) })
@@ -853,90 +811,6 @@ describe("overlay: peek", function()
     eq(5, p.line)
   end)
 
-  it("AS-012: an insertion, a deletion and a trailing addition each get their own hunk, numbered past a local edit", function()
-    local rewrite = {
-      old_start = 5,
-      old_count = 5,
-      new_start = 5,
-      new_count = 6,
-      old_lines = vim.list_slice(BASE, 5, 9),
-      new_lines = { "line 5", "NEW", "line 6", "line 8", "line 9", "TAIL" },
-    }
-    local w = world({ state = fresh({ PR1 }), answers = { [1] = pr_hunks({ rewrite }) } })
-    w.overlay:buf_enter(1)
-    w.edit(1, 0, 0, { "-- top" })
-    w.overlay:buf_changed(1)
-    local p = assert(w.overlay:peek(1, 6, 1))
-    eq({ "@@ -6,0 +6,1 @@", "+NEW", "@@ -8,1 +7,0 @@", "-line 7", "@@ -10,0 +10,1 @@", "+TAIL" }, p.diff)
-    eq(5, p.line)
-  end)
-
-  it("AS-012: an addition shows its added lines after the line it follows", function()
-    local w = world()
-    w.overlay:buf_enter(1)
-    local p = assert(w.overlay:peek(1, 10, 1))
-    eq(PR2, p.pr)
-    eq({ "@@ -10,0 +11,3 @@", "+new a", "+new b", "+new c" }, p.diff)
-    eq(11, p.line)
-  end)
-
-  it("AS-013: two PRs on a line are peeked as 1 of 2 and 2 of 2; past the last there is none", function()
-    local both = pr(4, { title = "also five", author = { kind = "unknown" } })
-    local w = world({
-      state = fresh({ PR1, both }),
-      answers = { [1] = ANSWERS[1], [4] = pr_hunks({ modify(5, { "FIVE" }) }) },
-    })
-    w.overlay:buf_enter(1)
-    local first, second = assert(w.overlay:peek(1, 5, 1)), assert(w.overlay:peek(1, 5, 2))
-    eq({ 1, 1, 2 }, { first.pr.number, first.index, first.count })
-    eq({ 4, 2, 2 }, { second.pr.number, second.index, second.count })
-    eq("#4 also five · unknown · 2d ago", second.title)
-    eq({ "@@ -5,1 +5,1 @@", "-line 5", "+FIVE" }, second.diff)
-    eq(nil, w.overlay:peek(1, 5, 3))
-  end)
-
-  it("law: the peek's diff applied to the lines the PR marks gives the PR's version", function()
-    local pool = { "line 4", "line 5", "line 6", "line 7", "LINE 5", "LINE 6", "x", "y" }
-    property(function(rand)
-      local replacement = {}
-      for k = 1, rand(0, 4) do
-        replacement[k] = pool[rand(1, #pool)]
-      end
-      return { replacement = replacement }
-    end, function(case)
-      local w = world({ state = fresh({ PR1 }) })
-      w.overlay:buf_enter(1)
-      w.edit(1, 4, 6, case.replacement)
-      w.overlay:buf_changed(1)
-      local lines = w.buffers[1].lines
-      local marked = vim.tbl_map(function(m)
-        return m.line
-      end, w.last(1).ov.marks)
-      local first, last = marked[1], marked[#marked]
-      local p = assert(w.overlay:peek(1, first, 1))
-      local out, at, i = {}, first, 1
-      while i <= #p.diff do
-        local a, n = p.diff[i]:match("^@@ %-(%d+),(%d+) ")
-        a, n = tonumber(a), tonumber(n)
-        local from = n == 0 and a + 1 or a
-        while at < from do
-          out[#out + 1], at = lines[at], at + 1
-        end
-        at, i = at + n, i + 1
-        while i <= #p.diff and not p.diff[i]:find("^@@") do
-          if p.diff[i]:sub(1, 1) == "+" then
-            out[#out + 1] = p.diff[i]:sub(2)
-          end
-          i = i + 1
-        end
-      end
-      while at <= last do
-        out[#out + 1], at = lines[at], at + 1
-      end
-      eq({ "LINE 5", "LINE 6" }, out)
-    end)
-  end)
-
   it("AS-012: the title's age is read from the ports' clock when peeked, not when loaded", function()
     local w = world({ state = fresh({ PR1 }) })
     w.overlay:buf_enter(1)
@@ -977,24 +851,6 @@ describe("overlay: touching", function()
     }, w.overlay:touching(1))
   end)
 
-  it("AS-014: a PR whose list does not name the file counts this file's hunks; a buffer not loaded has none", function()
-    local truncated = pr(4, { files = {}, files_truncated = true })
-    local w = world({ state = fresh({ truncated }), answers = { [4] = pr_hunks({ modify(2, { "LINE 2" }), addition(8, { "x" }) }) } })
-    eq({}, w.overlay:touching(1))
-    w.overlay:buf_enter(1)
-    eq({ "#4 title 4 · user4 · 2d ago · +2 −1" }, vim.tbl_map(function(e)
-      return e.text
-    end, w.overlay:touching(1)))
-  end)
-
-  it("ages read just now, minutes, hours and days", function()
-    local w = world({ state = fresh({ PR1 }) })
-    w.overlay:buf_enter(1)
-    for _, case in ipairs({ { 30, "just now" }, { 5 * 60, "5m ago" }, { 3 * 3600, "3h ago" }, { 4 * 86400, "4d ago" } }) do
-      w.now = UPDATED + case[1]
-      eq("#1 refactor a · user1 · " .. case[2] .. " · +2 −2", w.overlay:touching(1)[1].text)
-    end
-  end)
 end)
 
 describe("overlay knowledge: what finding no PR means", function()

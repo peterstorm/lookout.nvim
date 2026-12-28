@@ -16,8 +16,8 @@
 --     and delivered: at once; or, while `hold` is set, when release() runs (release answers everything
 --     held, including reads made while it runs); or through `defer(name, deliver)` when a spec sets one
 --     (a scheduler, vim.schedule).
---   * read_objects(need, read, cb) records the need in `read_objects_needs` and runs read(cb); pin/unpin
---     record in `pins`/`unpins`; pinned(n) answers `pinned_prs[n] == true`.
+--   * read_objects(need, read, cb) records the need in `read_objects_needs` and runs read(cb); pin
+--     records in `pins`, its lease in `released`, each time it is called; pinned(n) answers `pinned_prs[n] == true`.
 -- facts(root) is the Session facts object_store_spec and history_spec built by hand (github origin
 -- o/r, main checked out and the default branch, no remotes).
 
@@ -55,7 +55,7 @@ function M.new(opts)
     calls = {}, ---@type { name: string, args: any[] }[]
     read_objects_needs = {},
     pins = {},
-    unpins = {},
+    released = {},
     pinned_prs = {}, ---@type table<integer, true>
     answers = opts.answers or {},
     defaults = opts.defaults or {},
@@ -138,10 +138,9 @@ function M.new(opts)
 
   function o:pin(need)
     o.pins[#o.pins + 1] = need
-  end
-
-  function o:unpin(need)
-    o.unpins[#o.unpins + 1] = need
+    return function()
+      o.released[#o.released + 1] = need
+    end
   end
 
   function o:pinned(n)

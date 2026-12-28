@@ -272,6 +272,13 @@ function M.side_commits(t)
   return { kind = "root", head = t.sha }
 end
 
+---The commit a target ends at; a branch review's, whose head side is the working tree, is its HEAD.
+---@param t lookout.ReviewTarget
+---@return lookout.Sha
+function M.tip(t)
+  return M.side_commits(t).head or t.head.oid
+end
+
 ---What a target's diff is kept under: its span, `<base>...<head>` for a PR, `<base>..<head>` otherwise.
 ---Nil when a side has no commit: a branch's, diffed against the working tree, and a root commit's, whose
 ---diff is read from its lines.

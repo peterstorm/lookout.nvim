@@ -253,14 +253,18 @@ local function world()
     w.git.bases[sha(60) .. ".." .. sha(1)] = sha(1)
   end
 
-  ---targets:resolve's one answer.
+  ---targets:resolve's one answer, the target alone; `w.release` is then its lease.
   function w.resolve(request)
     local got = {}
     w.targets:resolve(request, function(r)
       got[#got + 1] = r
     end)
     eq(1, #got, "answers exactly once")
-    return got[1]
+    if not got[1].ok then
+      return got[1]
+    end
+    w.release = got[1].value.release
+    return ok(got[1].value.target)
   end
 
   return w
@@ -280,6 +284,8 @@ describe("resolve a PR", function()
     eq(sha(242), w.git.refs[base_ref(142)], "the base fetched to its base ref")
     eq(true, w.objects:pinned(142), "pinned for the review")
     eq(sha(7), w.git.refs[reviewed_ref(142)], "an open PR keeps its reviewed ref")
+    w.release()
+    eq(false, w.objects:pinned(142), "until the lease answered with it is released")
   end)
 
   it("answers a merged PR as merged_pr naming who merged it and when, and drops its reviewed ref", function()
@@ -840,21 +846,6 @@ describe("a defect", function()
     eq(false, w.objects:pinned(7))
   end)
 
-  it("one_pin holds one pin: a second raises and pins nothing, and release drops the first", function()
-    local w = world()
-    local need = require("lookout.core.object_need")
-    local pin, release = require(MODULE).one_pin(w.objects)
-    release()
-    eq(false, w.objects:pinned(7), "nothing is held before a pin")
-    pin(need.pr(7))
-    local good, e = pcall(pin, need.pr(8))
-    eq(false, good)
-    truthy(tostring(e):find("pinned twice", 1, true), tostring(e))
-    eq({ true, false }, { w.objects:pinned(7), w.objects:pinned(8) }, "the first pin alone is held")
-    release()
-    eq(false, w.objects:pinned(7))
-  end)
-
   it("raised by the caller on its answer surfaces once and answers nothing more; the PR it was given stays pinned", function()
     for _, c in ipairs(RESOLUTIONS) do
       local w = world()
@@ -868,7 +859,7 @@ describe("a defect", function()
       end), "caller defect", c.what)
       eq(1, #got, c.what .. ": answers")
       eq(true, got[1].ok, c.what .. ": " .. vim.inspect(got[1]))
-      eq(got[1].value.pr ~= nil, w.objects:pinned(7), c.what .. ": pinned")
+      eq(got[1].value.target.pr ~= nil, w.objects:pinned(7), c.what .. ": pinned")
     end
   end)
 end)

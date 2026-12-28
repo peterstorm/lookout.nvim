@@ -3,8 +3,7 @@
 -- stale answer: AD-5, its rules in tests/async_spec.lua).
 --
 -- Owned rule: an effect flow answers its caller exactly once, even on a defect (INV-13; FR-032, NFR-021).
--- Owner: async.answering, whose handler answers local_failed{op} when nothing was answered yet, then
--- surfaces the defect.
+-- Owner: async.effect, which answers what the flow returns, or local_failed{op} on a defect, which it surfaces.
 --
 -- Rows:
 --   owner        async.lua: a view flow whose key is bumped or dropped mid-await is never resumed; one whose
@@ -213,15 +212,16 @@ describe("stale work", function()
   it("owner: a port answering twice raises in the port and never resumes the flow again", function()
     local async = require("lookout.async")
     local resumed, second = 0, nil
-    async.effect(function()
-      async.await(function(cb)
+    async.effect("test", function()
+      local r = async.await(function(cb)
         vim.defer_fn(function()
           cb({ ok = true, value = 1 })
           second = { pcall(cb, { ok = true, value = 2 }) }
         end, 10)
       end)
       resumed = resumed + 1
-    end, async.surface)
+      return r
+    end, function() end)
     await(function()
       return second ~= nil
     end, nil, "both answers")
@@ -1543,6 +1543,12 @@ describe("effect flow", function()
     })
   end
 
+  ---@param resolved lookout.ResolvedTarget
+  ---@return lookout.ReviewTarget
+  local function target_of(resolved)
+    return resolved.target
+  end
+
   ---Targets over `ports` ({ log?, catch_up? }).
   local function targets(ports)
     return require("lookout.orchestrator.targets").new(objects_with({ log = ports.log }), {
@@ -1722,7 +1728,7 @@ describe("effect flow", function()
       op = "checkouts.cleanup_closed",
       answers = {},
       start = function(port, cb)
-        checkouts(port):cleanup_closed({}, cb)
+        checkouts(port):cleanup_closed(cb)
       end,
     },
     {
@@ -1740,6 +1746,7 @@ describe("effect flow", function()
       op = "targets.resolve",
       answers = { COMMIT },
       value = { kind = "commit", sha = HEAD, parent = OLDER, subject = "Split util", message = "Split util", author = "Ada" },
+      seen = target_of,
       start = function(port, cb)
         targets({ log = port }):resolve({ kind = "commit", rev = { kind = "full", sha = HEAD } }, cb)
       end,
@@ -1750,6 +1757,7 @@ describe("effect flow", function()
       op = "targets.resolve",
       answers = { kind = "since_last_look", branch = "main", from = OLDER, to = HEAD, groups = {} },
       value = { kind = "since_last_look", branch = "main", from = OLDER, to = HEAD, groups = {} },
+      seen = target_of,
       start = function(port, cb)
         targets({ catch_up = port }):resolve({ kind = "since" }, cb)
       end,

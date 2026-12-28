@@ -5,7 +5,6 @@
 --   choose_pr                  the PR that landed a commit on a branch
 --   group                      a catch-up's first-parent log as MergedPrGroups, oldest first
 --   recent_merges              the merges a first catch-up offers as start points
---   last_look_ref              refs/lookout/last-look/<branch>
 --   foreign_blame              why a fugitive blame is not of the current directory's repository (nil: it is)
 -- The plan's `rebased` is not here: Baseline.rebased is `not is_ancestor`, set by orchestrator/reviewed.lua
 -- (types/history.lua's deviations).
@@ -157,13 +156,6 @@ function M.recent_merges(log, limit)
     end
   end
   return merges
-end
-
----@param branch string  a branch name, as git answers it
----@return string
-function M.last_look_ref(branch)
-  assert(type(branch) == "string" and branch ~= "", "last_look_ref needs a branch name")
-  return "refs/lookout/last-look/" .. branch
 end
 
 ---Why a commit fugitive's blame names cannot be answered from the repository whose common directory is

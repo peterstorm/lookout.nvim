@@ -2,6 +2,7 @@
 -- the views they change (narrowed, interdiff, layout) and R.
 -- Driven through the shared world in orchestrator.support.review_world.
 
+local patch = require("support.patch")
 local W = require("orchestrator.support.review_world")
 local inline, need, repo, result, submit, ok = W.inline, W.need, W.repo, W.result, W.submit, W.ok
 local err, sha, MB, BASE, HEAD, C1 = W.err, W.sha, W.MB, W.BASE, W.HEAD, W.C1
@@ -520,7 +521,7 @@ describe("Review:dispatch", function()
     end
     w.review:dispatch(tab, "close", panel_ctx(tab))
     eq({ tab }, w.view.closed)
-    eq({ need.pr(142) }, w.objects.unpins)
+    eq({ need.pr(142) }, w.objects.released)
     eq({ 142 }, w.released)
     local detached = {}
     for _, d in ipairs(w.keys.detached) do
@@ -534,7 +535,7 @@ describe("Review:dispatch", function()
     end)
     eq(false, refused.ok, "the state is closed")
     w.review:close(tab)
-    eq(1, #w.objects.unpins, "a second close does nothing")
+    eq(1, #w.objects.released, "a second close does nothing")
   end)
 
   it("hands a thread or draft line to on_panel_item subscribers", function()
@@ -561,7 +562,7 @@ describe("Review:dispatch", function()
     eq("alice → main · ✓ checks · merged by bob · 1h ago", texts(w.view.panels[tab])[2])
     eq("merged_pr", w.review:handle(tab).target.kind)
     eq(2, #w.objects.pins)
-    eq(1, #w.objects.unpins, "the tab keeps one pin")
+    eq(1, #w.objects.released, "the tab keeps one pin")
     eq({ { 142, HEAD } }, w.reviewed.reads, "a merged PR reads no reviewed head")
     w.review:note_review_work(tab)
     eq({}, w.reviewed.records, "a merged PR records nothing")
@@ -582,7 +583,7 @@ describe("Review:dispatch", function()
     eq({ { 142, HEAD } }, w.reviewed.reads, "a closed PR reads no reviewed head")
     w.review:note_review_work(tab)
     eq({}, w.reviewed.records, "a closed PR records nothing")
-    eq(1, #w.objects.unpins, "the tab keeps one pin")
+    eq(1, #w.objects.released, "the tab keeps one pin")
   end)
 
   it("R on a merged PR reopened rebuilds it tracked: its reviewed head read, every event permitted, the panel's keys re-attached", function()
@@ -676,6 +677,29 @@ describe("Review:dispatch", function()
     eq({ tab }, w.view.cleared, "once")
   end)
 
+  it("a commit's files answered after R found a pushed head that cannot be read change and say nothing", function()
+    local defects = {}
+    local function surface(raised)
+      defects[#defects + 1] = raised
+    end
+    patch.with_patched(patch.field(require("lookout.async"), "surface", surface), function()
+      local w = world()
+      local tab = open_pr(w)
+      w.g.holding.diff_files = true
+      w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+      w.targets.answers[2] = ok(pr_target(OPEN, { head_oid = sha(0x77) }))
+      w.objects.answers.merge_base = function()
+        return err({ kind = "local_failed", op = "merge_base", detail = "timed out" })
+      end
+      w.review:dispatch(tab, "refresh", panel_ctx(tab))
+      eq(1, #w.notes, vim.inspect(w.notes))
+      local before = texts(w.view.panels[tab])
+      truthy(not has_line(w.view.panels[tab], "src/a.lua"), vim.inspect(before))
+      w.g.release()
+      eq({ {}, 1, before }, { defects, #w.notes, texts(w.view.panels[tab]) })
+    end)
+  end)
+
   it("R on a pushed head: the handle names the new head only once the placements are on it, as the pane still shows the old", function()
     local w = world()
     local tab = open_pr(w)
@@ -699,7 +723,7 @@ describe("Review:dispatch", function()
     eq({ kind = "pr", number = 142 }, w.targets.requests[2], "the PR was resolved again")
     eq(before, texts(w.view.panels[tab]), "the old panel is kept")
     eq({ { msg = result.describe(failed), level = vim.log.levels.ERROR } }, w.notes)
-    eq({}, w.objects.unpins, "the tab's one pin is kept")
+    eq({}, w.objects.released, "the tab's one pin is kept")
     truthy(w.review:handle(tab), "the review is still open")
     eq("open_pr", w.review:handle(tab).target.kind)
     eq(2, w.store.loads, "the state still reloads")
@@ -1410,8 +1434,12 @@ describe("Review:dispatch: R while the review is still loading", function()
     end
     w.review:dispatch(tab, "refresh", panel_ctx(tab))
     w.review:dispatch(tab, "refresh", panel_ctx(tab))
-    waiting[2](ok(pr_target(OPEN, { head_oid = NEW })))
-    waiting[1](ok(pr_target(OPEN)))
+    local function resolved(over)
+      return ok({ target = pr_target(OPEN, over), release = w.objects:pin(need.pr(142)) })
+    end
+    waiting[2](resolved({ head_oid = NEW }))
+    waiting[1](resolved())
+    eq({ 3, 2 }, { #w.objects.pins, #w.objects.released }, "the tab keeps one pin")
     eq(NEW, w.review:handle(tab).target.pr.head_oid)
     truthy(has_line(w.view.panels[tab], "A src/c.lua"), vim.inspect(texts(w.view.panels[tab])))
   end)

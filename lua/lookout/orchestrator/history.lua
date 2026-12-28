@@ -44,6 +44,7 @@ local async = require("lookout.async")
 local generated = require("lookout.core.generated")
 local history_core = require("lookout.core.history")
 local need = require("lookout.core.object_need")
+local refs = require("lookout.core.refs")
 local result = require("lookout.core.result")
 
 local M = {}
@@ -67,10 +68,7 @@ end
 ---@param flow fun(): lookout.Result<T>
 ---@param cb lookout.Callback<T>
 local function run_catch_up(flow, cb)
-  local answer, on_error = async.answering(cb, "catch_up")
-  async.effect(function()
-    answer(flow())
-  end, on_error)
+  async.effect("catch_up", flow, cb)
 end
 
 -- Pure: a catch-up's file entries ------------------------------------------------------------------
@@ -370,7 +368,7 @@ function M.new(objects, ports)
       return result.ok(request.from)
     end
     local stored = async.await(function(cb)
-      git.read_ref(history_core.last_look_ref(request.branch), cb)
+      git.read_ref(refs.last_look(request.branch), cb)
     end)
     if not stored.ok or stored.value then
       return stored
@@ -463,7 +461,7 @@ function M.new(objects, ports)
   end
 
   function history:last_look(branch, cb)
-    git.read_ref(history_core.last_look_ref(branch), function(ref)
+    git.read_ref(refs.last_look(branch), function(ref)
       if not ref.ok then
         return cb(ref)
       end
@@ -472,7 +470,7 @@ function M.new(objects, ports)
   end
 
   function history:done(caught_up, cb)
-    local ref = history_core.last_look_ref(caught_up.branch)
+    local ref = refs.last_look(caught_up.branch)
     git.read_ref(ref, function(current)
       if not current.ok then
         return cb(current)

@@ -335,7 +335,7 @@
 ---@field now fun(): integer
 ---@field config lookout.Config
 
----Review's collaborators (AD-25); `branch` and `interdiff` from Phase 7.
+---Review's collaborators (AD-25).
 ---@class lookout.ReviewDeps
 ---@field session lookout.Session
 ---@field objects lookout.ObjectStore
@@ -344,8 +344,8 @@
 ---@field states fun(key: lookout.ReviewKey, token: lookout.Token): lookout.ReviewState
 ---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   built once per tab, as it opens (AD-1)
 ---@field checkouts lookout.Checkouts
----@field branch lookout.BranchReview?
----@field interdiff lookout.Interdiff?
+---@field branch lookout.BranchReview
+---@field interdiff lookout.Interdiff
 
 ---The tab's Placements as everyone but Review has it: `placed` as lookout.Placements declares it, and
 ---nothing that sets the span or forgets a read. A deviation from the plan, whose handle carries the whole
@@ -403,7 +403,7 @@
 ---@class lookout.Checkouts
 ---@field create fun(self: lookout.Checkouts, pr: integer, head: lookout.Sha, cb: lookout.Callback<{ root: string }>)   -- worktree_failed on failure
 ---@field kept fun(self: lookout.Checkouts): lookout.KeptCheckout[]   by directory
----@field cleanup_closed fun(self: lookout.Checkouts, open: table<integer, true>, cb: lookout.Callback<nil>)
+---@field cleanup_closed fun(self: lookout.Checkouts, cb: lookout.Callback<nil>)
 ---@field release fun(self: lookout.Checkouts, pr: integer, cb: lookout.Callback<nil>)
 
 ---A branch review's file edited: its lines now and, to tell where its notes' code went, before (nil: not known).
@@ -474,6 +474,8 @@
 ---@field translate fun(render: lookout.InlineRender, from: string[], to: string[]): lookout.InlineRender, lookout.PaneStop[]   -- a render over `from` drawn on `to`: marks on lines `to` changed are dropped
 ---@field line_map fun(from: string[], to: string[]): fun(line: integer): integer   -- where a line of `from` is in `to`
 ---@field line_in fun(from: string[], to: string[], line: integer): integer         -- line_map for one line
+---@field base_hunks fun(render: lookout.InlineRender, base_count: integer): integer[]   -- the base lines ]c / [c land on, one per base side of a change
+---@field base_folds fun(render: lookout.InlineRender): lookout.LineRange[]        -- the render's folds in the base's lines
 
 ---core/content.lua
 ---@class lookout.ContentModule

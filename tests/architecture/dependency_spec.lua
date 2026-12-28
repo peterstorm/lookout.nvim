@@ -6,7 +6,7 @@
 --
 -- Rules:
 --   orchestrators  ADR-0001 "Module graph": an orchestrator requires only lookout.core.*, lookout.types,
---                  lookout.async and the two orchestrator edges session → object_store and
+--                  lookout.async and the orchestrator edges session → object_store, review → review_loads and
 --                  review → branch_review. None requires lookout.shell.*, a wiring module or another
 --                  orchestrator.
 --   shell          a shell adapter requires no orchestrator, wiring module, init.lua or health.lua: the
@@ -28,7 +28,7 @@ local source = require("architecture.source")
 
 local ORCHESTRATOR_EDGES = {
   ["lookout.orchestrator.session"] = { ["lookout.orchestrator.object_store"] = true },
-  ["lookout.orchestrator.review"] = { ["lookout.orchestrator.branch_review"] = true },
+  ["lookout.orchestrator.review"] = { ["lookout.orchestrator.branch_review"] = true, ["lookout.orchestrator.review_loads"] = true },
 }
 
 local NO_PROCESS = { "lookout.shell.process", "lookout.shell.git", "lookout.shell.gh", "lookout.shell.ports" }
@@ -58,7 +58,7 @@ local function orchestrator_refuses(from, name)
   elseif (ORCHESTRATOR_EDGES[from] or {})[name] then
     return nil
   elseif under(name, "lookout.orchestrator") then
-    return "another orchestrator outside the two allowed edges"
+    return "another orchestrator outside the allowed edges"
   elseif under(name, "lookout.shell") then
     return "the shell"
   end

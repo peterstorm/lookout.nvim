@@ -9,15 +9,14 @@
 --                         is: object_missing reaches the refetch, worktree_failed the user. Commits of the
 --                         user's that such a gone one stood on are not lost: the new one stands there
 --                         (see rescued, below).
---   cleanup_closed(open)  on refreshed: each checkout of a PR not in `open` is removed when that loses
+--   cleanup_closed()      on refreshed: each checkout of a PR the last good index does not hold open is removed when that loses
 --                         nothing, and kept when it has uncommitted changes, files git ignores (a `.env`),
 --                         a file with unsaved edits in this Neovim (`:w` could not write it any more) or
 --                         commits of the user's (below);
 --                         `kept` lists it, for the health check. One whose directory is gone holds no
 --                         change, so only its commits are asked for. One whose PR an open review tab pins
---                         (objects:pinned) is skipped: the tab's buffers live there. The caller passes the
---                         PRs its index holds open.
---   release(n)            Review:close, after unpin: the same removal for one PR, when the Session's last
+--                         (objects:pinned) is skipped: the tab's buffers live there.
+--   release(n)            Review:close, once its pin is released: the same removal for one PR, when the Session's last
 --                         good index does not hold n open and no other tab pins it. Before any index
 --                         (or while none is good) nothing is known closed and nothing is removed.
 --   kept()                the checkouts of closed PRs the last cleanup or release kept, by directory,
@@ -51,23 +50,16 @@
 -- one (`ports.turns`). Each is an effect flow: no tab owns it and it draws nothing. create's staleness is that of
 -- Review's view flow awaiting it (tests/matrix/stale_work_spec.lua); no flow awaits cleanup_closed or
 -- release. A defect in one is logged with its traceback, answered as local_failed{op = "checkouts.<op>"} and surfaces
--- (async.answering), a raise in its caller's callback surfaces, and the next operation runs either way.
+-- (async.effect), a raise in its caller's callback surfaces, and the next operation runs either way.
 
 local async = require("lookout.async")
 local index_machine = require("lookout.core.index_machine")
 local path = require("lookout.core.path")
+local private_checkouts = require("lookout.core.private_checkouts")
 local refs_core = require("lookout.core.refs")
-local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 
 local M = {}
-
----One private checkout of this repository.
----@class lookout.checkouts.Checkout
----@field pr integer
----@field dir string
----@field head lookout.Sha?  nil: no commit checked out
----@field gone boolean  git lists it, but its directory is gone from the disk
 
 -- Pure ----------------------------------------------------------------------------------------------
 
@@ -86,35 +78,10 @@ local function pr_number(pr)
   return n.value
 end
 
----What every private checkout directory of the chosen repository starts with; the PR number follows.
----@param facts lookout.RepoFacts
----@return string
-local function dir_prefix(facts)
-  return ("%s/lookout/worktrees/%s-"):format(facts.common_dir, repo.repo_key(facts.github.repo))
-end
-
----This repository's private checkouts among git's worktrees, in PR order.
----@param prefix string
----@param entries lookout.WorktreeEntry[]
----@return lookout.checkouts.Checkout[]
-local function private_checkouts(prefix, entries)
-  local found = {}
-  for _, e in ipairs(entries) do
-    local n = vim.startswith(e.dir, prefix) and e.dir:sub(#prefix + 1):match("^[1-9]%d*$")
-    if n then
-      found[#found + 1] = { pr = tonumber(n), dir = e.dir, head = e.head, gone = e.prunable }
-    end
-  end
-  table.sort(found, function(a, b)
-    return a.pr < b.pr
-  end)
-  return found
-end
-
 ---PR `n`'s checkout among `checkouts`, if it has one.
----@param checkouts lookout.checkouts.Checkout[]
+---@param checkouts lookout.PrivateCheckout[]
 ---@param n integer
----@return lookout.checkouts.Checkout?
+---@return lookout.PrivateCheckout?
 local function checkout_of(checkouts, n)
   return vim.iter(checkouts):find(function(c)
     return c.pr == n
@@ -133,21 +100,6 @@ local function kept_after(done, prior)
   return done.value
 end
 
----The heads of the PRs the last good index holds open; nil while there is none (nothing is known closed).
----@param state lookout.IndexState
----@return table<integer, lookout.Sha>?
-local function open_heads(state)
-  local index = index_machine.good_index(state)
-  if not index then
-    return nil
-  end
-  local open = {}
-  for _, pr in ipairs(index.prs) do
-    open[pr.number] = pr.head_oid
-  end
-  return open
-end
-
 -- Shell ---------------------------------------------------------------------------------------------
 
 ---@param session lookout.Session
@@ -164,23 +116,29 @@ function M.new(session, ports)
   ---@param cb lookout.Callback<T>
   local function serially(op, body, cb)
     ports.turns(function(done)
-      local answer, on_error = async.answering(function(r)
+      async.effect("checkouts." .. op, body, function(r)
         done() -- before `cb`: a raise there must not stop the queue
         cb(r)
-      end, "checkouts." .. op, function(line)
-        ports.log(line) -- wrapped: the LogPort is a callable table, and answering takes a function
-      end)
-      async.effect(function()
-        answer(body())
-      end, on_error)
+      end, {
+        log = function(line)
+          ports.log(line) -- wrapped: the LogPort is a callable table, and effect takes a function
+        end,
+      })
     end)
   end
 
   ---Inside a flow: this repository's private checkouts.
-  ---@return lookout.Result<lookout.checkouts.Checkout[]>
+  ---@return lookout.Result<lookout.PrivateCheckout[]>
   local function list()
-    local entries = async.await(git.worktree_list)
-    return entries.ok and result.ok(private_checkouts(dir_prefix(session:facts()), entries.value)) or entries
+    local entries, facts = async.await(git.worktree_list), session:facts()
+    return entries.ok and result.ok(private_checkouts.among(facts.common_dir, facts.github.repo, entries.value)) or entries
+  end
+
+  ---The heads of the PRs the last good index holds open; nil while there is none (nothing is known closed).
+  ---@return table<integer, lookout.Sha>?
+  local function open_heads()
+    local index = index_machine.good_index(session:index_state())
+    return index and index_machine.open_heads(index)
   end
 
   ---A background failure: passed on, then answered.
@@ -246,7 +204,7 @@ function M.new(session, ports)
 
   ---Inside a flow: `c`'s checkout ref moved to the PR's `head` when `c` stands there: whatever led to it, its
   ---commits are the PR's now (the user pushed theirs, or reset to a newer head).
-  ---@param c lookout.checkouts.Checkout
+  ---@param c lookout.PrivateCheckout
   ---@param head lookout.Sha?
   local function remember_at(c, head)
     if head and c.head == head then
@@ -282,7 +240,7 @@ function M.new(session, ports)
 
   ---Inside a flow: `c` removed, unless that would lose something: then what. A gone one is not asked for
   ---changes: git status fails in a missing directory.
-  ---@param c lookout.checkouts.Checkout
+  ---@param c lookout.PrivateCheckout
   ---@return lookout.Result<lookout.KeptCheckout?>
   local function remove_unless_lossy(c)
     if not c.gone then
@@ -314,7 +272,7 @@ function M.new(session, ports)
   ---Inside a flow: the user's commits a new checkout of PR `n` must stand on, held by nothing but `gone`, git's
   ---entry of the one before it, or by the rescued ref of an attempt that failed; nil: there are none.
   ---@param n integer
-  ---@param gone lookout.checkouts.Checkout?
+  ---@param gone lookout.PrivateCheckout?
   ---@return lookout.Result<lookout.Sha?>
   local function commits_to_keep(n, gone)
     local last = holds_commits(gone and gone.head)
@@ -346,7 +304,7 @@ function M.new(session, ports)
 
   ---Inside a flow: git's entry of the gone checkout `c` dropped, the user's commits `mine` held by the rescued ref
   ---first.
-  ---@param c lookout.checkouts.Checkout
+  ---@param c lookout.PrivateCheckout
   ---@param mine lookout.Sha?
   ---@return lookout.Result<nil>
   local function drop_gone(c, mine)
@@ -406,7 +364,8 @@ function M.new(session, ports)
           return dropped
         end
       end
-      local made = { pr = n, dir = dir_prefix(session:facts()) .. n, head = mine or head, gone = false }
+      local facts = session:facts()
+      local made = { pr = n, dir = private_checkouts.dir(facts.common_dir, facts.github.repo, n), head = mine or head, gone = false }
       local added = async.await(function(answer)
         git.worktree_add(made.dir, made.head, answer)
       end)
@@ -421,17 +380,21 @@ function M.new(session, ports)
     end, cb)
   end
 
-  function checkouts:cleanup_closed(open, cb)
+  function checkouts:cleanup_closed(cb)
     serially("cleanup_closed", function()
+      local open = open_heads()
+      if not open then
+        return result.ok(nil)
+      end
       local found = list()
       if not found.ok then
         return noticed(found)
       end
-      local objects, heads = session:objects(), open_heads(session:index_state()) or {}
+      local objects = session:objects()
       local now_kept, first = {}, nil ---@type table<string, lookout.KeptCheckout>, lookout.Err?
       for _, c in ipairs(found.value) do
         if open[c.pr] then
-          remember_at(c, heads[c.pr])
+          remember_at(c, open[c.pr])
         elseif objects:pinned(c.pr) then
           now_kept[c.dir] = kept[c.dir]
         else
@@ -451,7 +414,7 @@ function M.new(session, ports)
   function checkouts:release(pr, cb)
     local n = pr_number(pr)
     serially("release", function()
-      local open = open_heads(session:index_state())
+      local open = open_heads()
       if not open or open[n] or session:objects():pinned(n) then
         return result.ok(nil)
       end

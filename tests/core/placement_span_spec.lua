@@ -93,20 +93,11 @@ describe("placement_span.of", function()
   local NEED = { kind = "pr", pr = 7 } -- the review span's own need, which a PlacementSpan does not carry
 
   it("answers a pr span with the PR's number and base, a commits span without a PR, a worktree span on a root", function()
-    local headed, rooted = { need = NEED, base = BASE, head = HEAD }, { need = NEED, base = BASE, root = "/repo" }
-    eq({ ok = true, value = SPANS.pr }, placement_span.of(headed, PR))
-    eq({ ok = true, value = SPANS.commits }, placement_span.of(headed, nil))
-    eq({ ok = true, value = SPANS.worktree }, placement_span.of(rooted, nil))
-  end)
-
-  it("refuses a review span with neither a head nor a root, or with both, whatever its PR", function()
-    for _, span in ipairs({ { need = NEED, base = BASE }, { need = NEED, base = BASE, head = HEAD, root = "/repo" } }) do
-      for _, pr in ipairs({ PR, false }) do
-        local r = placement_span.of(span, pr or nil)
-        eq({ false, "local_failed", "placements.span" }, { r.ok, r.error.kind, r.error.op })
-        truthy(r.error.detail ~= "", "says why")
-      end
-    end
+    local headed = { kind = "commits", need = NEED, base = BASE, head = HEAD }
+    local rooted = { kind = "worktree", need = NEED, base = BASE, root = "/repo" }
+    eq(SPANS.pr, placement_span.of(headed, PR))
+    eq(SPANS.commits, placement_span.of(headed, nil))
+    eq(SPANS.worktree, placement_span.of(rooted, nil))
   end)
 
   it("the module exports of, need_for and reads_needed, and nothing that builds a key or a plan", function()

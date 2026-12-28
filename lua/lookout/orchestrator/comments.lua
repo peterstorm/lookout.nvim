@@ -62,6 +62,7 @@ local need = require("lookout.core.object_need")
 local notes = require("lookout.core.notes")
 local renames = require("lookout.core.renames")
 local result = require("lookout.core.result")
+local review_doc = require("lookout.core.review_doc")
 local submit = require("lookout.core.submit")
 local submit_machine = require("lookout.core.submit_machine")
 local threads = require("lookout.core.threads")
@@ -73,62 +74,6 @@ local ERROR, WARN, INFO = vim.log.levels.ERROR, vim.log.levels.WARN, vim.log.lev
 ---The reply area as the user left it.
 ---@type lookout.ReplyArea
 local LEAVE = { kind = "leave" }
-
--- Pure ----------------------------------------------------------------------------------------------------
-
----A document section's live values, by id.
----@param section table<string, { deleted: boolean, value: any }>
----@return any[]
-local function live_values(section)
-  local ids = vim.tbl_keys(section)
-  table.sort(ids)
-  local out = {}
-  for _, id in ipairs(ids) do
-    if not section[id].deleted then
-      out[#out + 1] = section[id].value
-    end
-  end
-  return out
-end
-
----The live value a section holds under `id`, or nil.
----@param section table<string, { deleted: boolean, value: any }>
----@param id string
----@return any?
-local function live_value(section, id)
-  local item = section[id]
-  return item and not item.deleted and item.value or nil
-end
-
----The document's live submission record (at most one, AD-5), or nil.
----@param doc lookout.ReviewDoc?
----@return lookout.SubmissionRecord?
-local function live_record(doc)
-  return doc and live_values(doc.submissions)[1] or nil
-end
-
----@param list lookout.Thread[]
----@param id string
----@return lookout.Thread?
-local function find_thread(list, id)
-  for _, t in ipairs(list) do
-    if t.id == id then
-      return t
-    end
-  end
-  return nil
-end
-
----The threads with the one named `id` replaced by `change(it)`.
----@param list lookout.Thread[]
----@param id string
----@param change fun(t: lookout.Thread): lookout.Thread
----@return lookout.Thread[]
-local function with_thread(list, id, change)
-  return vim.tbl_map(function(t)
-    return t.id == id and change(t) or t
-  end, list)
-end
 
 -- Shell ---------------------------------------------------------------------------------------------------
 
@@ -489,7 +434,7 @@ function M.new(objects, ports)
   local function compose_note(t, n, at, stored)
     open_composer(t, notes.as_draft(n), at, stored, function(text)
       local doc = doc_of(t)
-      local live = doc and live_value(doc.notes, n.id) or n
+      local live = doc and review_doc.live_value(doc.notes, n.id) or n
       apply(t, { { kind = "put_note", note = vim.tbl_extend("force", live, { body = text.body }) } })
     end)
   end
@@ -538,30 +483,24 @@ function M.new(objects, ports)
   ---@param t lookout.comments.Tab
   ---@param id string
   local function drop_refused(t, id)
-    local doc = doc_of(t)
-    if doc and live_value(doc.refused, id) then
-      apply(t, { { kind = "delete_refused", id = id } })
+    local changes = threads.forget_refused(doc_of(t), id)
+    if #changes > 0 then
+      apply(t, changes)
     end
   end
 
-  ---Stores what the answer `r` to the reply `text` leaves in the document: the text of one that did not post, and
-  ---no text kept earlier for one that did. It is stored with the tab open or closed: the text is the user's, and
-  ---one kept after it posted would be sent twice. `after` hears how the save went, when there is one.
+  ---Stores what the answer `r` to the reply `text` leaves in the document, with the tab open or closed: the text is
+  ---the user's. `after` hears how the save went, when there is one.
   ---@param t lookout.comments.Tab
   ---@param id string  the thread's
   ---@param text string
   ---@param r lookout.Result<lookout.ThreadComment>
   ---@param after lookout.Callback<lookout.ReviewDoc>
   local function store_reply(t, id, text, r, after)
-    if r.ok then
-      local doc = doc_of(t)
-      if doc and live_value(doc.refused, id) then
-        t.h.state:apply_owed({ { kind = "delete_refused", id = id } }, after)
-      end
-      return
+    local changes = threads.after_reply(doc_of(t), id, text, r)
+    if #changes > 0 then
+      t.h.state:apply_owed(changes, after)
     end
-    local reason = r.error.kind == "reply_refused" and r.error.reason or result.reason(r.error)
-    t.h.state:apply_owed({ { kind = "put_refused", refused = { id = id, text = text, reason = reason } } }, after)
   end
 
   ---@param saved lookout.Result<lookout.ReviewDoc>
@@ -598,7 +537,7 @@ function M.new(objects, ports)
   ---@param id string
   ---@param reply lookout.ReplyArea
   local function update_thread(t, id, reply)
-    local thread = find_thread(t.h.state:threads(), id)
+    local thread = threads.find(t.h.state:threads(), id)
     if thread and t.h.current() then
       view.thread.update(t.h.tab, { thread = thread, markdown = threads.markdown(thread), reply = reply })
     end
@@ -651,7 +590,8 @@ function M.new(objects, ports)
   ---@param t lookout.comments.Tab
   ---@param flow fun()
   local function submission(t, flow)
-    t.submission = { kind = "running", state = submit_machine.hydrate(live_record(doc_of(t))) }
+    local doc = doc_of(t)
+    t.submission = { kind = "running", state = submit_machine.hydrate(doc and review_doc.live_record(doc)) }
     run(t, flow, function()
       t.submission = { kind = "resting" }
     end)
@@ -762,7 +702,7 @@ function M.new(objects, ports)
   ---@param t lookout.comments.Tab
   ---@param outcome lookout.ClaimOutcome
   local function lost(t, outcome)
-    local existing = live_record(outcome.doc)
+    local existing = review_doc.live_record(outcome.doc)
     step(t, existing and { kind = "claim_lost_record", existing = existing } or { kind = "claim_lost_none" })
     if outcome.kind == "drafts_changed" then
       local next_s = existing and "s asks GitHub about it again, then sends them as they are now" or "s shows them again"
@@ -821,7 +761,7 @@ function M.new(objects, ports)
       return notify(("lookout: PR #%d no longer takes the chosen event (%s), so nothing was sent; s offers what it takes now, your text kept"):format(pr.number, event), WARN)
     end
     local doc = doc_to_send(t)
-    local plan = submit.plan(live_values(doc.drafts), placeable.value, choice, body, at.value)
+    local plan = submit.plan(review_doc.live(doc.drafts), placeable.value, choice, body, at.value)
     local record = submit.record_of(ports.new_id(), plan, doc, ports.now(), ports.config.timeouts.submit_ms)
     claim_and_send(t, { kind = "new", record = record }, plan)
   end
@@ -930,12 +870,12 @@ function M.new(objects, ports)
     if t.submission.kind == "running" then
       return -- an earlier s opened a view, already confirmed: a second would offer what is being sent
     end
-    local plan = submit.plan(live_values(doc.drafts), placeable.value, events[1], "", at.value)
+    local plan = submit.plan(review_doc.live(doc.drafts), placeable.value, events[1], "", at.value)
     local model = {
       pr = pr.number,
       events = events,
       inline = vim.tbl_map(function(thread)
-        return live_value(doc.drafts, thread.draft_id)
+        return review_doc.live_value(doc.drafts, thread.draft_id)
       end, plan.inline),
       to_body = plan.to_body,
       body = t.body,
@@ -963,7 +903,7 @@ function M.new(objects, ports)
     local head = origin.kind == "note" and origin.rev.kind == "commit" and origin.rev.sha or nil
     local placed = head and placed_items(t).notes
     -- the document as it is now, which the placements were answered from: an edit made meanwhile is copied
-    local list = live_values(assert(doc_of(t), "a review tab's document is loaded").notes)
+    local list = review_doc.live(assert(doc_of(t), "a review tab's document is loaded").notes)
     if #list == 0 then
       return notify("lookout: no local notes to copy", INFO)
     end
@@ -1047,11 +987,11 @@ function M.new(objects, ports)
     if not doc then
       return
     end
-    local d = live_value(doc.drafts, draft_id)
+    local d = review_doc.live_value(doc.drafts, draft_id)
     if d then
       return compose_draft(t, d, here(), true)
     end
-    local n = live_value(doc.notes, draft_id)
+    local n = review_doc.live_value(doc.notes, draft_id)
     if n then
       compose_note(t, n, here(), true)
     end
@@ -1063,10 +1003,10 @@ function M.new(objects, ports)
       return
     end
     local doc = doc_of(t)
-    if doc and live_value(doc.notes, draft_id) then
+    if doc and review_doc.live_value(doc.notes, draft_id) then
       return notify("lookout: C makes a file comment of an outdated draft; this is a local note", WARN)
     end
-    local d = doc and live_value(doc.drafts, draft_id)
+    local d = doc and review_doc.live_value(doc.drafts, draft_id)
     if not d then
       return
     elseif d.kind == "file" then
@@ -1102,7 +1042,7 @@ function M.new(objects, ports)
     if not doc then
       return
     end
-    local note = live_value(doc.notes, draft_id)
+    local note = review_doc.live_value(doc.notes, draft_id)
     apply(t, { note and { kind = "delete_note", id = draft_id } or { kind = "delete_draft", id = draft_id } })
   end
 
@@ -1124,12 +1064,12 @@ function M.new(objects, ports)
     if not t then
       return
     end
-    local thread = find_thread(t.h.state:threads(), thread_id)
+    local thread = threads.find(t.h.state:threads(), thread_id)
     if not thread then
       return
     end
     local doc = doc_of(t)
-    local kept = doc and live_value(doc.refused, thread_id)
+    local kept = doc and review_doc.live_value(doc.refused, thread_id)
     local reply = kept and { kind = "restore", text = kept.text } or LEAVE
     view.thread.show(tab, { thread = thread, markdown = threads.markdown(thread), reply = reply }, {
       send = function(text)
@@ -1159,9 +1099,7 @@ function M.new(objects, ports)
       store_reply(t, thread_id, text, r, report_unsaved)
       if r.ok then
         t.answered = t.answered + 1
-        t.h.state:set_threads(with_thread(t.h.state:threads(), thread_id, function(th)
-          return threads.with_reply(th, r.value)
-        end))
+        t.h.state:set_threads(threads.with_reply(t.h.state:threads(), thread_id, r.value))
         update_thread(t, thread_id, { kind = "posted", text = text })
         return t.h.note_review_work()
       end
@@ -1179,7 +1117,7 @@ function M.new(objects, ports)
     if not t then
       return
     end
-    local thread = find_thread(t.h.state:threads(), thread_id)
+    local thread = threads.find(t.h.state:threads(), thread_id)
     if not thread then
       return
     end
@@ -1189,9 +1127,7 @@ function M.new(objects, ports)
       end)
       if r.ok then
         t.answered = t.answered + 1
-        t.h.state:set_threads(with_thread(t.h.state:threads(), thread_id, function(th)
-          return vim.tbl_extend("force", th, { resolved = r.value })
-        end))
+        t.h.state:set_threads(threads.with_resolved(t.h.state:threads(), thread_id, r.value))
         return update_thread(t, thread_id, LEAVE)
       end
       report(r.error)
@@ -1215,7 +1151,7 @@ function M.new(objects, ports)
     if not (doc and t.h.target.pr) or t.submission.kind == "running" then
       return
     end
-    local record = live_record(doc)
+    local record = review_doc.live_record(doc)
     if not record then
       return run(t, function()
         open_submit(t)
@@ -1239,7 +1175,7 @@ function M.new(objects, ports)
     end
     -- A record went live since the view opened (a reload brought another session's): a new claim would
     -- lose to it, so nothing is claimed and the next s reconciles it.
-    local record = live_record(doc)
+    local record = review_doc.live_record(doc)
     if record then
       return say_pending(record.pr, record.settle_until)
     end

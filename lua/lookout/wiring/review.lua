@@ -81,21 +81,6 @@ local CHECKS_HL = {
 
 -- Pure --------------------------------------------------------------------------------------------------
 
----The PR numbers a good index holds open; nil while there is none (nothing is known closed).
----@param state lookout.IndexState
----@return table<integer, true>?
-local function open_prs(state)
-  local index = index_machine.good_index(state)
-  if not index then
-    return nil
-  end
-  local open = {}
-  for _, pr in ipairs(index.prs) do
-    open[pr.number] = true
-  end
-  return open
-end
-
 -- Shell ---------------------------------------------------------------------------------------------------
 
 ---@param tab integer
@@ -111,18 +96,6 @@ local function define_highlights()
   end
 end
 
----What the pane of a review tab shows: the file and the buffers it is in (read by `place`).
----@class lookout.wiring.review.Shown
----@field file lookout.PaneFile
----@field bufs lookout.PaneShown
-
----One open review tab: the Review that owns it and what its pane shows (nil until the pane first shows a
----file). Made when the Review opens the tab and dropped when it closes it, so the pane's record never
----outlives its owner.
----@class lookout.wiring.review.Tab
----@field review lookout.ReviewOrchestrator
----@field shown lookout.wiring.review.Shown?
-
 ---What is said of the review tabs another setup closed.
 ---@param n integer
 ---@return string
@@ -133,25 +106,12 @@ local function closed_line(n)
   )
 end
 
----The window of `tab` showing `buf`, or nil.
----@param tab integer
----@param buf integer
----@return integer?
-local function window_of(tab, buf)
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-    if vim.api.nvim_win_get_buf(win) == buf then
-      return win
-    end
-  end
-  return nil
-end
-
 ---@param deps lookout.WiringDeps
 function M.attach(deps)
   local cfg = deps.config
   local checkouts_of = {} ---@type table<lookout.Session, lookout.Checkouts>  every Session init's registry made
   local reviews = {} ---@type lookout.ReviewOrchestrator[]  every Session's whose parts were built
-  local tabs = {} ---@type table<integer, lookout.wiring.review.Tab>  every open review tab
+  local tabs = {} ---@type table<integer, lookout.ReviewOrchestrator>  every open review tab's, from on_open to close_tab
   local replaced = false -- whether another setup took over: a review this one was still opening has no owner
 
   ---@param n integer
@@ -170,11 +130,8 @@ function M.attach(deps)
       config = cfg,
     })
     checkouts_of[session] = checkouts
-    session:on_refreshed(function(state)
-      local open = open_prs(state)
-      if open then
-        checkouts:cleanup_closed(open, function() end) -- Checkouts passes its failures to `background`
-      end
+    session:on_refreshed(function()
+      checkouts:cleanup_closed(function() end) -- Checkouts passes its failures to `background`
     end)
   end)
 
@@ -199,20 +156,12 @@ function M.attach(deps)
       show_file = function(tab, file, layout, line)
         local bufs = pane:show_file(tab, file, layout, line)
         if bufs then
-          local t = tabs[tab] -- Review opens the tab (on_open) before it shows a file in it
-          if t then
-            tabs[tab] = { review = t.review, shown = { file = file, bufs = bufs } }
-          end
           fire(tab, "file")
         end
         return bufs
       end,
       clear_pane = function(tab)
         pane:clear(tab)
-        local t = tabs[tab]
-        if t then
-          tabs[tab] = { review = t.review }
-        end
       end,
       goto_worktree = function(abs, line)
         if not (vim.fn.filereadable(abs) == 1 or vim.fn.bufloaded(abs) == 1) then
@@ -228,24 +177,6 @@ function M.attach(deps)
       end,
       snapshot = buffers.snapshot,
     }
-  end
-
-  ---Where a comment key pressed now in `tab` acts (lookout.ReviewPane.place): the head or base window it
-  ---was pressed in, else (the panel) the pane's head window.
-  ---@param tab integer
-  ---@return lookout.PanePlace?
-  local function place(tab)
-    local s = tabs[tab] and tabs[tab].shown
-    if not (s and vim.api.nvim_tabpage_is_valid(tab)) then
-      return nil
-    end
-    local win = vim.api.nvim_tabpage_get_win(tab)
-    local buf = vim.api.nvim_win_get_buf(win)
-    local side = buf == s.bufs.base and "LEFT" or "RIGHT"
-    if buf ~= s.bufs.head and buf ~= s.bufs.base then
-      win = window_of(tab, s.bufs.head)
-    end
-    return win and { path = s.file.path, base = s.file.base, side = side, win = win, line = vim.api.nvim_win_get_cursor(win)[1] }
   end
 
   ---One Session's parts (deps.reviews.provide's build): its repository is chosen by then.
@@ -327,7 +258,7 @@ function M.attach(deps)
       config = cfg,
     })
     review:on_open(function(h)
-      tabs[h.tab] = { review = review }
+      tabs[h.tab] = review
       if replaced then
         review:close(h.tab)
         return say_closed(1)
@@ -354,7 +285,9 @@ function M.attach(deps)
         jump_sign = function(tab, dir, count)
           pane:jump_sign(tab, dir, count)
         end,
-        place = place,
+        place = function(tab)
+          return pane:place(tab)
+        end,
         line_map = function(tab)
           return pane:line_map(tab)
         end,
@@ -383,9 +316,9 @@ function M.attach(deps)
     desc = "lookout: end the review of a closed review tab",
     callback = function()
       for _, tab in ipairs(vim.tbl_keys(tabs)) do
-        local t = tabs[tab] -- a close earlier in this loop leaves the others' records
-        if t and not tab_view.is_open(tab) then
-          t.review:close(tab) -- its close_tab drops the record
+        local review = tabs[tab] -- a close earlier in this loop leaves the others' records
+        if review and not tab_view.is_open(tab) then
+          review:close(tab) -- its close_tab drops the record
         end
       end
     end,
@@ -408,8 +341,8 @@ function M.attach(deps)
   end)
 
   deps.fill("focus_gained", "review_reload", function()
-    for tab, t in pairs(tabs) do
-      t.review:reload_state(tab)
+    for tab, review in pairs(tabs) do
+      review:reload_state(tab)
     end
   end)
 
@@ -423,19 +356,18 @@ function M.attach(deps)
 
   deps.review_command("worktree", function(_, session, ports)
     local tab = vim.api.nvim_get_current_tabpage()
-    local t = tabs[tab]
-    local review = t and t.review or review_of(session, ports)
+    local review = tabs[tab] or review_of(session, ports)
     review:worktree(tab) -- Review says so when the tab reviews no open PR
   end)
 
   deps.review_command("close", function()
     local tab = vim.api.nvim_get_current_tabpage()
-    local t = tabs[tab]
-    if not t then
+    local review = tabs[tab]
+    if not review then
       deps.notify("lookout: :Review close closes a review tab, and this tab holds no review", vim.log.levels.WARN)
       return
     end
-    t.review:close(tab)
+    review:close(tab)
   end)
 
   deps.on_replace({
@@ -449,7 +381,7 @@ function M.attach(deps)
       local open = vim.tbl_keys(tabs)
       for _, tab in ipairs(open) do
         async.surfacing(function()
-          tabs[tab].review:close(tab)
+          tabs[tab]:close(tab)
         end)
       end
       if #open > 0 then
@@ -460,8 +392,8 @@ function M.attach(deps)
 
   deps.status("review", function()
     local tab = vim.api.nvim_get_current_tabpage()
-    local t = tabs[tab]
-    return t and t.review:status(tab) or ""
+    local review = tabs[tab]
+    return review and review:status(tab) or ""
   end)
 
   deps.kept_checkouts(function(session)

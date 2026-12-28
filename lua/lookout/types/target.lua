@@ -334,6 +334,11 @@
 ---@field catch_up lookout.CatchUpFn   History's, injected (AD-1, Phase 7)
 ---@field config lookout.Config
 
+---A target, and what keeps its objects: `release` lets go of the pin its resolution took, if it took one.
+---@class lookout.ResolvedTarget
+---@field target lookout.ReviewTarget
+---@field release lookout.Lease
+
 ---Resolves a request to its target and draws nothing (AD-25). PR requests: gh.pr, of_detail,
 ---objects:fetch_pr, objects:pin (merged and closed: objects:drop_reviewed); an unknown PR answers
 ---pr_not_found. Commits: a `short` RevArg through git.resolve_rev. Catch-ups through catch_up. Branches:
@@ -341,7 +346,7 @@
 ---working-tree root from git.facts, then core/target.lua's choose_default over session.default_branch()
 ---and session.open_prs(); an unborn branch answers local_failed{ op = "review.default" } naming it.
 ---@class lookout.Targets
----@field resolve fun(self: lookout.Targets, request: lookout.TargetRequest, cb: lookout.Callback<lookout.ReviewTarget>)
+---@field resolve fun(self: lookout.Targets, request: lookout.TargetRequest, cb: lookout.Callback<lookout.ResolvedTarget>)
 
 -- Module signatures ---------------------------------------------------------------------------------------------
 
@@ -355,6 +360,7 @@
 ---@field choose_default fun(head: lookout.HeadState, default_branch: string, open_prs: lookout.PrSummary[]): lookout.DefaultTarget
 ---@field of_detail fun(d: lookout.PrDetail, mode: lookout.PrMode?): lookout.PrTarget             -- the variant follows d.state; mode is used for an open PR only (nil: snapshot)
 ---@field side_commits fun(t: lookout.ReviewTarget): lookout.TargetSides
+---@field tip fun(t: lookout.ReviewTarget): lookout.Sha
 ---@field pick_list fun(index: lookout.PrIndex, viewer: string): lookout.PickList
 ---@field hidden_line fun(count: lookout.OpenPrCount): string?                                    -- the one renderer of `showing <shown> of <total_open> open PRs`, nil unless total_open > shown; the pick header and health.lua (FR-155) both show it
 

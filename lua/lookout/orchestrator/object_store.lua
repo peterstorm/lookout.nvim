@@ -31,8 +31,9 @@
 -- Recorded OIDs: each PR's head and the base fetched with it, replaced whole by every record (fetch_pr,
 -- sync_heads), so a head-only record leaves no base of an older head behind.
 --
--- Retention: `pin(need)` and `unpin(need)` count holds on a need's PR and on each of its distinct OIDs
--- (two tabs of one PR hold it twice; a need naming an OID twice holds it once), in `ports.shared.retained`: a tab
+-- Retention: `pin(need)` takes a hold on a need's PR and on each of its distinct OIDs (a need naming an OID twice
+-- holds it once) and answers its lease, which lets go of that hold and no other. Two tabs of one PR hold it twice.
+-- The holds are counted in `ports.shared.retained`: a tab
 -- opened from another worktree holds the same refs; `prune(index)` CAS-deletes
 -- the pr and base refs of PRs neither in the index nor held, the commit refs of OIDs not held, and the
 -- reviewed refs of PRs a complete index proves closed, and forgets the recorded OIDs of PRs neither in the
@@ -55,10 +56,11 @@
 -- Every operation that answers a caller, and each git fetch of the queue, is an effect flow: no tab starts it,
 -- it draws nothing, and staleness is the awaiting view flow's (tests/matrix/stale_work_spec.lua). A defect in
 -- one answers its caller local_failed{op = "objects.<op>"} (op: fetch_pr, sync_heads, read, prune,
--- drop_reviewed, fetch), is logged and surfaces (async.answering). A git fetch that raises releases the queue and
+-- drop_reviewed, fetch), is logged and surfaces (async.effect). A git fetch that raises releases the queue and
 -- answers every request that joined it, and a request's callback that raises keeps no other from its answer.
 
 local async = require("lookout.async")
+local index_machine = require("lookout.core.index_machine")
 local refs_core = require("lookout.core.refs")
 local result = require("lookout.core.result")
 
@@ -210,24 +212,31 @@ local function why_unfetched(e)
 end
 
 ---Whether PR n's pr and base refs and recorded OIDs stay: it is in the index or held.
----@param open table<integer, true>
+---@param open table<integer, lookout.Sha>
 ---@param retained lookout.Retained
 ---@param refs lookout.PrRefs
 ---@param n integer
 ---@return boolean
 local function kept(open, retained, refs, n)
-  return open[n] == true or retained.prs[refs.pr(n)] ~= nil
+  return open[n] ~= nil or retained.prs[refs.pr(n)] ~= nil
 end
 
----The open PRs of an index, as a set.
----@param index lookout.PrIndex
----@return table<integer, true>
-local function open_prs(index)
-  local open = {}
-  for _, pr in ipairs(index.prs) do
-    open[pr.number] = true
+---Takes one more hold on each of `keys`.
+---@param holds table<string, integer>
+---@param keys string[]
+local function take_hold(holds, keys)
+  for _, key in ipairs(keys) do
+    holds[key] = (holds[key] or 0) + 1
   end
-  return open
+end
+
+---Lets go of one hold on each of `keys`.
+---@param holds table<string, integer>
+---@param keys string[]
+local function let_go(holds, keys)
+  for _, key in ipairs(keys) do
+    holds[key] = holds[key] > 1 and holds[key] - 1 or nil
+  end
 end
 
 ---Whether prune deletes `ref` (AD-14): a pr or base ref of a PR not kept, a commit ref of an OID not held,
@@ -235,7 +244,7 @@ end
 ---repository's PR refs included.
 ---@param ref string
 ---@param refs lookout.PrRefs                the index's repository's
----@param open table<integer, true>  the index's PRs
+---@param open table<integer, lookout.Sha>  the index's PRs' heads
 ---@param complete boolean           the index lists every open PR
 ---@param retained lookout.Retained
 ---@return boolean
@@ -340,9 +349,11 @@ local function fetch_queue(git, turns, source, log)
     asked = false
     local job = table.remove(waiting, next_job(waiting))
     running = job
-    local returned = false -- whether git answered; if not, the fetch raised and `r` is that defect
-    local answer, on_error = async.answering(function(r)
-      local fetched = returned and r or shown(r.error)
+    async.effect("objects.fetch", function()
+      return async.await(function(fetched)
+        git.fetch(source, job.specs, fetched)
+      end)
+    end, function(fetched)
       running = nil
       for ended in pairs(watched) do
         ended[job.key] = fetched
@@ -350,14 +361,7 @@ local function fetch_queue(git, turns, source, log)
       done()
       launch() -- before the answers, so a request an answer makes waits its turn behind queued ones
       answer_each(job.cbs, fetched)
-    end, "objects.fetch", log)
-    async.effect(function()
-      local r = async.await(function(fetched)
-        git.fetch(source, job.specs, fetched)
-      end)
-      returned = true
-      answer(r)
-    end, on_error)
+    end, { log = log, defect = shown })
   end
 
   function launch()
@@ -413,7 +417,7 @@ end
 ---@return lookout.ObjectStore
 function M.new(facts, ports)
   local git, background = ports.git, ports.background
-  ---Wrapped: the LogPort is a callable table, and async.answering takes a function.
+  ---Wrapped: the LogPort is a callable table, and async.effect takes a function.
   ---@param line string
   local function log(line)
     ports.log(line)
@@ -426,22 +430,22 @@ function M.new(facts, ports)
 
   ---For work no user action waits on: logs every failure of `results` and passes it to background, then
   ---answers the first as shown, or ok when none failed.
-  ---@param cb fun(r: lookout.Result<nil> | lookout.ShownErr)
   ---@param results lookout.Result[]
-  local function answer_noticed(cb, results)
+  ---@return lookout.Result<nil> | lookout.ShownErr
+  local function noticed(results)
     local failed = failures(results)
     for _, r in ipairs(failed) do
       log(result.describe(r.error))
       background(r.error)
     end
-    cb(failed[1] and shown(failed[1].error) or result.ok(nil))
+    return failed[1] and shown(failed[1].error) or result.ok(nil)
   end
 
   ---For work whose caller shows what failed: logs every failure of `results` not shown yet, then answers the
   ---first of those, else the first one shown, or ok when none failed.
-  ---@param cb fun(r: lookout.Result<nil> | lookout.ShownErr)
   ---@param results (lookout.Result | lookout.ShownErr)[]
-  local function answer_logged(cb, results)
+  ---@return lookout.Result<nil> | lookout.ShownErr
+  local function logged(results)
     local failed = failures(results)
     local unshown = vim.tbl_filter(function(r)
       return not r.shown
@@ -449,7 +453,7 @@ function M.new(facts, ports)
     for _, r in ipairs(unshown) do
       log(result.describe(r.error))
     end
-    cb(unshown[1] or failed[1] or result.ok(nil))
+    return unshown[1] or failed[1] or result.ok(nil)
   end
 
   function objects:fetch_pr(pr, oids, cb)
@@ -458,8 +462,7 @@ function M.new(facts, ports)
     if oids.base then
       wanted[2] = { oid = oids.base, ref = refs.base(pr) }
     end
-    local answer, on_error = async.answering(cb, "objects.fetch_pr", log)
-    async.effect(function()
+    async.effect("objects.fetch_pr", function()
       local values = async.all(vim.tbl_map(function(s)
         return function(done)
           git.read_ref(s.ref, done)
@@ -467,7 +470,7 @@ function M.new(facts, ports)
       end, wanted))
       local failed = failures(values)[1]
       if failed then
-        return answer(failed)
+        return failed
       end
       local current = {}
       for i, s in ipairs(wanted) do
@@ -475,13 +478,13 @@ function M.new(facts, ports)
       end
       local specs = not_at_oid(wanted, current)
       if #specs == 0 then
-        return answer(result.ok(nil))
+        return result.ok(nil)
       end
       local fetched = async.await(function(done)
         queue.fetch(specs, "user", done)
       end)
-      answer(fetched.ok and fetched or result.err(fetched.error)) -- a user action's: never marked shown
-    end, on_error)
+      return fetched.ok and fetched or result.err(fetched.error) -- a user action's: never marked shown
+    end, cb, { log = log })
   end
 
   function objects:sync_heads(changed, cb)
@@ -491,13 +494,12 @@ function M.new(facts, ports)
     for _, c in ipairs(changed) do
       recorded[c.pr] = { head = c.head }
     end
-    local answer, on_error = async.answering(cb, "objects.sync_heads", log)
-    async.effect(function()
+    async.effect("objects.sync_heads", function()
       local listed = async.await(function(done)
         git.list_refs(refs.pr_prefix, done)
       end)
       if not listed.ok then
-        return answer_logged(answer, { listed })
+        return logged({ listed })
       end
       local current = {}
       for _, e in ipairs(listed.value) do
@@ -507,28 +509,27 @@ function M.new(facts, ports)
         return { oid = c.head, ref = refs.pr(c.pr) }
       end, changed)
       local batches = slices(not_at_oid(heads, current), BATCH)
-      answer_logged(answer, async.all(vim.tbl_map(function(batch)
+      return logged(async.all(vim.tbl_map(function(batch)
         return function(done)
           queue.fetch(batch, "background", done)
         end
       end, batches)))
-    end, on_error)
+    end, cb, { log = log })
   end
 
   function objects:read_objects(need, read, cb)
     local pr = need_parts(need)
-    local answer, on_error = async.answering(cb, "objects.read", log)
     ---Logged and answered: whoever asked shows it, with why the refetch failed if it did.
     local function missing(e, refetch)
       local failure = { kind = "object_missing", sha = e.sha, pr = pr or e.pr, cause = refetch and why_unfetched(refetch.error) }
       log(result.describe(failure))
-      answer(result.err(failure))
+      return result.err(failure)
     end
-    async.effect(function()
+    async.effect("objects.read", function()
       local ended = queue.watch() -- before the read starts
       local first = async.await(read)
       if not is_miss(first) then
-        return answer(first)
+        return first
       end
       local specs = refetch_specs(need, recorded, refs)
       if #specs == 0 then
@@ -549,8 +550,8 @@ function M.new(facts, ports)
       if is_miss(second) then
         return missing(second.error, not fetched.ok and fetched or nil)
       end
-      answer(second)
-    end, on_error)
+      return second
+    end, cb, { log = log })
   end
 
   function objects:reads(need)
@@ -574,35 +575,17 @@ function M.new(facts, ports)
 
   function objects:pin(need)
     local pr, oids = need_parts(need)
-    if pr then
-      local held = refs.pr(pr)
-      retained.prs[held] = (retained.prs[held] or 0) + 1
-    end
-    for _, oid in ipairs(oids) do
-      retained.oids[oid] = (retained.oids[oid] or 0) + 1
-    end
-  end
-
-  ---Raises, releasing nothing, when any part of the need (its PR or one of its OIDs) is not held: an unpin
-  ---without its pin is the caller's defect.
-  function objects:unpin(need)
-    local pr, oids = need_parts(need)
-    if pr and not objects:pinned(pr) then
-      error(("object_store: unpin of PR #%d, which is not pinned"):format(pr), 2)
-    end
-    for _, oid in ipairs(oids) do
-      if not retained.oids[oid] then
-        error(("object_store: unpin of %s, which is not pinned"):format(oid), 2)
+    local prs = pr and { refs.pr(pr) } or {}
+    take_hold(retained.prs, prs)
+    take_hold(retained.oids, oids)
+    local released = false
+    return function()
+      if released then
+        return
       end
-    end
-    local function release(holds, key)
-      holds[key] = holds[key] > 1 and holds[key] - 1 or nil
-    end
-    if pr then
-      release(retained.prs, refs.pr(pr))
-    end
-    for _, oid in ipairs(oids) do
-      release(retained.oids, oid)
+      released = true
+      let_go(retained.prs, prs)
+      let_go(retained.oids, oids)
     end
   end
 
@@ -611,19 +594,18 @@ function M.new(facts, ports)
   end
 
   function objects:prune(index, cb)
-    local open, complete = open_prs(index), index.total_open == index.shown
+    local open, complete = index_machine.open_heads(index), index.total_open == index.shown
     for n in pairs(recorded) do
       if not kept(open, retained, refs, n) then
         recorded[n] = nil
       end
     end
-    local answer, on_error = async.answering(cb, "objects.prune", log)
-    async.effect(function()
+    async.effect("objects.prune", function()
       local listed = async.await(function(done)
-        git.list_refs("refs/lookout/", done)
+        git.list_refs(refs_core.ROOT, done)
       end)
       if not listed.ok then
-        return answer_noticed(answer, { listed })
+        return noticed({ listed })
       end
       local deleted = {}
       for _, e in ipairs(listed.value) do
@@ -633,26 +615,25 @@ function M.new(facts, ports)
           end)
         end
       end
-      answer_noticed(answer, deleted)
-    end, on_error)
+      return noticed(deleted)
+    end, cb, { log = log })
   end
 
   function objects:drop_reviewed(n, cb)
     local ref = refs.reviewed(n)
-    local answer, on_error = async.answering(cb, "objects.drop_reviewed", log)
-    async.effect(function()
+    async.effect("objects.drop_reviewed", function()
       local current = async.await(function(done)
         git.read_ref(ref, done)
       end)
       if not current.ok then
-        return answer_noticed(answer, { current })
+        return noticed({ current })
       elseif current.value == nil then
-        return answer(result.ok(nil))
+        return result.ok(nil)
       end
-      answer_noticed(answer, { async.await(function(done)
+      return noticed({ async.await(function(done)
         git.delete_ref(ref, current.value, done)
       end) })
-    end, on_error)
+    end, cb, { log = log })
   end
 
   return objects

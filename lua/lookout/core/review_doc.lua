@@ -174,15 +174,35 @@ function M.apply(doc, changes, stamp)
   return out
 end
 
----The live submission record, if any (store_parse refuses a file holding two).
----@return lookout.SubmissionRecord?
-local function live_record(doc)
-  for _, item in pairs(doc.submissions) do
-    if not item.deleted then
-      return item.value
+---A section's live values, by id.
+---@param section table<string, lookout.StoredItem>
+---@return any[]
+function M.live(section)
+  local ids = vim.tbl_keys(section)
+  table.sort(ids)
+  local out = {}
+  for _, id in ipairs(ids) do
+    if not section[id].deleted then
+      out[#out + 1] = section[id].value
     end
   end
-  return nil
+  return out
+end
+
+---The live value a section holds under `id`, or nil.
+---@param section table<string, lookout.StoredItem>
+---@param id string
+---@return any?
+function M.live_value(section, id)
+  local item = section[id]
+  return item and not item.deleted and item.value or nil
+end
+
+---The live submission record, if any (store_parse refuses a file holding two).
+---@param doc lookout.ReviewDoc
+---@return lookout.SubmissionRecord?
+function M.live_record(doc)
+  return M.live(doc.submissions)[1]
 end
 
 ---The compare-and-swap before a submission (AD-5). `new` wins only when no record is live, `replace`
@@ -194,7 +214,7 @@ end
 ---@return lookout.ClaimOutcome
 function M.claim(doc, claim, stamp)
   local rev = edit_rev(stamp)
-  local live = live_record(doc)
+  local live = M.live_record(doc)
   if claim.kind == "new" then
     if live then
       return { kind = "record_exists", existing = live, doc = doc }

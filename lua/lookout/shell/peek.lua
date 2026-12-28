@@ -17,6 +17,7 @@
 -- Closing returns the cursor to the window the float was opened from. An uncommitted line maps neither
 -- yank nor open: it has no review and no URL.
 
+local actor = require("lookout.core.actor")
 local config = require("lookout.core.config")
 local safe_buf = require("lookout.shell.safe_buf")
 local text = require("lookout.core.text")
@@ -55,12 +56,6 @@ end
 ---@return string
 local function short(sha)
   return sha:sub(1, 7)
-end
-
----@param actor lookout.Actor
----@return string
-local function who(actor)
-  return actor.kind == "user" and actor.login or "unknown"
 end
 
 ---The index `by` steps from `index` among `count`, wrapping at both ends.
@@ -115,7 +110,7 @@ local function blame_card(answer, repo)
     local pr = answer.pr
     return blame_shape(
       one_line(("#%d %s"):format(pr.number, pr.title)),
-      { ("by %s · %s"):format(who(pr.author), state_text(pr.state, pr.base_ref)), "commit " .. short(answer.commit) },
+      { ("by %s · %s"):format(actor.name(pr.author), state_text(pr.state, pr.base_ref)), "commit " .. short(answer.commit) },
       { kind = "review", request = { kind = "pr", number = pr.number }, url = urls.pr(repo, pr.number) }
     )
   elseif answer.kind == "commit" then

@@ -1,4 +1,4 @@
--- core/refs: the names of the refs lookout keeps for pull requests and commits (AD-14). Pure.
+-- core/refs: the name of every ref lookout keeps (AD-14), and what the name tells. Pure.
 --
 --   refs/lookout/pr/<repo>/<n>        the PR's head as fetched
 --   refs/lookout/base/<repo>/<n>      the base fetched with it
@@ -6,17 +6,24 @@
 --   refs/lookout/checkout/<repo>/<n>  the last head of the PR its private checkout was seen at (FR-106)
 --   refs/lookout/rescued/<repo>/<n>   the user's commits of a private checkout that is being made again (FR-106)
 --   refs/lookout/commit/<oid>         one object fetched by id
+--   refs/lookout/last-look/<branch>   where the last catch-up of a branch ended (FR-062): a branch is the clone's own
 --
 -- A PR number names a PR only within its GitHub repository, and the worktrees of one clone, which share its
 -- refs, may each choose another repository (`repos`, ADR-0032). So a PR's refs carry the repository, and
 -- `parse` answers nothing for another repository's: whoever prunes leaves them alone. A commit is the same
--- object in all of them. refs/lookout/last-look/<branch> is core/history's: a branch is the clone's own.
+-- object in all of them.
 
+local path = require("lookout.core.path")
 local repo_core = require("lookout.core.repo")
 
 local M = {}
 
-local ROOT = "refs/lookout/"
+---What every ref of lookout starts with.
+M.ROOT = path.REF_ROOT
+local ROOT = M.ROOT
+
+---What every commit ref starts with; its commit's oid is the rest.
+M.COMMITS = ROOT .. "commit/"
 
 ---What every rescued ref starts with. Such a ref is a stopgap: a commit only it holds is on no ref of the user's.
 M.RESCUED = ROOT .. "rescued/"
@@ -39,14 +46,29 @@ local FAMILIES = { pr = true, base = true, reviewed = true, checkout = true, res
 ---@param oid lookout.Sha
 ---@return string
 function M.commit(oid)
-  return ROOT .. "commit/" .. oid
+  return M.COMMITS .. oid
 end
 
 ---The oid a commit ref is named by, or nil for any other ref.
 ---@param ref string
 ---@return lookout.Sha?
 function M.commit_oid(ref)
-  return ref:match("^" .. ROOT .. "commit/(%x+)$")
+  return ref:match("^" .. M.COMMITS .. "(%x+)$")
+end
+
+---@param branch string  a branch name, as git answers it
+---@return string
+function M.last_look(branch)
+  assert(type(branch) == "string" and branch ~= "", "last_look needs a branch name")
+  return ROOT .. "last-look/" .. branch
+end
+
+---Whether a force-push moves what `ref` names, a PR's head or base: a fetch must then force it.
+---@param ref string
+---@return boolean
+function M.is_movable(ref)
+  local family = ref:match("^" .. ROOT .. "(%l+)/")
+  return family == "pr" or family == "base"
 end
 
 ---@param repo lookout.GitHubRepo

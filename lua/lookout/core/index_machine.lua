@@ -4,7 +4,8 @@
 -- including a quiet `fail` and a loud `switch_off` (AD-27); an illegal step whose event carries no error,
 -- or one outside the closed set, names that cause, so the Session's raise of it says what was wrong.
 -- failure_event(e, at) is the event a failure drives. decide(state, reason, now, ttl_s) says whether a
--- refresh trigger may call gh; good_index(state) is the index a fresh or stale state holds;
+-- refresh trigger may call gh; good_index(state) is the index a fresh or stale state holds,
+-- open_heads(index) the PRs an index holds open, each with its head;
 -- age_minutes(state, now) feeds the statusline's `stale Nm`.
 -- Time arrives as a parameter (INV-1). Types: lookout.IndexState, lookout.IndexEvent and
 -- lookout.RefreshDecision in types/overlay.lua.
@@ -129,6 +130,17 @@ end
 ---@return lookout.PrIndex?
 function M.good_index(s)
   return (s.kind == "fresh" or s.kind == "stale") and s.index or nil
+end
+
+---The PRs an index holds open, by number, each with its head.
+---@param index lookout.PrIndex
+---@return table<integer, lookout.Sha>
+function M.open_heads(index)
+  local heads = {}
+  for _, pr in ipairs(index.prs) do
+    heads[pr.number] = pr.head_oid
+  end
+  return heads
 end
 
 ---Whole minutes since the last good index, for the statusline's `stale Nm`; nil unless stale.

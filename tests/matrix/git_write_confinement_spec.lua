@@ -722,7 +722,10 @@ describe("sibling: orchestrator/checkouts.lua", function()
     value_of(w.j.step("objects:fetch_pr(1)", function(cb)
       w.objects:fetch_pr(1, { head = h1, base = w.base }, cb)
     end), "fetch_pr")
-    local closed = { kind = "fresh", index = { prs = {}, total_open = 0, shown = 0 }, at = 1, tried_at = 1 }
+    local function fresh(prs)
+      return { kind = "fresh", index = { prs = prs, total_open = #prs, shown = #prs }, at = 1, tried_at = 1 }
+    end
+    local state = fresh({ { number = 1, head_oid = h1 } })
     local session = {}
     function session:facts()
       return w.facts
@@ -731,7 +734,7 @@ describe("sibling: orchestrator/checkouts.lua", function()
       return w.objects
     end
     function session:index_state()
-      return closed
+      return state
     end
     local checkouts = require("lookout.orchestrator.checkouts").new(session, {
       git = local_ports(w).git,
@@ -763,14 +766,15 @@ describe("sibling: orchestrator/checkouts.lua", function()
     eq({}, ops, "an existing checkout is answered as it stands")
 
     ops = step("cleanup_closed while #1 is open", function(cb)
-      checkouts:cleanup_closed({ [1] = true }, cb)
+      checkouts:cleanup_closed(cb)
     end)
     eq({}, ops, "an open PR's checkout is kept")
     local fd = assert(io.open(root .. "/a.lua", "ab"))
     fd:write("-- an unfinished fix\n")
     fd:close()
+    state = fresh({})
     ops = step("cleanup_closed with #1 closed and its checkout dirty", function(cb)
-      checkouts:cleanup_closed({}, cb)
+      checkouts:cleanup_closed(cb)
     end)
     eq({}, ops, "a dirty checkout is kept")
     eq({ { kind = "uncommitted", dir = root } }, checkouts:kept())

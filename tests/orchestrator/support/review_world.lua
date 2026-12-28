@@ -208,10 +208,11 @@ local function fake_targets(objects)
   function t:resolve(request, cb)
     t.requests[#t.requests + 1] = request
     local a = t.answers[#t.requests] or t.answers.default
-    if a.ok and a.value.pr then
-      objects:pin(need.pr(a.value.pr.number))
+    if not a.ok then
+      return cb(a)
     end
-    cb(a)
+    local pr = a.value.pr
+    cb(ok({ target = a.value, release = pr and objects:pin(need.pr(pr.number)) or function() end }))
   end
   return t
 end

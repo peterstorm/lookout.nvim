@@ -1,6 +1,6 @@
 -- core/inline: a head file drawn over itself (FR-033, AS-025). Pure: base and head lines in, an
 -- InlineRender out: deleted base lines as virtual lines, added head lines, changed words, folds of
--- unchanged runs beyond 3 context lines, and the hunk starts ]c / [c visit.
+-- unchanged runs beyond 3 context lines, and the hunk starts ]c / [c visit; its hunks and folds in the base's lines.
 
 local function R(first, last)
   return { first = first, last = last }
@@ -525,6 +525,97 @@ describe("inline.line_in: where a line of one version is in another", function()
         eq(m.line_in(case.from, case.to, line), now)
         truthy(last <= now and now <= math.max(1, #case.to), ("line %d is at %d, after %d"):format(line, now, last))
         last = now
+      end
+    end)
+  end)
+end)
+
+-- The base's side of a render ----------------------------------------------------------------------------------
+
+local inline = require("lookout.core.inline")
+
+---Each change's base side, found by walking head and base together through the render: a deletion's
+---first deleted base line, an insertion's following base line (#base + 1 past the end).
+---@param head string[]
+---@param r lookout.InlineRender
+---@return integer[] sides
+---@return integer walked   the base lines the walk passed, #base when the render is whole
+local function base_sides(head, r)
+  local virt_above, added = {}, {}
+  for _, v in ipairs(r.virt_lines) do
+    virt_above[v.above] = v.lines
+  end
+  for _, n in ipairs(r.added) do
+    added[n] = true
+  end
+  local sides, walked = {}, 0
+  for i = 1, #head + 1 do
+    local deleted = virt_above[i]
+    if deleted then
+      sides[#sides + 1] = walked + 1
+      walked = walked + #deleted
+    end
+    if added[i] and not deleted and not added[i - 1] then
+      sides[#sides + 1] = walked + 1
+    elseif i <= #head and not added[i] then
+      walked = walked + 1
+    end
+  end
+  return sides, walked
+end
+
+describe("inline.base_hunks", function()
+  it("clamps an insertion ending the file to the base's last line", function()
+    local base, head = { "a", "b", "c" }, { "a", "b", "c", "d" }
+    eq({ 3 }, inline.base_hunks(inline.render(base, head), #base))
+  end)
+
+  it("gives two hunks with one base side a single stop", function()
+    -- X goes in above c (base side: c, line 3); Y ends the file (base side past the end, clamped to 3)
+    local base, head = { "a", "b", "c" }, { "a", "b", "X", "c", "Y" }
+    local r = inline.render(base, head)
+    eq({ 3, 5 }, r.hunks, "two hunks in the head")
+    eq({ 3 }, inline.base_hunks(r, #base))
+  end)
+
+  it("stops on line 1 of an empty base", function()
+    eq({ 1 }, inline.base_hunks(inline.render({}, { "x", "y" }), 0))
+  end)
+
+  it("answers no stop for an unchanged file", function()
+    eq({}, inline.base_hunks(inline.render({ "a", "b" }, { "a", "b" }), 2))
+  end)
+
+  it("stops once on each change's base side, strictly ascending, never past the base", function()
+    property(random_case, function(case)
+      local r = inline.render(case.base, case.head)
+      local sides, walked = base_sides(case.head, r)
+      eq(#case.base, walked, "the walk passed every base line")
+      local last = math.max(1, #case.base)
+      local stops = inline.base_hunks(r, #case.base)
+      local want = {}
+      for _, side in ipairs(sides) do
+        want[math.min(side, last)] = true
+      end
+      local got = {}
+      for i, line in ipairs(stops) do
+        truthy(1 <= line and line <= last, ("stop %d outside the base's 1..%d"):format(line, last))
+        truthy(i == 1 or stops[i - 1] < line, "stops not strictly ascending: " .. vim.inspect(stops))
+        got[line] = true
+      end
+      eq(want, got, "one stop per base side")
+    end)
+  end)
+end)
+
+describe("inline.base_folds", function()
+  it("property: each fold holds the same code in the base as in the head, in order", function()
+    property(random_case, function(case)
+      local r = inline.render(case.base, case.head)
+      local folds = inline.base_folds(r)
+      eq(#r.folds, #folds)
+      for i, f in ipairs(r.folds) do
+        eq(vim.list_slice(case.head, f.first, f.last), vim.list_slice(case.base, folds[i].first, folds[i].last), "fold " .. i)
       end
     end)
   end)

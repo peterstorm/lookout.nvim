@@ -76,4 +76,30 @@ describe("support.system", function()
     local r = system.run({ "sh", "-c", "exit 0" }, { stdin = string.rep("x", 1024 * 1024) }):wait(5000)
     eq(0, r.code)
   end)
+
+  it("takes a stdin write refused because the process is gone for no failure, and raises on any other", function()
+    local patch = require("support.patch")
+    local probe = assert(vim.uv.new_pipe(false))
+    local methods = debug.getmetatable(probe).__index
+    probe:close()
+    local real = methods.write
+    ---What `wait` answers or raises when the write of stdin is reported to have failed with `e`.
+    local function refused(e)
+      return pcall(patch.with_patched, patch.field(methods, "write", function(pipe, data, cb)
+        return real(pipe, data, function()
+          cb(e)
+        end)
+      end), function()
+        return system.run({ "sh", "-c", "printf whole; exit 3" }):wait(5000)
+      end)
+    end
+    for _, gone in ipairs({ "EPIPE", "ENOTCONN" }) do -- Linux's name for it, and one macOS gives too
+      local ok, r = refused(gone)
+      eq(true, ok, gone .. ": " .. tostring(r))
+      eq({ 3, "whole" }, { r.code, r.stdout }, gone)
+    end
+    local ok, e = refused("EIO")
+    eq(false, ok, "wait raised")
+    truthy(tostring(e):find("support.system: sh: stdin write failed: EIO", 1, true), tostring(e))
+  end)
 end)
