@@ -63,7 +63,6 @@
 2 undefined-field lookout/core/store_parse.lua
 19 undefined-field lookout/health.lua
 1 undefined-field lookout/init.lua
-1 undefined-field lookout/orchestrator/comments.lua
 4 undefined-field lookout/orchestrator/history.lua
 3 undefined-field lookout/orchestrator/object_store.lua
 7 undefined-field lookout/orchestrator/review.lua

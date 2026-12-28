@@ -6,8 +6,8 @@
 --
 -- Rules:
 --   orchestrators  ADR-0001 "Module graph": an orchestrator requires only lookout.core.*, lookout.types,
---                  lookout.async and the orchestrator edges session → object_store and review → its own parts
---                  (ADR-0035), which require no orchestrator themselves. None requires lookout.shell.*, a wiring module or
+--                  lookout.async and the orchestrator edges session → object_store and review and comments → their
+--                  own parts (ADR-0035), which require no orchestrator themselves. None requires lookout.shell.*, a wiring module or
 --                  another orchestrator.
 --   shell          a shell adapter requires no orchestrator, wiring module, init.lua or health.lua: the
 --                  composition root (init.lua, the wiring modules) wires adapters to orchestrators, never
@@ -30,6 +30,10 @@ local source = require("architecture.source")
 
 local ORCHESTRATOR_EDGES = {
   ["lookout.orchestrator.session"] = { ["lookout.orchestrator.object_store"] = true },
+  ["lookout.orchestrator.comments"] = {
+    ["lookout.orchestrator.comments_reads"] = true,
+    ["lookout.orchestrator.comments_submission"] = true,
+  },
   ["lookout.orchestrator.review"] = {
     ["lookout.orchestrator.review_checkout"] = true,
     ["lookout.orchestrator.review_edits"] = true,
@@ -175,7 +179,7 @@ describe("dependency scan", function()
     flags(ORCH, 'local x = require("plenary.async")', "outside lookout.core")
   end)
 
-  it("allows only session → object_store and review → its own parts between orchestrators", function()
+  it("allows only session → object_store, and review and comments → their own parts between orchestrators", function()
     passes("lua/lookout/orchestrator/session.lua", 'local o = require("lookout.orchestrator.object_store")')
     passes("lua/lookout/orchestrator/review.lua", 'local l = require("lookout.orchestrator.review_loads")')
     flags("lua/lookout/orchestrator/review.lua", 'local b = require("lookout.orchestrator.branch_review")', "another orchestrator")
@@ -183,6 +187,8 @@ describe("dependency scan", function()
     flags("lua/lookout/orchestrator/comments.lua", 'local r = require("lookout.orchestrator.review_record")', "another orchestrator")
     flags("lua/lookout/orchestrator/review.lua", 'local o = require("lookout.orchestrator.object_store")', "another orchestrator")
     flags("lua/lookout/orchestrator/comments.lua", 'local b = require("lookout.orchestrator.branch_review")', "another orchestrator")
+    passes("lua/lookout/orchestrator/comments.lua", 'local s = require("lookout.orchestrator.comments_submission")')
+    flags("lua/lookout/orchestrator/review.lua", 'local r = require("lookout.orchestrator.comments_reads")', "another orchestrator")
     flags("lua/lookout/orchestrator/object_store.lua", 'local s = require("lookout.orchestrator.session")', "another orchestrator")
   end)
 

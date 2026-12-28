@@ -1,6 +1,6 @@
 -- Two owned rules about a LEFT draft in a PR's review, whatever view the tab shows (FR-024):
 --   1. Where it is POSTED (the lines GitHub can comment on, and a LEFT comment's file lines) is read from
---      the PR's merge base. Owner: lua/lookout/orchestrator/comments.lua (placeable_of, file_lines).
+--      the PR's merge base. Owner: lua/lookout/orchestrator/comments_reads.lua (placeable_of, file_lines).
 --   2. Where it is SHOWN is the base of the span the tab loaded, the whole target's: narrowing, widening
 --      and the interdiff change the view, never the panel's draft lines.
 -- Siblings: orchestrator/review.lua (the narrowed and interdiff views; a describe each) and
@@ -394,7 +394,8 @@ describe("a file the PR renamed", function()
 end)
 
 describe("catch-all", function()
-  local OWNER = "lua/lookout/orchestrator/comments.lua"
+  local OWNER = "lua/lookout/orchestrator/comments_reads.lua"
+  local CALLERS = { ["lua/lookout/orchestrator/comments.lua"] = true, ["lua/lookout/orchestrator/comments_submission.lua"] = true }
   local PLACEMENTS = "lookout.orchestrator.placements"
 
   ---`placeable_of` anywhere; `file_lines` called, defined as a function, or read as a member, called or not
@@ -418,7 +419,7 @@ describe("catch-all", function()
     local reached = source.reachable(graph, PLACEMENTS)
     return vim.tbl_filter(function(name)
       return reached[name] ~= nil
-    end, { "lookout.core.submit", "lookout.orchestrator.comments" })
+    end, { "lookout.core.submit", "lookout.orchestrator.comments", "lookout.orchestrator.comments_submission" })
   end
 
   it("recognises each way of defining or calling a positioning function, and not a parameter of that name", function()
@@ -446,12 +447,12 @@ describe("catch-all", function()
     end
   end)
 
-  it("FR-024: placeable_of and file_lines appear only in orchestrator/comments.lua", function()
+  it("FR-024: placeable_of and file_lines are comments_reads', and only Comments and its submission call them", function()
     local owned = table.concat(positions(scan.read(OWNER)), "\n")
     for _, name in ipairs({ "placeable_of", "file_lines" }) do
       truthy(owned:find(name, 1, true), OWNER .. " no longer holds " .. name)
     end
-    eq({}, scan.offenders(scan.shipped_lua(), { [OWNER] = true }, positions))
+    eq({}, scan.offenders(scan.shipped_lua(), vim.tbl_extend("error", { [OWNER] = true }, CALLERS), positions))
   end)
 
   it("recognises placements.lua reaching a submission module, directly or through another", function()

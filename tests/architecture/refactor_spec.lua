@@ -21,7 +21,7 @@
 -- its calls would escape the scan. v1's `comments.lua` probed with
 -- `transition(state, { kind = "replaced" }).ok` to learn where `unmatched` had gone; the unmatched step now
 -- names its next action, so no probe is needed.
--- The scan is not vacuous: comments.lua must still call both step functions and read a step's `.next`.
+-- The scan is not vacuous: comments_submission.lua must still call both step functions and read a step's `.next`.
 
 local source = require("architecture.source")
 
@@ -234,9 +234,9 @@ describe("SC-010: no trial transition of LC-1 in the orchestrator", function()
     eq({ { transition = 1, unmatched = 1 }, 1 }, { got.calls, got.next_reads })
   end)
 
-  it("every orchestrator file binds each LC-1 step it takes to a local, and comments.lua still takes both and reads next", function()
+  it("every orchestrator file binds each LC-1 step it takes to a local, and comments_submission.lua still takes both and reads next", function()
     local files = source.files("orchestrator")
-    truthy(vim.tbl_contains(files, "lua/lookout/orchestrator/comments.lua"), "the scan reads comments.lua")
+    truthy(vim.tbl_contains(files, "lua/lookout/orchestrator/comments_submission.lua"), "the scan reads comments_submission.lua")
     local offenders = {}
     for _, rel in ipairs(files) do
       for _, u in ipairs(lc1_steps(source.read(rel)).unbound) do
@@ -244,10 +244,10 @@ describe("SC-010: no trial transition of LC-1 in the orchestrator", function()
       end
     end
     eq({}, offenders)
-    local comments = lc1_steps(source.read("lua/lookout/orchestrator/comments.lua"))
-    truthy(comments.calls.transition >= 1, "comments.lua calls submit_machine.transition")
-    truthy(comments.calls.unmatched >= 1, "comments.lua calls submit_machine.unmatched")
-    truthy(comments.next_reads >= 1, "comments.lua reads a step's next")
+    local comments = lc1_steps(source.read("lua/lookout/orchestrator/comments_submission.lua"))
+    truthy(comments.calls.transition >= 1, "comments_submission.lua calls submit_machine.transition")
+    truthy(comments.calls.unmatched >= 1, "comments_submission.lua calls submit_machine.unmatched")
+    truthy(comments.next_reads >= 1, "comments_submission.lua reads a step's next")
   end)
 end)
 

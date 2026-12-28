@@ -43,6 +43,15 @@ local VIEW_MODULES = {
   "lua/lookout/orchestrator/placements.lua",
 }
 
+---Parts Review and Comments call in their own flows: they await and start none.
+local AWAITING_PARTS = {
+  "lua/lookout/orchestrator/review_reads.lua",
+  "lua/lookout/orchestrator/review_checkout.lua",
+  "lua/lookout/orchestrator/review_links.lua",
+  "lua/lookout/orchestrator/comments_reads.lua",
+  "lua/lookout/orchestrator/comments_submission.lua",
+}
+
 local EFFECT_MODULES = {
   "lua/lookout/orchestrator/session.lua",
   "lua/lookout/orchestrator/object_store.lua",
@@ -759,6 +768,16 @@ describe("flow kinds", function()
       proven(NO_HAND_CHECKS)
       local m = awaiting_module(rel)
       none(NO_HAND_CHECKS.problems(m), "async.view ends a stale flow at its await, so no flow checks its token after one")
+    end)
+  end
+
+  for _, rel in ipairs(AWAITING_PARTS) do
+    it(("FR-031: %s starts no flow, and checks no lookout.Token after an await"):format(vim.fs.basename(rel)), function()
+      proven(NO_HAND_CHECKS)
+      local m = parse(rel, scan.read(rel))
+      eq(0, #calls(m, "run") + #calls(m, "view") + #calls(m, "effect"), rel .. " starts a flow")
+      truthy(#calls(m, "await") + #calls(m, "all") > 0, rel .. " awaits nothing")
+      none(NO_HAND_CHECKS.problems(m), "the caller's async.view ends a stale flow at its await")
     end)
   end
 

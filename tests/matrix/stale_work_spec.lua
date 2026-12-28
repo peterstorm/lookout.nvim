@@ -71,7 +71,7 @@
 --                The overlay's path through setup's wiring (its BufEnter and BufLeave handlers) is
 --                AS-020's, in tests/acceptance/overlay_spec.lua.
 --   catch-all    no orchestrator whose flows are effect flows (session, object_store, hunk_cache, checkouts,
---                targets, reviewed), nor branch_review, review_reads or review_checkout, names view, safe_buf, nvim_buf_,
+--                targets, reviewed), nor branch_review, review_reads, review_checkout or comments_reads, names view, safe_buf, nvim_buf_,
 --                nvim_win_ or nvim_exec_autocmds, or requires a lookout.shell. module: none has a path to
 --                the screen.
 
@@ -83,7 +83,8 @@ local open = require("acceptance.support.overlay_world").open
 local ROOT = scan.ROOT
 
 ---The orchestrators with no path to the screen: the effect-flow ones, each handing its result to a caller
----that drops it when stale, and branch_review, review_reads and review_checkout, which start no flow.
+---that drops it when stale, and branch_review, review_reads, review_checkout and
+---comments_reads, which start no flow.
 local SCREENLESS = {
   ["session.lua"] = true,
   ["object_store.lua"] = true,
@@ -93,6 +94,7 @@ local SCREENLESS = {
   ["reviewed.lua"] = true,
   ["branch_review.lua"] = true,
   ["review_reads.lua"] = true,
+  ["comments_reads.lua"] = true,
   ["review_checkout.lua"] = true,
 }
 
@@ -232,7 +234,7 @@ describe("stale work", function()
     eq(1, resumed)
   end)
 
-  it("catch-all: no effect-flow orchestrator, nor a part of Review's that only reads, has a path to the screen", function()
+  it("catch-all: no effect-flow orchestrator, nor a part of Review's or Comments' that only reads, has a path to the screen", function()
     local failures = {}
     for _, path in ipairs(orchestrators()) do
       local name = vim.fs.basename(path)
