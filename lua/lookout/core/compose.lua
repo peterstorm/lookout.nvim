@@ -101,9 +101,7 @@ end
 ---@param req lookout.ComposeRequest  a comment or a suggestion
 ---@return string
 function M.unanchored(origin, req)
-  local r = req.range
-  local lines = r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
-  return ("lookout: lines %s of %s are not in %s, so a comment cannot be anchored there"):format(lines, req.path, file_name(origin))
+  return ("lookout: lines %s of %s are not in %s, so a comment cannot be anchored there"):format(text.range(req.range), req.path, file_name(origin))
 end
 
 return M

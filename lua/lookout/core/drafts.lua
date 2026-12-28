@@ -11,13 +11,6 @@ local M = {}
 
 M.CODE_MAX = 5
 
----`n` for one line, `first-last` for more.
----@param r lookout.LineRange
----@return string
-local function span(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
-end
-
 ---The lines a line draft covers, counted in its side's file at its commit.
 ---@param d lookout.LineDraft
 ---@return lookout.LineRange
@@ -160,7 +153,7 @@ function M.composer_model(d)
   end
   return {
     draft = d,
-    title = ("%s:%s (%s)"):format(d.path, span(range_of(d)), d.side),
+    title = ("%s:%s (%s)"):format(d.path, text.range(range_of(d)), d.side),
     code = vim.list_slice(d.snapshot, 1, M.CODE_MAX),
     lines = lines,
   }

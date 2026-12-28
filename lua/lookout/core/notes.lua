@@ -118,11 +118,9 @@ local function section(n)
   if n.kind == "file" then
     parts = { n.path }
   else
-    local r = n.range
-    local where = r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
     local code = table.concat(n.snapshot, "\n")
     local fence = text.fence_for(code)
-    parts = { n.path .. ":" .. where, fence, code, fence }
+    parts = { n.path .. ":" .. text.range(n.range), fence, code, fence }
   end
   if n.body ~= "" then
     parts[#parts + 1] = n.body

@@ -26,6 +26,7 @@
 local actor = require("lookout.core.actor")
 local inline = require("lookout.core.inline")
 local review_core = require("lookout.core.review")
+local text = require("lookout.core.text")
 local threads_core = require("lookout.core.threads")
 local time = require("lookout.core.time")
 
@@ -55,13 +56,6 @@ end
 ---@return string
 local function first_line(body)
   return body:match("^[^\r\n]*")
-end
-
----`n` for one line, `first-last` for more.
----@param r lookout.LineRange
----@return string
-local function span(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
 end
 
 -- Lines --------------------------------------------------------------------------------------------------------
@@ -437,11 +431,11 @@ local function item(subject, range, relocation)
   if not range then
     return it
   elseif relocation.kind == "outdated" then
-    it.at, it.place, it.snapshot = range.first, subject.path .. ":" .. span(range), subject.snapshot
+    it.at, it.place, it.snapshot = range.first, subject.path .. ":" .. text.range(range), subject.snapshot
   else
     local now = relocation.range
     it.at = now.first
-    it.place = subject.path .. ":" .. span(now) .. (relocation.kind == "drifted" and " ↷" or "")
+    it.place = subject.path .. ":" .. text.range(now) .. (relocation.kind == "drifted" and " ↷" or "")
   end
   return it
 end

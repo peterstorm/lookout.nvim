@@ -144,3 +144,92 @@ describe("log", function()
     end)
   end)
 end)
+
+describe("log.rows", function()
+  local AT = 1765400000
+
+  ---@param at integer
+  ---@return string
+  local function stamp(at)
+    return ("+%d"):format(at - AT)
+  end
+
+  ---@param entries lookout.LogEntry[]
+  ---@param notes lookout.LogNote[]
+  ---@return string[]
+  local function rows(entries, notes)
+    return require("lookout.core.log").rows(entries, notes, stamp)
+  end
+
+  it("one line per run, oldest first, with when, outcome, duration against its timeout, op and argv", function()
+    -- The outcome column is as wide as its widest label (22), each duration right-aligned to the widest (5).
+    eq({
+      "+1  ok" .. (" "):rep(20) .. "     10 ms / 10000 ms  git.show  git show 1",
+      "+2  failed gh_failed" .. (" "):rep(6) .. "    812 ms / 15000 ms  gh.index  gh api graphql",
+      "+3  timed_out fetch_failed  30000 ms / 30000 ms  git.fetch  git fetch origin",
+    }, rows({
+      entry(1, { ms = 10 }),
+      entry(2, { op = "gh.index", argv_summary = "gh api graphql", outcome = "failed", error_kind = "gh_failed", ms = 812, timeout_ms = 15000 }),
+      entry(3, { op = "git.fetch", argv_summary = "git fetch origin", outcome = "timed_out", error_kind = "fetch_failed", ms = 30000, timeout_ms = 30000 }),
+    }, {}))
+  end)
+
+  it("says so when there is neither a run nor a note", function()
+    eq({ "no git or gh run logged yet" }, rows({}, {}))
+  end)
+
+  it("FR-100: a note is among the runs by its time, after a run of the same second", function()
+    eq({
+      "+0  gh index dropped pr 9: number is not a count",
+      "+1  ok  1 ms / 10000 ms  git.show  git show 1",
+      "+1  store /c/pr-7.json dropped drafts lookout-bad-draft: commit is not a SHA",
+      "+3  ok  3 ms / 10000 ms  git.show  git show 3",
+    }, rows({ entry(1), entry(3) }, {
+      { at = AT, line = "gh index dropped pr 9: number is not a count" },
+      { at = AT + 1, line = "store /c/pr-7.json dropped drafts lookout-bad-draft: commit is not a SHA" },
+    }))
+  end)
+
+  it("FR-100: control characters are stripped from a note, an op and an argv, line breaks a space each", function()
+    eq({ "+0  store x dropped[2J notes n1" }, rows({}, { { at = AT, line = "store x dropped\27[2J\nnotes n1" } }))
+    eq({ "+1  ok  1 ms / 10000 ms  git.show  git show [2J xy" }, rows({ entry(1, { argv_summary = "git show \27[2J\nx\194\155y", op = "git.show\r" }) }, {}))
+  end)
+
+  it("the outcome column is padded to the label as shown, its control characters stripped", function()
+    eq({
+      "+1  ok" .. (" "):rep(18) .. "  1 ms / 10000 ms  git.show  git show 1",
+      "+2  failed gh_failed[31m  2 ms / 10000 ms  git.show  git show 2",
+    }, rows({ entry(1), entry(2, { outcome = "failed", error_kind = "gh_failed\27[31m\n" }) }, {}))
+  end)
+
+  it("every run and every note has a row, in time order whatever the two lists hold", function()
+    property(function(rand)
+      local function times()
+        local out, at = {}, 0
+        for i = 1, rand(0, 6) do
+          at = at + rand(0, 2)
+          out[i] = at
+        end
+        return out
+      end
+      return { runs = times(), notes = times() }
+    end, function(case)
+      local got = rows(
+        vim.tbl_map(function(at) return entry(at) end, case.runs),
+        vim.tbl_map(function(at) return { at = AT + at, line = "note" } end, case.notes)
+      )
+      if #case.runs + #case.notes == 0 then
+        return
+      end
+      local count, last = { note = 0, run = 0 }, { at = 0, note = false }
+      eq(#case.runs + #case.notes, #got)
+      for _, row in ipairs(got) do
+        local at, note = tonumber(row:match("^%+(%d+)")), row:find("note$") ~= nil
+        count[note and "note" or "run"] = count[note and "note" or "run"] + 1
+        truthy(at > last.at or (at == last.at and (note or not last.note)), vim.inspect(got))
+        last = { at = at, note = note }
+      end
+      eq({ note = #case.notes, run = #case.runs }, count)
+    end)
+  end)
+end)

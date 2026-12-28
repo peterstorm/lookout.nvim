@@ -1,7 +1,10 @@
 -- The in-memory ring of the last CAPACITY process runs (AD-12). Pure: `append` answers a new log and
 -- never changes the one it is given; shell/process.lua holds the current log and appends every run with
 -- the timeout it armed. An entry keeps only its declared fields, so no output, stdin or body is ever
--- stored (AD-8); nothing is written to disk.
+-- stored (AD-8); nothing is written to disk. `rows` is what `:Lookout log` shows of the runs and of a Session's log
+-- notes (shell/log_view).
+
+local text = require("lookout.core.text")
 
 ---@alias lookout.LogOutcome "ok" | "failed" | "timed_out"
 
@@ -83,6 +86,63 @@ end
 ---@return lookout.LogEntry[]
 function M.entries(log)
   return vim.tbl_map(vim.deepcopy, log.ring)
+end
+
+-- What :Lookout log shows (FR-100) ------------------------------------------------------------------------
+
+---@param s string
+---@return string
+local function one_line(s)
+  return text.single_line(text.sanitize(s))
+end
+
+---@param e lookout.LogEntry
+---@return string
+local function outcome(e)
+  return one_line(e.error_kind and (e.outcome .. " " .. e.error_kind) or e.outcome)
+end
+
+---One row per run: when it started, its outcome (and kind) padded to the widest, its duration
+---right-aligned to the widest against the timeout it was armed with, its op and its argv summary.
+---@param entries lookout.LogEntry[]
+---@param stamp fun(at: integer): string
+---@return { at: integer, line: string }[]
+local function run_rows(entries, stamp)
+  local outcomes, outcome_width, ms_width = {}, 0, 0
+  for i, e in ipairs(entries) do
+    outcomes[i] = outcome(e)
+    outcome_width = math.max(outcome_width, #outcomes[i])
+    ms_width = math.max(ms_width, #tostring(e.ms))
+  end
+  local row = ("%%s  %%-%ds  %%%dd ms / %%d ms  %%s  %%s"):format(outcome_width, ms_width)
+  local out = {}
+  for i, e in ipairs(entries) do
+    out[i] = { at = e.at, line = row:format(stamp(e.at), outcomes[i], e.ms, e.timeout_ms, one_line(e.op), one_line(e.argv_summary)) }
+  end
+  return out
+end
+
+---The runs' rows and the notes' (when, then the line), merged by time, oldest first; on a tie the run
+---first, since a note is logged after what it reports. One row says so when there is neither.
+---@param entries lookout.LogEntry[]  oldest first
+---@param notes lookout.LogNote[]     oldest first
+---@param stamp fun(at: integer): string   a time as the rows show it
+---@return string[]
+function M.rows(entries, notes, stamp)
+  if #entries == 0 and #notes == 0 then
+    return { "no git or gh run logged yet" }
+  end
+  local runs, out, r, n = run_rows(entries, stamp), {}, 1, 1
+  while runs[r] or notes[n] do
+    if runs[r] and (not notes[n] or runs[r].at <= notes[n].at) then
+      out[#out + 1] = runs[r].line
+      r = r + 1
+    else
+      out[#out + 1] = ("%s  %s"):format(stamp(notes[n].at), one_line(notes[n].line))
+      n = n + 1
+    end
+  end
+  return out
 end
 
 return M

@@ -30,13 +30,6 @@ local function short(sha)
   return sha:sub(1, 7)
 end
 
----`<first>-<last>`, or `<first>` alone when first == last (relay's own rendering).
----@param r lookout.LineRange
----@return string
-local function range_text(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
-end
-
 ---The Actor's login, or `unknown_as` for a deleted or unknown account.
 ---@param actor lookout.Actor
 ---@param unknown_as string
@@ -305,21 +298,21 @@ local function object_item(ctx, sel)
   if sel.side == missing then
     refuse(ctx, sel.side .. " side")
   end
-  local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, range_text(sel.range), sel.side, sel.commit)
-    or ("%s:%s:%s"):format(short(sel.commit), ctx.path, range_text(sel.range))
+  local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, text.range(sel.range), sel.side, sel.commit)
+    or ("%s:%s:%s"):format(short(sel.commit), ctx.path, text.range(sel.range))
   return { kind = "text", origin = origin, lang = "diff", text = clean_lines(sel.diff.lines) }
 end
 
 ---@type table<string, fun(n: integer, path: lookout.RepoPath, anchor: lookout.ThreadAnchor): string>
 local THREAD_ORIGIN = {
   lines = function(n, path, a)
-    return ("#%d:%s:%s (GitHub thread)"):format(n, path, range_text(a.range))
+    return ("#%d:%s:%s (GitHub thread)"):format(n, path, text.range(a.range))
   end,
   file = function(n, path)
     return ("#%d:%s (GitHub thread on the file)"):format(n, path)
   end,
   outdated = function(n, path, a)
-    return ("#%d:%s:%s (GitHub thread, outdated)"):format(n, path, range_text(a.original))
+    return ("#%d:%s:%s (GitHub thread, outdated)"):format(n, path, text.range(a.original))
   end,
 }
 
@@ -349,7 +342,7 @@ local function file_text(ctx, sel)
   if ctx.kind == "commit" then
     refuse(ctx, "real file")
   end
-  local origin = ("%s:%s%s"):format(one_line(sel.path), range_text(sel.range), sel.saved and "" or " (unsaved)")
+  local origin = ("%s:%s%s"):format(one_line(sel.path), text.range(sel.range), sel.saved and "" or " (unsaved)")
   return { kind = "text", origin = origin, lang = sel.filetype, text = clean_lines(sel.lines) }
 end
 

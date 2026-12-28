@@ -23,7 +23,7 @@ end, {
   "git_parse", "gh_mutation", "gh_parse", "time", "store_parse", "store_merge", "relay_item", "threads", "target",
   "history", "review", "drift", "hunks", "placement", "placement_span", "first_ranges", "submit_machine",
   "submit", "compose", "drafts", "notes", "content", "review_span", "private_checkouts", "inline",
-  "overlay_buffer", "review_pages", "review_loaded", "checkout_mode", "review_doc",
+  "overlay_buffer", "log", "peek_card", "submit_summary", "review_pages", "review_loaded", "checkout_mode", "review_doc",
 })
 
 local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "support.lua_lexer", "architecture.source" }
@@ -54,7 +54,8 @@ local EDGE_INPUTS = {
   ["tests/orchestrator/targets_spec.lua"] = { "target" },
   ["tests/shell/file_pane_spec.lua"] = { "inline" },
   ["tests/shell/gh_spec.lua"] = { "submit" },
-  ["tests/shell/ports_spec.lua"] = { "submit" },
+  ["tests/shell/ports_spec.lua"] = { "log", "submit" },
+  ["tests/shell/process_spec.lua"] = { "log" }, -- the ring its runs are appended to
   ["tests/shell/relay_spec.lua"] = { "relay_item" },
   ["tests/shell/submit_view_spec.lua"] = { "submit" },
 }

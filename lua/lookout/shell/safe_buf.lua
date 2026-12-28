@@ -171,6 +171,25 @@ local function require_safe(bufnr)
   end
 end
 
+---The cells `s` takes in the current buffer once shown, its control characters stripped: strdisplaywidth raises
+---E976 on a NUL. A tab takes the current buffer's 'tabstop'.
+---@param s string
+---@return integer
+function M.width(s)
+  return vim.fn.strdisplaywidth(text.sanitize(s))
+end
+
+---The width of the widest of `lines`; 0 for none.
+---@param lines string[]
+---@return integer
+function M.widest(lines)
+  local widest = 0
+  for _, l in ipairs(lines) do
+    widest = math.max(widest, M.width(l))
+  end
+  return widest
+end
+
 ---`nvim_buf_set_lines` (strict indexing) with every line sanitized; a line break inside an item becomes
 ---a space. Writes into a buffer the view made read-only and leaves it read-only. Raises, writing nothing,
 ---on a stale handle or a buffer without b:lookout_safe: a buffer lookout did not make keeps its modelines.

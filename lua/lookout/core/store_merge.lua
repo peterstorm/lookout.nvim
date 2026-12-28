@@ -217,11 +217,7 @@ local function place_of(value)
   if value.line then
     return ("%s:%d"):format(path, value.line)
   end
-  local r = value.range
-  if r and r.first ~= r.last then
-    return ("%s:%d-%d"):format(path, r.first, r.last)
-  end
-  return r and ("%s:%d"):format(path, r.first) or path
+  return value.range and ("%s:%s"):format(path, text.range(value.range)) or path
 end
 
 ---The one notification line for a lost entry, every interpolated field cleaned (AD-8):

@@ -203,22 +203,8 @@ describe("thread_view.show", function()
     eq(false, vim.bo[reply].modeline)
     eq({ "" }, lines(reply), "the reply area starts empty")
     eq("src/auth.lua:40 ● open", title_of(conv.win))
+    eq("reply  <C-s> send · <C-r> resolve · q close", title_of(rwin))
     truthy(vim.fn.win_screenpos(rwin)[1] > vim.fn.win_screenpos(conv.win)[1], "the reply area is below the conversation")
-  end)
-
-  case("titles a range, a file-level, an outdated and a resolved thread by their place and state", function()
-    local cases = {
-      { thread({ anchor = { kind = "lines", side = "LEFT", range = { first = 3, last = 7 } } }), "src/auth.lua:3-7 ● open" },
-      { thread({ anchor = { kind = "file" } }), "src/auth.lua (file) ● open" },
-      { thread({ anchor = { kind = "outdated", original = { first = 12, last = 12 } } }), "src/auth.lua:12 (outdated) ● open" },
-      { thread({ resolved = true }), "src/auth.lua:40 ✓ resolved" },
-    }
-    for _, c in ipairs(cases) do
-      local view = thread_view()
-      show(view, model(c[1]), recorder())
-      eq(c[2], title_of(assert(conversation()).win))
-      close_floats()
-    end
   end)
 
   case("restores a kept refused reply's text into the reply area when it opens", function()
@@ -352,17 +338,6 @@ describe("thread view keys", function()
     eq({ { "send", "hello" } }, log)
     press("Q")
     eq({}, floats())
-  end)
-
-  case("names its keys in the reply area's title, as configured", function()
-    local _, rwin = show(thread_view(), model(), recorder())
-    eq("reply  <C-s> send · <C-r> resolve · q close", title_of(rwin))
-    close_floats()
-    _, rwin = show(thread_view({ keys = { views = { thread = { toggle_resolved = false } } } }), model(thread({ resolved = true })), recorder())
-    eq("reply  <C-s> send · q close", title_of(rwin))
-    close_floats()
-    _, rwin = show(thread_view(), model(thread({ resolved = true })), recorder())
-    eq("reply  <C-s> send · <C-r> unresolve · q close", title_of(rwin))
   end)
 end)
 
@@ -511,6 +486,7 @@ describe("thread_view.peek", function()
     local fs = floats()
     eq(1, #fs, "one float")
     local f = fs[1]
+    eq("src/auth.lua:40 ● open · 2 threads", title_of(f.win))
     local text = table.concat(lines(f.buf), "\n")
     truthy(text:find("should this be httpOnly?", 1, true) and text:find("SameSite", 1, true) and text:find("another", 1, true), text)
     eq(true, vim.b[f.buf].lookout_safe)
@@ -552,16 +528,6 @@ describe("thread_view.peek", function()
       end, nil, "the child to take the key")
       eq(1, floats_in_child(), "still open")
     end)
-  end)
-
-  case("titles one thread by its place and state, several by the first and their count", function()
-    local src = vim.api.nvim_get_current_win()
-    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "a", "b" })
-    local view = thread_view()
-    view.peek({ thread() }, { win = src, line = 1 })
-    eq("src/auth.lua:40 ● open", title_of(floats()[1].win))
-    view.peek({ thread(), thread({ id = "PRRT_2", resolved = true }), thread({ id = "PRRT_3" }) }, { win = src, line = 1 })
-    eq("src/auth.lua:40 ● open · 3 threads", title_of(floats()[1].win))
   end)
 
   case("is at most 20 rows tall, holding every line", function()

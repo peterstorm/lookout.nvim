@@ -218,9 +218,8 @@ local function body_section(d)
     return join({ d.path, d.body }, "\n")
   end
   local side, range = lines_of(d)
-  local where = range.first == range.last and tostring(range.first) or ("%d-%d"):format(range.first, range.last)
   local parts = {
-    d.path .. ":" .. where .. (side == "LEFT" and " (LEFT)" or ""),
+    d.path .. ":" .. text.range(range) .. (side == "LEFT" and " (LEFT)" or ""),
     #d.snapshot > 0 and fenced(d.snapshot) or "",
     d.body,
   }

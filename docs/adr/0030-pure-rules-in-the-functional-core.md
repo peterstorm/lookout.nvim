@@ -45,7 +45,7 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `store_parse` | `parse_saved` | `shell/store.lua` |
 | `store_merge` | `overlay`, `winners`, `SECTIONS` | `shell/store.lua` |
 | `relay_item` | `relay_side`, `unified`, `relay_diff`, `all_added`, `display_path` | `wiring/integrations.lua` |
-| `threads` | `shown_threads`, `thread_at`, `thread_selection`; the threads after an answer and the text of a reply the document keeps: `with_reply`, `with_resolved`, `after_reply`, `forget_refused` | `wiring/integrations.lua`; `orchestrator/comments.lua` |
+| `threads` | `shown_threads`, `thread_at`, `thread_selection`; the threads after an answer and the text of a reply the document keeps: `with_reply`, `with_resolved`, `after_reply`, `forget_refused`; what a thread's floats say: `heading`, `reply_title`, `peek`, `reply_area` | `wiring/integrations.lua`; `orchestrator/comments.lua`; `shell/thread_view.lua` |
 | `review_doc` | which items are live: `live`, `live_value`, `live_record` | `orchestrator/comments.lua` |
 | `review_loaded` (new) | what a review tab has read of its target, and what each step makes of it (ADR-0034) | `orchestrator/review.lua` |
 | `review_pages` (new) | the page `gx` opens: `of_pane`, `of_panel`, `at_tip`, `at_tip_line` | `orchestrator/review.lua` |
@@ -55,12 +55,16 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `review` | `worktree_candidates`, `worktree_file`, `worktree_merge`, `with_view`, `at_head` | `orchestrator/review.lua` |
 | `inline` | `translate`, `line_in`, `base_hunks`, `base_folds` | `shell/file_pane.lua`, `orchestrator/review.lua` |
 | `overlay_buffer` (new) | one buffer's overlay: which PRs to ask about, what their answers draw and what a failed one tells, the peek, the picker's entries, what is known | `orchestrator/overlay.lua` |
-| `actor` (new) | how a GitHub actor is named: `name` | `orchestrator/review.lua`, `shell/peek.lua`, and in core |
+| `actor` (new) | how a GitHub actor is named: `name` | `orchestrator/review.lua`, and in core |
 | `review_span` (new) | what a review's diffs run between: `of_pr`, `of_target`, `of_commit`, `of_reviewed` | `orchestrator/review.lua` |
 | `private_checkouts` (new) | where private checkouts are and which PR each is of: `root`, `common_of`, `dir`, `among` | `orchestrator/checkouts.lua`, `core/gitcmd.lua` |
 | `content` (new) | `of_buffer`, `text` | `orchestrator/review.lua` |
 | `compose` (new) | where a comment may be written: `origin`, `refusal`, `on_file`, `unanchored` | `orchestrator/comments.lua` |
 | `drafts`, `notes` | which item a key resumes, and a note's start, save and rebase (`resume`, `start`, `as_draft`, `follow`); what a composer keeps and what a submission takes (`drafts.is_blank`, `drafts.follow`) | `orchestrator/comments.lua` |
+| `peek_card` (new) | what a peek or a blame answer shows, where its keys lead, which PR is next, the float's size: `of_peek`, `of_blame`, `step`, `frame` | `shell/peek.lua` |
+| `submit_summary` (new) | the submit view's lines, the event chosen in it, the body as typed: `lines`, `choose`, `next_choice`, `body_of`, `editor_title` | `shell/submit_view.lua` |
+| `log` | `rows`, what `:Lookout log` shows; the shell gives it a time as local text | `shell/log_view.lua` |
+| `text` | `range`, how every place names its lines; `key_hints` and `key_title`, how a float names its keys | in core |
 | `submit` | `record_of`, `match`, `replacement` (ADR-0005) | `orchestrator/comments.lua` |
 
 The same rule covers placement (`core/placement.lua`, ADR-0031, `0031-one-placement-rule-and-the-item-drift.md`) and hunk derivation (`drift.changes` and `hunks.from_lines`, ADR-0006).

@@ -216,58 +216,17 @@ describe("submit_view.open", function()
     eq("Typed before.\n\nTwice.", log[1][3])
   end)
 
-  case("labels every offered event in ReviewEvent order: Comment, Approve, Request changes, Comment chosen first (AS-047)", function()
+  case("shows core/submit_summary's lines of the model, Comment chosen (AS-047, AS-049)", function()
     submit_view().new(config()).open(this_tab(), model(), recorder())
-    eq("Event: [Comment]  Approve  Request changes", event_line(the_view()))
-  end)
-
-  case("on the viewer's own PR offers Comment alone and names no other event (AS-048)", function()
-    submit_view().new(config()).open(this_tab(), model({ events = comment_only() }), recorder())
-    local view = the_view()
-    eq("Event: [Comment]", event_line(view))
-    local all = table.concat(lines(view.summary.buf), "\n")
-    truthy(not all:find("Approve", 1, true) and not all:find("Request changes", 1, true), all)
-  end)
-
-  case("lists the inline drafts and, per draft going into the body, path:line with its code quoted (AS-049)", function()
-    local m = model({
-      inline = {
-        line_draft("d2", 32, "draft at 32\nmore"),
-        range_draft("d3", 45, 47, "range at 45"),
-        file_draft("d4", "README.md", "file note"),
-        suggestion_draft("d5", 7, 7, "use new"),
-      },
-      to_body = {
-        file_draft("d6", "docs/old.md", "gone file"),
-        line_draft("d1", 10, "draft at 10"),
-        range_draft("d7", 20, 21, "on the base", { side = "LEFT" }),
-      },
-    })
-    submit_view().new(config()).open(this_tab(), m, recorder())
     eq({
       "Event: [Comment]  Approve  Request changes",
-      "Inline  4",
+      "Inline  2",
       "  src/auth.lua:32  draft at 32",
       "  src/auth.lua:45-47  range at 45",
-      "  README.md  file note",
-      "  src/util.lua:7  use new",
-      "Into the body  3",
-      "  docs/old.md  gone file",
+      "Into the body  1",
       "  src/auth.lua:10  draft at 10",
       "    > code 10",
-      "  src/auth.lua:20-21 (LEFT)  on the base",
-      "    > code 20",
-      "    > code 21",
     }, lines(the_view().summary.buf))
-  end)
-
-  case("shows both section headers with 0 when empty, and a draft with no text by its place alone (FR-056)", function()
-    submit_view().new(config()).open(this_tab(), model({ inline = {}, to_body = {} }), recorder())
-    eq({ "Event: [Comment]  Approve  Request changes", "Inline  0", "Into the body  0" }, lines(the_view().summary.buf))
-    close_floats()
-    settle()
-    submit_view().new(config()).open(this_tab(), model({ inline = { line_draft("d1", 3, "") }, to_body = {} }), recorder())
-    eq("  src/auth.lua:3", lines(the_view().summary.buf)[3])
   end)
 
   case("names the PR in the summary's title and the keys in the editor's title", function()
