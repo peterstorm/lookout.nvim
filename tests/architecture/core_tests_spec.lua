@@ -23,7 +23,7 @@ end, {
   "git_parse", "gh_mutation", "gh_parse", "gh_json", "gh_run", "time", "store_parse", "store_merge", "relay_item", "threads", "target",
   "history", "review", "drift", "hunks", "placement", "placement_span", "first_ranges", "submit_machine",
   "submit", "compose", "drafts", "notes", "content", "review_span", "private_checkouts", "inline",
-  "overlay_buffer", "log", "peek_card", "submit_summary", "target_kind", "review_pages", "review_loaded", "checkout_mode", "review_doc",
+  "overlay_buffer", "log", "peek_card", "submit_summary", "target_kind", "pr_line", "pane_file", "review_files", "panel", "review_pages", "review_loaded", "checkout_mode", "review_doc",
 })
 
 local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "support.lua_lexer", "architecture.source" }

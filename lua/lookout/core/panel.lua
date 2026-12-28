@@ -572,4 +572,39 @@ function M.render(r, m)
   return out
 end
 
+---A multi-line text as sanitized lines; none for an empty text.
+---@param s string
+---@return string[]
+local function lines_of(s)
+  if s == "" then
+    return {}
+  end
+  return vim.tbl_map(text.sanitize, vim.split((s:gsub("\r\n", "\n")), "\n", { plain = true }))
+end
+
+---The description section's lines: a PR's body, a commit's message; none for a target without either.
+---@param target lookout.ReviewTarget
+---@return string[]
+function M.description(target)
+  if target.pr then
+    return lines_of(target.pr.body)
+  elseif target.kind == "commit" then
+    return lines_of(target.message)
+  end
+  return {}
+end
+
+---The row of `path`'s file line, nil when the panel lists none (a collapsed section or generated group).
+---@param lines lookout.PanelLine[]
+---@param path lookout.RepoPath
+---@return integer?
+function M.file_row(lines, path)
+  for row, l in ipairs(lines) do
+    if l.action.kind == "file" and l.action.path == path then
+      return row
+    end
+  end
+  return nil
+end
+
 return M

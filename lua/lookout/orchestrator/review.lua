@@ -104,28 +104,27 @@
 -- sets the span; item drifts, their reads and their one warning are Placements' (orchestrator/placements).
 
 local async = require("lookout.async")
-local actor = require("lookout.core.actor")
 local checkout_mode = require("lookout.core.checkout_mode")
 local content = require("lookout.core.content")
-
-local generated = require("lookout.core.generated")
 local hunks = require("lookout.core.hunks")
 local index_machine = require("lookout.core.index_machine")
 local inline = require("lookout.core.inline")
 local need = require("lookout.core.object_need")
+local pane_file = require("lookout.core.pane_file")
 local panel = require("lookout.core.panel")
 local placement = require("lookout.core.placement")
 local placement_span = require("lookout.core.placement_span")
+local pr_line = require("lookout.core.pr_line")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 local review_core = require("lookout.core.review")
+local review_files = require("lookout.core.review_files")
 local review_loaded = require("lookout.core.review_loaded")
 local review_loads = require("lookout.orchestrator.review_loads")
 local review_pages = require("lookout.core.review_pages")
 local review_span = require("lookout.core.review_span")
 local target_core = require("lookout.core.target")
 local text = require("lookout.core.text")
-local time = require("lookout.core.time")
 
 local M = {}
 
@@ -209,242 +208,19 @@ local function first_failure(results)
   return nil
 end
 
----A multi-line text as sanitized lines; none for an empty text.
----@param s string
----@return string[]
-local function lines_of(s)
-  if s == "" then
-    return {}
-  end
-  return vim.tbl_map(text.sanitize, vim.split((s:gsub("\r\n", "\n")), "\n", { plain = true }))
-end
-
----@param target lookout.ReviewTarget
----@return string[]
-local function description_of(target)
-  if target.pr then
-    return lines_of(target.pr.body)
-  elseif target.kind == "commit" then
-    return lines_of(target.message)
-  end
-  return {}
-end
-
----@param diff lookout.FileDiff?
----@return integer additions
----@return integer deletions
-local function counted(diff)
-  local additions, deletions = 0, 0
-  for _, h in ipairs(diff and diff.hunks or {}) do
-    additions, deletions = additions + h.new_count, deletions + h.old_count
-  end
-  return additions, deletions
-end
-
----@param diffs lookout.FileDiff[]
----@return table<lookout.RepoPath, lookout.FileDiff>
-local function by_path(diffs)
-  local out = {}
-  for _, d in ipairs(diffs) do
-    out[d.path] = d
-  end
-  return out
-end
-
----The files an interdiff lists: each of the target's `files` it changed, with what the interdiff did to it
----(status, the path it came from, counts). The target says how the file differs from the merge base, which is
----not where the interdiff starts: a file the PR adds may have been there at the reviewed head.
----@param files lookout.FileEntry[]
----@param diffs table<lookout.RepoPath, lookout.FileDiff>
----@return lookout.FileEntry[]
-local function changed_since(files, diffs)
-  local out = {}
-  for _, f in ipairs(files) do
-    local diff = diffs[f.path]
-    if diff then
-      local additions, deletions = counted(diff)
-      out[#out + 1] = {
-        path = f.path,
-        status = diff.status,
-        old_path = diff.old_path,
-        blob = f.blob,
-        additions = additions,
-        deletions = deletions,
-        generated = f.generated,
-        threads = f.threads,
-      }
-    end
-  end
-  return out
-end
-
----The FileEntry of each change: its counts from the diff, generated from check-attr's marks (else the
----lockfile names), its blob from the change (else, for a working-tree file, from `blobs`).
----@param changes lookout.FileChange[]
----@param diffs table<lookout.RepoPath, lookout.FileDiff>
----@param attrs table<lookout.RepoPath, boolean>
----@param lockfiles string[]
----@param blobs table<lookout.RepoPath, lookout.Sha>
----@return lookout.FileEntry[]
-local function entries_of(changes, diffs, attrs, lockfiles, blobs)
-  local marks = {}
-  for p, is in pairs(attrs) do
-    marks[p] = is and "generated" or "not_generated"
-  end
-  return vim.tbl_map(function(c)
-    local additions, deletions = counted(diffs[c.path])
-    return {
-      path = c.path,
-      status = c.status,
-      old_path = (c.status == "R" or c.status == "C") and c.previous_path or nil,
-      blob = c.status ~= "D" and (c.blob or blobs[c.path]) or nil,
-      additions = additions,
-      deletions = deletions,
-      generated = generated.is_generated(c.path, marks, lockfiles),
-      threads = 0,
-    }
-  end, changes)
-end
-
----Each file's GitHub thread count.
----@param files lookout.FileEntry[]
----@param threads lookout.Thread[]
----@return lookout.FileEntry[]
-local function with_threads(files, threads)
-  local count = {}
-  for _, t in ipairs(threads) do
-    count[t.path] = (count[t.path] or 0) + 1
-  end
-  return vim.tbl_map(function(f)
-    return vim.tbl_extend("force", f, { threads = count[f.path] or 0 })
-  end, files)
-end
-
----@param files lookout.FileEntry[]
----@param path lookout.RepoPath?
----@return lookout.FileEntry?
-local function find(files, path)
-  for _, f in ipairs(files) do
-    if f.path == path then
-      return f
-    end
-  end
-  return nil
-end
-
----The file a decision's effects open, and whether they also redraw the panel (<Space> moving on to the
----next unviewed file: the panel cursor follows it there).
----@param effects lookout.ReviewEffect[]
----@return lookout.RepoPath? opens
----@return boolean redraws
-local function opening(effects)
-  local opens, redraws = nil, false
-  for _, e in ipairs(effects) do
-    if e.kind == "render" and e.what == "panel" then
-      redraws = true
-    elseif e.kind == "open_file" then
-      opens = e.path
-    end
-  end
-  return opens, redraws
-end
-
----The first of `stops` after the pane's line `line`, wrapping to the first; nil for none.
----@param stops lookout.PaneStop[]
----@param line integer
----@return lookout.PaneStop?
-local function next_stop(stops, line)
-  for _, s in ipairs(stops) do
-    if s.line > line then
-      return s
-    end
-  end
-  return stops[1]
-end
-
----<CR> on the panel line of the file `shown` holds: the effects with its open_file at the file's next
----change after the pane's line (AS-024), as the line of the version reviewed an open_file names.
----@param effects lookout.ReviewEffect[]
----@param shown lookout.review.Shown
----@return lookout.ReviewEffect[]
-local function to_next_change(effects, shown)
-  local stop = next_stop(shown.stops, shown.line)
-  return vim.tbl_map(function(e)
-    return e.kind == "open_file" and vim.tbl_extend("force", e, { line = stop and stop.version }) or e
-  end, effects)
-end
-
----The row of `path`'s file line, nil when the panel lists none (a collapsed section or generated group).
----@param lines lookout.PanelLine[]
----@param path lookout.RepoPath
----@return integer?
-local function file_row(lines, path)
-  for row, l in ipairs(lines) do
-    if l.action.kind == "file" and l.action.path == path then
-      return row
-    end
-  end
-  return nil
-end
-
----The viewer's login as the index tells it: the author of a PR the viewer authored ("" when none is).
----@param prs lookout.PrSummary[]
----@return string
-local function viewer_of(prs)
-  for _, p in ipairs(prs) do
-    if p.viewer_is_author and p.author.kind == "user" then
-      return p.author.login
-    end
-  end
-  return ""
-end
-
----@param p lookout.PrSummary
----@param now integer
----@return lookout.PickerEntry
-local function pick_entry(p, now)
-  local additions, deletions, preview = 0, 0, {}
-  for _, f in ipairs(p.files) do
-    additions, deletions = additions + f.additions, deletions + f.deletions
-    preview[#preview + 1] = ("+%d −%d %s"):format(f.additions, f.deletions, f.path)
-  end
-  return {
-    pr = p,
-    text = ("#%d %s · %s · %s · +%d −%d"):format(p.number, p.title, actor.name(p.author), time.ago(now, p.updated_at), additions, deletions),
-    preview = preview,
-  }
-end
-
----A PaneFile: the real file under `root` when there is one, else the object at `sha`.
----@param path lookout.RepoPath
----@param root string?
----@param sha lookout.Sha
----@param from { sha: lookout.Sha, path: lookout.RepoPath }   the commit `base` was read at, and the file's path there
----@param base string[]
----@param head string[]
----@param deleted boolean        the head lacks the file: `head` is empty
----@return lookout.PaneFile
-local function pane_file(path, root, sha, from, base, head, deleted)
-  local both = { path = path, base = from.sha, base_path = from.path, lines = head, base_lines = base, render = inline.render(base, head) }
-  if root then
-    return vim.tbl_extend("error", both, { kind = "worktree", abs = root .. "/" .. path })
-  end
-  return vim.tbl_extend("error", both, { kind = "object", sha = sha, deleted = deleted })
-end
-
----A shown working-tree file with its head now `head`: the same real file (its own path under its own
----root, whatever view is current), diffed again over the base it was shown against.
----@param file lookout.PaneFile   a worktree PaneFile
----@param head string[]
----@return lookout.PaneFile
-local function rerendered(file, head)
-  return vim.tbl_extend("force", file, { lines = head, render = inline.render(file.base_lines, head) })
-end
-
 ---@param path lookout.RepoPath
 ---@return string
 local function not_in_worktree(path)
   return ("lookout: %s is not in the working tree"):format(text.single_line(text.sanitize(path)))
+end
+
+---The line of the version reviewed that the change after the pane's line starts at, wrapping to the first; nil for a
+---file without one.
+---@param shown lookout.review.Shown
+---@return integer?
+local function next_change(shown)
+  local stop = pane_file.next_stop(shown.stops, shown.line)
+  return stop and stop.version
 end
 
 ---The open PRs could not be read, so `:Review` alone cannot know my branch's: what it reviews instead may
@@ -461,7 +237,7 @@ end
 ---@param t lookout.review.Tab
 ---@param files lookout.FileEntry[]
 local function take_files(t, files)
-  t.review = review_core.with_files(t.review, with_threads(files, t.state:threads()))
+  t.review = review_core.with_files(t.review, review_files.with_threads(files, t.state:threads()))
 end
 
 ---@param deps lookout.ReviewDeps
@@ -801,7 +577,7 @@ function M.new(deps, ports)
     if failed then
       return failed
     end
-    local changes, diffs = got[1].value, by_path(got[2].value)
+    local changes, diffs = got[1].value, review_files.by_path(got[2].value)
     local blobs, contents = {}, {}
     if span.kind == "worktree" then
       local now = worktree_files(span, changes, diffs)
@@ -824,7 +600,7 @@ function M.new(deps, ports)
       attrs = marked.value
     end
     return result.ok({
-      files = entries_of(changes, diffs, attrs, lockfiles, blobs),
+      files = review_files.entries(changes, diffs, attrs, lockfiles, blobs),
       diffs = diffs,
       contents = contents,
       commits = vim.fn.reverse(got[3].value),
@@ -923,7 +699,7 @@ function M.new(deps, ports)
     t.lines = loaded.kind == "read" and lines or vim.tbl_filter(function(l)
       return l.fold == nil
     end, lines)
-    local cursor = t.follow and file_row(t.lines, t.follow)
+    local cursor = t.follow and panel.file_row(t.lines, t.follow)
     t.follow = nil
     view.draw_panel(t.page, t.lines, cursor)
     attach(t, view.panel_buf(t.page), "panel")
@@ -1006,7 +782,7 @@ function M.new(deps, ports)
   ---@param line integer?
   ---@param claim lookout.review_loads.Latest?
   local function show_path(t, path, line, claim)
-    local entry = find(t.review.files, path)
+    local entry = review_files.find(t.review.files, path)
     if not entry then
       return
     end
@@ -1026,7 +802,7 @@ function M.new(deps, ports)
     end
     local read = got.value
     local from = { sha = read.span.base, path = entry.old_path or path }
-    present(t, pane_file(path, root, read.span.head or read.span.base, from, read.base, read.head, entry.status == "D"), read.span, line)
+    present(t, pane_file.of(path, root, read.span.head or read.span.base, from, read.base, read.head, entry.status == "D"), read.span, line)
   end
 
   ---The pane on the view the tab is in: the file it is on, as that view has it, else the view's first; a view
@@ -1072,7 +848,7 @@ function M.new(deps, ports)
     end
     local read_of = got.value ---@type lookout.review.ViewFiles
     t.loaded = review_loaded.in_view(t.loaded, read_of.view)
-    t.review = review_core.with_view(t.review, view_asked, with_threads(read_of.files(t.loaded.whole), t.state:threads()))
+    t.review = review_core.with_view(t.review, view_asked, review_files.with_threads(read_of.files(t.loaded.whole), t.state:threads()))
     return true
   end
 
@@ -1204,7 +980,7 @@ function M.new(deps, ports)
       return false
     end
     local old, path = t.review, pane_path(t)
-    t.description = description_of(fresh)
+    t.description = panel.description(fresh)
     local same = fresh.kind == old.target.kind
       and vim.deep_equal(target_core.side_commits(fresh), target_core.side_commits(old.target))
     if same and t.loaded.kind ~= "unreadable" then
@@ -1332,7 +1108,7 @@ function M.new(deps, ports)
       end
     end
     if not lines then
-      local read = read_lines(t, find(t.review.files, path))
+      local read = read_lines(t, review_files.find(t.review.files, path))
       if not read.ok then
         return report(read.error)
       end
@@ -1368,11 +1144,11 @@ function M.new(deps, ports)
     if not got.ok then
       return got
     end
-    local diffs = by_path(got.value.diffs)
+    local diffs = review_files.by_path(got.value.diffs)
     return result.ok({
       view = { span = span.value, diffs = diffs },
       files = function(whole)
-        return changed_since(whole.files, diffs)
+        return review_files.changed_since(whole.files, diffs)
       end,
     })
   end
@@ -1496,7 +1272,7 @@ function M.new(deps, ports)
   ---@return string?
   local function committed_url(t, asked)
     local r, tip, path = session:facts().github.repo, target_core.tip(t.review.target), asked.path
-    local entry = find(t.loaded.whole.files, path)
+    local entry = review_files.find(t.loaded.whole.files, path)
     local wanted = need.oids({ tip })
     if not wanted.ok then
       return report(wanted.error)
@@ -1508,7 +1284,7 @@ function M.new(deps, ports)
     if not diff.ok then
       return report(diff.error)
     end
-    local there = review_pages.at_tip(r, tip, path, by_path(diff.value)[path])
+    local there = review_pages.at_tip(r, tip, path, review_files.by_path(diff.value)[path])
     if there.kind == "url" then
       return there.url
     elseif there.kind == "in_no_commit" then
@@ -1590,7 +1366,7 @@ function M.new(deps, ports)
       review = review_core.new(target, {}),
       loaded = review_loaded.READING,
       loads = review_loads.new(),
-      description = description_of(target),
+      description = panel.description(target),
       lines = {},
       attached = {},
       placed = { drafts = {}, notes = {} },
@@ -1738,14 +1514,14 @@ function M.new(deps, ports)
   ---The picker over a good index's PRs, `:Review` of the choice; one line when it lists none.
   ---@param index lookout.PrIndex
   local function offer(index)
-    local list = target_core.pick_list(index, viewer_of(index.prs))
+    local list = target_core.pick_list(index)
     if list.kind == "none" then
       notify("lookout: no open PRs", INFO)
       return
     end
     local now = ports.now()
     local entries = vim.tbl_map(function(p)
-      return pick_entry(p, now)
+      return pr_line.whole(p, now)
     end, list.prs)
     ports.picker.pick(entries, { header = target_core.hidden_line(list.count) }, function(entry)
       if entry then
@@ -1835,8 +1611,8 @@ function M.new(deps, ports)
       end
       t.shown = vim.tbl_extend("force", t.shown, { line = at })
     end
-    local panel = ctx.buf_kind == "panel" and ctx.action or nil
-    if action == "browse" or (action == "open" and panel and panel.kind == "target") then
+    local pressed = ctx.buf_kind == "panel" and ctx.action or nil
+    if action == "browse" or (action == "open" and pressed and pressed.kind == "target") then
       return async.view(t.live, function()
         browse(t, ctx, base_line)
       end, async.surface)
@@ -1853,10 +1629,10 @@ function M.new(deps, ports)
       return
     end
     local current = t.loaded.view
-    local shown_again = action == "open" and panel and panel.kind == "file" and t.shown and t.shown.file.path == panel.path
+    local shown_again = action == "open" and pressed and pressed.kind == "file" and t.shown and t.shown.file.path == pressed.path
       and current and t.shown.span == current.span -- else its stops are lines of the view it was opened in
-    local effects = shown_again and to_next_change(d.effects, t.shown) or d.effects
-    local opens, redraws = opening(effects)
+    local effects = shown_again and review_core.opening_at(d.effects, next_change(t.shown)) or d.effects
+    local opens, redraws = review_core.opening(effects)
     local claim ---@type lookout.review_loads.Latest?
     if opens then
       -- the pane and the panel cursor go where this key says, over an earlier key's file still on its way
@@ -1907,7 +1683,7 @@ function M.new(deps, ports)
     if not loaded then
       return -- the branch's files never loaded: no file of it is shown
     end
-    local was, known, entry = loaded.diffs[snap.path], loaded.contents[snap.path], find(loaded.files, snap.path)
+    local was, known, entry = loaded.diffs[snap.path], loaded.contents[snap.path], review_files.find(loaded.files, snap.path)
     local file = was and was.binary and { kind = "binary", content = known }
       or { kind = "file", content = content.of_buffer(snap.lines, known) }
     local got = async.all({
@@ -1927,7 +1703,7 @@ function M.new(deps, ports)
       return report(failed.error)
     end
     local changed, blob = got[1].value, got[2].value
-    local additions, deletions = counted(changed.diff)
+    local additions, deletions = review_files.counts(changed.diff)
     t.loaded = review_loaded.edited(t.loaded, {
       path = snap.path,
       diff = changed.diff,
@@ -1942,7 +1718,7 @@ function M.new(deps, ports)
     render_panel(t)
     local shown = t.shown
     if shown and shown.file.kind == "worktree" and shown.file.path == snap.path then
-      present(t, rerendered(shown.file, file.content), shown.span)
+      present(t, pane_file.rerendered(shown.file, file.content), shown.span)
     end
   end
 

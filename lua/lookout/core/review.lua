@@ -821,4 +821,32 @@ function M.decide(r, doc, action, ctx)
   return handle and handle(r, doc, ctx) or decision(r)
 end
 
+---The file a decision's effects open, and whether they also redraw the panel (<Space> moving on to the
+---next unviewed file: the panel cursor follows it there).
+---@param effects lookout.ReviewEffect[]
+---@return lookout.RepoPath? opens
+---@return boolean redraws
+function M.opening(effects)
+  local opens, redraws = nil, false
+  for _, e in ipairs(effects) do
+    if e.kind == "render" and e.what == "panel" then
+      redraws = true
+    elseif e.kind == "open_file" then
+      opens = e.path
+    end
+  end
+  return opens, redraws
+end
+
+---`effects` with their open_file at `line` of the version reviewed: <CR> on the panel line of the file the pane
+---already shows goes to a change in it (AS-024).
+---@param effects lookout.ReviewEffect[]
+---@param line integer?
+---@return lookout.ReviewEffect[]
+function M.opening_at(effects, line)
+  return vim.tbl_map(function(e)
+    return e.kind == "open_file" and with(e, { line = line }) or e
+  end, effects)
+end
+
 return M

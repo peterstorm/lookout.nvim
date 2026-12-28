@@ -361,7 +361,7 @@
 ---@field of_detail fun(d: lookout.PrDetail, mode: lookout.PrMode?): lookout.PrTarget             -- the variant follows d.state; mode is used for an open PR only (nil: snapshot)
 ---@field side_commits fun(t: lookout.ReviewTarget): lookout.TargetSides
 ---@field tip fun(t: lookout.ReviewTarget): lookout.Sha
----@field pick_list fun(index: lookout.PrIndex, viewer: string): lookout.PickList
+---@field pick_list fun(index: lookout.PrIndex): lookout.PickList
 ---@field hidden_line fun(count: lookout.OpenPrCount): string?                                    -- the one renderer of `showing <shown> of <total_open> open PRs`, nil unless total_open > shown; the pick header and health.lua (FR-155) both show it
 
 ---core/repo.lua (pure)

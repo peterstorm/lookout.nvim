@@ -1343,3 +1343,19 @@ describe("review_core worktree properties", function()
     end)
   end)
 end)
+
+describe("review_core.opening and opening_at: the file a key's effects open", function()
+  local OPEN, PANEL = { kind = "open_file", path = "a.lua" }, { kind = "render", what = "panel" }
+
+  it("opening answers the file, and whether the panel is redrawn too", function()
+    eq({ nil, false }, { core().opening({}) })
+    eq({ "a.lua", false }, { core().opening({ OPEN }) })
+    eq({ "a.lua", true }, { core().opening({ PANEL, OPEN }) })
+    eq({ nil, false }, { core().opening({ { kind = "render", what = "file" } }) })
+  end)
+
+  it("opening_at puts the file at a line and leaves every other effect; without a line the file keeps its own", function()
+    eq({ PANEL, { kind = "open_file", path = "a.lua", line = 7 } }, core().opening_at({ PANEL, OPEN }, 7))
+    eq({ PANEL, OPEN }, core().opening_at({ PANEL, OPEN }, nil))
+  end)
+end)

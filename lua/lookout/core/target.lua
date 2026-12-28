@@ -196,13 +196,12 @@ end
 local RANK = { review_requested = 1, mine = 2, rest = 3 }
 
 ---@param p lookout.PrSummary
----@param viewer string
 ---@return lookout.PickOrder
-local function pick_group(p, viewer)
+local function pick_group(p)
   if p.review_requested then
     return "review_requested"
-  elseif p.author.kind == "user" and p.author.login:lower() == viewer:lower() then
-    return "mine" -- GitHub logins ignore case
+  elseif p.viewer_is_author then
+    return "mine"
   end
   return "rest"
 end
@@ -210,15 +209,14 @@ end
 ---What `:Review pick` shows (FR-010, FR-024): every PR of the index in PickOrder, with the index's
 ---counts for hidden_line; `none` when the index lists no PR. The index is not changed.
 ---@param index lookout.PrIndex
----@param viewer string  the viewer's login
 ---@return lookout.PickList
-function M.pick_list(index, viewer)
+function M.pick_list(index)
   if #index.prs == 0 then
     return { kind = "none" }
   end
   local prs = vim.list_extend({}, index.prs)
   table.sort(prs, function(a, b)
-    local ra, rb = RANK[pick_group(a, viewer)], RANK[pick_group(b, viewer)]
+    local ra, rb = RANK[pick_group(a)], RANK[pick_group(b)]
     if ra ~= rb then
       return ra < rb
     end
