@@ -335,7 +335,7 @@
 ---@field now fun(): integer
 ---@field config lookout.Config
 
----Review's collaborators (AD-25); `branch` and `interdiff` from Phase 7.
+---Review's collaborators (AD-25).
 ---@class lookout.ReviewDeps
 ---@field session lookout.Session
 ---@field objects lookout.ObjectStore
@@ -344,8 +344,8 @@
 ---@field states fun(key: lookout.ReviewKey, token: lookout.Token): lookout.ReviewState
 ---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   built once per tab, as it opens (AD-1)
 ---@field checkouts lookout.Checkouts
----@field branch lookout.BranchReview?
----@field interdiff lookout.Interdiff?
+---@field branch lookout.BranchReview
+---@field interdiff lookout.Interdiff
 
 ---The tab's Placements as everyone but Review has it: `placed` as lookout.Placements declares it, and
 ---nothing that sets the span or forgets a read. A deviation from the plan, whose handle carries the whole

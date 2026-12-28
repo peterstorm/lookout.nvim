@@ -131,10 +131,10 @@ local EMPTY_TREE = {
 }
 
 ---The actions Review handles (every other key is the file pane's, Comments', History's or the help
----view's); `interdiff` only with an Interdiff collaborator.
+---view's).
 local ACTIONS = {
   "toggle_viewed", "open", "widen", "toggle_layout", "expand_diff", "next_file", "prev_file",
-  "next_unviewed", "goto_worktree", "browse", "refresh", "close",
+  "next_unviewed", "goto_worktree", "browse", "refresh", "interdiff", "close",
 }
 
 ---A buffer the tab attached to its keys: the kind it is shown as and the target kind it was attached
@@ -1571,7 +1571,7 @@ function M.new(deps, ports)
       end)
     end,
     interdiff = function(t, e)
-      return deps.interdiff ~= nil and enter_view(t, e.view, function()
+      return enter_view(t, e.view, function()
         return read_interdiff(t, e.view.baseline, e.paths)
       end)
     end,
@@ -2124,9 +2124,6 @@ function M.new(deps, ports)
   end
 
   function self:buf_changed(bufnr)
-    if not deps.branch then
-      return
-    end
     for _, t in pairs(tabs) do
       local target = t.review.target
       local a = t.attached[bufnr]
@@ -2171,11 +2168,6 @@ function M.new(deps, ports)
   for _, id in ipairs(ACTIONS) do
     keys.register(id, function(ctx)
       self:dispatch(ctx.tab, id, ctx)
-    end)
-  end
-  if deps.interdiff then
-    keys.register("interdiff", function(ctx)
-      self:dispatch(ctx.tab, "interdiff", ctx)
     end)
   end
 
