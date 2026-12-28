@@ -121,6 +121,7 @@ describe("opening a review", function()
   end)
 
   it("FR-030: NFR-001 :Review returns within 50 ms and the editor keeps running while the PR detail takes 1 s", function()
+    local limits = require("support.budget").nfr001(1000)
     start({ serve = { detail_delay_ms = 1000 } })
     local ticks = {}
     local timer = assert(vim.uv.new_timer())
@@ -133,13 +134,13 @@ describe("opening a review", function()
     local shown = vim.wait(WAIT + 1000, panel_ready, 5)
     timer:stop()
     timer:close()
-    truthy(elapsed_ms <= 50, ("nvim_cmd returned after %.1f ms"):format(elapsed_ms))
+    truthy(elapsed_ms <= limits.return_ms, ("nvim_cmd returned after %.1f ms"):format(elapsed_ms))
     truthy(shown, "the panel shows once the detail answers")
     local gap = (ticks[1] and (ticks[1] - t0) or math.huge) / 1e6
     for i = 2, #ticks do
       gap = math.max(gap, (ticks[i] - ticks[i - 1]) / 1e6)
     end
-    truthy(gap <= 100, ("the longest gap between 10 ms timer ticks was %.1f ms"):format(gap))
+    truthy(gap <= limits.gap_ms, ("the longest gap between 10 ms timer ticks was %.1f ms"):format(gap))
   end)
 end)
 
