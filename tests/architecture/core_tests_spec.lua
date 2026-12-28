@@ -23,10 +23,10 @@ end, {
   "git_parse", "gh_mutation", "gh_parse", "gh_json", "gh_run", "time", "store_parse", "store_merge", "relay_item", "threads", "target",
   "history", "review", "drift", "hunks", "placement", "placement_span", "first_ranges", "submit_machine",
   "submit", "compose", "drafts", "notes", "content", "review_span", "private_checkouts", "inline",
-  "overlay_buffer", "log", "peek_card", "submit_summary", "target_kind", "pr_line", "pane_file", "review_files", "panel", "review_pages", "review_loaded", "checkout_mode", "review_doc",
+  "overlay_buffer", "log", "peek_card", "submit_summary", "target_kind", "key_clashes", "review_keys", "pr_line", "pane_file", "review_files", "panel", "review_pages", "review_loaded", "checkout_mode", "review_doc",
 })
 
-local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "support.lua_lexer", "architecture.source" }
+local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "support.lua_lexer", "support.clash_oracle", "architecture.source" }
 
 ---Processes, buffers and temporary files: each name, and every field of it.
 local FORBIDDEN = {
@@ -58,6 +58,7 @@ local EDGE_INPUTS = {
   ["tests/shell/ports_spec.lua"] = { "log", "submit" },
   ["tests/shell/process_spec.lua"] = { "log" }, -- the ring its runs are appended to
   ["tests/shell/relay_spec.lua"] = { "relay_item" },
+  ["tests/shell/review_keys_spec.lua"] = { "review_keys" }, -- every action, and the text g? opens with
   ["tests/shell/submit_view_spec.lua"] = { "submit" },
 }
 

@@ -1,6 +1,6 @@
 -- core/review_keys: the one declaration of every review-tab action (AD-17), `resolve` (remaps and
 -- false, FR-075), `conflicts` (what the user's keys clash with; every pair is checked against an oracle in
--- review_keys_clash_spec) and `help_lines` (g?, FR-037).
+-- review_keys_clash_spec), `help_lines` (g?, FR-037), and whose keys a shared buffer has (`claim_of`, `claim_followed`).
 
 local function rk()
   return require("lookout.core.review_keys")
@@ -506,5 +506,30 @@ describe("review_keys.help_lines", function()
       eq(want, got)
     end)
     truthy(seen.checked > 0 and seen.refused > 0, "the property checked resolved tables and saw refused ones: " .. vim.inspect(seen))
+  end)
+end)
+
+describe("review_keys: a buffer several review tabs show", function()
+  local FIRST, LATEST = { tab = 3 }, { tab = 7 }
+  local BOTH = { FIRST, LATEST }
+
+  it("a key pressed in a tab runs for that tab's claim, and for none in a tab that does not review the buffer", function()
+    eq(FIRST, rk().claim_of(BOTH, 3))
+    eq(LATEST, rk().claim_of(BOTH, 7))
+    eq(nil, rk().claim_of(BOTH, 5))
+    eq(nil, rk().claim_of({}, 3))
+  end)
+
+  it("carries the keys of the tab the user is in, whether or not they are in the buffer", function()
+    for _, focused in ipairs({ true, false }) do
+      eq(FIRST, rk().claim_followed(BOTH, 3, focused))
+      eq(LATEST, rk().claim_followed(BOTH, 7, focused))
+    end
+  end)
+
+  it("in a tab that does not review it carries no keys while the user is in it, else the latest claim's", function()
+    eq(nil, rk().claim_followed(BOTH, 5, true))
+    eq(LATEST, rk().claim_followed(BOTH, 5, false))
+    eq(nil, rk().claim_followed({}, 5, false))
   end)
 end)

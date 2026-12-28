@@ -1,6 +1,6 @@
 -- The review tab's key registry (AD-17, FR-037, FR-075): every review-tab action declared once (SPECS),
--- `resolve` applying the user's remaps and `false`, `conflicts` naming the clashes they cause, and
--- `help_lines` for g?.
+-- `resolve` applying the user's remaps and `false`, `conflicts` naming the clashes they cause, `help_lines` for g?, and
+-- whose keys a buffer that several review tabs show has (`claim_of`, `claim_followed`).
 --
 -- Within one buffer kind an lhs runs one action, whoever set it: `conflicts` hands every binding, the user's and the
 -- defaults, to core/key_clashes. config.parse refuses what it names, so a clash in `resolve` is a caller defect and
@@ -213,6 +213,32 @@ end
 ---@return boolean
 function M.applies(spec, kind)
   return spec.targets == nil or vim.list_contains(spec.targets, kind)
+end
+
+---Tab `tab`'s claim on a buffer, the one a key pressed there runs for; nil when the tab does not review it.
+---@generic C: { tab: integer }
+---@param claims C[]   one per tab, the latest last
+---@param tab integer
+---@return C?
+function M.claim_of(claims, tab)
+  return vim.iter(claims):find(function(c)
+    return c.tab == tab
+  end)
+end
+
+---The claim whose keys a buffer carries while the user is in `tab`: that tab's own. Without one a buffer the user is in
+---(`focused`) carries none, for every key there is the user's; one they are not in carries the latest claim's.
+---@generic C: { tab: integer }
+---@param claims C[]   one per tab, the latest last
+---@param tab integer
+---@param focused boolean
+---@return C?
+function M.claim_followed(claims, tab, focused)
+  local own = M.claim_of(claims, tab)
+  if own or focused then
+    return own
+  end
+  return claims[#claims]
 end
 
 ---g?'s lines: each registered action that applies to `kind`, once per key it binds, in SPECS

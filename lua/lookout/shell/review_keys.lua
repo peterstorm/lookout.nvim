@@ -8,7 +8,7 @@
 --
 -- The port owns `help` (g?): the registered keys that apply to the tab's target, listed in shell/help_view; for a tab
 -- that reviews nothing it opens nothing and says so through `notify` at WARN. Which keys bind and how
--- help words them is core/review_keys'; this module only maps, dispatches and opens.
+-- help words them is core/review_keys', and so is whose keys a shared buffer has; this module only maps, dispatches and opens.
 --
 -- A buffer belongs to every review tab that attached it: a real worktree file can show in two, and so can an
 -- object buffer, also in tabs of two Sessions (two worktrees of one repository, ADR-0032). Its maps are the
@@ -140,23 +140,15 @@ end
 ---@param entry lookout.review_keys.Attached
 ---@return lookout.review_keys.Claim?
 local function claim_here(entry)
-  local here = vim.api.nvim_get_current_tabpage()
-  return vim.iter(entry.claims):find(function(c)
-    return c.tab == here
-  end)
+  return core.claim_of(entry.claims, vim.api.nvim_get_current_tabpage())
 end
 
----The claim `bufnr`'s maps follow: in the current window the current tab's, nil when it has none; elsewhere the
----current tab's, else the latest.
+---The claim `bufnr`'s maps follow (core's claim_followed), from where the user is.
 ---@param bufnr integer
 ---@param entry lookout.review_keys.Attached
 ---@return lookout.review_keys.Claim?
 local function claim_mapped(bufnr, entry)
-  local here = claim_here(entry)
-  if here or bufnr == vim.api.nvim_get_current_buf() then
-    return here
-  end
-  return entry.claims[#entry.claims]
+  return core.claim_followed(entry.claims, vim.api.nvim_get_current_tabpage(), bufnr == vim.api.nvim_get_current_buf())
 end
 
 ---Runs a press in `bufnr` for the tab it is made in: none when an autocommand was held back, so that the maps

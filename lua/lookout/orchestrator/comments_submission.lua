@@ -307,12 +307,11 @@ function M.new(deps)
       claim_and_send({ kind = "new", record = record }, plan)
     end
 
-    ---Past the window with no review found, `old` becomes what submit.replacement answers: replaced in one
-    ---claim and its drafts sent once; settled rejected, nothing posted and every draft and its text kept, when the
-    ---target no longer offers its event or gh is logged in as someone else; or left live when the drafts cannot be
-    ---placed or the login not read. It is asked first without the
-    ---placeable lines, so they are read only when its answer needs them, and again with the document (its
-    ---drafts on the head's lines) and clock as the reads ended.
+    ---Past the window with no review found, `old` becomes what submit.replacement answers: replaced in one claim and its
+    ---drafts sent once; settled rejected, nothing posted and every draft and its text kept, when the target no longer
+    ---offers its event or gh is logged in as someone else; or left live when the drafts cannot be placed or the login
+    ---not read. It is asked first without the placeable lines, so they are read only when its answer needs them, and
+    ---again with the document (its drafts on the head's lines) and clock as the reads ended.
     ---@param old lookout.SubmissionRecord
     local function replace(old)
       local login = current_login()

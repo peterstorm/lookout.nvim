@@ -1,5 +1,5 @@
--- orchestrator/comments: the drafts, threads, refused replies, local notes and review submission of every
--- review tab (AD-1, AD-5, AD-6, AD-20, AD-24; LC-1; FR-039, FR-050 to FR-058, FR-102, FR-105, FR-107).
+-- orchestrator/comments: the drafts, threads, refused replies and local notes of every review tab, and its submission
+-- (AD-1, AD-5, AD-6, AD-20, AD-24; LC-1; FR-039, FR-050 to FR-058, FR-102, FR-105, FR-107).
 -- Types: lookout.CommentsOrchestrator, lookout.CommentsPorts (types/comments.lua, CT-6) and the
 -- submission's (types/submit.lua, CT-7). One per Session; Review's on_open hands it each tab's
 -- ReviewHandle (attach). Its keys (]t [t K s c S C y) are registered by its wiring, not here.

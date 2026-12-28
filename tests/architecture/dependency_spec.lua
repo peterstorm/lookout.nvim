@@ -6,9 +6,9 @@
 --
 -- Rules:
 --   orchestrators  ADR-0001 "Module graph": an orchestrator requires only lookout.core.*, lookout.types,
---                  lookout.async and the orchestrator edges session → object_store and review and comments → their
---                  own parts (ADR-0035), which require no orchestrator themselves. None requires lookout.shell.*, a wiring module or
---                  another orchestrator.
+--                  lookout.async and the orchestrator edges session → object_store, and review and comments → their
+--                  own parts (ADR-0035), which require no orchestrator themselves. None requires lookout.shell.*,
+--                  a wiring module or another orchestrator.
 --   shell          a shell adapter requires no orchestrator, wiring module, init.lua or health.lua: the
 --                  composition root (init.lua, the wiring modules) wires adapters to orchestrators, never
 --                  the reverse (ADR-0001 "Composition root").

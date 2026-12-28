@@ -30,7 +30,7 @@ One combination was wrong. A commit's files are read, then listed with the blobs
 - **What is loaded.** `reading`, `unreadable`, `placing` (the files are read, the drafts and notes not yet placed) or `read`. The last two carry `whole`, the target's span, files, diffs, contents and commits, and `view`, the span and diffs of the current view. In the full view `view` is `whole` itself, so an edit of a branch review's file is in both at once.
 - **Which load wins.** `target()`, `view(asked)` and `pane()` each answer a function that tells whether that load is still the latest of its kind. Reading the target again ends a view being read. `ask()` and `take(ask)` order the runs of `R` and `:Review worktree`.
 - **A view's read never looks at the target.** It answers how the view's files follow from the target's, as a function. `enter_view` calls it on the target as it is by then, and only once the read is known to be the latest.
-- **What is not in it.** `recording` and `editing` stay fields of the tab: they are writes under way, not something loaded.
+- **What is not in it.** A head being recorded and an edit being taken are work under way, not something loaded: `review_record` and `review_edits` hold them (ADR-0035).
 
 ## Consequences
 

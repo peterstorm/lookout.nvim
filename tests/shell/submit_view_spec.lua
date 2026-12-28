@@ -74,24 +74,6 @@ local function range_draft(id, first, last, body, over)
   return vim.tbl_extend("force", d, over or {})
 end
 
-local function file_draft(id, path, body)
-  return { kind = "file", id = id, path = path, side = "RIGHT", commit = HEAD, body = body }
-end
-
-local function suggestion_draft(id, first, last, body)
-  return {
-    kind = "suggestion",
-    id = id,
-    path = "src/util.lua",
-    side = "RIGHT",
-    commit = HEAD,
-    range = { first = first, last = last },
-    snapshot = { "old " .. first },
-    replacement = { "new " .. first },
-    body = body,
-  }
-end
-
 ---A SubmitViewModel over alice's PR; `over` replaces fields.
 ---@param over table?
 ---@return lookout.SubmitViewModel

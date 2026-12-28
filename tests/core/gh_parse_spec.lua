@@ -8,7 +8,6 @@ local function gh()
 end
 
 local VIEWER = "dana" -- index_page_1.json: #145 is dana's own PR, #142 requests dana's review
-local HOST = "github.com"
 
 local HEAD_142 = "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
 local BASE_142 = "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841"
