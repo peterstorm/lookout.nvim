@@ -363,6 +363,7 @@ describe("gh_parse.pr_detail", function()
     eq({}, parsed.dropped)
     eq({
       core = {
+        id = "PR_kwDOHx7Yk85b142",
         number = 142,
         title = "Parse nested tables in config loader",
         body = "Nested tables in `widgets.toml` were flattened on load.\n\n- parse `[a.b.c]` headers into nested tables\n- keep the legacy flat form behind `compat = true`\n\nCloses #98.",
@@ -501,7 +502,10 @@ describe("gh_parse.pr_detail", function()
     local null_id = detail_with(function(pr)
       pr.id = vim.NIL
     end)
-    for what, stdout in pairs({ absent = stdout_of("gh/pr_detail_open.json"), null = null_id }) do
+    local no_id = detail_with(function(pr)
+      pr.id = nil
+    end)
+    for what, stdout in pairs({ absent = no_id, null = null_id }) do
       local core = value_of(gh().pr_detail(stdout, 142), what).value.core
       eq(nil, core.id, what)
       eq(142, core.number, what)

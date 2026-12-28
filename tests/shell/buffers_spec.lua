@@ -333,7 +333,6 @@ describe("buffers.debounce", function()
   end)
 end)
 
-
 describe("buffers.unsaved_under", function()
   it("is whether a loaded buffer of a file under the directory has unsaved edits, a file not written yet and a symlinked name included", function()
     local dir, beside = tmpdir({ "src/a.lua" }), tmpdir({ "b.lua" })

@@ -288,7 +288,6 @@ function World:serve(opts)
   return gh.scenario({ responses = vim.tbl_extend("force", responses, opts.responses or {}) })
 end
 
-
 -- The repository, as lookout leaves it -------------------------------------------------------------------------
 
 ---Opens a working-tree file in the current window (its BufEnter runs lookout's handlers).
