@@ -67,7 +67,6 @@ local results = require("support.results")
 local scan = require("support.source_scan")
 local world = require("support.world")
 
-local ROOT = world.ROOT
 local OWNER = "lua/lookout/shell/store.lua"
 local REVIEW_STATE = "lua/lookout/orchestrator/review_state.lua"
 local HISTORY = "lua/lookout/orchestrator/history.lua"
@@ -86,93 +85,6 @@ local PAUSE_MS = 25
 ---retries, and well short of the 2 s after which it gives up.
 local HOLD_MS = 400
 
----A second Neovim writing through shell/store, one write each: with `what` "review" (the default) it
----saves `n` drafts (`<prefix>1` … `<prefix>n`) into #7's review file; with "cache" it puts `n` commits'
----PRs (SHAs `<prefix>` then zeros then the index in hex, 40 lowercase hex digits; prefix one hex digit)
----into the commit-prs cache. First it holds the `lock` file until the file `release` exists. It prints
----"held" once it holds the lock and "done" after its last write; a failed write exits 1 naming the
----error. Just before it lets go it makes the file `<release>.done`: what it prints can arrive after the
----lock is free, so its output cannot show that a write waited.
-local SAVER = "local PAUSE_MS = " .. PAUSE_MS .. "\n" .. [[
-local root, common, prefix, n, release, lock, what = arg[1], arg[2], arg[3], tonumber(arg[4]), arg[5], arg[6], arg[7] or "review"
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
-local review_doc = require("lookout.core.review_doc")
-local KEY = { kind = "pr", n = 7 }
-local PRS = { { number = 120, title = "Add login form", author = { kind = "user", login = "carol" }, base_ref = "main", state = { kind = "merged", at = 1765418400 } } }
-local seq = 0
-local store = require("lookout.shell.store").new({
-  common_dir = common,
-  repo = { host = "github.com", owner = "lookout", name = "demo" },
-  writer = "/second/worktree",
-  rev_id = function()
-    seq = seq + 1
-    return prefix .. "-rev-" .. seq
-  end,
-  now = os.time,
-  on_lost = function() end,
-  on_dropped = function() end,
-})
-local function await(start)
-  local answer
-  start(function(r)
-    answer = r
-  end)
-  assert(vim.wait(10000, function()
-    return answer ~= nil
-  end, 1), "the store never answered")
-  if not answer.ok then
-    io.stderr:write(vim.inspect(answer.error), "\n")
-    os.exit(1)
-  end
-  return answer.value
-end
-do
-  local ffi = require("ffi")
-  pcall(ffi.cdef, "int flock(int fd, int operation);")
-  vim.fn.mkdir(vim.fs.dirname(lock), "p")
-  local fd = assert(vim.uv.fs_open(lock, "a", 420))
-  assert(ffi.C.flock(fd, 2) == 0)
-  io.stdout:write("held\n")
-  io.stdout:flush()
-  local deadline = vim.uv.hrtime() + 10e9
-  while not vim.uv.fs_stat(release) and vim.uv.hrtime() < deadline do
-    vim.uv.sleep(10)
-  end
-  assert(io.open(release .. ".done", "w")):close()
-  ffi.C.flock(fd, 8)
-  vim.uv.fs_close(fd)
-end
-local pause = function()
-  vim.wait(PAUSE_MS, function()
-    return false
-  end, 5)
-end
-if what == "cache" then
-  for i = 1, n do
-    local sha = prefix .. ("%039x"):format(i)
-    await(function(cb)
-      store.commit_prs_put(sha, PRS, cb)
-    end)
-    pause()
-  end
-else
-  local base = await(function(cb)
-    store.load(KEY, cb)
-  end).loaded.doc
-  for i = 1, n do
-    local d = { kind = "file", id = prefix .. i, path = "src/a.lua", side = "RIGHT", commit = string.rep("a", 40), body = prefix }
-    seq = seq + 1
-    local mine = review_doc.apply(base, { { kind = "put_draft", draft = d } }, { now = os.time(), rev_ids = { prefix .. "-edit-" .. seq } })
-    base = await(function(cb)
-      store.save(KEY, base, mine, cb)
-    end).doc
-    pause()
-  end
-end
-io.stdout:write("done\n")
-io.stdout:flush()
-]]
-
 local common_dir = require("support.files").tmpdir
 
 local function review_file(common)
@@ -183,32 +95,42 @@ local read_bytes = require("support.files").read
 
 local write_bytes = require("support.files").write
 
----Starts the saver process (SAVER; `what` "review" by default) and answers it, with its growing stdout,
----once it holds `lock`. `release()` tells it to let go; `let_go()` is false for as long as it holds it.
----@param what ("review"|"cache")?
-local function start_saver(common, prefix, n, lock, what)
-  local dir = world.tmpdir("saver")
-  local script, release = dir .. "/saver.lua", dir .. "/release"
-  write_bytes(script, SAVER)
-  local p = { out = "", err = "" }
-  function p.release()
-    write_bytes(release, "")
-  end
-  function p.let_go()
-    return vim.uv.fs_stat(release .. ".done") ~= nil
-  end
-  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", script, ROOT, common, prefix, tostring(n), release, lock, what or "review" }, {
-    stdout = function(_, data)
-      p.out = p.out .. (data or "")
+---A second Neovim writing through shell/store (acceptance/support/store_peer), once it holds `lock`. `release()` tells
+---it to let go and then to run `writes`; `let_go()` is false for as long as it holds the lock; `finish()` waits for its
+---last write.
+---@param common string
+---@param lock string
+---@param writes table[]   store_peer commands, the last answered by "put_all"
+local function start_saver(common, lock, writes)
+  local mark = world.tmpdir("saver") .. "/let-go"
+  local p = require("acceptance.support.store_peer").start({ git_dir = common }, "/second/worktree", { repo = REPO, key = KEY })
+  p:send({ op = "hold", path = lock })
+  p:wait("held")
+  return {
+    release = function()
+      p:send({ op = "release", mark = mark })
+      for _, write in ipairs(writes) do
+        p:send(write)
+      end
     end,
-    stderr = function(_, data)
-      p.err = p.err .. (data or "")
+    let_go = function()
+      return vim.uv.fs_stat(mark) ~= nil
     end,
-  })
-  await(function()
-    return p.out:find("held", 1, true)
-  end, 5000, "the second writer holding the lock")
-  return p
+    finish = function()
+      p:wait("put_all", 1, 30000)
+    end,
+  }
+end
+
+---The second writer's saves: drafts `there1` … `there<n>` of #7, one save each.
+---@param n integer
+---@return table[]
+local function draft_saves(n)
+  local drafts = {}
+  for i = 1, n do
+    drafts[i] = { kind = "file", id = "there" .. i, path = "src/a.lua", side = "RIGHT", commit = SHA, body = "there" }
+  end
+  return { { op = "load" }, { op = "put_each", drafts = drafts, pause_ms = PAUSE_MS } }
 end
 
 local function session(common, dropped)
@@ -304,7 +226,7 @@ describe("persisted writes: owner", function()
 
     -- locked: the second writer holds the lock for HOLD_MS before saving; this session's save waits for it
     local N, M = 20, 20
-    local saver = start_saver(common, "there", N, file .. ".lock")
+    local saver = start_saver(common, file .. ".lock", draft_saves(N))
     vim.defer_fn(saver.release, HOLD_MS)
     local snapshots, parse_failures = 0, {}
     for i = 1, M do
@@ -322,8 +244,7 @@ describe("persisted writes: owner", function()
         return false
       end, 5)
     end
-    local exit = saver.proc:wait(30000)
-    eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's saves; stderr: " .. saver.err)
+    saver.finish()
 
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(snapshots))
 
@@ -549,7 +470,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
     local state = review_state(session(common, {}))
 
     local N = 20
-    local saver = start_saver(common, "there", N, file .. ".lock")
+    local saver = start_saver(common, file .. ".lock", draft_saves(N))
     vim.defer_fn(saver.release, HOLD_MS)
     local parse_failures = {}
     for i, op in ipairs(STATE_OPS) do
@@ -562,8 +483,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
         return false
       end, 5)
     end
-    local exit = saver.proc:wait(30000)
-    eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's saves; stderr: " .. saver.err)
+    saver.finish()
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(#STATE_OPS))
 
     local final = store_value(function(cb)
@@ -1047,7 +967,12 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     local M, N = 5, 20
     local w, shas = history_world(M)
     local file = cache_file(w)
-    local saver = start_saver(w.git_dir, "b", N, file .. ".lock", "cache")
+    local theirs = {}
+    for i = 1, N do
+      theirs[i] = "b" .. ("%039x"):format(i)
+    end
+    local prs = { { number = 120, title = "Add login form", author = { kind = "user", login = "carol" }, base_ref = "main", state = { kind = "merged", at = 1765418400 } } }
+    local saver = start_saver(w.git_dir, file .. ".lock", { { op = "put_commits", shas = theirs, prs = prs, pause_ms = PAUSE_MS } })
 
     -- the first blame's put meets the held lock: its entry appears only after the second writer let go
     local early = false
@@ -1074,14 +999,10 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
       snapshot_whole(file, parse_failures)
       driver.settle(PAUSE_MS)
     end
-    local exit = saver.proc:wait(30000)
-    eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's puts; stderr: " .. saver.err)
+    saver.finish()
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(M - 1))
 
-    local expected = vim.list_slice(shas)
-    for i = 1, N do
-      expected[#expected + 1] = "b" .. ("%039x"):format(i)
-    end
+    local expected = vim.list_extend(vim.list_slice(shas), theirs)
     table.sort(expected)
     eq(expected, sorted_keys(cache_entries(file)), "every commit of both writers cached")
     eq({}, tmp_files(file), "no .tmp left")

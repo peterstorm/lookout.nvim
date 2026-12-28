@@ -7,6 +7,11 @@
 --   { op = "put", drafts = Draft[] }                → saved{ms}  (review_doc.apply on its base, store.save)
 --   { op = "loop", drafts = Draft[], from = n }     → looping, then saved{gen} forever: each save puts
 --                                                     every draft with body "gen <from + k>"
+--   { op = "put_each", drafts, pause_ms }           → put_all    (a save per draft, pause_ms after each)
+--   { op = "put_commits", shas, prs, pause_ms }     → put_all    (store.commit_prs_put per commit, likewise)
+--   { op = "hold", path }                           → held       (flock(2) on the file, until "release")
+--   { op = "release", mark }                        → released   (makes the file `mark`, then lets go: the event
+--                                                     can arrive after the lock is free, the file cannot)
 -- plus lost{lines} whenever the store reports a lost edit, failed{op, error} for a failed store answer
 -- and error{message} for anything else.
 --
@@ -124,6 +129,48 @@ local function run_store_peer()
       end
       emit({ event = "saved", gen = gen })
     end
+  end
+
+  ---Runs `write` for each of `items`, a pause after each; reports the first failure, or the lot.
+  local function each(items, pause_ms, write)
+    for _, item in ipairs(items) do
+      local r = write(item)
+      if not r.ok then
+        emit({ event = "failed", op = "save", error = r.error })
+        return
+      end
+      vim.wait(pause_ms, function()
+        return false
+      end, 5)
+    end
+    emit({ event = "put_all" })
+  end
+
+  function commands.put_each(cmd)
+    each(cmd.drafts, cmd.pause_ms, function(d)
+      return (put({ d }))
+    end)
+  end
+
+  function commands.put_commits(cmd)
+    each(cmd.shas, cmd.pause_ms, function(sha)
+      return await("store.commit_prs_put", function(cb)
+        session.store.commit_prs_put(sha, cmd.prs, cb)
+      end)
+    end)
+  end
+
+  local release ---@type fun()?
+
+  function commands.hold(cmd)
+    release = require("support.flock").hold(cmd.path)
+    emit({ event = "held" })
+  end
+
+  function commands.release(cmd)
+    require("support.files").write(cmd.mark, "")
+    assert(release, "no lock held")()
+    emit({ event = "released" })
   end
 
   emit({ event = "ready" })

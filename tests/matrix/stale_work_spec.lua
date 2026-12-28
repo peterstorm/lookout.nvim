@@ -499,16 +499,8 @@ end)
 ---it busy and retry every 20 ms, for up to 2 s), as another Neovim mid-save would, until release_all.
 ---@param lock string
 local function hold_lock(lock)
-  local ffi = require("ffi")
-  pcall(ffi.cdef, "int flock(int fd, int operation);") -- raises only when declared before (shell/store)
   vim.fn.mkdir(vim.fs.dirname(lock), "p")
-  local fd = assert(vim.uv.fs_open(lock, "a", 420))
-  local LOCK_EX, LOCK_NB, LOCK_UN = 2, 4, 8
-  assert(ffi.C.flock(fd, LOCK_EX + LOCK_NB) == 0, "the review file's lock is free: " .. lock)
-  releases[#releases + 1] = function()
-    ffi.C.flock(fd, LOCK_UN)
-    vim.uv.fs_close(fd)
-  end
+  releases[#releases + 1] = assert(require("support.flock").try(lock), "the review file's lock is not free: " .. lock)
 end
 
 ---Waits until a save is waiting for the held lock: no process of lookout's runs, and its retry is armed.
