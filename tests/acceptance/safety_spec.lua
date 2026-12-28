@@ -679,9 +679,9 @@ end
 ---Waits for the first line of `template`'s kind, lets a further line arrive, and asserts that the
 ---failure reached the user as exactly one line, drawn from the closed set. Returns that line.
 local function expect_one_line(template, what)
-  local found = wait_for(("a %s line (%s); notifications so far: %s"):format(template.kind, what, vim.inspect(messages())), function()
+  local found = wait_for(("a %s line (%s)"):format(template.kind, what), function()
     return lines_of(template)[1]
-  end)
+  end, nil, messages)
   settle(SETTLE_MS)
   eq(1, #lines_of(template), ("%s lines after %s; notifications: %s"):format(template.kind, what, vim.inspect(messages())))
   assert_closed_set()
@@ -691,9 +691,9 @@ end
 ---The line for an error whose every field the scenario fixes: result.describe(e), exactly once.
 local function expect_exact_line(e, what)
   local line = load_module("lookout.core.result").describe(e)
-  wait_for(("the line %q (%s); notifications so far: %s"):format(line, what, vim.inspect(messages())), function()
+  wait_for(("the line %q (%s)"):format(line, what), function()
     return vim.tbl_contains(messages(), line)
-  end)
+  end, nil, messages)
   settle(SETTLE_MS)
   eq(1, #vim.tbl_filter(function(m)
     return m == line
@@ -1136,7 +1136,7 @@ describe("CT-10 loud error kinds, one line each", function()
     new_world({ [OPS.submit] = { stdout = { data = vim.NIL }, delay_ms = LATE_MS, repeats = true } })
     local seen = capture_events()
     world.set_time(T0)
-    setup({ timeouts = TIMEOUTS })
+    setup({ timeouts = { submit_ms = TIMEOUTS.submit_ms } }) -- the other calls must be answered, however loaded the host
     local panel = open_review(seen, tostring(PR))
     submit_review(panel, "Looks right.")
     return panel
