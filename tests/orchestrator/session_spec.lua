@@ -54,8 +54,6 @@ local function fake_world(opts)
     head = { kind = "branch", name = "main", oid = sha(1) },
     remotes = { ORIGIN },
     remote_heads = { origin = "trunk" },
-    fail = {}, ---@type table<string, lookout.Error>  git method -> its error
-    refs = {}, ---@type table<string, string>
     fetches = {}, ---@type string[][]  each fetch's "<oid>:<ref>" specs
     fetch_sources = {}, ---@type string[]
     deletes = {}, ---@type { ref: string, old: string }[]
@@ -74,51 +72,24 @@ local function fake_world(opts)
     logged = {}, ---@type string[]
   }
 
-  local git = {}
-  function git.facts(cb)
-    w.facts_calls = w.facts_calls + 1
-    if w.fail.facts then
-      return cb(err(w.fail.facts))
-    end
-    cb(ok({ toplevel = "/repo", common_dir = "/repo/.git", head = w.head, remotes = w.remotes, remote_heads = w.remote_heads }))
-  end
-  function git.list_refs(prefix, cb)
-    local entries = {}
-    for ref, oid in pairs(w.refs) do
-      if vim.startswith(ref, prefix) then
-        entries[#entries + 1] = { ref = ref, oid = oid }
+  local git = require("orchestrator.support.memory_git").new({
+    on_call = function(method, a, b)
+      if method == "facts" then
+        w.facts_calls = w.facts_calls + 1
+      elseif method == "delete_ref" then
+        w.deletes[#w.deletes + 1] = { ref = a, old = b }
+      elseif method == "fetch" then
+        w.fetch_sources[#w.fetch_sources + 1] = a
+        w.fetches[#w.fetches + 1] = vim.tbl_map(function(spec)
+          return spec.oid .. ":" .. spec.ref
+        end, b)
       end
-    end
-    table.sort(entries, function(a, b)
-      return a.ref < b.ref
-    end)
-    cb(ok(entries))
-  end
-  function git.read_ref(ref, cb)
-    cb(ok(w.refs[ref]))
-  end
-  function git.fetch(source, specs, cb)
-    w.fetch_sources[#w.fetch_sources + 1] = source
-    w.fetches[#w.fetches + 1] = vim.tbl_map(function(s)
-      return s.oid .. ":" .. s.ref
-    end, specs)
-    if w.fail.fetch then
-      return cb(err(w.fail.fetch))
-    end
-    for _, s in ipairs(specs) do
-      w.refs[s.ref] = s.oid
-    end
-    cb(ok(nil))
-  end
-  ---As `git update-ref -d <ref> <old>`: deletes only a ref still at `old`, else refuses to lock it.
-  function git.delete_ref(ref, old, cb)
-    w.deletes[#w.deletes + 1] = { ref = ref, old = old }
-    if w.refs[ref] ~= old then
-      return cb(err({ kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }))
-    end
-    w.refs[ref] = nil
-    cb(ok(nil))
-  end
+    end,
+  })
+  w.refs, w.fail = git.refs, git.fail
+  git.method("facts", 0, function()
+    return ok({ toplevel = "/repo", common_dir = "/repo/.git", head = w.head, remotes = w.remotes, remote_heads = w.remote_heads })
+  end)
   for _, m in ipairs(LOCAL_UNUSED) do
     git[m] = function()
       error("session_spec: git." .. m .. " is not used by the Session")

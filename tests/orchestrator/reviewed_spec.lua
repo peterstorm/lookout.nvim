@@ -28,29 +28,13 @@ local answer, call = answers.answer, answers.call
 
 ---A LocalGitPort over a table of refs, recording every call; `fail` makes a method answer an error.
 local function fake_git()
-  local g = { refs = {}, calls = {}, fail = {} }
-
-  function g.read_ref(ref, cb)
-    g.calls[#g.calls + 1] = { "read_ref", ref }
-    if g.fail.read_ref then
-      return cb(err(g.fail.read_ref))
-    end
-    cb(ok(g.refs[ref]))
-  end
-
-  ---Compare-and-swap as the adapter answers it: moved, or not moved with the ref's value.
-  function g.update_ref(ref, new, old, cb)
-    g.calls[#g.calls + 1] = { "update_ref", ref, new, old or "nil" }
-    if g.fail.update_ref then
-      return cb(err(g.fail.update_ref))
-    end
-    if g.refs[ref] ~= old then
-      return cb(ok({ moved = false, now = g.refs[ref] }))
-    end
-    g.refs[ref] = new
-    cb(ok({ moved = true }))
-  end
-
+  local calls = {}
+  local g = require("orchestrator.support.memory_git").new({
+    on_call = function(method, ref, new, old)
+      calls[#calls + 1] = { method, ref, new, new and (old or "nil") }
+    end,
+  })
+  g.calls = calls
   return g
 end
 

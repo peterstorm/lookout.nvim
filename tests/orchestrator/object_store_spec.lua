@@ -12,6 +12,11 @@ local objects_support = require("orchestrator.support.object_store")
 local defects = require("support.defects")
 local surfaced_by, surfaced_once, answered_defect = defects.surfaced_by, defects.surfaced_once, defects.answered_defect
 
+---What `delete_ref` answers for a ref another process holds locked.
+local function locked(ref)
+  return { kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }
+end
+
 local FACTS = objects_support.facts("/repo")
 
 local READ_METHODS = { "show", "diff", "diff_files", "log", "merge_base", "rev_list_count", "is_ancestor", "check_attr", "blame_line" }
@@ -31,34 +36,20 @@ end
 ---object read answers object_missing for the first full object id in its arguments that is not local.
 local function fake_git(opts)
   opts = opts or {}
-  local g = {
-    refs = {}, ---@type table<string, string>
-    objects = {}, ---@type table<string, true>
-    origin = {}, ---@type table<string, true>
-    fetches = {}, ---@type { remote: string, specs: lookout.FetchSpec[] }[]
-    held = {},
-    in_flight = 0,
-    most_in_flight = 0,
-    reads = {}, ---@type { name: string, args: any[] }[]
-    deletes = {}, ---@type { ref: string, old: string }[]
-    answers = {}, ---@type table<string, fun(...): lookout.Result>  per-method answer override
-    fail_delete = {}, ---@type table<string, true>
-    auto = opts.auto,
-  }
-
-  ---What fetching `specs` does to the repository: every object origin serves lands with its ref.
-  function g.serve(specs)
-    for _, s in ipairs(specs) do
-      if not g.origin[s.oid] then
-        return err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "upload-pack: not our ref " .. s.oid })
+  local deletes = {} ---@type { ref: string, old: string }[]
+  local g = require("orchestrator.support.memory_git").new({
+    origin = {},
+    on_call = function(method, ref, old)
+      if method == "delete_ref" then
+        deletes[#deletes + 1] = { ref = ref, old = old }
       end
-    end
-    for _, s in ipairs(specs) do
-      g.objects[s.oid] = true
-      g.refs[s.ref] = s.oid
-    end
-    return ok(nil)
-  end
+    end,
+  })
+  g.deletes = deletes
+  g.fetches = {} ---@type { remote: string, specs: lookout.FetchSpec[] }[]
+  g.held, g.in_flight, g.most_in_flight, g.auto = {}, 0, 0, opts.auto
+  g.reads = {} ---@type { name: string, args: any[] }[]
+  g.answers = {} ---@type table<string, fun(...): lookout.Result>  per-method answer override
 
   function g.fetch(remote, specs, cb)
     g.fetches[#g.fetches + 1] = { remote = remote, specs = vim.deepcopy(specs) }
@@ -81,32 +72,6 @@ local function fake_git(opts)
     while #g.held > 0 do
       g.land()
     end
-  end
-
-  function g.read_ref(ref, cb)
-    cb(ok(g.refs[ref]))
-  end
-
-  function g.list_refs(prefix, cb)
-    local entries = {}
-    for ref, oid in pairs(g.refs) do
-      if vim.startswith(ref, prefix) then
-        entries[#entries + 1] = { ref = ref, oid = oid }
-      end
-    end
-    table.sort(entries, function(a, b)
-      return a.ref < b.ref
-    end)
-    cb(ok(entries))
-  end
-
-  function g.delete_ref(ref, old, cb)
-    g.deletes[#g.deletes + 1] = { ref = ref, old = old }
-    if g.fail_delete[ref] or g.refs[ref] ~= old then
-      return cb(err({ kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }))
-    end
-    g.refs[ref] = nil
-    cb(ok(nil))
   end
 
   ---The first full object id in the arguments (strings, lists of strings) that is not local.
@@ -1022,7 +987,7 @@ describe("prune", function()
 
   it("passes a failed delete to background, answers it, and still runs the other deletes", function()
     local git = seeded()
-    git.fail_delete[pr_ref(2)] = true
+    git.fail.delete_ref = { [pr_ref(2)] = locked(pr_ref(2)) }
     local objects, backgrounds = store(git)
     local got, cb = answers()
     objects:prune(index_of({ 1, 3 }, 5), cb)
@@ -1034,16 +999,13 @@ describe("prune", function()
 
   it("logs and passes every failed delete to background, not only the first, and answers the first", function()
     local git = seeded()
-    git.fail_delete[pr_ref(2)], git.fail_delete[pr_ref(3)] = true, true
+    git.fail.delete_ref = { [pr_ref(2)] = locked(pr_ref(2)), [pr_ref(3)] = locked(pr_ref(3)) }
     local objects, backgrounds, logged = store(git)
     local got, cb = answers()
     objects:prune(index_of({ 1 }, 5), cb)
-    local function failed(ref)
-      return { kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }
-    end
-    eq({ shown_err(failed(pr_ref(2))) }, got)
-    eq({ failed(pr_ref(2)), failed(pr_ref(3)) }, backgrounds)
-    eq({ describe_error(failed(pr_ref(2))), describe_error(failed(pr_ref(3))) }, logged)
+    eq({ shown_err(locked(pr_ref(2))) }, got)
+    eq({ locked(pr_ref(2)), locked(pr_ref(3)) }, backgrounds)
+    eq({ describe_error(locked(pr_ref(2))), describe_error(locked(pr_ref(3))) }, logged)
     eq(nil, git.refs[base_ref(3)])
   end)
 
@@ -1109,7 +1071,7 @@ describe("drop_reviewed", function()
   it("passes a failed delete to background and answers it", function()
     local git = fake_git({ auto = true })
     git.refs[reviewed_ref(7)] = sha(1)
-    git.fail_delete[reviewed_ref(7)] = true
+    git.fail.delete_ref = locked(reviewed_ref(7))
     local objects, backgrounds, logged = store(git)
     local got, cb = answers()
     objects:drop_reviewed(7, cb)

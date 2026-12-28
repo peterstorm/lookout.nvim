@@ -35,68 +35,29 @@ local reviewed_ref = REFS.reviewed
 ---A fake GitPort over an in-memory repository: local refs, objects and commits, the objects origin
 ---serves, and the revisions resolve_rev knows. `fail[method]` makes that method answer its error.
 local function fake_git()
-  local g = {
-    head = { kind = "branch", name = "main", oid = sha(1) }, ---@type lookout.HeadState
-    refs = {}, ---@type table<string, string>
-    objects = {}, ---@type table<string, true>
-    origin = {}, ---@type table<string, true>
-    commits = {}, ---@type table<string, { parents: string[], subject: string, body: string?, author: string, at: integer }>
-    revs = {}, ---@type table<string, string>  what resolve_rev resolves
-    bases = {}, ---@type table<string, string>  "<a>..<b>" -> what merge_base answers
-    merge_bases = {}, ---@type string[][]  every merge_base asked, as { a, b }
-    fetches = {}, ---@type string[][]  each fetch's "<oid>:<ref>" specs
-    resolved = {}, ---@type string[]  every revision resolve_rev was asked
-    logs = {}, ---@type { range: string, opts: lookout.LogOpts }[]
-    fail = {}, ---@type table<string, lookout.Error>
-  }
-
-  function g.facts(cb)
-    if g.fail.facts then
-      return cb(err(g.fail.facts))
-    end
-    cb(ok({ toplevel = "/repo", common_dir = "/repo/.git", head = g.head, remotes = {}, remote_heads = {} }))
-  end
-
-  function g.read_ref(ref, cb)
-    cb(ok(g.refs[ref]))
-  end
-
-  function g.fetch(_, specs, cb)
-    g.fetches[#g.fetches + 1] = vim.tbl_map(function(s)
-      return s.oid .. ":" .. s.ref
-    end, specs)
-    if g.fail.fetch then
-      return cb(err(g.fail.fetch))
-    end
-    for _, s in ipairs(specs) do
-      if not g.origin[s.oid] then
-        return cb(err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "upload-pack: not our ref " .. s.oid }))
+  local fetches = {} ---@type string[][]  each fetch's "<oid>:<ref>" specs
+  local g = require("orchestrator.support.memory_git").new({
+    origin = {},
+    on_call = function(method, _, specs)
+      if method == "fetch" then
+        fetches[#fetches + 1] = vim.tbl_map(function(s)
+          return s.oid .. ":" .. s.ref
+        end, specs)
       end
-    end
-    for _, s in ipairs(specs) do
-      g.objects[s.oid] = true
-      g.refs[s.ref] = s.oid
-    end
-    cb(ok(nil))
-  end
+    end,
+  })
+  g.fetches = fetches
+  g.head = { kind = "branch", name = "main", oid = sha(1) } ---@type lookout.HeadState
+  g.commits = {} ---@type table<string, { parents: string[], subject: string, body: string?, author: string, at: integer }>
+  g.revs = {} ---@type table<string, string>  what resolve_rev resolves
+  g.bases = {} ---@type table<string, string>  "<a>..<b>" -> what merge_base answers
+  g.merge_bases = {} ---@type string[][]  every merge_base asked, as { a, b }
+  g.resolved = {} ---@type string[]  every revision resolve_rev was asked
+  g.logs = {} ---@type { range: string, opts: lookout.LogOpts }[]
 
-  function g.delete_ref(ref, old, cb)
-    if g.fail.delete_ref or g.refs[ref] ~= old then
-      return cb(err(g.fail.delete_ref or { kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }))
-    end
-    g.refs[ref] = nil
-    cb(ok(nil))
-  end
-
-  function g.list_refs(prefix, cb)
-    local entries = {}
-    for ref, oid in pairs(g.refs) do
-      if vim.startswith(ref, prefix) then
-        entries[#entries + 1] = { ref = ref, oid = oid }
-      end
-    end
-    cb(ok(entries))
-  end
+  g.method("facts", 0, function()
+    return ok({ toplevel = "/repo", common_dir = "/repo/.git", head = g.head, remotes = {}, remote_heads = {} })
+  end)
 
   function g.resolve_rev(rev, cb)
     g.resolved[#g.resolved + 1] = rev
@@ -115,18 +76,15 @@ local function fake_git()
     cb(ok({ { sha = range, parents = c.parents, subject = c.subject, body = c.body or "", author = c.author, at = c.at } }))
   end
 
-  function g.merge_base(a, b, cb)
+  g.method("merge_base", 2, function(a, b)
     g.merge_bases[#g.merge_bases + 1] = { a, b }
-    if g.fail.merge_base then
-      return cb(err(g.fail.merge_base))
-    end
     for _, oid in ipairs({ a, b }) do
       if not g.objects[oid] then
-        return cb(err({ kind = "object_missing", sha = oid }))
+        return err({ kind = "object_missing", sha = oid })
       end
     end
-    cb(ok(g.bases[a .. ".." .. b]))
-  end
+    return ok(g.bases[a .. ".." .. b])
+  end)
 
   ---A commit origin serves, local unless `opts.remote_only`.
   function g.commit(oid, c, opts)
