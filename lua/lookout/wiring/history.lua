@@ -49,15 +49,10 @@ local KEYS = shared.global_keys("lookout: history ")
 
 local SHORT = 7
 
----A Session whose review parts were built: those parts and the History over them.
----@class lookout.wiring.HistoryOf
----@field parts lookout.ReviewParts
----@field history lookout.HistoryOrchestrator
-
 ---@param deps lookout.WiringDeps
 function M.attach(deps)
   local cfg = deps.config
-  local built = {} ---@type table<lookout.Session, lookout.wiring.HistoryOf>
+  local history_of = {} ---@type table<lookout.Session, lookout.HistoryOrchestrator>  each Session's whose review parts were built
   local peek_view = peek.new({ config = cfg, open_review = deps.open_review })
 
   ---Shows the failure of a user action, every time.
@@ -66,29 +61,16 @@ function M.attach(deps)
     deps.notify(result.describe(e), vim.log.levels.ERROR)
   end
 
-  ---The History of the Session whose Review holds tab `tab`, with the tab's handle; nil when none does.
-  ---@param tab integer
-  ---@return lookout.HistoryOrchestrator?, lookout.ReviewHandle?
-  local function holding(tab)
-    for _, of in pairs(built) do
-      local h = of.parts.review:handle(tab)
-      if h then
-        return of.history, h
-      end
-    end
-    return nil
-  end
-
   ---Marks the catch-up of review tab `tab` done; says so when the tab holds none.
   ---@param tab integer
   local function done(tab)
-    local history, h = holding(tab)
+    local parts, h = deps.reviews.of_tab(tab)
     local target = h and h.target
-    if not (history and target and target.kind == "since_last_look") then
+    if not (parts and target and target.kind == "since_last_look") then
       return deps.notify("lookout: :Review done marks a catch-up done, and this tab holds none", vim.log.levels.WARN)
     end
     local branch, to = target.branch, target.to
-    history:done({ branch = branch, to = to }, function(r)
+    history_of[parts.session]:done({ branch = branch, to = to }, function(r)
       if not r.ok then
         return report(r.error)
       elseif not r.value.moved then
@@ -103,33 +85,30 @@ function M.attach(deps)
 
   deps.reviews.on_parts(function(parts)
     local session, ports = parts.session, parts.ports
-    built[session] = {
-      parts = parts,
-      history = History.new(session:objects(), {
-        git = ports_mod.local_git(ports.git),
-        gh = { commit_prs = ports.gh.commit_prs },
-        store = parts.store,
-        start_picker = start_picker.new(deps.notify),
-        notify = deps.notify,
-        now = deps.now,
-        default_branch = function()
-          return session:facts().default_branch
-        end,
-        config = cfg,
-      }),
-    }
+    history_of[session] = History.new(session:objects(), {
+      git = ports_mod.local_git(ports.git),
+      gh = { commit_prs = ports.gh.commit_prs },
+      store = parts.store,
+      start_picker = start_picker.new(deps.notify),
+      notify = deps.notify,
+      now = deps.now,
+      default_branch = function()
+        return session:facts().default_branch
+      end,
+      config = cfg,
+    })
     parts.keys.register("caught_up", function(ctx)
       done(ctx.tab)
     end)
   end)
 
   deps.reviews.provide_catch_up(function(session)
-    return assert(built[session], "wiring/history: a catch-up of a Session whose parts were never built").history.catch_up
+    return assert(history_of[session], "wiring/history: a catch-up of a Session whose parts were never built").catch_up
   end)
 
   deps.on_buf("BufLeave", function(bufnr)
-    for _, of in pairs(built) do
-      of.history:buf_leave(bufnr)
+    for _, history in pairs(history_of) do
+      history:buf_leave(bufnr)
     end
   end)
 
@@ -148,7 +127,7 @@ function M.attach(deps)
       end
       deps.reviews.parts(session, ports) -- builds the Session's History
       local facts = session:facts()
-      ask(built[session].history, facts, function(r)
+      ask(history_of[session], facts, function(r)
         if not r.ok then
           return report(r.error)
         end

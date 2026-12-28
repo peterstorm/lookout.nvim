@@ -431,6 +431,7 @@
 ---@field worktree fun(self: lookout.ReviewOrchestrator, tab: integer)
 ---@field status fun(self: lookout.ReviewOrchestrator, tab: integer): string     -- review_core.summary
 ---@field handle fun(self: lookout.ReviewOrchestrator, tab: integer): lookout.ReviewHandle?
+---@field tabs fun(self: lookout.ReviewOrchestrator): integer[]   its open review tabs, each with a handle
 ---@field dispatch fun(self: lookout.ReviewOrchestrator, tab: integer, action: lookout.ReviewActionId, ctx: lookout.ReviewKeyCtx)
 ---@field note_review_work fun(self: lookout.ReviewOrchestrator, tab: integer)
 ---@field on_open fun(self: lookout.ReviewOrchestrator, fn: fun(h: lookout.ReviewHandle)): fun()

@@ -689,6 +689,10 @@ describe("Placements in the module graph", function()
         return {
           attach = function(deps)
             handed[name] = deps.placements
+            if name == "review" then -- setup refuses to be without either
+              deps.reviews.provide(error)
+              deps.reviews.provide_catch_up(error)
+            end
           end,
         }
       end

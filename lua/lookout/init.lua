@@ -14,15 +14,10 @@
 --                      registered, {} while none did.
 --   overlay_status()   what wiring/overlay reports, "" until it does; review_status() likewise.
 --
--- The registry keeps one Session per worktree, keyed by its git directory (ADR-0032): HEAD, the toplevel and
--- the user's files are the worktree's own. The Sessions of one repository share a lookout.RepoShare, kept per
--- git common directory. Both are found on disk from the directory (`.git`, a `gitdir:` pointer, `commondir`);
--- a directory outside any repository gets a Session of its own, which switches off quietly (not_git_repo). A
--- `.git` pointer or a `commondir` file that cannot be read or names no directory gives the directory a Session
--- that shares nothing, and the registry writes why to that Session's log (:Lookout log). Each Session has its
--- own SessionPorts (ports.session_ports, bound late to its directory and repository). deps.on_session(fn)
--- runs fn for every Session the registry holds and for each one it makes from then on, as it makes it,
--- whatever first asked for it (a buffer, FocusGained, a :Review command, health).
+-- Three parts are modules of their own, required here alone: setup/sessions, the registry of one Session per
+-- worktree (ADR-0032); setup/registration, what a wiring module registers while it attaches; setup/review_seam,
+-- deps.reviews. deps.on_session(fn) runs fn for every Session the registry holds and for each one it makes from then
+-- on, as it makes it, whatever first asked for it (a buffer, FocusGained, a :Review command, health).
 --
 -- Autocmds, all in the augroup "lookout": BufEnter and BufLeave run the handlers wiring modules
 -- registered, in attach order; the triggers of core/event_order run its slots in its order, skipping
@@ -44,13 +39,8 @@
 -- deps.chosen(fn) runs fn with the current directory's Session once its repository is chosen, as :Review
 -- waits for it; a failed choice is shown in one line instead (a key that needs the repository, <leader>rb).
 --
--- deps.reviews is the one seam between the review wiring and the wiring after it (AD-1: orchestrators
--- never require each other). One module provides each Session's lookout.ReviewParts (wiring/review:
--- its Review, review keys, Store and pane), built at the Session's first `parts` call; every on_parts
--- subscriber (wiring/comments, wiring/history) runs with them, in attach order, before `parts` answers,
--- so a subscriber's review:on_open is in place before the first tab opens. One module provides each
--- Session's catch-up (wiring/history); `catch_up` asks it at each call, so the Targets built inside the
--- parts reach History's catch-up without either module requiring the other.
+-- deps.reviews (setup/review_seam) is the one seam between the review wiring and the wiring after it. Setup raises
+-- when no wiring module provides the review parts or the catch-up.
 --
 -- deps.placements is orchestrator/placements' constructor, for the wiring that builds Review: an
 -- orchestrator requires no other (AD-1), so Review is given it and builds one Placements per tab.
@@ -70,9 +60,10 @@ local buffers = require("lookout.shell.buffers")
 local event_order = require("lookout.core.event_order")
 local notify = require("lookout.shell.notify")
 local placements = require("lookout.orchestrator.placements")
-local ports = require("lookout.shell.ports")
+local registration = require("lookout.setup.registration")
 local result = require("lookout.core.result")
-local Session = require("lookout.orchestrator.session")
+local review_seam = require("lookout.setup.review_seam")
+local sessions = require("lookout.setup.sessions")
 local target = require("lookout.core.target")
 
 local M = {}
@@ -112,41 +103,6 @@ local RUN_UNCHOSEN = { refresh = true, close = true }
 ---@field open fun(url: string)
 ---@field hover fun()
 
----Where a comment key pressed now acts in a review tab: the file the pane shows, the side and window it
----was pressed in (the pane's head window when pressed in the panel) and that window's cursor line.
----`base` is the commit the pane's base side shows.
----@class lookout.PanePlace
----@field path lookout.RepoPath
----@field base lookout.Sha
----@field side lookout.Side
----@field win integer
----@field line integer
-
----The review tab's file pane as Comments' wiring reaches it.
----@class lookout.ReviewPane
----@field signs lookout.SignsView
----@field jump_sign fun(tab: integer, dir: 1|-1, count: integer)   ]t / [t
----@field place fun(tab: integer): lookout.PanePlace?               nil: the tab's pane shows no file
----@field line_map fun(tab: integer): (fun(line: integer): integer)?   where a line of the version shown is in the head window's buffer now; nil as for `place`
-
----One Session's review machinery, as the module that provides it builds it (deps.reviews).
----@class lookout.ReviewParts
----@field session lookout.Session
----@field ports lookout.LateSessionPorts
----@field review lookout.ReviewOrchestrator
----@field keys lookout.ReviewKeysPort                 the review tab's keys: an action's one handler, and its Visual-mode twin's
----@field store lookout.HistoryStorePort              the Session's one Store, as History reads its commit-prs cache
----@field pane lookout.ReviewPane
-
----The seam between the review wiring and the wiring after it (see the header). provide, on_parts and
----provide_catch_up register during attach only; parts and catch_up raise while nothing provides them.
----@class lookout.ReviewSeam
----@field provide fun(build: fun(session: lookout.Session, ports: lookout.LateSessionPorts): lookout.ReviewParts)   one module
----@field on_parts fun(fn: fun(parts: lookout.ReviewParts))   fn for the parts built so far, then for each Session's as it is built
----@field parts fun(session: lookout.Session, ports: lookout.LateSessionPorts): lookout.ReviewParts   built at the Session's first call (its repository chosen)
----@field provide_catch_up fun(of: fun(session: lookout.Session): lookout.CatchUpFn)   one module
----@field catch_up fun(session: lookout.Session, request: lookout.CatchUpRequest, cb: lookout.Callback<lookout.SinceLastLookTarget>)   the provider's, asked at each call
-
 ---What a wiring module does as another setup replaces the one it was attached by.
 ---@class lookout.OnReplace
 ---@field refuse (fun(): string?)?   why it cannot be closed now; asked of every module before any is closed
@@ -179,11 +135,6 @@ local RUN_UNCHOSEN = { refresh = true, close = true }
 ---@class lookout.Wiring
 ---@field attach fun(deps: lookout.WiringDeps)
 
----@class lookout.init.Entry
----@field session lookout.Session
----@field ports lookout.LateSessionPorts
----@field waiting (fun(answer: lookout.Result<lookout.Session>))[]?  what to run once for_dir answers; nil once it did: Session:choice then knows the choice
-
 ---@class lookout.init.State
 ---@field config lookout.Config
 ---@field session_for fun(dir: string): lookout.Session?, lookout.LateSessionPorts?
@@ -194,260 +145,9 @@ local RUN_UNCHOSEN = { refresh = true, close = true }
 
 local state ---@type lookout.init.State?
 
--- Pure ----------------------------------------------------------------------------------------------------
-
----`p` as an absolute path: relative paths are taken from `base`.
----@param p string
----@param base string
----@return string
-local function absolute(p, base)
-  return vim.fs.normalize(p:sub(1, 1) == "/" and p or (base .. "/" .. p))
-end
-
----The git directory a `.git` file names (`gitdir: <path>`), or nil when it names none.
----@param line string
----@return string?
-local function pointed_gitdir(line)
-  local p = line:match("^gitdir:%s*(.-)%s*$")
-  return p ~= "" and p or nil
-end
-
--- Shell: the registry ---------------------------------------------------------------------------------------
-
----The errno io.open answers for a file that does not exist.
-local ENOENT = 2
-
----What a file's first line is: absent (no such file), unreadable (with why: an empty file, or the system's
----error), or the line.
----@alias lookout.init.FirstLine
----| { kind: "absent" }
----| { kind: "unreadable", why: string }
----| { kind: "line", line: string }
-
----Where the registry finds `dir`'s worktree: outside any (no `.git` above it), its git directory and the
----common directory it shares with the repository's other worktrees (real paths; the same one in the main
----worktree), or a fallback when a `.git` pointer or a `commondir` file cannot be read or names no directory:
----then `dir` is the git directory found before the failure (nil: none, so the directory's own real path keys
----its Session), and `cause` says why. A fallback's Session shares nothing with the repository's others, so the
----registry logs its cause. `top` is the directory holding the `.git`, the worktree's top.
----@alias lookout.init.GitDirs
----| { kind: "outside" }
----| { kind: "found", top: string, dir: string, common: string }
----| { kind: "fallback", top: string, dir: string?, cause: string }
-
----@param path string
----@return lookout.init.FirstLine
-local function first_line(path)
-  local fd, why, code = io.open(path, "rb")
-  if not fd then
-    return code == ENOENT and { kind = "absent" } or { kind = "unreadable", why = tostring(why) }
-  end
-  local line, failed = fd:read("*l") -- `failed`: the system's error, nil at the end of the file
-  fd:close()
-  if line then
-    return { kind = "line", line = line }
-  end
-  return { kind = "unreadable", why = failed and ("%s: %s"):format(path, failed) or path .. " is empty" }
-end
-
----The real path of the directory `path` names, or what is wrong with it, to follow its name in a sentence.
----@param path string
----@return string? real
----@return string? wrong  set iff real is nil
-local function directory(path)
-  local real, why, name = vim.uv.fs_realpath(path)
-  if not real then
-    return nil, name == "ENOENT" and "which does not exist" or ("which cannot be resolved (%s)"):format(why)
-  elseif vim.fn.isdirectory(real) == 0 then
-    return nil, "which is no directory"
-  end
-  return real
-end
-
----The git directories of the worktree `dir` is in (see lookout.init.GitDirs).
----@param dir string a real path
----@return lookout.init.GitDirs
-local function git_dirs(dir)
-  local dotgit = vim.fs.find(".git", { path = dir, upward = true, limit = 1 })[1]
-  if not dotgit then
-    return { kind = "outside" }
-  end
-  local top = vim.fs.dirname(dotgit)
-  local gitdir = dotgit
-  if vim.fn.isdirectory(dotgit) == 0 then
-    local read = first_line(dotgit)
-    local pointed = read.kind == "line" and pointed_gitdir(read.line) or nil
-    if not pointed then
-      local why ---@type string
-      if read.kind == "unreadable" then
-        why = read.why
-      elseif read.kind == "line" then
-        why = ("%s names no git directory: %q"):format(dotgit, read.line)
-      else
-        why = dotgit .. " is gone"
-      end
-      return { kind = "fallback", top = top, cause = why }
-    end
-    gitdir = absolute(pointed, top)
-  end
-  local real_gitdir, wrong = directory(gitdir)
-  if not real_gitdir then
-    return { kind = "fallback", top = top, cause = ("%s names git directory %s, %s"):format(dotgit, gitdir, wrong) }
-  end
-  local commondir = gitdir .. "/commondir"
-  local read = first_line(commondir)
-  if read.kind == "absent" then
-    return { kind = "found", top = top, dir = real_gitdir, common = real_gitdir }
-  elseif read.kind == "unreadable" then
-    return { kind = "fallback", top = top, dir = real_gitdir, cause = read.why }
-  end
-  local named = vim.trim(read.line)
-  if named == "" then
-    return { kind = "fallback", top = top, dir = real_gitdir, cause = commondir .. " names no directory: its first line is blank" }
-  end
-  local common = absolute(named, gitdir)
-  local real_common, common_wrong = directory(common)
-  if not real_common then
-    return { kind = "fallback", top = top, dir = real_gitdir, cause = ("%s names %s, %s"):format(commondir, common, common_wrong) }
-  end
-  return { kind = "found", top = top, dir = real_gitdir, common = real_common }
-end
-
----The registry: the entry of `dir`'s worktree, made on first use and then handed to `on_made`; nil
----when `dir` is no directory. Its Session runs git in the worktree's top directory, whichever directory asked
----first: that one may be inside `.git`, where git knows no worktree, or be removed later.
----@param cfg lookout.Config
----@param on_made fun(entry: lookout.init.Entry)
----@return fun(dir: string): lookout.init.Entry?
-local function registry(cfg, on_made)
-  local entries = {} ---@type table<string, lookout.init.Entry>  by git directory
-  local shares = {} ---@type table<string, lookout.RepoShare>  by common directory
-  return function(dir)
-    local real = vim.uv.fs_realpath(dir)
-    if not real or vim.fn.isdirectory(real) == 0 then
-      return nil
-    end
-    local found = git_dirs(real)
-    local key = found.kind ~= "outside" and found.dir or real
-    if not entries[key] then
-      local share = found.kind == "found" and shares[found.common] or ports.repo_share()
-      if found.kind == "found" then
-        shares[found.common] = share
-      end
-      local entry = { ports = ports.session_ports(cfg, share), waiting = {} }
-      if found.kind == "fallback" then
-        entry.ports.log(
-          ("registry: %s, so %s's Session does not know what the repository's other worktrees have open"):format(found.cause, key)
-        )
-      end
-      entry.session = Session.for_dir(found.kind == "outside" and real or found.top, entry.ports, function(answer)
-        local waiting = assert(entry.waiting, "lookout: for_dir answered twice")
-        entry.waiting = nil
-        for _, fn in ipairs(waiting) do
-          async.surfacing(fn, answer)
-        end
-      end)
-      entries[key] = entry
-      on_made(entry)
-    end
-    return entries[key]
-  end
-end
-
----Runs `fn` with `entry`'s repository choice once its Session answered it: now, as the Session has it (a refresh
----may have chosen since a failure), or then.
----@param entry lookout.init.Entry
----@param fn fun(answer: lookout.Result<lookout.Session>)
-local function when_settled(entry, fn)
-  if entry.waiting then
-    entry.waiting[#entry.waiting + 1] = fn
-    return
-  end
-  local choice = entry.session:choice()
-  assert(choice.kind ~= "pending", "lookout: for_dir answered with its choice pending")
-  fn(choice.kind == "failed" and result.err(choice.error) or result.ok(entry.session))
-end
-
--- Shell: wiring ------------------------------------------------------------------------------------------------
-
----Why a second registration of `key` is refused: two wiring modules claiming one name is a wiring defect.
----@param what string
----@param key string
----@return string
-local function twice(what, key)
-  return ("lookout: %s %q registered twice"):format(what, key)
-end
-
----Registers `value` as `registered[key]`, or answers why it cannot (see twice): the first claim stays.
----@param registered table<string, any>
----@param what string
----@param key string
----@param value any
----@return string?
-local function claim(registered, what, key, value)
-  if registered[key] ~= nil then
-    return twice(what, key)
-  end
-  registered[key] = value
-end
-
 ---@param msg string
 local function show_error(msg)
   notify.line(msg, vim.log.levels.ERROR)
-end
-
----The review seam of one setup (lookout.ReviewSeam, see the header); `during_attach` seals its
----registrations.
----@param during_attach fun(register: function): function
----@return lookout.ReviewSeam
-local function review_seam(during_attach)
-  local build ---@type (fun(session: lookout.Session, ports: lookout.LateSessionPorts): lookout.ReviewParts)?
-  local catch_up_of ---@type (fun(session: lookout.Session): lookout.CatchUpFn)?
-  local parts_of = {} ---@type table<lookout.Session, lookout.ReviewParts>
-  local built = {} ---@type lookout.ReviewParts[]  in build order
-  local subscribers = {} ---@type fun(parts: lookout.ReviewParts)[]
-
-  ---@type lookout.ReviewSeam
-  return {
-    provide = during_attach(function(fn)
-      if build then
-        return twice("provider of", "review parts")
-      end
-      build = fn
-    end),
-    on_parts = during_attach(function(fn)
-      subscribers[#subscribers + 1] = fn
-      for _, parts in ipairs(built) do
-        fn(parts)
-      end
-    end),
-    parts = function(session, ports)
-      if parts_of[session] then
-        return parts_of[session]
-      elseif not build then
-        error("lookout: no wiring module provides the review parts", 2)
-      end
-      local parts = build(session, ports)
-      parts_of[session] = parts
-      built[#built + 1] = parts
-      for _, fn in ipairs(subscribers) do
-        async.surfacing(fn, parts)
-      end
-      return parts
-    end,
-    provide_catch_up = during_attach(function(of)
-      if catch_up_of then
-        return twice("provider of", "catch_up")
-      end
-      catch_up_of = of
-    end),
-    catch_up = function(session, request, cb)
-      if not catch_up_of then
-        error("lookout: no wiring module provides the catch-up", 2)
-      end
-      catch_up_of(session)(request, cb)
-    end,
-  }
 end
 
 ---@param t table<string, any>
@@ -463,9 +163,12 @@ end
 ---@return lookout.init.State
 local function build(cfg)
   local group = vim.api.nvim_create_augroup(AUGROUP, { clear = true })
-  local made = {} ---@type lookout.init.Entry[]  every entry the registry made, in order
+  local registrations = registration.new()
+  local during_attach = registrations.during_attach
+  local reviews, reviews_complete = review_seam.new(during_attach)
+  local made = {} ---@type lookout.setup.Entry[]  every entry the registry made, in order
   local session_handlers = {} ---@type fun(session: lookout.Session, ports: lookout.LateSessionPorts)[]
-  local entry_for = registry(cfg, function(entry)
+  local entry_for = sessions.new(cfg, function(entry)
     made[#made + 1] = entry
     for _, fn in ipairs(session_handlers) do
       async.surfacing(fn, entry.session, entry.ports)
@@ -509,14 +212,14 @@ local function build(cfg)
 
   ---Runs `fn` with the current directory's entry once its repository choice is answered; a directory
   ---that is gone is said in one line instead.
-  ---@param fn fun(entry: lookout.init.Entry, answer: lookout.Result<lookout.Session>)
+  ---@param fn fun(entry: lookout.setup.Entry, answer: lookout.Result<lookout.Session>)
   local function with_current(fn)
     local dir = vim.fn.getcwd()
     local entry = entry_for(dir)
     if not entry then
       return show_error(("lookout: the current directory %s does not exist"):format(dir))
     end
-    when_settled(entry, function(answer)
+    sessions.when_settled(entry, function(answer)
       fn(entry, answer)
     end)
   end
@@ -539,25 +242,6 @@ local function build(cfg)
         show_error(("lookout: :Review %s is not available"):format(command.kind))
       end
     end)
-  end
-
-  local attaching = true -- the registrations below are sealed once every attach returned
-
-  ---`register` as a registration: it answers why it refuses (nil: registered). The refusal is raised at
-  ---the line of the wiring module that registered, as is any registration once attach ended: a handler
-  ---registered later would never be dispatched in order.
-  ---@param register fun(...: any): string?
-  ---@return fun(...: any)
-  local function during_attach(register)
-    return function(...)
-      if not attaching then
-        error("lookout: a wiring module registers during attach only", 2)
-      end
-      local refused = register(...)
-      if refused then
-        error(refused, 2)
-      end
-    end
   end
 
   ---@type lookout.WiringDeps
@@ -621,20 +305,20 @@ local function build(cfg)
       if not REVIEW_KINDS[kind] then
         return ("lookout: no :Review command kind %q"):format(tostring(kind))
       end
-      return claim(review_handlers, ":Review handler", kind, handler)
+      return registration.claim(review_handlers, ":Review handler", kind, handler)
     end),
     lookout_command = during_attach(function(name, handler)
-      return claim(lookout_handlers, ":Lookout subcommand", name, handler)
+      return registration.claim(lookout_handlers, ":Lookout subcommand", name, handler)
     end),
     status = during_attach(function(kind, fn)
       if not STATUS_KINDS[kind] then
         return ("lookout: no status %q"):format(tostring(kind))
       end
-      return claim(statuses, "status", kind, fn)
+      return registration.claim(statuses, "status", kind, fn)
     end),
     kept_checkouts = during_attach(function(fn)
       if kept_of then
-        return twice("provider of", "kept_checkouts")
+        return registration.twice("provider of", "kept_checkouts")
       end
       kept_of = fn
     end),
@@ -648,14 +332,15 @@ local function build(cfg)
       end)
     end,
     placements = placements.new,
-    reviews = review_seam(during_attach),
+    reviews = reviews,
   }
 
   for _, name in ipairs(WIRING) do
     local wiring = require(name) ---@type lookout.Wiring
     wiring.attach(deps)
   end
-  attaching = false
+  registrations.seal()
+  reviews_complete()
 
   for _, trigger in ipairs(event_order.triggers()) do
     vim.api.nvim_create_autocmd(event_order.autocmds(trigger), {

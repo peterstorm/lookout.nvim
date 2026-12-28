@@ -15,6 +15,8 @@
 --   wiring         no wiring module requires another; wiring/shared (helpers, not a wiring module) may be
 --                  required by all and requires none (ADR-0001: Review's parts and the catch-up reach
 --                  wiring/comments and wiring/history through the ReviewSeam, not a require).
+--   setup          the composition root's parts (lookout.setup.*) are init.lua's: no orchestrator, shell adapter or
+--                  wiring module requires one, and none requires a wiring module (ADR-0035).
 --   object buffers ADR-0011 and ADR-0022: shell/object_buf and shell/fugitive run no git and start no
 --                  process. Neither reaches lookout.shell.process, git, gh or ports through any chain of
 --                  requires; with tests/architecture/owners_spec.lua (only shell/process.lua starts a
@@ -73,7 +75,7 @@ local function shell_refuses(name)
     return "an orchestrator"
   elseif under(name, "lookout.wiring") then
     return "a wiring module"
-  elseif name == "lookout" or name == "lookout.health" then
+  elseif name == "lookout" or name == "lookout.health" or under(name, "lookout.setup") then
     return "the composition root or the health check"
   end
   return nil
@@ -84,7 +86,9 @@ end
 ---@param name string
 ---@return string?
 local function wiring_refuses(from, name)
-  if not under(name, "lookout.wiring") then
+  if under(name, "lookout.setup") then
+    return "the composition root's own part"
+  elseif not under(name, "lookout.wiring") then
     return nil
   elseif from == "lookout.wiring.shared" then
     return "wiring/shared requires no wiring module"
@@ -117,6 +121,8 @@ local function violations(rel, src)
         why = shell_refuses(name)
       elseif vim.startswith(from, "lookout.wiring.") then
         why = wiring_refuses(from, name)
+      elseif vim.startswith(from, "lookout.setup.") and under(name, "lookout.wiring") then
+        why = "a wiring module"
       end
       if why then
         report(r.line, ('require("%s"): %s'):format(name, why))
@@ -189,6 +195,7 @@ local t = require("lookout.types.overlay")
     flags(shell, 'local s = require("lookout.orchestrator.session")', "an orchestrator")
     flags(shell, 'local w = require("lookout.wiring.shared")', "a wiring module")
     flags(shell, 'local l = require("lookout")', "the composition root")
+    flags(shell, 'local l = require("lookout.setup.sessions")', "the composition root")
     passes(shell, 'local sb = require("lookout.shell.safe_buf")\nlocal t = require("lookout.core.text")')
   end)
 
@@ -196,6 +203,14 @@ local t = require("lookout.types.overlay")
     flags("lua/lookout/wiring/comments.lua", 'local r = require("lookout.wiring.review")', "another wiring module")
     passes("lua/lookout/wiring/comments.lua", 'local s = require("lookout.wiring.shared")')
     flags("lua/lookout/wiring/shared.lua", 'local s = require("lookout.wiring.review")', "wiring/shared requires no wiring module")
+  end)
+
+  it("flags the composition root's parts required by a wiring module or an orchestrator, and one requiring a wiring module", function()
+    local use = 'local s = require("lookout.setup.review_seam")'
+    flags("lua/lookout/wiring/comments.lua", use, "the composition root's own part")
+    flags(ORCH, use, "outside lookout.core, lookout.types and lookout.async")
+    passes("lua/lookout/init.lua", use)
+    flags("lua/lookout/setup/review_seam.lua", 'local r = require("lookout.wiring.review")', "a wiring module")
   end)
 
   it("flags an optional plugin required while a module loads, and allows it inside a function", function()
@@ -235,6 +250,7 @@ describe("ADR-0001, ADR-0011: lua/lookout's dependency direction", function()
     for _, want in ipairs({
       "lua/lookout/init.lua",
       "lua/lookout/orchestrator/session.lua",
+      "lua/lookout/setup/review_seam.lua",
       "lua/lookout/shell/object_buf.lua",
       "lua/lookout/wiring/shared.lua",
     }) do

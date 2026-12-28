@@ -265,6 +265,7 @@ describe("overlay wiring: peek and picker", function()
     package.preload[REVIEW_WIRING] = function()
       return {
         attach = function(deps)
+          deps.reviews.provide(error) -- setup refuses to be without the review parts; the peek never asks
           deps.review_command("open", function(command, session, _, at)
             opened[#opened + 1] = { command = command, session = session ~= nil, at = at }
           end)

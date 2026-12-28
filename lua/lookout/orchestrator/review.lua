@@ -1815,6 +1815,10 @@ function M.new(deps, ports)
     return t and t.handle
   end
 
+  function self:tabs()
+    return vim.tbl_keys(tabs)
+  end
+
   function self:dispatch(tab, action, ctx)
     local t = tabs[tab]
     if not t then
