@@ -2,6 +2,7 @@
 -- the views they change (narrowed, interdiff, layout) and R.
 -- Driven through the shared world in orchestrator.support.review_world.
 
+local patch = require("support.patch")
 local W = require("orchestrator.support.review_world")
 local inline, need, repo, result, submit, ok = W.inline, W.need, W.repo, W.result, W.submit, W.ok
 local err, sha, MB, BASE, HEAD, C1 = W.err, W.sha, W.MB, W.BASE, W.HEAD, W.C1
@@ -674,6 +675,29 @@ describe("Review:dispatch", function()
     w.review:dispatch(tab, "refresh", panel_ctx(tab))
     eq({ "yarn.lock", NEW }, { last_shown(w).file.path, last_shown(w).file.sha })
     eq({ tab }, w.view.cleared, "once")
+  end)
+
+  it("a commit's files answered after R found a pushed head that cannot be read change and say nothing", function()
+    local defects = {}
+    local function surface(raised)
+      defects[#defects + 1] = raised
+    end
+    patch.with_patched(patch.field(require("lookout.async"), "surface", surface), function()
+      local w = world()
+      local tab = open_pr(w)
+      w.g.holding.diff_files = true
+      w.review:dispatch(tab, "open", { tab = tab, buf_kind = "panel", line = 1, action = { kind = "commit", sha = C2 } })
+      w.targets.answers[2] = ok(pr_target(OPEN, { head_oid = sha(0x77) }))
+      w.objects.answers.merge_base = function()
+        return err({ kind = "local_failed", op = "merge_base", detail = "timed out" })
+      end
+      w.review:dispatch(tab, "refresh", panel_ctx(tab))
+      eq(1, #w.notes, vim.inspect(w.notes))
+      local before = texts(w.view.panels[tab])
+      truthy(not has_line(w.view.panels[tab], "src/a.lua"), vim.inspect(before))
+      w.g.release()
+      eq({ {}, 1, before }, { defects, #w.notes, texts(w.view.panels[tab]) })
+    end)
   end)
 
   it("R on a pushed head: the handle names the new head only once the placements are on it, as the pane still shows the old", function()

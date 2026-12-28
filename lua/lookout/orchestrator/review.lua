@@ -90,13 +90,16 @@
 -- `notify` at ERROR, at every key or command it ends; an object_missing too, which the ObjectStore only logs
 -- (FR-074).
 --
+-- What the tab has read of its target is one value, `loaded` (core/review_loaded), and `loads` (review_loads) says
+-- which of its loads wins (ADR-0034). After an await a flow asks its load before it uses either.
+--
 -- Files are read whole or not at all: a path of a branch review counts as absent at the merge base only when
 -- git says so, never because reading it failed.
 --
 -- Placements: the stored drafts and notes stand on the whole target's span, whatever view is current.
 -- Review tells the tab's Placements that span each time it loads the target, before it reads the span's
 -- files, and draws the panel from what it answers. So when those files cannot be read, Placements is on the
--- new span while t.full is nil. A span that cannot itself be read
+-- new span while the tab has no files. A span that cannot itself be read
 -- is not told: placements stay on the one before it. The ReviewHandle offers `placed` alone, so nothing else
 -- sets the span; item drifts, their reads and their one warning are Placements' (orchestrator/placements).
 
@@ -116,6 +119,8 @@ local placement_span = require("lookout.core.placement_span")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 local review_core = require("lookout.core.review")
+local review_loaded = require("lookout.core.review_loaded")
+local review_loads = require("lookout.orchestrator.review_loads")
 local review_pages = require("lookout.core.review_pages")
 local review_span = require("lookout.core.review_span")
 local target_core = require("lookout.core.target")
@@ -139,8 +144,7 @@ local ACTIONS = {
 ---@field buf_kind lookout.ReviewBufKind
 ---@field target lookout.ReviewTargetKind
 
----A span's files as the panel lists them, the diff of each and the commits between its ends; for a
----working tree's span, each present file's content as I have it now (none for a span with a head).
+---What reading a span's files answers: the target's without the span.
 ---@class lookout.review.Files
 ---@field files lookout.FileEntry[]
 ---@field diffs table<lookout.RepoPath, lookout.FileDiff>
@@ -158,11 +162,6 @@ local ACTIONS = {
 ---@field head integer   the buffer holding its head
 ---@field base integer?  the split's base buffer
 
----Where the tab's target files stand, and so what its panel shows: nothing while they are read (the panel
----appears with its files, never claiming a count it has not read), the header alone when they could not
----be read, the whole panel once they are read and placed.
----@alias lookout.review.Listing "reading" | "unreadable" | "read"
-
 ---One review tab.
 ---@class lookout.review.Tab
 ---@field page integer
@@ -173,38 +172,21 @@ local ACTIONS = {
 ---@field handle lookout.ReviewHandle
 ---@field placements lookout.Placements                     the whole of it; the handle offers `placed` alone
 ---@field review lookout.Review
----@field full lookout.ReviewSpan?                       the whole target's span, once read
----@field full_files lookout.review.Files?
----@field listing lookout.review.Listing
+---@field loaded lookout.review_loaded.Loaded               what is read of its target, and the current view's diffs
+---@field loads lookout.review_loads.Loads                  which of its loads wins
 ---@field follow lookout.RepoPath?                        the file a dispatch that redraws the panel opens:
 ---                                                       the panel cursor goes to its line at the next draw
----@field span lookout.ReviewSpan?                       the current view's
----@field diffs table<lookout.RepoPath, lookout.FileDiff>  the current view's
----@field loading lookout.ReviewView?                     the view asked for, while its files are read
----@field commits lookout.LogCommit[]
 ---@field description string[]
 ---@field lines lookout.PanelLine[]
 ---@field attached table<integer, lookout.review.Attached>
 ---@field shown lookout.review.Shown?
----@field opening { path: lookout.RepoPath, line: integer? }?   the file being read for the pane, over the one `shown`
 ---@field was_shown lookout.RepoPath?                      the file the pane had before it was emptied
 ---@field editing table<lookout.RepoPath, { next: lookout.BufferSnapshot? }>  a branch review's files whose edit is
 ---                                                       being taken, each with the latest made since
 ---@field recording lookout.Sha?                          the head whose record is out
 ---@field placed lookout.PlacedItems                      as the Placements last answered: what the panel lists
 ---@field items { fn: fun(action: lookout.PanelAction) }[]
----@field seq lookout.review.Claims
 ---@field unsubscribe fun()
-
----The latest claim of each kind of work a later one overtakes: a load of the target, of a view, of a file
----for the pane. `asked` numbers the R and `:Review worktree` runs; `adopted` is the latest whose target was
----taken.
----@class lookout.review.Claims
----@field target integer
----@field view integer
----@field show integer
----@field asked integer
----@field adopted integer
 
 -- Pure ----------------------------------------------------------------------------------------------------
 
@@ -662,7 +644,7 @@ function M.new(deps, ports)
   ---@param sha lookout.Sha
   ---@return lookout.Result  Result<lookout.ReviewSpan>
   local function narrowed_span(t, sha)
-    local commit = vim.iter(t.commits):find(function(c)
+    local commit = vim.iter(t.loaded.whole.commits):find(function(c)
       return c.sha == sha
     end)
     return review_span.of_commit(sha, commit and commit.parents[1], t.review.target.pr)
@@ -888,7 +870,7 @@ function M.new(deps, ports)
   ---with no working tree has no content to follow.
   ---@param t lookout.review.Tab
   local function follow_notes(t)
-    local contents, doc, changes = t.full_files.contents, doc_of(t), {}
+    local contents, doc, changes = t.loaded.whole.contents, doc_of(t), {}
     local paths = vim.tbl_keys(contents)
     table.sort(paths)
     for _, path in ipairs(paths) do
@@ -912,12 +894,13 @@ function M.new(deps, ports)
 
   -- Drawing ---------------------------------------------------------------------------------------------------
 
-  ---Draws the panel as the tab's listing allows: nothing while its files are read; the header alone (the
+  ---Draws the panel as what is loaded allows: nothing until its files are read and placed; the header alone (the
   ---lines without a fold: every section's carry one) when they could not be. The cursor goes to the file a
   ---dispatch followed (t.follow), at the first draw after it.
   ---@param t lookout.review.Tab
   local function render_panel(t)
-    if t.listing == "reading" then
+    local loaded = t.loaded
+    if loaded.kind == "reading" or loaded.kind == "placing" then
       return
     end
     local doc, now = doc_of(t), ports.now()
@@ -933,11 +916,11 @@ function M.new(deps, ports)
       description = t.description,
       commits = vim.tbl_map(function(c)
         return { sha = c.sha, subject = c.subject }
-      end, t.commits),
-      expanded_diffs = t.diffs,
+      end, loaded.whole and loaded.whole.commits or {}),
+      expanded_diffs = loaded.view and loaded.view.diffs or {},
       now = now,
     })
-    t.lines = t.listing == "read" and lines or vim.tbl_filter(function(l)
+    t.lines = loaded.kind == "read" and lines or vim.tbl_filter(function(l)
       return l.fold == nil
     end, lines)
     local cursor = t.follow and file_row(t.lines, t.follow)
@@ -972,7 +955,7 @@ function M.new(deps, ports)
   ---@param entry lookout.FileEntry
   ---@return lookout.Result  Result<{ base: string[], head: string[], span: lookout.ReviewSpan }>
   local function read_lines(t, entry)
-    local span = t.span
+    local span = t.loaded.view.span
     local reads = objects:reads(span.need)
     local function none(cb)
       cb(result.ok({}))
@@ -991,31 +974,24 @@ function M.new(deps, ports)
     end
     local head_lines = got[2].value
     if span.kind == "worktree" and entry.status ~= "D" then
-      head_lines = t.full_files.contents[entry.path] -- a working tree's span is the full view's
+      head_lines = t.loaded.whole.contents[entry.path] -- a working tree's span is the full view's
     end
     return result.ok({ base = got[1].value, head = head_lines, span = span })
-  end
-
-  ---Claims the pane for the next file shown: every earlier claim stands down.
-  ---@param t lookout.review.Tab
-  ---@return integer claim
-  local function claim_pane(t)
-    t.seq.show, t.opening = t.seq.show + 1, nil
-    return t.seq.show
   end
 
   ---The file the pane is on: the one being read for it, else the one it shows, else the one it had.
   ---@param t lookout.review.Tab
   ---@return lookout.RepoPath?
   local function pane_path(t)
-    return t.opening and t.opening.path or t.shown and t.shown.file.path or t.was_shown
+    local opening = t.loads:file()
+    return opening and opening.path or t.shown and t.shown.file.path or t.was_shown
   end
 
   ---Leaves the pane without a file, also of one still being read for it; `pane_path` remembers which it was on.
   ---@param t lookout.review.Tab
   local function empty_pane(t)
     t.was_shown = pane_path(t)
-    claim_pane(t)
+    t.loads:pane()
     if t.shown then
       t.shown = nil
       view.clear_pane(t.page)
@@ -1028,23 +1004,23 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@param path lookout.RepoPath
   ---@param line integer?
-  ---@param claim integer?
+  ---@param claim lookout.review_loads.Latest?
   local function show_path(t, path, line, claim)
     local entry = find(t.review.files, path)
     if not entry then
       return
     end
-    claim = claim or claim_pane(t)
-    if claim ~= t.seq.show then
+    claim = claim or t.loads:pane()
+    if not claim() then
       return -- a later file was asked for
     end
     local root = entry.status ~= "D" and worktree_root(t) or nil -- of the view its lines are read in
-    t.opening = { path = path, line = line }
+    t.loads:reading_file({ path = path, line = line })
     local got = read_lines(t, entry)
-    if claim ~= t.seq.show then
+    if not claim() then
       return -- a later file was asked for
     end
-    t.opening = nil
+    t.loads:file_read()
     if not got.ok then
       return report(got.error)
     end
@@ -1065,11 +1041,12 @@ function M.new(deps, ports)
     end
   end
 
-  ---What a view shows: the span its diffs run between, its files and the diff of each.
+  ---What a view shows: its diffs (nil: the target's own), and its files, given the target's as they are when the view
+  ---is entered. A read says how they follow and never looks itself: by its answer the target may be another's, or
+  ---an edit may have changed it.
   ---@class lookout.review.ViewFiles
-  ---@field span lookout.ReviewSpan
-  ---@field files lookout.FileEntry[]
-  ---@field diffs table<lookout.RepoPath, lookout.FileDiff>
+  ---@field view lookout.review_loaded.View?
+  ---@field files fun(whole: lookout.review_loaded.Whole): lookout.FileEntry[]
 
   ---Puts the review in `view` with the files `read` answers for it, all at once. A read that fails is said
   ---once and leaves the review as it was, so the same key tries again; one that a later view or a reload of
@@ -1080,23 +1057,22 @@ function M.new(deps, ports)
   ---@param read fun(): lookout.Result   Result<lookout.review.ViewFiles>
   ---@return boolean entered
   local function enter_view(t, view_asked, read)
-    if t.listing ~= "read" then
+    if t.loaded.kind ~= "read" then
       return false
     end
-    t.seq.view = t.seq.view + 1
-    local claim = t.seq.view
-    t.loading = view_asked
+    local latest = t.loads:view(view_asked)
     local got = read()
-    if claim ~= t.seq.view then
+    if not latest() then
       return false
     end
-    t.loading = nil
+    t.loads:view_read()
     if not got.ok then
       report(got.error)
       return false
     end
-    t.span, t.diffs = got.value.span, got.value.diffs
-    t.review = review_core.with_view(t.review, view_asked, with_threads(got.value.files, t.state:threads()))
+    local read_of = got.value ---@type lookout.review.ViewFiles
+    t.loaded = review_loaded.in_view(t.loaded, read_of.view)
+    t.review = review_core.with_view(t.review, view_asked, with_threads(read_of.files(t.loaded.whole), t.state:threads()))
     return true
   end
 
@@ -1106,7 +1082,11 @@ function M.new(deps, ports)
   ---@return lookout.Result   Result<lookout.review.ViewFiles>
   local function read_view(t, view_asked)
     if view_asked.kind == "full" then
-      return result.ok({ span = t.full, files = t.full_files.files, diffs = t.full_files.diffs })
+      return result.ok({
+        files = function(whole)
+          return whole.files
+        end,
+      })
     end
     local span = narrowed_span(t, view_asked.sha)
     if not span.ok then
@@ -1116,10 +1096,12 @@ function M.new(deps, ports)
     if not got.ok then
       return got
     end
+    local of_commit = got.value ---@type lookout.review.Files
     return result.ok({
-      span = span.value,
-      files = review_core.at_head(got.value.files, t.full_files.files),
-      diffs = got.value.diffs,
+      view = { span = span.value, diffs = of_commit.diffs },
+      files = function(whole)
+        return review_core.at_head(of_commit.files, whole.files)
+      end,
     })
   end
 
@@ -1149,11 +1131,9 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@param at { path: lookout.RepoPath, line: integer }?
   local function load_target(t, at)
-    t.seq.target = t.seq.target + 1
-    t.seq.view, t.loading = t.seq.view + 1, nil -- a view still being read is the target's before this one
-    local claim = t.seq.target
+    local latest = t.loads:target()
     local function overtaken()
-      return claim ~= t.seq.target
+      return not latest()
     end
     local target = t.review.target
     if target.kind == "open_pr" then
@@ -1166,9 +1146,8 @@ function M.new(deps, ports)
     ---showed goes with it, the pane's file too: a comment made there would be put on this target.
     local function unreadable(e)
       report(e)
-      t.listing = "unreadable"
+      t.loaded = review_loaded.UNREADABLE
       t.handle.target = target
-      t.full, t.span, t.full_files, t.diffs, t.commits = nil, nil, nil, {}, {}
       empty_pane(t)
       render_panel(t)
     end
@@ -1186,14 +1165,14 @@ function M.new(deps, ports)
     elseif not got.ok then
       return unreadable(got.error)
     end
-    t.full, t.span, t.full_files, t.diffs, t.commits = span.value, span.value, got.value, got.value.diffs, got.value.commits
+    t.loaded = review_loaded.placing(vim.tbl_extend("error", { span = span.value }, got.value))
     take_files(t, got.value.files)
     follow_notes(t)
     place(t)
     if overtaken() then
       return
     end
-    t.listing = "read"
+    t.loaded = review_loaded.placed(t.loaded)
     local first = review_core.file_in_view(t.review, at and at.path)
     local line = at and at.path == first and at.line or nil
     local rebuilt = t.shown ~= nil -- by R (adopt): the pane holds a file, so the panel waits for none
@@ -1210,14 +1189,6 @@ function M.new(deps, ports)
     end
   end
 
-  ---Numbers an R or `:Review worktree` as it starts, so of two the one asked later wins (adopt).
-  ---@param t lookout.review.Tab
-  ---@return integer ask
-  local function ask_target(t)
-    t.seq.asked = t.seq.asked + 1
-    return t.seq.asked
-  end
-
   ---Takes the target run `ask` resolved (R, :Review worktree), unless a later run's was taken already. The
   ---same PR at the same state, head and base keeps the review and redraws it, the pane's file first (it is
   ---then read from the checkout the panel is about to name); while that target is still being read, its load
@@ -1229,24 +1200,24 @@ function M.new(deps, ports)
   ---@param fresh lookout.ReviewTarget
   ---@return boolean taken
   local function adopt(t, ask, fresh)
-    if ask < t.seq.adopted then
+    if not t.loads:take(ask) then
       return false
     end
-    t.seq.adopted = ask
     local old, path = t.review, pane_path(t)
     t.description = description_of(fresh)
     local same = fresh.kind == old.target.kind
       and vim.deep_equal(target_core.side_commits(fresh), target_core.side_commits(old.target))
-    if same and t.listing ~= "unreadable" then
+    if same and t.loaded.kind ~= "unreadable" then
       t.review = vim.tbl_extend("force", old, { target = fresh })
       t.handle.target = fresh
-      if t.listing == "read" and t.shown and path then
-        show_path(t, path, t.opening and t.opening.line)
+      if t.loaded.kind == "read" and t.shown and path then
+        local opening = t.loads:file()
+        show_path(t, path, opening and opening.line)
       end
       render_panel(t)
       return true
     end
-    t.listing = "reading"
+    t.loaded = review_loaded.READING
     t.review = vim.tbl_extend("force", review_core.new(fresh, {}), {
       layout = old.layout,
       folds = old.folds,
@@ -1341,7 +1312,7 @@ function M.new(deps, ports)
     local root = target.kind == "branch" and target.root or session:facts().toplevel
     local abs = root .. "/" .. path
     local shown = t.shown and t.shown.file.path == path and t.shown or nil
-    local span = shown and shown.span or t.span
+    local span = shown and shown.span or t.loaded.view.span
     ---@param at integer
     local function go(at)
       if not view.goto_worktree(abs, at) then
@@ -1398,7 +1369,12 @@ function M.new(deps, ports)
       return got
     end
     local diffs = by_path(got.value.diffs)
-    return result.ok({ span = span.value, files = changed_since(t.full_files.files, diffs), diffs = diffs })
+    return result.ok({
+      view = { span = span.value, diffs = diffs },
+      files = function(whole)
+        return changed_since(whole.files, diffs)
+      end,
+    })
   end
 
   ---`target` in the checkout the tab is reviewed in, which `:Review worktree` may change while git is read.
@@ -1435,7 +1411,7 @@ function M.new(deps, ports)
   ---could not be read are read again even when there is no PR to re-read, or it could not be.
   ---@param t lookout.review.Tab
   local function refresh(t)
-    local ask = ask_target(t)
+    local ask = t.loads:ask()
     t.placements:forget_unreadable()
     local refreshed = async.await(function(cb)
       session:refresh("manual", cb)
@@ -1444,7 +1420,7 @@ function M.new(deps, ports)
     local fresh = t.review.target.pr and not limited and resolve_again(t) or nil
     if fresh then
       adopt(t, ask, fresh)
-    elseif t.listing == "unreadable" then
+    elseif t.loaded.kind == "unreadable" then
       adopt(t, ask, t.review.target)
     end
     reload(t)
@@ -1455,7 +1431,7 @@ function M.new(deps, ports)
   ---too, but the mark is shown before it is stored, so what the save answers still counts: a failure is said, and a
   ---file marked viewed is review work done.
   ---`close` is always a decision's only effect (review_core.decide), so none runs on the tab it closed.
-  ---@type table<string, fun(t: lookout.review.Tab, e: lookout.ReviewEffect, claim: integer?, ctx: lookout.ReviewKeyCtx): boolean?>
+  ---@type table<string, fun(t: lookout.review.Tab, e: lookout.ReviewEffect, claim: lookout.review_loads.Latest?, ctx: lookout.ReviewKeyCtx): boolean?>
   local EFFECTS = {
     apply = function(t, e, claim)
       local saved = settle(function(cb)
@@ -1467,7 +1443,7 @@ function M.new(deps, ports)
           record_late(t)
         end
       end)
-      if not saved and claim and claim == t.seq.show then
+      if not saved and claim and claim() then
         -- the state's redraw took the panel cursor on to the next file, which will not open
         t.follow = e.changes[1].viewed.path
         render_panel(t)
@@ -1520,7 +1496,7 @@ function M.new(deps, ports)
   ---@return string?
   local function committed_url(t, asked)
     local r, tip, path = session:facts().github.repo, target_core.tip(t.review.target), asked.path
-    local entry = find(t.full_files and t.full_files.files or {}, path)
+    local entry = find(t.loaded.whole.files, path)
     local wanted = need.oids({ tip })
     if not wanted.ok then
       return report(wanted.error)
@@ -1559,8 +1535,8 @@ function M.new(deps, ports)
       page = review_pages.of_panel(r, {
         target = t.review.target,
         files = t.review.files,
-        span = t.span,
-        contents = t.full_files and t.full_files.contents or {},
+        span = t.loaded.view and t.loaded.view.span,
+        contents = t.loaded.whole and t.loaded.whole.contents or {},
         threads = t.state:threads(),
       }, ctx.action)
     elseif shown then
@@ -1612,16 +1588,14 @@ function M.new(deps, ports)
       release = release,
       state = state,
       review = review_core.new(target, {}),
-      diffs = {},
-      commits = {},
+      loaded = review_loaded.READING,
+      loads = review_loads.new(),
       description = description_of(target),
       lines = {},
       attached = {},
       placed = { drafts = {}, notes = {} },
-      listing = "reading",
       items = {},
       editing = {},
-      seq = { target = 0, view = 0, show = 0, asked = 0, adopted = 0 },
     }
     t.placements = deps.placements({
       objects = objects,
@@ -1629,7 +1603,7 @@ function M.new(deps, ports)
       token = live,
       notify = notify,
       content_of = function(path)
-        return t.full_files and t.full_files.contents[path]
+        return t.loaded.whole and t.loaded.whole.contents[path]
       end,
     })
     t.handle = {
@@ -1666,7 +1640,7 @@ function M.new(deps, ports)
       end
       async.view(live, function()
         -- the header alone lists no item, and with no span loaded none would be placed
-        if t.listing ~= "unreadable" then
+        if t.loaded.kind ~= "unreadable" then
           place(t)
         end
         render_panel(t)
@@ -1804,7 +1778,7 @@ function M.new(deps, ports)
       notify("lookout: :Review worktree reopens an open PR's review in a private checkout", WARN)
       return
     end
-    local ask = ask_target(t)
+    local ask = t.loads:ask()
     async.view(t.live, function()
       local pr = target.pr
       local made = async.await(function(cb)
@@ -1826,7 +1800,7 @@ function M.new(deps, ports)
           return report(moded.error)
         end
         taken = adopt(t, ask, moded.value)
-        ask = t.seq.adopted -- an R asked later was taken meanwhile: the checkout is for what it brought
+        ask = t.loads:taken() -- an R asked later was taken meanwhile: the checkout is for what it brought
       end
     end, async.surface)
   end
@@ -1867,21 +1841,22 @@ function M.new(deps, ports)
       line = ctx.line,
       panel = ctx.action,
       path = ctx.buf_kind ~= "panel" and t.shown and t.shown.file.path or nil,
-      loading = t.loading,
+      loading = t.loads:loading(),
       now = ports.now(),
     })
     t.review = d.review
     if #d.effects == 0 then
       return
     end
+    local current = t.loaded.view
     local shown_again = action == "open" and panel and panel.kind == "file" and t.shown and t.shown.file.path == panel.path
-      and t.shown.span == t.span -- else its stops are lines of the view it was opened in
+      and current and t.shown.span == current.span -- else its stops are lines of the view it was opened in
     local effects = shown_again and to_next_change(d.effects, t.shown) or d.effects
     local opens, redraws = opening(effects)
-    local claim ---@type integer?
+    local claim ---@type lookout.review_loads.Latest?
     if opens then
       -- the pane and the panel cursor go where this key says, over an earlier key's file still on its way
-      claim = claim_pane(t)
+      claim = t.loads:pane()
       t.follow = redraws and opens or nil
     end
     async.view(t.live, function()
@@ -1924,7 +1899,7 @@ function M.new(deps, ports)
   ---@param t lookout.review.Tab
   ---@param snap lookout.BufferSnapshot
   local function branch_changed(t, snap)
-    local loaded = t.full_files
+    local loaded = t.loaded.whole
     if not loaded then
       return -- the branch's files never loaded: no file of it is shown
     end
@@ -1947,25 +1922,17 @@ function M.new(deps, ports)
     if failed then
       return report(failed.error)
     end
-    local changed, blob, full = got[1].value, got[2].value, t.full_files
+    local changed, blob = got[1].value, got[2].value
     local additions, deletions = counted(changed.diff)
-    t.full_files = {
-      files = vim.tbl_map(function(f)
-        if f.path ~= snap.path then
-          return f
-        end
-        return vim.tbl_extend("force", f, { additions = additions, deletions = deletions, blob = blob })
-      end, full.files),
-      diffs = vim.tbl_extend("force", full.diffs, { [snap.path] = changed.diff }),
-      contents = vim.tbl_extend("force", full.contents, { [snap.path] = file.content }),
-      commits = full.commits,
-    }
-    if t.review.view.kind == "full" then
-      t.diffs = t.full_files.diffs
-      take_files(t, t.full_files.files)
-    else
-      take_files(t, review_core.at_head(t.review.files, t.full_files.files)) -- a mark is on what I have now
-    end
+    t.loaded = review_loaded.edited(t.loaded, {
+      path = snap.path,
+      diff = changed.diff,
+      content = file.content,
+      entry = { additions = additions, deletions = deletions, blob = blob },
+    })
+    local files = t.loaded.whole.files
+    -- a commit's files are marked viewed at what I have now
+    take_files(t, t.review.view.kind == "full" and files or review_core.at_head(t.review.files, files))
     apply_relocations(t, changed.changes)
     place(t)
     render_panel(t)

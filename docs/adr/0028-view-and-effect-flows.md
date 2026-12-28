@@ -54,7 +54,7 @@ The flows also differ in what a closed tab means. Reading a file for the pane is
 
 Review's key dispatch, in `orchestrator/review.lua`, also guards a synchronous step: before its flow starts it looks the tab up in `tabs`, which `close` empties. It calls no token.
 
-**Counters are not staleness.** `seq.view` and `seq.show` in `review.lua`, and `drawing` in `comments.lua`, pick the newest work inside a live tab. The token is still current there, so the flow compares the counter itself.
+**The newest work of a live tab is not staleness.** `orchestrator/review_loads.lua` ([ADR-0034](0034-one-value-for-what-a-review-tab-has-loaded.md)) and `drawing` in `comments.lua` pick it. The tab's token is still current there, so the flow asks the load, or compares the counter, itself.
 
 **What stands of ADR-0002.** Coroutine flows over callback ports that answer exactly once with a `lookout.Result`; `await` and `all` ordering; `Generations` and its tokens; resumption through `shell/process.lua`; a core without an event loop; and dropping stale work instead of cancelling its process. Superseded are `async.run` with its optional handler, the rule that an orchestrator calls its token after each await, and the per-module error handling. ADR-0020, ADR-0024 and ADR-0025 described the old checks and are corrected to match.
 
