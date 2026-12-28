@@ -1,11 +1,12 @@
 -- The review tab's key registry (AD-17, FR-037, FR-075): every review-tab action declared once (SPECS),
--- `resolve` applying the user's remaps and `false`, `conflicts` naming the clashes config.parse cannot
--- see, and `help_lines` for g?.
+-- `resolve` applying the user's remaps and `false`, `conflicts` naming the clashes they cause, and
+-- `help_lines` for g?.
 --
--- Within one buffer kind an lhs runs one action. config.parse refuses two user-set keys of one scope
--- (keys, keys.worktree) that map one lhs; this module owns every other clash: a user key on another
--- action's default, and a keys.worktree lhs equal to a keys lhs that also binds in worktree buffers.
--- `resolve` takes a Config that passed both, so a clash there is a caller defect and raises.
+-- Within one buffer kind an lhs runs one action, whoever set it: `conflicts` hands every binding, the user's and the
+-- defaults, to core/key_clashes. config.parse refuses what it names, so a clash in `resolve` is a caller defect and
+-- raises.
+
+local key_clashes = require("lookout.core.key_clashes")
 
 local M = {}
 
@@ -76,69 +77,26 @@ M.ACTIONS = vim.tbl_map(function(spec)
   return spec.id
 end, M.SPECS)
 
--- Key notation ----------------------------------------------------------------------------------------
+-- Bindings --------------------------------------------------------------------------------
 
----Vim's modifier letters in key notation, `<A-` read as `<M-`.
-local MODIFIERS = { C = "C", S = "S", M = "M", A = "M", D = "D", T = "T" }
-
----One `<...>` token of key notation in the spelling every other spelling of that key shares. Vim reads
----modifiers in any order and case, and a key name (`Tab`, `leader`, `F5`) in any case; a lone character
----keeps its case, except a letter under Ctrl alone (`<C-x>` is `<C-X>`, `<M-x>` is not `<M-X>`).
----@param body string  the token without its angle brackets
----@return string
-local function notation(body)
-  local mods, key = {}, body
-  while #key > 2 and MODIFIERS[key:sub(1, 1):upper()] and key:sub(2, 2) == "-" do
-    mods[#mods + 1] = MODIFIERS[key:sub(1, 1):upper()]
-    key = key:sub(3)
-  end
-  table.sort(mods)
-  local ctrl_letter = #mods == 1 and mods[1] == "C" and key:match("^%a$")
-  if #key > 1 or ctrl_letter then
-    key = key:lower()
-  end
-  mods[#mods + 1] = key
-  return "<" .. table.concat(mods, "-") .. ">"
-end
-
----An lhs as the key sequence Vim maps: two lhs are one key exactly when their sequences are equal
----(the rule config.parse applies within a scope).
----@param lhs string
----@return string
-function M.key_sequence(lhs)
-  return (lhs:gsub("<([^<>]+)>", notation))
-end
-
--- Bindings and clashes --------------------------------------------------------------------------------
-
----One action bound in one buffer kind, with the setting that rules it there.
----@class lookout.review_keys.Binding
+---One action bound in one buffer kind (`place`), under the setting that rules it there.
+---@class lookout.review_keys.Binding : lookout.KeyBinding
 ---@field spec lookout.ReviewKeySpec
----@field buf_kind lookout.ReviewBufKind
----@field lhs string
----@field setting string            its config path: keys.<id>, or keys.worktree.<id> where worktree_lhs rules
----@field scope "keys" | "worktree"  the config table that setting lives in
----@field user boolean              the user set it; false: the spec's default
+---@field place lookout.ReviewBufKind
 
----Two bindings of one key sequence, and the buffer kinds where they meet.
----@class lookout.review_keys.Clash
----@field first lookout.review_keys.Binding
----@field second lookout.review_keys.Binding
----@field kinds lookout.ReviewBufKind[]
-
----The setting that rules `spec` in a `kind` buffer: its scope, the user's value (nil: unset) and the
----default it falls back to.
+---The setting that rules `spec` in a `kind` buffer: its config path, the user's value (nil: unset) and
+---the default it falls back to.
 ---@param spec lookout.ReviewKeySpec
 ---@param kind lookout.ReviewBufKind
 ---@param user_keys lookout.ReviewKeyConfig
----@return "keys" | "worktree" scope
+---@return string path   keys.<id>, or keys.worktree.<id> where worktree_lhs rules
 ---@return string|false|nil value
 ---@return string default
 local function setting_of(spec, kind, user_keys)
   if kind == "worktree" and spec.worktree_lhs then
-    return "worktree", (user_keys.worktree or {})[spec.id], spec.worktree_lhs
+    return "keys.worktree." .. spec.id, (user_keys.worktree or {})[spec.id], spec.worktree_lhs
   end
-  return "keys", user_keys[spec.id], spec.lhs
+  return "keys." .. spec.id, user_keys[spec.id], spec.lhs
 end
 
 ---Every enabled binding, in SPECS order then buffer-kind order.
@@ -150,65 +108,20 @@ local function bindings(specs, user_keys)
   for _, spec in ipairs(specs) do
     for _, kind in ipairs(BUF_KINDS) do
       if vim.list_contains(spec.buffers, kind) then
-        local scope, value, default = setting_of(spec, kind, user_keys)
+        local path, value, default = setting_of(spec, kind, user_keys)
         local lhs = value == nil and default or value
         if lhs then
           out[#out + 1] = {
             spec = spec,
-            buf_kind = kind,
+            place = kind,
             lhs = lhs,
-            setting = scope == "worktree" and "keys.worktree." .. spec.id or "keys." .. spec.id,
-            scope = scope,
-            user = value ~= nil,
+            setting = value == nil and path .. " (default)" or path,
           }
         end
       end
     end
   end
   return out
-end
-
----Every pair of settings whose bindings map one key sequence in a buffer kind, however many share it:
----each pair once, the earlier action first, with all the kinds where it meets in buffer-kind order. In
----the order each pair first meets.
----@param binds lookout.review_keys.Binding[]
----@return lookout.review_keys.Clash[]
-local function clashes(binds)
-  local holders, by_pair, out = {}, {}, {} -- buffer kind and key sequence -> the bindings holding it
-  for _, b in ipairs(binds) do
-    local key = b.buf_kind .. "\0" .. M.key_sequence(b.lhs)
-    holders[key] = holders[key] or {}
-    for _, first in ipairs(holders[key]) do
-      local pair = first.setting .. "\0" .. b.setting
-      if by_pair[pair] == nil then
-        by_pair[pair] = { first = first, second = b, kinds = {} }
-        out[#out + 1] = by_pair[pair]
-      end
-      table.insert(by_pair[pair].kinds, b.buf_kind)
-    end
-    table.insert(holders[key], b)
-  end
-  return out
-end
-
----"a", "a and b", "a, b and c".
----@param items string[]
----@return string
-local function and_list(items)
-  if #items == 1 then
-    return items[1]
-  end
-  return table.concat(items, ", ", 1, #items - 1) .. " and " .. items[#items]
-end
-
----A clash as config.parse words its problems.
----@param c lookout.review_keys.Clash
----@return string
-local function problem(c)
-  local function named(b)
-    return b.user and b.setting or b.setting .. " (default)"
-  end
-  return ("%s and %s both map %s in %s buffers"):format(named(c.first), named(c.second), vim.inspect(c.first.lhs), and_list(c.kinds))
 end
 
 -- Spec defects ----------------------------------------------------------------------------------------
@@ -258,7 +171,7 @@ local function check(specs, user_keys)
       defect(("keys.worktree.%s: %s has no worktree lhs"):format(id, tostring(id)))
     end
   end
-  local defaults = vim.tbl_map(problem, clashes(bindings(specs, {})))
+  local defaults = key_clashes.problems(bindings(specs, {}))
   if #defaults > 0 then
     defect("the defaults clash: " .. table.concat(defaults, "; "))
   end
@@ -266,42 +179,33 @@ end
 
 -- The module ------------------------------------------------------------------------------------------
 
----The problems `user_keys` causes that config.parse does not report itself, worded as its problems:
----a user key mapping another action's default, and a keys.worktree lhs mapping a keys lhs in worktree
----buffers. One line per pair of settings that meet, naming every buffer kind where they do, so a key
----three settings share yields a line for each such pair. Two user keys of one scope are config.parse's
----to report. Raises on spec defects.
+---The clashes `user_keys` causes among themselves and with the defaults, as core/key_clashes words them: one
+---line per pair of settings that meet, naming every buffer kind where they do. Raises on spec defects.
 ---@param specs lookout.ReviewKeySpec[]
 ---@param user_keys lookout.ReviewKeyConfig
 ---@return string[]
 function M.conflicts(specs, user_keys)
   check(specs, user_keys)
-  local out = {}
-  for _, c in ipairs(clashes(bindings(specs, user_keys))) do
-    if not (c.first.user and c.second.user and c.first.scope == c.second.scope) then
-      out[#out + 1] = problem(c)
-    end
-  end
-  return out
+  return key_clashes.problems(bindings(specs, user_keys))
 end
 
 ---Every enabled action in each of its buffer kinds under the lhs that rules there: the user's keys.<id>
 ---(keys.worktree.<id> in worktree buffers for an action with a worktree lhs), else the default; false
 ---leaves it unbound. In SPECS order, then panel, object, worktree, thread. Entries of parsed Config keys
----that name no action (overlay keys, views) are not read. Raises on spec defects and on any clash,
----which a Config config.parse accepted and `conflicts` passed cannot hold.
+---that name no action (overlay keys, views) are not read. Raises on spec defects and on any clash, which
+---a Config that config.parse accepted cannot hold.
 ---@param specs lookout.ReviewKeySpec[]
 ---@param user_keys lookout.ReviewKeyConfig
 ---@return lookout.ResolvedReviewKey[]
 function M.resolve(specs, user_keys)
   check(specs, user_keys)
   local binds = bindings(specs, user_keys)
-  local found = vim.tbl_map(problem, clashes(binds))
+  local found = key_clashes.problems(binds)
   if #found > 0 then
-    error("review_keys: keys that config.parse and conflicts refuse: " .. table.concat(found, "; "), 0)
+    error("review_keys: keys that config.parse refuses: " .. table.concat(found, "; "), 0)
   end
   return vim.tbl_map(function(b)
-    return { lhs = b.lhs, buf_kind = b.buf_kind, spec = b.spec }
+    return { lhs = b.lhs, buf_kind = b.place, spec = b.spec }
   end, binds)
 end
 
@@ -332,7 +236,7 @@ function M.help_lines(resolved, registered, target_kind)
   for _, r in ipairs(resolved) do
     local id = r.spec.id
     if registered[id] and M.applies(r.spec, target_kind) then
-      local key = id .. "\0" .. M.key_sequence(r.lhs)
+      local key = id .. "\0" .. key_clashes.sequence(r.lhs)
       if by_key[key] == nil then
         by_key[key] = { lhs = r.lhs, spec = r.spec, places = {} }
         rows[#rows + 1] = by_key[key]

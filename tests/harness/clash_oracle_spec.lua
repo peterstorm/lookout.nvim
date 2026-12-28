@@ -41,8 +41,8 @@ describe("support.clash_oracle", function()
     eq({ worktree = "<leader>rc" }, bound({ comment = false }, "keys.worktree.comment"))
   end)
 
-  it("leaves two user keys of one scope on one key to config.parse: not reportable", function()
-    eq({ ['keys.comment and keys.suggest both map "x" in panel and object buffers'] = false }, oracle.pair_lines({ comment = "x", suggest = "x" }))
+  it("names two user keys of one scope on one key", function()
+    eq({ ['keys.comment and keys.suggest both map "x" in panel and object buffers'] = true }, oracle.pair_lines({ comment = "x", suggest = "x" }))
   end)
 
   it("names a default '(default)', puts the earlier action first and quotes its lhs as written", function()

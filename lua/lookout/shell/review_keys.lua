@@ -266,8 +266,8 @@ vim.api.nvim_create_autocmd("TabClosed", {
   end,
 })
 
----A new key port over `deps`. Resolves `deps.config.keys` once; raises on a clash config.parse and
----core/review_keys.conflicts refuse (a caller defect).
+---A new key port over `deps`. Resolves `deps.config.keys` once; raises on a clash, which
+---config.parse refuses (a caller defect).
 ---@param deps lookout.ReviewKeysDeps
 ---@return lookout.ReviewKeysPort
 function M.new(deps)
