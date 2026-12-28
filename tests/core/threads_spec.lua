@@ -137,6 +137,47 @@ end)
 
 -- signs ---------------------------------------------------------------------------------------------------
 
+describe("what the thread's floats say", function()
+  it("heading: its place, by kind of anchor, and its state", function()
+    for want, t in pairs({
+      ["src/auth.lua:40 ● open"] = thread("t", on_lines(40)),
+      ["src/auth.lua:3-7 ● open"] = thread("t", on_lines(3, 7, "LEFT")),
+      ["src/auth.lua (file) ● open"] = thread("t", { kind = "file" }),
+      ["src/auth.lua:12 (outdated) ● open"] = thread("t", { kind = "outdated", original = R(12) }),
+      ["src/auth.lua:40 ✓ resolved"] = thread("t", on_lines(40), { resolved = true }),
+      ["src/a[2J.lua:40 ● open"] = thread("t", on_lines(40), { path = "src/a\27[2J.lua" }),
+    }) do
+      eq(want, threads().heading(t))
+    end
+  end)
+
+  it("reply_title: the configured keys, the resolve key by what it would do", function()
+    local keys = { send = "<C-s>", toggle_resolved = "<C-r>", close = "q" }
+    eq("reply  <C-s> send · <C-r> resolve · q close", threads().reply_title(keys, false))
+    eq("reply  <C-s> send · <C-r> unresolve · q close", threads().reply_title(keys, true))
+    eq("reply  q close", threads().reply_title({ close = "q" }, true))
+  end)
+
+  it("peek: one thread under its heading, several under the first's and their count, a separator between two", function()
+    local function said(t)
+      return { "about " .. t.id }
+    end
+    local a, b, c = thread("a", on_lines(4)), thread("b", on_lines(9)), thread("c", { kind = "file" })
+    eq({ "src/auth.lua:4 ● open", { "about a" } }, { threads().peek({ a }, said) })
+    eq({ "src/auth.lua:4 ● open · 3 threads", { "about a", "", "---", "", "about b", "", "---", "", "about c" } }, { threads().peek({ a, b, c }, said) })
+  end)
+
+  it("reply_area: never overwrites what was typed there", function()
+    local posted, restore = { kind = "posted", text = "sent" }, { kind = "restore", text = "kept" }
+    eq("", threads().reply_area("sent", posted), "the posted reply is cleared")
+    eq("kept", threads().reply_area(" \n", restore), "an unsent one is put back in a blank area")
+    for _, area in ipairs({ posted, restore, { kind = "leave" } }) do
+      eq(nil, threads().reply_area("sent, and more", area), area.kind)
+    end
+    eq(nil, threads().reply_area("", { kind = "leave" }))
+  end)
+end)
+
 describe("signs", function()
   it("an open thread, a resolved thread and a placed draft each get a sign on their first line, by line (AS-038)", function()
     local all = {

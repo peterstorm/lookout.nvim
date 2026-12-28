@@ -28,9 +28,9 @@ Three things do belong to the common directory, and were correct only because on
    - Cons: A refresh in one worktree prunes the refs, and removes the private checkout, of a PR reviewed in a tab of another. That loses no commit, but it breaks the open review.
 
 ## Decision
-**The registry in `lua/lookout/init.lua` keeps one Session per worktree, keyed by the worktree's git directory. The Sessions of one repository share a `lookout.RepoShare`, kept per common directory.**
+**The registry in `lua/lookout/setup/sessions.lua` keeps one Session per worktree, keyed by the worktree's git directory. The Sessions of one repository share a `lookout.RepoShare`, kept per common directory.**
 
-- **The key.** `git_dirs(dir)` finds both directories on disk. In the main worktree they are the same; a linked one names the common directory in its `commondir` file. Subdirectories and symlinks lead to the same Session.
+- **The key.** `shell/git_dirs.lua` finds both directories on disk. In the main worktree they are the same; a linked one names the common directory in its `commondir` file. Subdirectories and symlinks lead to the same Session.
 - **Where git runs.** `Session.for_dir` gets the worktree's top directory, the one holding `.git`, whichever directory asked first. That one may be inside `.git`, where git knows no worktree, or be removed later, and the Session is bound to its directory once.
 - **`lookout.RepoShare`** (`types/overlay.lua`, made by `shell/ports.repo_share`) has three fields:
   - `retained`: the holds on PRs and OIDs. `pin` and the leases it answers, `pinned` and `prune` of every ObjectStore of the repository read and write it, and `Checkouts` asks `pinned`.

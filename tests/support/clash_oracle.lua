@@ -126,7 +126,6 @@ end
 ---@class support.clash_oracle.Binding
 ---@field kind string     the buffer kind
 ---@field setting string  "keys.<id>" or "keys.worktree.<id>"
----@field scope "keys"|"worktree"
 ---@field user boolean    whether the user set it
 ---@field lhs string      as written
 ---@field key string      M.same_key(lhs)
@@ -140,15 +139,15 @@ function M.bindings(keys)
   local out = {}
   for _, a in ipairs(M.ACTIONS) do
     for _, kind in ipairs(a.kinds) do
-      local setting, scope, value, lhs = "keys." .. a.id, "keys", keys[a.id], a.lhs
+      local setting, value, lhs = "keys." .. a.id, keys[a.id], a.lhs
       if kind == "worktree" and a.worktree_lhs then
-        setting, scope, value, lhs = "keys.worktree." .. a.id, "worktree", (keys.worktree or {})[a.id], a.worktree_lhs
+        setting, value, lhs = "keys.worktree." .. a.id, (keys.worktree or {})[a.id], a.worktree_lhs
       end
       if value ~= nil then
         lhs = value
       end
       if lhs then
-        out[#out + 1] = { kind = kind, setting = setting, scope = scope, user = value ~= nil, lhs = lhs, key = M.same_key(lhs) }
+        out[#out + 1] = { kind = kind, setting = setting, user = value ~= nil, lhs = lhs, key = M.same_key(lhs) }
       end
     end
   end
@@ -160,7 +159,6 @@ end
 ---@field b support.clash_oracle.Binding
 ---@field kind string
 ---@field key string
----@field reportable boolean  false when both are user keys of one scope, which config.parse refuses itself
 
 ---Every two bindings that share a key in one buffer kind.
 ---@param keys table
@@ -171,7 +169,7 @@ function M.clashes(keys)
     for j = i + 1, #binds do
       local b = binds[j]
       if a.kind == b.kind and a.key == b.key then
-        out[#out + 1] = { a = a, b = b, kind = a.kind, key = a.key, reportable = not (a.user and b.user and a.scope == b.scope) }
+        out[#out + 1] = { a = a, b = b, kind = a.kind, key = a.key }
       end
     end
   end
@@ -188,16 +186,16 @@ end
 local KIND_ORDER = { panel = 1, object = 2, worktree = 3, thread = 4 }
 
 ---Every pair of settings that share a key in some buffer kind, as conflicts words it: the earlier
----action first, its lhs quoted as written, the kinds in buffer-kind order; each line to whether it is
----reportable (config.parse leaves it to conflicts).
+---action first, its lhs quoted as written, the kinds in buffer-kind order; each line to
+---true.
 ---@param keys table
----@return table<string, boolean>
+---@return table<string, true>
 function M.pair_lines(keys)
   local by_pair, order = {}, {}
   for _, c in ipairs(M.clashes(keys)) do
     local id = c.a.setting .. "\0" .. c.b.setting
     if not by_pair[id] then
-      by_pair[id] = { first = c.a, second = c.b, kinds = {}, reportable = c.reportable }
+      by_pair[id] = { first = c.a, second = c.b, kinds = {} }
       order[#order + 1] = id
     end
     table.insert(by_pair[id].kinds, c.kind)
@@ -210,7 +208,7 @@ function M.pair_lines(keys)
     end)
     local kinds = #p.kinds == 1 and p.kinds[1] or table.concat(p.kinds, ", ", 1, #p.kinds - 1) .. " and " .. p.kinds[#p.kinds]
     local line = ("%s and %s both map %s in %s buffers"):format(M.named(p.first), M.named(p.second), vim.inspect(p.first.lhs), kinds)
-    out[line] = p.reportable
+    out[line] = true
   end
   return out
 end

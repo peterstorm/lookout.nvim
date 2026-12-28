@@ -758,7 +758,6 @@ describe("Review's view flows", function()
       refresh = w.session,
       create = w.checkouts,
       record = w.reviewed,
-      compute = w.interdiff,
       on_change = w.branch,
     }) do
       local real = port[name]
@@ -870,7 +869,7 @@ describe("Review's view flows", function()
   local function opened(flow)
     local w = build(flow.branch and branch_world() or world())
     w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 1, rebased = false } }
-    w.interdiff_answer = ok({ diffs = { { path = "src/a.lua", status = "M", binary = false, hunks = {} } }, rebased = false })
+    w.objects.diffs[W.key(C1, HEAD)] = { { path = "src/a.lua", status = "M", binary = false, hunks = {} } }
     w.review:open(flow.branch and { kind = "default" } or { kind = "pr", number = 142 })
     return w, w.view.tabs[1]
   end

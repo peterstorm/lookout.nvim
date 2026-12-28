@@ -166,26 +166,8 @@ end
 ---@param deps lookout.WiringDeps
 function M.attach(deps)
   local timeouts = deps.config.timeouts
-  local held = {} ---@type lookout.ReviewParts[]  every Session's parts, as built
   local kept = {} ---@type table<lookout.Session, { key: string, read: lookout.wiring.integrations.DiffRead }>  each Session's latest diff read
   local shadowed = {} ---@type table<integer, true>  buffers given shadows
-
-  deps.reviews.on_parts(function(parts)
-    held[#held + 1] = parts
-  end)
-
-  ---The parts whose Review holds tab `tab`, and the tab's handle.
-  ---@param tab integer
-  ---@return lookout.ReviewParts?, lookout.ReviewHandle?
-  local function review_of(tab)
-    for _, parts in ipairs(held) do
-      local h = parts.review:handle(tab)
-      if h then
-        return parts, h
-      end
-    end
-    return nil
-  end
 
   ---The diff of `target`'s span: the Session's latest read when it is of that span and has not failed,
   ---else one started now, kept in its place unless it is a branch's (against the working tree).
@@ -264,7 +246,7 @@ function M.attach(deps)
   ---@return lookout.RelaySource
   local function pane_source(tab, bufnr)
     return function(range)
-      local parts, h = review_of(tab)
+      local parts, h = deps.reviews.of_tab(tab)
       local place = parts and parts.pane.place(tab)
       if not (parts and h and place) then
         error("lookout: this buffer left its review: nothing was sent", 0)
@@ -327,7 +309,7 @@ function M.attach(deps)
   ---@return lookout.RelaySource?
   local function source_for(bufnr)
     local tab = vim.api.nvim_get_current_tabpage()
-    local parts, h = review_of(tab)
+    local parts, h = deps.reviews.of_tab(tab)
     if not (parts and h) then
       return nil
     end

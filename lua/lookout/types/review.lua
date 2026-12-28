@@ -69,10 +69,11 @@
 
 ---Only an open-PR review tracks its reviewed head: `tracked` iff the target is `open_pr`. review_core.new
 ---decides which; with_ref and recorded build the next `tracked` from one and refuse an `untracked`.
----`ref` is `unread` until reviewed:read has answered: a failed read is no "never reviewed", and Review reads it
+---`ref` (lookout.TrackedRef) is `unread` until reviewed:read has answered: a failed read is no "never reviewed", and Review reads it
 ---again before it records. `recorded` turns true once this tab's record at its loaded head was answered.
+---@alias lookout.TrackedRef lookout.ReviewedRef | { kind: "unread" }
 ---@alias lookout.ReviewedHead
----| { kind: "tracked", ref: lookout.ReviewedRef | { kind: "unread" }, recorded: boolean }
+---| { kind: "tracked", ref: lookout.TrackedRef, recorded: boolean }
 ---| { kind: "untracked" }
 
 ---What the files and diffs span: the whole target, one commit of it, or the interdiff. `interdiff`
@@ -175,12 +176,12 @@
 ---@field base string                  the base branch name, e.g. `main`
 ---@field checks lookout.ChecksState
 
----Only `open_pr` carries checkout, divergence and the reviewed line. `reviewed` is the tab's Baseline,
----set iff Review.reviewed.ref is `behind` (review_core.header copies it from there).
+---Only `open_pr` carries checkout, divergence and the reviewed head: `reviewed` is Review.reviewed.ref, and the
+---↻ line is there while it is `behind`.
 ---@class lookout.OpenPrByline : lookout.PrBylineCommon
 ---@field kind "open_pr"
 ---@field checkout lookout.Checkout
----@field reviewed lookout.Baseline?
+---@field reviewed lookout.TrackedRef
 
 ---@class lookout.MergedPrByline : lookout.PrBylineCommon
 ---@field kind "merged_pr"
@@ -345,7 +346,6 @@
 ---@field placements fun(deps: lookout.PlacementsDeps): lookout.Placements   built once per tab, as it opens (AD-1)
 ---@field checkouts lookout.Checkouts
 ---@field branch lookout.BranchReview
----@field interdiff lookout.Interdiff
 
 ---The tab's Placements as everyone but Review has it: `placed` as lookout.Placements declares it, and
 ---nothing that sets the span or forgets a read. A deviation from the plan, whose handle carries the whole
@@ -419,10 +419,6 @@
 ---@class lookout.BranchReview
 ---@field on_change fun(self: lookout.BranchReview, target: lookout.ReviewTarget, edit: lookout.BranchEdit, doc: lookout.ReviewDoc, cb: lookout.Callback<{ diff: lookout.FileDiff, changes: lookout.DocChange[] }>)
 
----Only what changed since the last-reviewed head, on the PR's files (FR-063, Phase 7).
----@class lookout.Interdiff
----@field compute fun(self: lookout.Interdiff, pr: integer, baseline: lookout.Baseline, head: lookout.Sha, paths: lookout.RepoPath[], cb: lookout.Callback<{ diffs: lookout.FileDiff[], rebased: boolean }>)
-
 ---The review tab orchestrator (orchestrator/review.lua): one per Session.
 ---@class lookout.ReviewOrchestrator
 ---@field open fun(self: lookout.ReviewOrchestrator, request: lookout.TargetRequest, at: { path: lookout.RepoPath, line: integer }?)   -- returns at once
@@ -431,6 +427,7 @@
 ---@field worktree fun(self: lookout.ReviewOrchestrator, tab: integer)
 ---@field status fun(self: lookout.ReviewOrchestrator, tab: integer): string     -- review_core.summary
 ---@field handle fun(self: lookout.ReviewOrchestrator, tab: integer): lookout.ReviewHandle?
+---@field tabs fun(self: lookout.ReviewOrchestrator): integer[]   its open review tabs, each with a handle
 ---@field dispatch fun(self: lookout.ReviewOrchestrator, tab: integer, action: lookout.ReviewActionId, ctx: lookout.ReviewKeyCtx)
 ---@field note_review_work fun(self: lookout.ReviewOrchestrator, tab: integer)
 ---@field on_open fun(self: lookout.ReviewOrchestrator, fn: fun(h: lookout.ReviewHandle)): fun()

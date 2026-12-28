@@ -11,14 +11,14 @@
 --   knowledge   what finding no PR in the buffer means.
 --   prs_at, peek, touching  the PRs marking a line, the peek's model and the picker's entries.
 
-local actor = require("lookout.core.actor")
 local drift = require("lookout.core.drift")
 local hunks_core = require("lookout.core.hunks")
 local mapping = require("lookout.core.mapping")
 local overlay_core = require("lookout.core.overlay")
+local pr_line = require("lookout.core.pr_line")
 local result = require("lookout.core.result")
+local review_files = require("lookout.core.review_files")
 local target = require("lookout.core.target")
-local time = require("lookout.core.time")
 local urls = require("lookout.core.urls")
 
 local M = {}
@@ -296,7 +296,7 @@ end
 ---@param p lookout.overlay_buffer.Placed
 ---@param line integer
 ---@return integer
-local function pr_line(p, line)
+local function review_line(p, line)
   local m, h = p.mapping, p.hunk
   if h.new_count == 0 then
     return math.max(h.new_start, 1)
@@ -333,10 +333,10 @@ function M.peek(l, line, i, repo, now)
     pr = pr,
     index = i,
     count = #on,
-    title = ("#%d %s · %s · %s"):format(pr.number, pr.title, actor.name(pr.author), time.ago(now, pr.updated_at)),
+    title = pr_line.title(pr, now),
     diff = diff,
     url = urls.pr(repo, pr.number),
-    line = pr_line(here[1], line),
+    line = review_line(here[1], line),
   }
 end
 
@@ -346,20 +346,9 @@ end
 ---@return lookout.PickerEntry
 local function entry(s, now)
   local c, hunks = s.candidate, s.hunks.diff.hunks
-  local additions, deletions = 0, 0
-  if c.kind == "listed" then
-    additions, deletions = c.file.additions, c.file.deletions
-  else
-    for _, h in ipairs(hunks) do
-      additions, deletions = additions + h.new_count, deletions + h.old_count
-    end
-  end
-  local pr = c.pr
-  return {
-    pr = pr,
-    text = ("#%d %s · %s · %s · +%d −%d"):format(pr.number, pr.title, actor.name(pr.author), time.ago(now, pr.updated_at), additions, deletions),
-    preview = unified(hunks, 0, 0), -- the PR's hunks in the file, merge base to head (AS-014)
-  }
+  local additions, deletions = review_files.counts(s.hunks.diff)
+  local changed = c.kind == "listed" and c.file or { additions = additions, deletions = deletions }
+  return pr_line.entry(c.pr, now, changed, unified(hunks, 0, 0)) -- the PR's hunks in the file, merge base to head (AS-014)
 end
 
 ---The picker's entries: every PR touching the file, most relevant first.

@@ -26,6 +26,8 @@
 local actor = require("lookout.core.actor")
 local inline = require("lookout.core.inline")
 local review_core = require("lookout.core.review")
+local target_kind = require("lookout.core.target_kind")
+local text = require("lookout.core.text")
 local threads_core = require("lookout.core.threads")
 local time = require("lookout.core.time")
 
@@ -55,13 +57,6 @@ end
 ---@return string
 local function first_line(body)
   return body:match("^[^\r\n]*")
-end
-
----`n` for one line, `first-last` for more.
----@param r lookout.LineRange
----@return string
-local function span(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
 end
 
 -- Lines --------------------------------------------------------------------------------------------------------
@@ -135,8 +130,8 @@ local function pr_parts(b, tail)
 end
 
 ---Line 2's parts per Byline variant.
----@type table<lookout.ReviewTargetKind, fun(b: lookout.Byline, now: integer): lookout.panel.Part[]>
-local BYLINE = {
+---@type fun(kind: lookout.ReviewTargetKind): fun(b: lookout.Byline, now: integer): lookout.panel.Part[]
+local byline_of = target_kind.total({
   open_pr = function(b)
     return pr_parts(b, checkout_text(b.checkout))
   end,
@@ -155,7 +150,7 @@ local BYLINE = {
   since_last_look = function(b)
     return { ("%s · %s..%s"):format(b.branch, b.from_short, b.to_short) }
   end,
-}
+})
 
 local TARGET = { kind = "target" }
 
@@ -171,8 +166,8 @@ local function optional_lines(r, m)
     if c.kind == "checked_out" and (c.local_only > 0 or c.pr_only > 0) then
       out[#out + 1] = line({ ("⚠ local +%d / PR +%d (reviewing PR head)"):format(c.local_only, c.pr_only) }, TARGET)
     end
-    if b.reviewed then
-      out[#out + 1] = line({ ("↻ %s since your last look [i]"):format(count(b.reviewed.commits, "commit")) }, { kind = "interdiff" })
+    if b.reviewed.kind == "behind" then
+      out[#out + 1] = line({ ("↻ %s since your last look [i]"):format(count(b.reviewed.baseline.commits, "commit")) }, { kind = "interdiff" })
     end
   end
   local view = r.view
@@ -437,11 +432,11 @@ local function item(subject, range, relocation)
   if not range then
     return it
   elseif relocation.kind == "outdated" then
-    it.at, it.place, it.snapshot = range.first, subject.path .. ":" .. span(range), subject.snapshot
+    it.at, it.place, it.snapshot = range.first, subject.path .. ":" .. text.range(range), subject.snapshot
   else
     local now = relocation.range
     it.at = now.first
-    it.place = subject.path .. ":" .. span(now) .. (relocation.kind == "drifted" and " ↷" or "")
+    it.place = subject.path .. ":" .. text.range(now) .. (relocation.kind == "drifted" and " ↷" or "")
   end
   return it
 end
@@ -511,16 +506,13 @@ local function items_of(list)
   end
 end
 
----@type table<lookout.ReviewTargetKind, true>
-local PR_KINDS = { open_pr = true, merged_pr = true, closed_pr = true }
-
 ---@param r lookout.Review
 ---@param m lookout.PanelModel
 ---@return string header
 ---@return fun(): lookout.panel.Entry[]
 local function pending(r, m)
   local list = partition(m)
-  return ("Pending  %s"):format(count(#list, PR_KINDS[r.target.kind] and "draft" or "note")), items_of(list)
+  return ("Pending  %s"):format(count(#list, target_kind.is_pr(r.target.kind) and "draft" or "note")), items_of(list)
 end
 
 ---@param m lookout.PanelModel
@@ -564,7 +556,7 @@ function M.render(r, m)
   local h = m.header
   local out = {
     line({ h.identity }, TARGET),
-    line(BYLINE[h.byline.kind](h.byline, m.now), TARGET),
+    line(byline_of(h.byline.kind)(h.byline, m.now), TARGET),
   }
   vim.list_extend(out, optional_lines(r, m))
   for _, s in ipairs(SECTIONS) do
@@ -578,6 +570,41 @@ function M.render(r, m)
     end
   end
   return out
+end
+
+---A multi-line text as sanitized lines; none for an empty text.
+---@param s string
+---@return string[]
+local function lines_of(s)
+  if s == "" then
+    return {}
+  end
+  return vim.tbl_map(text.sanitize, vim.split((s:gsub("\r\n", "\n")), "\n", { plain = true }))
+end
+
+---The description section's lines: a PR's body, a commit's message; none for a target without either.
+---@param target lookout.ReviewTarget
+---@return string[]
+function M.description(target)
+  if target.pr then
+    return lines_of(target.pr.body)
+  elseif target.kind == "commit" then
+    return lines_of(target.message)
+  end
+  return {}
+end
+
+---The row of `path`'s file line, nil when the panel lists none (a collapsed section or generated group).
+---@param lines lookout.PanelLine[]
+---@param path lookout.RepoPath
+---@return integer?
+function M.file_row(lines, path)
+  for row, l in ipairs(lines) do
+    if l.action.kind == "file" and l.action.path == path then
+      return row
+    end
+  end
+  return nil
 end
 
 return M

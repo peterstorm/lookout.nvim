@@ -433,13 +433,14 @@ describe("review_core.header", function()
   it("an open PR: identity, author, base, checks, snapshot, no reviewed line before any review", function()
     eq({
       identity = "#142 Refactor auth",
-      byline = { kind = "open_pr", author = ALICE, base = "main", checks = "passing", checkout = { kind = "snapshot" } },
+      byline = { kind = "open_pr", author = ALICE, base = "main", checks = "passing", checkout = { kind = "snapshot" }, reviewed = { kind = "none" } },
     }, core().header(open_review({ kind = "none" }), now))
-    eq(nil, core().header(open_review({ kind = "at_head" }), now).byline.reviewed)
   end)
 
-  it("an open PR behind its last review carries the Baseline", function()
-    eq(BASELINE, core().header(open_review(BEHIND), now).byline.reviewed)
+  it("an open PR's byline carries its reviewed ref as it was read", function()
+    for _, ref in ipairs({ { kind = "none" }, { kind = "at_head" }, BEHIND }) do
+      eq(ref, core().header(open_review(ref), now).byline.reviewed)
+    end
   end)
 
   it("every ChecksState passes through", function()
@@ -1340,5 +1341,21 @@ describe("review_core worktree properties", function()
         eq({ kind = "file", candidate = candidate, content = lines, diff = diff }, got)
       end
     end)
+  end)
+end)
+
+describe("review_core.opening and opening_at: the file a key's effects open", function()
+  local OPEN, PANEL = { kind = "open_file", path = "a.lua" }, { kind = "render", what = "panel" }
+
+  it("opening answers the file, and whether the panel is redrawn too", function()
+    eq({ nil, false }, { core().opening({}) })
+    eq({ "a.lua", false }, { core().opening({ OPEN }) })
+    eq({ "a.lua", true }, { core().opening({ PANEL, OPEN }) })
+    eq({ nil, false }, { core().opening({ { kind = "render", what = "file" } }) })
+  end)
+
+  it("opening_at puts the file at a line and leaves every other effect; without a line the file keeps its own", function()
+    eq({ PANEL, { kind = "open_file", path = "a.lua", line = 7 } }, core().opening_at({ PANEL, OPEN }, 7))
+    eq({ PANEL, OPEN }, core().opening_at({ PANEL, OPEN }, nil))
   end)
 end)

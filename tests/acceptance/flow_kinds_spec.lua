@@ -32,13 +32,24 @@ local scan = require("support.source_scan")
 
 local RUNTIME = "lua/lookout/async.lua"
 local STATE = "lua/lookout/orchestrator/review_state.lua"
+local EDITS = "lua/lookout/orchestrator/review_edits.lua"
 
 local VIEW_MODULES = {
   "lua/lookout/orchestrator/review.lua",
+  "lua/lookout/orchestrator/review_record.lua",
   "lua/lookout/orchestrator/comments.lua",
   "lua/lookout/orchestrator/history.lua",
   "lua/lookout/orchestrator/overlay.lua",
   "lua/lookout/orchestrator/placements.lua",
+}
+
+---Parts Review and Comments call in their own flows: they await and start none.
+local AWAITING_PARTS = {
+  "lua/lookout/orchestrator/review_reads.lua",
+  "lua/lookout/orchestrator/review_checkout.lua",
+  "lua/lookout/orchestrator/review_links.lua",
+  "lua/lookout/orchestrator/comments_reads.lua",
+  "lua/lookout/orchestrator/comments_submission.lua",
 }
 
 local EFFECT_MODULES = {
@@ -759,6 +770,23 @@ describe("flow kinds", function()
       none(NO_HAND_CHECKS.problems(m), "async.view ends a stale flow at its await, so no flow checks its token after one")
     end)
   end
+
+  for _, rel in ipairs(AWAITING_PARTS) do
+    it(("FR-031: %s starts no flow, and checks no lookout.Token after an await"):format(vim.fs.basename(rel)), function()
+      proven(NO_HAND_CHECKS)
+      local m = parse(rel, scan.read(rel))
+      eq(0, #calls(m, "run") + #calls(m, "view") + #calls(m, "effect"), rel .. " starts a flow")
+      truthy(#calls(m, "await") + #calls(m, "all") > 0, rel .. " awaits nothing")
+      none(NO_HAND_CHECKS.problems(m), "the caller's async.view ends a stale flow at its await")
+    end)
+  end
+
+  it("AS-027: review_edits.lua starts its flow through async.view on the tab's token; the awaits in it are Review's", function()
+    proven(KINDED_STARTS, VIEWS_ON_TOKEN)
+    local m = flow_module(EDITS)
+    local problems = vim.list_extend(KINDED_STARTS.problems(m), VIEWS_ON_TOKEN.problems(m))
+    none(and_uncalled(problems, m, "view"), "a tab's edits end with it")
+  end)
 
   for _, rel in ipairs(EFFECT_MODULES) do
     it(("FR-032: %s starts every flow through async.effect(op, fn, cb)"):format(vim.fs.basename(rel)), function()

@@ -355,7 +355,6 @@ local function world()
   w.created = {}
   w.released = {}
   w.branch_calls = {}
-  w.interdiff_calls = {}
 
   local o = w.objects
   o.bases[key(BASE, HEAD)] = MB
@@ -421,11 +420,6 @@ local function world()
     w.branch_calls[#w.branch_calls + 1] = { target = t, edit = edit, doc = doc }
     cb(w.branch_answer)
   end
-  w.interdiff = {}
-  function w.interdiff:compute(pr, baseline, head, paths, cb)
-    w.interdiff_calls[#w.interdiff_calls + 1] = { pr = pr, baseline = baseline, head = head, paths = paths }
-    cb(w.interdiff_answer)
-  end
 
   local revs = 0
   w.deps = {
@@ -451,7 +445,6 @@ local function world()
     checkouts = w.checkouts,
     placements = require("lookout.orchestrator.placements").new,
     branch = w.branch,
-    interdiff = w.interdiff,
   }
   w.git = {
     facts = function(cb)
@@ -499,6 +492,24 @@ local function world()
     return w.review
   end
   return w
+end
+
+---The reads of what changed between the reviewed head C1 and HEAD, as asked: what `i` reads.
+local function since_reads(w)
+  return vim.tbl_filter(function(c)
+    return c.args[1] == C1 and c.args[2] == HEAD
+  end, w.objects.named("diff"))
+end
+
+---From now on the diff from C1 to HEAD fails with `e`; every other read answers as before.
+local function fail_since(w, e)
+  local diff = w.objects.answers.diff
+  w.objects.answers.diff = function(base, head, paths)
+    if base == C1 and head == HEAD then
+      return err(e)
+    end
+    return diff(base, head, paths)
+  end
 end
 
 local function texts(lines)
@@ -617,6 +628,8 @@ return {
   fake_view = fake_view,
   fake_keys = fake_keys,
   world = world,
+  since_reads = since_reads,
+  fail_since = fail_since,
   texts = texts,
   has_line = has_line,
   line_where = line_where,

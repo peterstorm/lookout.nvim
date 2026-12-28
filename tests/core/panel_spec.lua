@@ -1009,3 +1009,25 @@ describe("panel.render: properties", function()
     end)
   end)
 end)
+
+describe("panel.description and file_row", function()
+  local panel = require("lookout.core.panel")
+
+  it("description is a PR's body or a commit's message, a line each and safe to draw; none without either", function()
+    eq({ "one", "", "two" }, panel.description({ kind = "open_pr", pr = { body = "one\r\n\r\ntwo" } }))
+    eq({ "subject" }, panel.description({ kind = "commit", message = "subject" }))
+    eq({}, panel.description({ kind = "merged_pr", pr = { body = "" } }))
+    eq({}, panel.description({ kind = "branch" }))
+    truthy(not panel.description({ kind = "commit", message = "a\27[31mb" })[1]:find("\27", 1, true))
+  end)
+
+  it("file_row is the row of the file's own line, not of a line about it; nil when none is listed", function()
+    local lines = {
+      { action = { kind = "target" } },
+      { action = { kind = "hunk", path = "a.lua", line = 1 } },
+      { action = { kind = "file", path = "a.lua" } },
+    }
+    eq(3, panel.file_row(lines, "a.lua"))
+    eq(nil, panel.file_row(lines, "b.lua"))
+  end)
+end)

@@ -844,53 +844,7 @@ describe("gitcmd argv safety", function()
   end)
 end)
 
--- The header's `--` statement ------------------------------------------------------------------------------
-
--- The module header states, per op, where `--` stands: under "`--` stands, per op:", one entry per
--- placement at 13 spaces of indent ("<placement>[, <why>]: <op>, <op>"), its op list continuing on
--- deeper-indented lines. Each placement is checked against every golden of the ops listed under it.
-
-local HEADER_BLOCK = "`--` stands, per op:"
-local ENTRY_INDENT = 13
-
----The leading comment lines of core/gitcmd's source.
----@return string[]
-local function module_header()
-  local lines = {}
-  for line in io.lines(debug.getinfo(gitcmd().facts, "S").source:sub(2)) do
-    if not line:find("^%-%-") then
-      break
-    end
-    lines[#lines + 1] = line
-  end
-  return lines
-end
-
----The header's `--` entries: { placement, ops } in order, the placement being the entry's text up to
----its first comma.
----@return { placement: string, ops: string[] }[]
-local function stated_entries()
-  local header, entries, start = module_header(), {}, nil
-  for i, line in ipairs(header) do
-    start = start or (line:find(HEADER_BLOCK, 1, true) and i)
-  end
-  for i = (start or #header) + 1, #header do
-    local indent, text = header[i]:match("^%-%-( +)(.*)$")
-    if not indent or #indent < ENTRY_INDENT then
-      break
-    end
-    local ops = text
-    if #indent == ENTRY_INDENT then
-      local label
-      label, ops = text:match("^(.*):%s+(.-)$")
-      entries[#entries + 1] = { placement = (label or text):match("^[^,]*"), ops = {} }
-    end
-    for op in (ops or ""):gmatch("[%w_]+") do
-      table.insert(entries[#entries].ops, op)
-    end
-  end
-  return entries
-end
+-- Where `--` stands ----------------------------------------------------------------------------------------
 
 local PATH_ARG = { diff = 3, blame_line = 2, check_attr = 2 }
 
@@ -908,48 +862,62 @@ local function after_dashdash(argv)
   return at and vim.list_slice(argv, at + 1) or nil
 end
 
----Per placement the header may state: whether golden `g` (argv without the global options) holds it.
----@type table<string, fun(g: table): boolean>
-local PLACEMENTS = {
-  ["before the paths"] = function(g)
-    local paths = PATH_ARG[g.op] and g.args[PATH_ARG[g.op]]
-    return paths ~= nil and vim.deep_equal(after_dashdash(g.argv), type(paths) == "table" and paths or { paths })
-  end,
-  ["before the remote and refspecs"] = function(g)
-    local tail = after_dashdash(g.argv)
-    return tail ~= nil and tail[1] == g.args[1] and #tail == 1 + #g.args[2]
-  end,
-  ["before the directory and oid"] = function(g)
-    return vim.deep_equal(after_dashdash(g.argv), { g.args[2], g.args[3] })
-  end,
-  ["last"] = function(g)
-    return vim.deep_equal(after_dashdash(g.argv), {})
-  end,
-  ["nowhere"] = function(g)
-    return after_dashdash(g.argv) == nil
-  end,
+---Whether golden `g` (argv without the global options) has its `--` there.
+---@alias support.gitcmd.Placement fun(g: table): boolean
+
+---@type support.gitcmd.Placement
+local function before_paths(g)
+  local paths = g.args[PATH_ARG[g.op]]
+  return vim.deep_equal(after_dashdash(g.argv), type(paths) == "table" and paths or { paths })
+end
+
+---@type support.gitcmd.Placement
+local function before_remote_and_refspecs(g)
+  local tail = after_dashdash(g.argv)
+  return tail ~= nil and tail[1] == g.args[1] and #tail == 1 + #g.args[2]
+end
+
+---@type support.gitcmd.Placement
+local function before_directory_and_oid(g)
+  return vim.deep_equal(after_dashdash(g.argv), { g.args[2], g.args[3] })
+end
+
+---Last: it ends the revisions, and no path follows.
+---@type support.gitcmd.Placement
+local function last(g)
+  return vim.deep_equal(after_dashdash(g.argv), {})
+end
+
+---@type support.gitcmd.Placement
+local function nowhere(g)
+  return after_dashdash(g.argv) == nil
+end
+
+---@type table<lookout.GitOp, support.gitcmd.Placement>
+local DASHDASH = {
+  diff = before_paths, blame_line = before_paths, check_attr = before_paths,
+  fetch = before_remote_and_refspecs,
+  worktree_add = before_directory_and_oid, worktree_remove = before_directory_and_oid,
+  diff_files = last, rev_list_count = last, log = last, off_refs = last,
+  show = nowhere, -- its path is folded into <sha>:<path>
+  status_porcelain = nowhere, -- its directory is the value of the global -C
+  rev_parse = nowhere, -- its revision follows --end-of-options
+  -- these take no path
+  facts = nowhere, delete_ref = nowhere, update_ref = nowhere, merge_base = nowhere, is_ancestor = nowhere,
+  worktree_list = nowhere, hash_object_stdin = nowhere, list_refs = nowhere, version = nowhere,
 }
 
-describe("gitcmd header", function()
-  it("states where -- stands for every op of the closed set, and every golden puts it there", function()
-    local closed, placement_of = {}, {}
-    for _, op in ipairs(OPS) do
-      closed[op[1]] = true
-    end
-    for _, entry in ipairs(stated_entries()) do
-      truthy(PLACEMENTS[entry.placement], ("the header states an unknown -- placement %q"):format(entry.placement))
-      for _, op in ipairs(entry.ops) do
-        truthy(closed[op], ("the header's -- placements list %q, not an op"):format(op))
-        truthy(not placement_of[op], ("the header states two -- placements for %s"):format(op))
-        placement_of[op] = entry.placement
-      end
-    end
-    for _, op in ipairs(OPS) do
-      truthy(placement_of[op[1]], ("the header states no -- placement for %s"):format(op[1]))
-    end
+describe("gitcmd's --", function()
+  it("stands in every golden where DASHDASH puts its op's, and DASHDASH has every op of the closed set", function()
+    local ops = vim.tbl_map(function(op)
+      return op[1]
+    end, OPS)
+    table.sort(ops)
+    local placed = vim.tbl_keys(DASHDASH)
+    table.sort(placed)
+    eq(ops, placed)
     for _, g in ipairs(GOLDENS) do
-      local placement = placement_of[g.op]
-      truthy(PLACEMENTS[placement](g), ("%s: -- is not %s in %s"):format(g.op, placement, vim.inspect(g.argv)))
+      truthy(DASHDASH[g.op](g), ("%s: its -- is misplaced in %s"):format(g.op, vim.inspect(g.argv)))
     end
   end)
 end)

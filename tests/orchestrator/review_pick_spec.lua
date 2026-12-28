@@ -4,20 +4,12 @@
 
 local W = require("orchestrator.support.review_world")
 local result, review_doc, ok, err, sha, HEAD = W.result, W.review_doc, W.ok, W.err, W.sha, W.HEAD
-local C1, C2, BLOB_A, NOW, MERGED, pr_target = W.C1, W.C2, W.BLOB_A, W.NOW, W.MERGED, W.pr_target
+local C1, C2, BLOB_A, NOW = W.C1, W.C2, W.BLOB_A, W.NOW
 local world, open_pr, file_ctx = W.world, W.open_pr, W.file_ctx
 
 -- note_review_work, status, reload_state ------------------------------------------------------------------
 
 describe("Review:note_review_work", function()
-  it("records the loaded head the first time, and not again at that head", function()
-    local w = world()
-    local tab = open_pr(w)
-    w.review:note_review_work(tab)
-    w.review:handle(tab).note_review_work()
-    eq({ { pr = 142, head = HEAD, old = nil } }, w.reviewed.records)
-  end)
-
   it("work stored after its tab closed is recorded once, and not when the tab had recorded the head", function()
     for _, before in ipairs({ false, true }) do
       local w = world()
@@ -42,14 +34,6 @@ describe("Review:note_review_work", function()
     eq({}, w.reviewed.records)
   end)
 
-  it("records nothing for a merged PR", function()
-    local w = world()
-    w.targets.answers.default = ok(pr_target(MERGED))
-    local tab = open_pr(w)
-    w.review:note_review_work(tab)
-    eq({}, w.reviewed.records)
-  end)
-
   it("a lost reviewed-head CAS leaves the tab usable and records nothing again at that head", function()
     local w = world()
     w.reviewed.ref = { kind = "behind", baseline = { reviewed = C1, commits = 2, rebased = false } }
@@ -62,33 +46,6 @@ describe("Review:note_review_work", function()
     w.review:dispatch(tab, "toggle_viewed", file_ctx(tab, "src/a.lua"))
     eq("#142 · 1/3 · 0 drafts", w.view.labels[tab], "later work still runs")
     eq({}, w.notes, "Reviewed passes its own failures to background; the tab says nothing")
-  end)
-
-  it("a record that failed is made again by the next review work, and once it is answered never again", function()
-    local w = world()
-    w.reviewed.record_answer = err({ kind = "local_failed", op = "update_ref", detail = "cannot lock ref" })
-    local tab = open_pr(w)
-    w.review:note_review_work(tab)
-    w.reviewed.record_answer = nil
-    w.review:note_review_work(tab)
-    w.review:note_review_work(tab)
-    local one = { pr = 142, head = HEAD, old = nil }
-    eq({ one, one }, w.reviewed.records)
-  end)
-
-  it("review work done while the record is out makes no second one", function()
-    local w = world()
-    local tab, answer = open_pr(w), nil
-    function w.reviewed:record(_, _, _, cb)
-      w.reviewed.records[#w.reviewed.records + 1] = true
-      answer = cb
-    end
-    w.review:note_review_work(tab)
-    w.review:note_review_work(tab)
-    eq(1, #w.reviewed.records)
-    answer(ok({ moved = true }))
-    w.review:note_review_work(tab)
-    eq(1, #w.reviewed.records)
   end)
 
   it("a reviewed head that could not be read is read again before it is recorded, and its ↻ line appears", function()

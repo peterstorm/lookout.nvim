@@ -11,6 +11,7 @@
 --   unified(hunk)          -> a -U0 hunk as unified-diff lines, its `@@` header first
 --   all_added(lines)       -> a root commit's diff of a file: one hunk adding every line
 
+local target_kind = require("lookout.core.target_kind")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -28,13 +29,6 @@ end
 ---@return string
 local function short(sha)
   return sha:sub(1, 7)
-end
-
----`<first>-<last>`, or `<first>` alone when first == last (relay's own rendering).
----@param r lookout.LineRange
----@return string
-local function range_text(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
 end
 
 ---The Actor's login, or `unknown_as` for a deleted or unknown account.
@@ -93,8 +87,8 @@ local function pr_context(t, path)
   return { kind = "pr", path = path, pr = relay_pr(t.pr), base = t.pr.base_oid, head = t.pr.head_oid }
 end
 
----@type table<lookout.ReviewTargetKind, fun(t: lookout.ReviewTarget, path: lookout.RepoPath): lookout.RelayContext>
-local CONTEXT_OF = {
+---@type fun(kind: lookout.ReviewTargetKind): fun(t: lookout.ReviewTarget, path: lookout.RepoPath): lookout.RelayContext
+local context_of = target_kind.total({
   open_pr = pr_context,
   merged_pr = pr_context,
   closed_pr = pr_context,
@@ -107,13 +101,13 @@ local CONTEXT_OF = {
   branch = function(t, path)
     return { kind = "branch", path = path, branch = branch_name(t.head), base_branch = t.base_branch, merge_base = t.merge_base }
   end,
-}
+})
 
 ---@param target lookout.ReviewTarget
 ---@param path lookout.RepoPath
 ---@return lookout.RelayContext
 function M.context(target, path)
-  return CONTEXT_OF[target.kind](target, path)
+  return context_of(target.kind)(target, path)
 end
 
 -- context_line ---------------------------------------------------------------------------------------
@@ -305,21 +299,21 @@ local function object_item(ctx, sel)
   if sel.side == missing then
     refuse(ctx, sel.side .. " side")
   end
-  local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, range_text(sel.range), sel.side, sel.commit)
-    or ("%s:%s:%s"):format(short(sel.commit), ctx.path, range_text(sel.range))
+  local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, text.range(sel.range), sel.side, sel.commit)
+    or ("%s:%s:%s"):format(short(sel.commit), ctx.path, text.range(sel.range))
   return { kind = "text", origin = origin, lang = "diff", text = clean_lines(sel.diff.lines) }
 end
 
 ---@type table<string, fun(n: integer, path: lookout.RepoPath, anchor: lookout.ThreadAnchor): string>
 local THREAD_ORIGIN = {
   lines = function(n, path, a)
-    return ("#%d:%s:%s (GitHub thread)"):format(n, path, range_text(a.range))
+    return ("#%d:%s:%s (GitHub thread)"):format(n, path, text.range(a.range))
   end,
   file = function(n, path)
     return ("#%d:%s (GitHub thread on the file)"):format(n, path)
   end,
   outdated = function(n, path, a)
-    return ("#%d:%s:%s (GitHub thread, outdated)"):format(n, path, range_text(a.original))
+    return ("#%d:%s:%s (GitHub thread, outdated)"):format(n, path, text.range(a.original))
   end,
 }
 
@@ -349,7 +343,7 @@ local function file_text(ctx, sel)
   if ctx.kind == "commit" then
     refuse(ctx, "real file")
   end
-  local origin = ("%s:%s%s"):format(one_line(sel.path), range_text(sel.range), sel.saved and "" or " (unsaved)")
+  local origin = ("%s:%s%s"):format(one_line(sel.path), text.range(sel.range), sel.saved and "" or " (unsaved)")
   return { kind = "text", origin = origin, lang = sel.filetype, text = clean_lines(sel.lines) }
 end
 

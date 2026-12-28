@@ -20,6 +20,7 @@
 -- names no path (it yields no FileDiff), and inside a named section a hunk cut short, an `@@` line that
 -- is no hunk header (skipped), and a line after a hunk's counted lines that no hunk holds.
 
+local content = require("lookout.core.content")
 local drift = require("lookout.core.drift")
 local text = require("lookout.core.text")
 
@@ -332,6 +333,15 @@ function M.from_lines(base, head)
       new_lines = vim.list_slice(head, c.new_before + 1, c.new_before + c.new_count),
     }
   end, drift.changes(drift.compute(base, head)))
+end
+
+---A working-tree file's live diff: from the merge base to the lines a buffer holds (AS-069).
+---@param path lookout.RepoPath
+---@param base string[]?  the file at the merge base; nil when the merge base lacks it: the file is added
+---@param lines string[]  the buffer's lines
+---@return lookout.FileDiff
+function M.buffer_diff(path, base, lines)
+  return { path = path, status = base and "M" or "A", binary = false, hunks = M.from_lines(base or {}, content.of_buffer(lines, base)) }
 end
 
 return M

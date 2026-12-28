@@ -517,7 +517,7 @@ end
 
 describe("target.pick_list", function()
   it("FR-024: with no open PR there is nothing to pick", function()
-    eq({ kind = "none" }, target().pick_list(index({}), VIEWER))
+    eq({ kind = "none" }, target().pick_list(index({})))
   end)
 
   it("AS-023 FR-024: review requested first, then mine, then the rest, each most recently updated first", function()
@@ -530,36 +530,36 @@ describe("target.pick_list", function()
       mine(6, 70),
       summary(7, "g", 200),
     }
-    local got = target().pick_list(index(prs, 7, 7), VIEWER)
+    local got = target().pick_list(index(prs, 7, 7))
     eq("prs", got.kind)
     eq({ 5, 3, 6, 2, 4, 7, 1 }, numbers(got))
     eq({ shown = 7, total_open = 7 }, got.count)
   end)
 
   it("a PR that requests my review and is mine sits with the review requests", function()
-    local got = target().pick_list(index({ mine(1, 10), mine(2, 5, { review_requested = true }) }), VIEWER)
+    local got = target().pick_list(index({ mine(1, 10), mine(2, 5, { review_requested = true }) }))
     eq({ 2, 1 }, numbers(got))
   end)
 
-  it("mine is the viewer's login as author, in any case; an unknown author is never mine", function()
+  it("mine is what GitHub says the viewer authored, whoever the author is named", function()
     local prs = {
-      summary(1, "a", 30, { author = { kind = "user", login = "Dana" } }),
-      summary(2, "b", 40, { author = { kind = "unknown" } }),
+      summary(1, "a", 30, { author = { kind = "unknown" }, viewer_is_author = true }),
+      summary(2, "b", 40, { author = { kind = "user", login = VIEWER } }),
       summary(3, "c", 10),
     }
-    eq({ 1, 2, 3 }, numbers(target().pick_list(index(prs), VIEWER)))
+    eq({ 1, 2, 3 }, numbers(target().pick_list(index(prs))))
   end)
 
   it("equal update times order by the higher number first, so the order is total", function()
     local prs = { summary(1, "a", 5), summary(3, "c", 5), summary(2, "b", 5) }
-    eq({ 3, 2, 1 }, numbers(target().pick_list(index(prs), VIEWER)))
+    eq({ 3, 2, 1 }, numbers(target().pick_list(index(prs))))
   end)
 
   it("FR-010: the count is the index's, and the index is left as it was", function()
     local prs = { summary(1, "a", 1), summary(2, "b", 2) }
     local idx = index(prs, 2, 340)
     local before = vim.deepcopy(idx)
-    local got = target().pick_list(idx, VIEWER)
+    local got = target().pick_list(idx)
     eq({ shown = 2, total_open = 340 }, got.count)
     eq(before, idx, "the index is not mutated")
   end)
@@ -569,14 +569,16 @@ describe("target.pick_list", function()
     property(200, function(rand)
       local prs = {}
       for i = 1, rand(1, 12) do
+        local login = logins[rand(1, #logins)]
         prs[i] = summary(i, "b" .. i, rand(1, 20), {
-          author = { kind = "user", login = logins[rand(1, #logins)] },
+          author = { kind = "user", login = login },
+          viewer_is_author = login == VIEWER,
           review_requested = rand(1, 3) == 1,
         })
       end
       return prs
     end, function(prs)
-      local got = target().pick_list(index(prs), VIEWER)
+      local got = target().pick_list(index(prs))
       eq("prs", got.kind)
       local seen = {}
       for _, n in ipairs(numbers(got)) do
@@ -587,7 +589,7 @@ describe("target.pick_list", function()
         eq(1, seen[p.number], "PR " .. p.number)
       end
       local function group(p)
-        return p.review_requested and 1 or (p.author.login == VIEWER and 2 or 3)
+        return p.review_requested and 1 or (p.viewer_is_author and 2 or 3)
       end
       for i = 2, #got.prs do
         local a, b = got.prs[i - 1], got.prs[i]

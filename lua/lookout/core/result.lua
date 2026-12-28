@@ -19,6 +19,18 @@ function M.err(error)
   return { ok = false, error = error }
 end
 
+---The first of `results` that failed, nil when every one succeeded.
+---@param results lookout.Result<any>[]
+---@return lookout.Err?
+function M.first_failure(results)
+  for _, r in ipairs(results) do
+    if not r.ok then
+      return r
+    end
+  end
+  return nil
+end
+
 ---An interpolated field, made safe for a one-line notification (AD-8).
 ---@param s string
 ---@return string

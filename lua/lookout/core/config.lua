@@ -7,10 +7,12 @@
 -- one scope an lhs runs one action, so a parsed Config never maps two of a scope's keys alike. The
 -- review-tab actions and their defaults, worktree ones included, are declared once in
 -- core/review_keys.lua (AD-17): `keys` carries only the user's overrides for them, and parse refuses
--- every clash review_keys.conflicts finds between those overrides and the defaults, so
--- review_keys.resolve never raises on a parsed Config. Every other key has its default here.
+-- every clash review_keys.conflicts finds among those overrides and the defaults, so
+-- review_keys.resolve never raises on a parsed Config. Every other key has its default here. What
+-- clashes, and how a problem says it, is core/key_clashes' in every scope.
 
 local generated = require("lookout.core.generated")
+local key_clashes = require("lookout.core.key_clashes")
 local result = require("lookout.core.result")
 local review_keys = require("lookout.core.review_keys")
 
@@ -220,8 +222,8 @@ local function map(key, value)
   end
 end
 
----`parser`, then a problem for every lhs two of the parsed table's `names` share: within a scope one
----lhs runs one action (FR-075). The names are read in order, so each problem names the first holder.
+---`parser`, then a problem for every two of the parsed table's `names` that map one key: a scope of its
+---own (FR-075), read in name order.
 ---@param parser lookout.config.Parser
 ---@param names string[]
 ---@return lookout.config.Parser
@@ -233,25 +235,19 @@ local function one_action_per_key(parser, names)
     if type(out) ~= "table" then
       return out
     end
-    local holder = {} ---@type table<string, string>  key sequence -> the first name mapping it
+    local bindings = {} ---@type lookout.KeyBinding[]
     for _, name in ipairs(names) do
-      local key = out[name]
-      if type(key) == "string" then
-        local seq = review_keys.key_sequence(key)
-        if holder[seq] then
-          problems[#problems + 1] = ("%s and %s both map %s"):format(child(at, holder[seq]), child(at, name), shown(key))
-        else
-          holder[seq] = name
-        end
+      if out[name] then
+        bindings[#bindings + 1] = { setting = child(at, name), lhs = out[name] }
       end
     end
+    vim.list_extend(problems, key_clashes.problems(bindings))
     return out
   end
 end
 
----`parser` for the `keys` option, then a problem for every clash review_keys.conflicts finds: a user key
----on another action's review-tab default, or a keys.worktree lhs on a keys lhs in worktree buffers. Its
----problems name `keys.` paths, so this serves the `keys` option alone.
+---`parser` for the `keys` option, then a problem for every clash in a review-tab buffer kind
+---(review_keys.conflicts). Its problems name `keys.` paths, so this serves the `keys` option alone.
 ---@param parser lookout.config.Parser
 ---@return lookout.config.Parser
 local function clash_free_review_tab(parser)
@@ -282,10 +278,8 @@ end
 
 -- The options -----------------------------------------------------------------------------------------
 
--- The scopes of one action per lhs (FR-075): the overlay keys, the review-tab actions the user set, the
--- worktree-buffer keys the user set, and each view, defaults included where this module holds them.
--- Each review-tab buffer kind is a scope too, its defaults held by core/review_keys, which finds its
--- other clashes.
+-- The scopes of one action per lhs (FR-075), defaults included: the overlay keys, each view, and each
+-- review-tab buffer kind, which core/review_keys binds.
 local function keys_parser()
   local fields = {}
   for name, default in pairs(OVERLAY_KEYS) do
@@ -298,7 +292,7 @@ local function keys_parser()
   for _, id in ipairs(WORKTREE_ACTIONS) do
     worktree[id] = opt(lhs)
   end
-  fields.worktree = one_action_per_key(record(worktree), WORKTREE_ACTIONS)
+  fields.worktree = record(worktree)
   local views = {}
   for view, defaults in pairs(VIEW_KEYS) do
     local actions = {}
@@ -308,9 +302,7 @@ local function keys_parser()
     views[view] = one_action_per_key(record(actions), vim.tbl_keys(defaults))
   end
   fields.views = record(views)
-  return clash_free_review_tab(
-    one_action_per_key(one_action_per_key(record(fields), vim.tbl_keys(OVERLAY_KEYS)), REVIEW_ACTIONS)
-  )
+  return clash_free_review_tab(one_action_per_key(record(fields), vim.tbl_keys(OVERLAY_KEYS)))
 end
 
 local OPTIONS = record({
@@ -332,8 +324,7 @@ local OPTIONS = record({
 
 ---The user's options (nil: none) over the defaults, as a fresh Config that shares no table with
 ---`opts`; or one local_failed error (op "config") whose detail names every invalid or unknown option
----and every pair of keys in one scope that map the same lhs, a review-tab buffer kind's defaults
----included, so review_keys.resolve never raises on a parsed Config.
+---and every pair of keys that map one lhs in one scope, defaults included, so review_keys.resolve never raises on a parsed Config.
 ---@param opts table?
 ---@return lookout.Result<lookout.Config>
 function M.parse(opts)

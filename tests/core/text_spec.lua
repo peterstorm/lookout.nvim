@@ -2,6 +2,8 @@
 --   sanitize   strips control characters but \t (C0, DEL, C1); line breaks become one space each
 --   single_line one line: every whitespace run, line breaks included, becomes one space, ends trimmed
 --   fence_for  a backtick fence longer than any backtick run in the text
+--   range      the lines of a place: `n`, or `first-last`
+--   key_hints, key_title  how a float names its bound keys
 
 ---Whether s holds a control character (C0, DEL, a UTF-8 C1); these checks pass { tab = true }, as text
 ---keeps its tabs.
@@ -201,5 +203,29 @@ describe("text.fence_for", function()
       truthy(fence:find("^```+$"), "not a fence: " .. vim.inspect(fence))
       truthy(not s:find(fence, 1, true), "fence " .. fence .. " occurs in the text")
     end)
+  end)
+end)
+
+describe("text.range", function()
+  it("is the line of a one-line range, and first-last of any other", function()
+    local text = require("lookout.core.text")
+    eq({ "7", "7-9" }, { text.range({ first = 7, last = 7 }), text.range({ first = 7, last = 9 }) })
+  end)
+end)
+
+describe("text.key_hints and key_title", function()
+  local ACTIONS = { { "send", "send" }, { "resolve", "unresolve" }, { "close", "close" } }
+
+  it("name each bound key and what it does, in the actions' order, after the float's name", function()
+    local text = require("lookout.core.text")
+    local hints = text.key_hints({ close = "q", send = "<C-s>", resolve = "<C-r>" }, ACTIONS)
+    eq({ "<C-s> send", "<C-r> unresolve", "q close" }, hints)
+    eq("reply  <C-s> send · <C-r> unresolve · q close", text.key_title("reply", hints))
+  end)
+
+  it("leave out a key that is off; with every key off the title is the name alone", function()
+    local text = require("lookout.core.text")
+    eq({ "q close" }, text.key_hints({ close = "q" }, ACTIONS))
+    eq("reply", text.key_title("reply", text.key_hints({}, ACTIONS)))
   end)
 end)

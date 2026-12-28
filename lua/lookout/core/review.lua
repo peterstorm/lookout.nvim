@@ -18,7 +18,7 @@
 -- A working tree's span (AS-069, FR-008) is decided here too: `worktree_candidates` (which paths are
 -- read), `worktree_file` (each one's content and diff, or skipped) and `worktree_merge` (the span's files
 -- with them). The orchestrator supplies what they decide from: the loaded buffers' lines and, when asked,
--- their diffs from the merge base (`buffer.diff`, computed by branch_review.diff); the merge base's lines,
+-- their diffs from the merge base (`buffer.diff`, computed by hunks.buffer_diff); the merge base's lines,
 -- none for a path it lacks; each kept file's blob, a binary one's from its bytes on disk.
 --
 -- `decide` is total over every ReviewActionId: an action another module handles (hunk motions in the
@@ -28,6 +28,7 @@
 -- neither of which reaches decide (DecideCtx), so the orchestrator builds them through core/urls.lua.
 
 local content = require("lookout.core.content")
+local target_kind = require("lookout.core.target_kind")
 
 local M = {}
 
@@ -101,19 +102,15 @@ end
 ---@field identity fun(t: lookout.ReviewTarget): string
 ---@field byline fun(r: lookout.Review): lookout.Byline
 
----@type table<lookout.ReviewTargetKind, lookout.review.Kind>
-local KINDS = {
+---@type fun(kind: lookout.ReviewTargetKind): lookout.review.Kind
+local of_kind = target_kind.total({
   open_pr = {
     tracks = true,
     head = pr_head,
     label = pr_label,
     identity = pr_identity,
     byline = function(r)
-      local ref = r.reviewed.ref
-      return pr_byline(r.target, {
-        checkout = checkout_of(r.target.mode),
-        reviewed = ref.kind == "behind" and ref.baseline or nil,
-      })
+      return pr_byline(r.target, { checkout = checkout_of(r.target.mode), reviewed = r.reviewed.ref })
     end,
   },
   merged_pr = {
@@ -177,16 +174,12 @@ local KINDS = {
       return { kind = "since_last_look", branch = t.branch, from_short = short(t.from), to_short = short(t.to) }
     end,
   },
-}
+})
 
 ---@param target lookout.ReviewTarget
 ---@return lookout.review.Kind
 local function kind_of(target)
-  local kind = KINDS[target.kind]
-  if not kind then
-    error("review target kind outside ReviewTarget: " .. tostring(target.kind), 3)
-  end
-  return kind
+  return of_kind(target.kind)
 end
 
 -- Construction and the reviewed head (AD-20) ---------------------------------------------------------------
@@ -225,7 +218,7 @@ end
 ---`r`'s tracked head, or a caller defect naming what asked for it.
 ---@param r lookout.Review
 ---@param what string
----@return { kind: "tracked", ref: lookout.ReviewedRef | { kind: "unread" }, recorded: boolean }
+---@return { kind: "tracked", ref: lookout.TrackedRef, recorded: boolean }
 local function tracked(r, what)
   if r.reviewed.kind ~= "tracked" then
     error(("%s: a %s review is untracked: only an open PR has a reviewed head"):format(what, r.target.kind), 3)
@@ -826,6 +819,34 @@ local ACTIONS = {
 function M.decide(r, doc, action, ctx)
   local handle = ACTIONS[action]
   return handle and handle(r, doc, ctx) or decision(r)
+end
+
+---The file a decision's effects open, and whether they also redraw the panel (<Space> moving on to the
+---next unviewed file: the panel cursor follows it there).
+---@param effects lookout.ReviewEffect[]
+---@return lookout.RepoPath? opens
+---@return boolean redraws
+function M.opening(effects)
+  local opens, redraws = nil, false
+  for _, e in ipairs(effects) do
+    if e.kind == "render" and e.what == "panel" then
+      redraws = true
+    elseif e.kind == "open_file" then
+      opens = e.path
+    end
+  end
+  return opens, redraws
+end
+
+---`effects` with their open_file at `line` of the version reviewed: <CR> on the panel line of the file the pane
+---already shows goes to a change in it (AS-024).
+---@param effects lookout.ReviewEffect[]
+---@param line integer?
+---@return lookout.ReviewEffect[]
+function M.opening_at(effects, line)
+  return vim.tbl_map(function(e)
+    return e.kind == "open_file" and with(e, { line = line }) or e
+  end, effects)
 end
 
 return M

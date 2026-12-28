@@ -1,6 +1,7 @@
 -- Pure text cleaners behind every line lookout puts on screen or in a notification (AD-8).
 -- `shell/safe_buf.lua` runs `sanitize` over every displayed line; `shell/notify.lua` and
--- `core/result.describe` run `single_line(sanitize(s))`; `core/relay_item.lua` fences with `fence_for`.
+-- `core/result.describe` run `single_line(sanitize(s))`; quoted code is fenced with `fence_for`. `range` is how every
+-- place names lines, and `key_hints` how a float names its keys.
 
 local M = {}
 
@@ -59,6 +60,35 @@ function M.fence_for(s)
     longest = math.max(longest, #run)
   end
   return ("`"):rep(math.max(3, longest + 1))
+end
+
+---`n` for one line, `first-last` for more.
+---@param r lookout.LineRange
+---@return string
+function M.range(r)
+  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
+end
+
+---What each bound key of a float does, e.g. "<C-s> send"; none for a key set to false.
+---@param keys table<string, string>   config.view_keys' answer
+---@param actions { [1]: string, [2]: string }[]   each action and its label, in order
+---@return string[]
+function M.key_hints(keys, actions)
+  local out = {}
+  for _, a in ipairs(actions) do
+    if keys[a[1]] then
+      out[#out + 1] = keys[a[1]] .. " " .. a[2]
+    end
+  end
+  return out
+end
+
+---`name`, then a float's key hints after two spaces, when it has any.
+---@param name string
+---@param hints string[]
+---@return string
+function M.key_title(name, hints)
+  return #hints == 0 and name or (name .. "  " .. table.concat(hints, " · "))
 end
 
 return M

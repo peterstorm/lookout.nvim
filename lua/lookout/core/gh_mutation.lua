@@ -16,7 +16,7 @@
 -- value allowed_events did not issue, unchanged, raises. It sends the plan's pr_id as pullRequestId; a PR
 -- without a node id never reaches it, since submit.review_at refuses one locally as local_failed.
 -- INV-2: the bodies sent here are what the person typed; this module reaches nothing but gh_query,
--- submit, the pure path parsers and the pure readers it classifies with (gh_parse, result, time), so
+-- submit, the pure path parsers and the pure readers it classifies with (gh_json, gh_parse, gh_run, result, time), so
 -- no relay or agent input can reach it.
 --
 -- It also classifies what a mutation's gh run answered (FR-005), purely, for shell/gh.lua to act on:
@@ -44,14 +44,16 @@
 -- submit.plan builds every such plan, so a raise here means a hand-built or stale plan, which would
 -- otherwise reach GitHub as an invalid variable and come back as a late, opaque submit failure.
 
+local gh_json = require("lookout.core.gh_json")
 local gh_parse = require("lookout.core.gh_parse")
 local gh_query = require("lookout.core.gh_query")
+local gh_run = require("lookout.core.gh_run")
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local submit = require("lookout.core.submit")
 local time = require("lookout.core.time")
 
-local at, is_name, is_integer = gh_parse.at, gh_parse.is_name, gh_parse.is_integer
+local at, is_name, is_integer = gh_json.at, gh_json.is_name, gh_json.is_integer
 
 local M = {}
 
@@ -236,7 +238,7 @@ function M.ending(out)
   if out.timed_out then
     return { kind = "timed_out" }
   end
-  local decoded = gh_parse.decode(out.stdout)
+  local decoded = gh_json.decode(out.stdout)
   local errors = vim.tbl_filter(function(e)
     return type(e) == "table"
   end, vim.islist(at(decoded, "errors")) and decoded.errors or {})
@@ -263,7 +265,7 @@ end
 ---@param e table  one of GitHub's errors
 ---@return string?
 local function message_of(e)
-  return is_name(e.message) and gh_parse.clean(e.message) or nil
+  return is_name(e.message) and gh_json.clean(e.message) or nil
 end
 
 ---The 0-based index of the thread a GitHub error's path names (`[..., "threads", i, ...]`).
@@ -423,7 +425,7 @@ end
 ---| { kind: "unknown", error: lookout.err.FetchFailed }          -- GitHub may have done it
 
 ---Decides what the finished run `out` of `m` answers. A run GitHub neither answered nor refused is not_done
----only when gh_parse.failure finds a rate limit or a logged-out gh in it; a timeout, an undecided error
+---only when gh_run.failure finds a rate limit or a logged-out gh in it; a timeout, an undecided error
 ---whatever stands beside it, any other failed run (a lost connection) and an answer that does not show what
 ---GitHub did are unknown.
 ---@param m lookout.gh.ThreadMutation
@@ -444,7 +446,7 @@ function M.thread_outcome(m, out, ctx)
   elseif ending.kind == "rate_limited" then
     return { kind = "not_done", failure = { kind = "rate_limited" } }
   elseif ending.kind == "failed" then
-    local failure = gh_parse.failure(ending.out, { op = m.op, host = ctx.host })
+    local failure = gh_run.failure(ending.out, { op = m.op, host = ctx.host })
     if failure.kind == "error" and failure.error.kind == "fetch_failed" then
       return unknown(failure.error.detail)
     end

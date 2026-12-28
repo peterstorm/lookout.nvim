@@ -1,6 +1,5 @@
--- shell/log_view: `:Lookout log` (AD-12, FR-100) over real windows. The view shows core/log's entries and
--- the Session's log notes (shell/ports LogPort.notes), merged oldest first, in a float lookout made
--- through safe_buf, with the keys `config.view_keys(cfg, "log")` returns.
+-- shell/log_view: `:Lookout log` (AD-12, FR-100) over real windows. The view shows core/log's rows (log_spec) in a
+-- float lookout made through safe_buf, with the keys `config.view_keys(cfg, "log")` returns.
 -- world's after-each cleanup unloads lookout and closes every window, so each testcase requires the
 -- module afresh.
 
@@ -70,25 +69,14 @@ describe("log_view.open", function()
     eq("nofile", vim.bo[view.bufnr].buftype)
   end))
 
-  it("shows one line per run, oldest first, with when, outcome, duration against its timeout, op and argv", tidy(function()
-    local es = {
-      entry(1),
-      entry(2, { op = "gh.index", argv_summary = "gh api graphql", outcome = "failed", error_kind = "gh_failed", ms = 812, timeout_ms = 15000 }),
-      entry(3, { op = "git.fetch", argv_summary = "git fetch origin", outcome = "timed_out", error_kind = "fetch_failed", ms = 30000, timeout_ms = 30000 }),
-    }
-    local view = log_view().open(es, config(), {})
-    -- The outcome column is as wide as its widest label (22), each duration right-aligned to the widest (5).
+  it("shows the runs and the notes by local time, the cursor on the newest", tidy(function()
+    local view = log_view().open({ entry(1), entry(3) }, config(), { { at = AT + 2, line = "gh index dropped pr 9" } })
     eq({
-      stamp(AT + 1) .. "  ok" .. (" "):rep(20) .. "     10 ms / 10000 ms  git.show  git show abc1",
-      stamp(AT + 2) .. "  failed gh_failed" .. (" "):rep(6) .. "    812 ms / 15000 ms  gh.index  gh api graphql",
-      stamp(AT + 3) .. "  timed_out fetch_failed  30000 ms / 30000 ms  git.fetch  git fetch origin",
+      stamp(AT + 1) .. "  ok  10 ms / 10000 ms  git.show  git show abc1",
+      stamp(AT + 2) .. "  gh index dropped pr 9",
+      stamp(AT + 3) .. "  ok  30 ms / 10000 ms  git.show  git show abc3",
     }, vim.api.nvim_buf_get_lines(view.bufnr, 0, -1, false))
-    eq(3, vim.api.nvim_win_get_cursor(view.win)[1], "the cursor on the newest run")
-  end))
-
-  it("says so when no run is logged yet", tidy(function()
-    local view = log_view().open({}, config(), {})
-    eq({ "no git or gh run logged yet" }, vim.api.nvim_buf_get_lines(view.bufnr, 0, -1, false))
+    eq(3, vim.api.nvim_win_get_cursor(view.win)[1])
   end))
 
   it("refuses a call without its notes list and opens nothing: a caller with no notes passes {}", tidy(function()
@@ -96,44 +84,6 @@ describe("log_view.open", function()
     eq(false, ok, "a missing notes list is a caller bug, not an empty log")
     truthy(tostring(err):find("notes", 1, true), "the error names the notes list: " .. tostring(err))
     eq({}, log_wins(), "no log float opened")
-  end))
-
-  it("FR-100: lists the log's notes among the runs by time, oldest first, a note after a run of its second", tidy(function()
-    local view = log_view().open({ entry(1), entry(3) }, config(), {
-      { at = AT, line = "gh index dropped pr 9: number is not a count" },
-      { at = AT + 1, line = "store /c/pr-7.json dropped drafts lookout-bad-draft: commit is not a SHA" },
-    })
-    eq({
-      stamp(AT) .. "  gh index dropped pr 9: number is not a count",
-      stamp(AT + 1) .. "  ok  10 ms / 10000 ms  git.show  git show abc1",
-      stamp(AT + 1) .. "  store /c/pr-7.json dropped drafts lookout-bad-draft: commit is not a SHA",
-      stamp(AT + 3) .. "  ok  30 ms / 10000 ms  git.show  git show abc3",
-    }, vim.api.nvim_buf_get_lines(view.bufnr, 0, -1, false))
-    eq(4, vim.api.nvim_win_get_cursor(view.win)[1], "the cursor on the newest row")
-  end))
-
-  it("FR-100: shows the notes alone when no run is logged, and strips control characters from them", tidy(function()
-    local view = log_view().open({}, config(), { { at = AT, line = "store x dropped\27[2J\nnotes n1" } })
-    eq({ stamp(AT) .. "  store x dropped[2J notes n1" }, vim.api.nvim_buf_get_lines(view.bufnr, 0, -1, false))
-  end))
-
-  it("strips control characters from what it shows", tidy(function()
-    local view = log_view().open({ entry(1, { argv_summary = "git show \27[2J\nx\194\155y", op = "git.show\r" }) }, config(), {})
-    local line = vim.api.nvim_buf_get_lines(view.bufnr, 0, -1, false)[1]
-    eq(stamp(AT + 1) .. "  ok  10 ms / 10000 ms  git.show  git show [2J xy", line)
-  end))
-
-  it("strips control characters from an error kind and pads the outcome column to the clean label", tidy(function()
-    local es = {
-      entry(1),
-      entry(2, { outcome = "failed", error_kind = "gh_failed\27[31m\n", ms = 5 }),
-    }
-    local view = log_view().open(es, config(), {})
-    -- The cleaned label "failed gh_failed[31m" (20) sets the outcome column; durations take 2 columns.
-    eq({
-      stamp(AT + 1) .. "  ok" .. (" "):rep(18) .. "  10 ms / 10000 ms  git.show  git show abc1",
-      stamp(AT + 2) .. "  failed gh_failed[31m   5 ms / 10000 ms  git.show  git show abc2",
-    }, vim.api.nvim_buf_get_lines(view.bufnr, 0, -1, false))
   end))
 
   it("closes on q, a buffer-local lookout map", tidy(function()

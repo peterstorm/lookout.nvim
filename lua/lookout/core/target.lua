@@ -17,6 +17,7 @@
 
 local path = require("lookout.core.path")
 local repo = require("lookout.core.repo")
+local target_kind = require("lookout.core.target_kind")
 
 local M = {}
 
@@ -195,13 +196,12 @@ end
 local RANK = { review_requested = 1, mine = 2, rest = 3 }
 
 ---@param p lookout.PrSummary
----@param viewer string
 ---@return lookout.PickOrder
-local function pick_group(p, viewer)
+local function pick_group(p)
   if p.review_requested then
     return "review_requested"
-  elseif p.author.kind == "user" and p.author.login:lower() == viewer:lower() then
-    return "mine" -- GitHub logins ignore case
+  elseif p.viewer_is_author then
+    return "mine"
   end
   return "rest"
 end
@@ -209,15 +209,14 @@ end
 ---What `:Review pick` shows (FR-010, FR-024): every PR of the index in PickOrder, with the index's
 ---counts for hidden_line; `none` when the index lists no PR. The index is not changed.
 ---@param index lookout.PrIndex
----@param viewer string  the viewer's login
 ---@return lookout.PickList
-function M.pick_list(index, viewer)
+function M.pick_list(index)
   if #index.prs == 0 then
     return { kind = "none" }
   end
   local prs = vim.list_extend({}, index.prs)
   table.sort(prs, function(a, b)
-    local ra, rb = RANK[pick_group(a, viewer)], RANK[pick_group(b, viewer)]
+    local ra, rb = RANK[pick_group(a)], RANK[pick_group(b)]
     if ra ~= rb then
       return ra < rb
     end
@@ -237,22 +236,12 @@ function M.hidden_line(count)
   return nil
 end
 
----The ReviewTarget kinds that review a PR: each carries `pr`, and its diff runs from the merge base.
----@type table<lookout.ReviewTargetKind, true>
-local PR_KINDS = { open_pr = true, merged_pr = true, closed_pr = true }
-
 ---Whether `t` reviews a PR, by its kind; a kind outside lookout.ReviewTarget's closed set is a defect,
 ---raised.
 ---@param t lookout.ReviewTarget
 ---@return boolean
 function M.is_pr(t)
-  local kind = t.kind
-  if PR_KINDS[kind] then
-    return true
-  elseif kind == "commit" or kind == "since_last_look" or kind == "branch" then
-    return false
-  end
-  error(("core/target: a ReviewTarget kind outside the closed set: %s"):format(tostring(kind)), 2)
+  return target_kind.is_pr(t.kind)
 end
 
 ---The commit each side of a target shows, by which sides are commits. A narrowed view's object buffer

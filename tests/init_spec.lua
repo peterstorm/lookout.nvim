@@ -39,11 +39,14 @@ after_each_check(forget_wiring)
 
 ---Stands in the wiring modules: `attaches[short name]` is that module's attach (the rest attach nothing).
 ---Any wiring module already loaded (a real one an earlier spec required, or an earlier stand-in) is
----forgotten first, so `require` reaches the stand-in. Answers the log of attach calls: { name, deps }
----in call order.
+---forgotten first, so `require` reaches the stand-in. The review parts and the catch-up, which setup refuses to be
+---without, get a provider that is never asked, but for one a stand-in provides and those `unprovided` names. Answers
+---the log of attach calls: { name, deps } in call order.
 ---@param attaches table<string, fun(deps: table)>?
-local function stand_in_wiring(attaches)
+---@param unprovided table<"provide"|"provide_catch_up", true>?
+local function stand_in_wiring(attaches, unprovided)
   forget_wiring()
+  local provided = vim.deepcopy(unprovided or {})
   local log = {}
   for _, name in ipairs(WIRING) do
     local short = name:match("[^.]+$")
@@ -51,8 +54,24 @@ local function stand_in_wiring(attaches)
       return {
         attach = function(deps)
           log[#log + 1] = { name = short, deps = deps }
+          local reviews = setmetatable({}, { __index = deps.reviews })
+          for _, registration in ipairs({ "provide", "provide_catch_up" }) do
+            reviews[registration] = function(fn)
+              provided[registration] = true
+              return deps.reviews[registration](fn)
+            end
+          end
           if attaches and attaches[short] then
-            attaches[short](deps)
+            attaches[short](setmetatable({ reviews = reviews }, { __index = deps }))
+          end
+          if short == WIRING[#WIRING]:match("[^.]+$") then
+            for _, registration in ipairs({ "provide", "provide_catch_up" }) do
+              if not provided[registration] then
+                deps.reviews[registration](function()
+                  error("init_spec: the stand-in " .. registration .. " is never asked")
+                end)
+              end
+            end
           end
         end,
       }
@@ -505,61 +524,6 @@ describe("the Session registry's fallbacks", function()
     truthy(s)
     local lines = logged(ports)
     truthy(any_has(lines, "names no git directory") and any_has(lines, "not a pointer"), vim.inspect(lines))
-  end)
-
-  it("a .git file pointing at a git directory that does not exist says so in the log", function()
-    local dir = world.tmpdir("registry-dangling-pointer")
-    write(dir .. "/.git", "gitdir: " .. dir .. "/gone\n")
-    local _, ports = registry()(dir)
-    local lines = logged(ports)
-    truthy(any_has(lines, "which does not exist") and any_has(lines, dir .. "/gone"), vim.inspect(lines))
-  end)
-
-  it("a pointer the system cannot resolve or that names a file says which, never that it does not exist", function()
-    local dir = world.tmpdir("registry-file-pointer")
-    write(dir .. "/plain", "x")
-    for _, c in ipairs({ { "/plain/inside", "which cannot be resolved (ENOTDIR" }, { "/plain", "which is no directory" } }) do
-      write(dir .. "/.git", "gitdir: " .. dir .. c[1] .. "\n")
-      package.loaded["lookout"] = nil
-      local _, ports = registry()(dir)
-      local lines = logged(ports)
-      truthy(any_has(lines, dir .. c[1] .. ", " .. c[2]), vim.inspect(lines))
-      eq(false, any_has(lines, "does not exist"), vim.inspect(lines))
-    end
-  end)
-
-  it("a commondir that fails to be read, is empty, blank or names a missing directory shares nothing, and its log says which", function()
-    local r = repo.new()
-    local wt = r:add_worktree("wt")
-    local commondir = vim.fs.normalize(r.dir .. "/.git/worktrees/wt/commondir")
-    local function gone()
-      vim.fn.delete(commondir, "rf")
-    end
-    for what, c in vim.spairs({
-      ["a read error"] = { function()
-        vim.fn.mkdir(commondir) -- opened, then EISDIR at the read
-      end, "commondir: Is a directory" },
-      ["an empty file"] = { function()
-        write(commondir, "")
-      end, "commondir is empty" },
-      ["a blank line"] = { function()
-        write(commondir, "  \n")
-      end, "commondir names no directory: its first line is blank" },
-      ["a missing directory"] = { function()
-        write(commondir, "../nowhere\n")
-      end, "/nowhere, which does not exist" },
-    }) do
-      gone()
-      c[1]()
-      package.loaded["lookout"] = nil
-      local session_for = registry()
-      local _, main_ports = session_for(r.dir)
-      local _, split_ports = session_for(wt.dir)
-      eq(false, main_ports.shared == split_ports.shared, what)
-      truthy(any_has(logged(split_ports), c[2]), what .. ": " .. vim.inspect(logged(split_ports)))
-    end
-    gone()
-    write(commondir, "../..\n") -- as git wrote it: the after-each check reads this worktree
   end)
 
   it("a plain repository, its linked worktree and a directory outside any log nothing", function()
@@ -1287,17 +1251,52 @@ describe("deps.reviews", function()
     wait_off(early.session)
   end)
 
-  it("parts raises naming its caller while no wiring module provides the review", function()
-    local log = stand_in_wiring()
-    local r = repo.new()
+  it("setup raises when no wiring module provides the review parts, or the catch-up, and lookout is not started", function()
+    for registration, what in pairs({ provide = "the review parts", provide_catch_up = "the catch-up" }) do
+      stand_in_wiring(nil, { [registration] = true })
+      local ok, e = pcall(lookout().setup, {})
+      eq(false, ok, registration)
+      truthy(has(tostring(e), "no wiring module provides " .. what), tostring(e))
+      eq(nil, lookout().health_deps(), "not started")
+    end
+  end)
+
+  it("of_tab answers the parts whose Review holds the tab, with its handle, and tabs every review tab, across Sessions", function()
+    local held = {} ---@type table<table, table<integer, table>>  each Session's tabs, with their handles
+    local log = stand_in_wiring({
+      review = function(deps)
+        deps.reviews.provide(function(session)
+          return {
+            session = session,
+            review = {
+              handle = function(_, tab) return held[session][tab] end,
+              tabs = function() return vim.tbl_keys(held[session]) end,
+            },
+          }
+        end)
+      end,
+    })
+    local one, two = repo.new(), repo.new()
     lookout().setup({})
-    local s, ports = deps_of(log).session_for(r.dir)
-    local ok, e = pcall(function()
-      deps_of(log).reviews.parts(s, ports)
-    end)
-    eq(false, ok)
-    truthy(has(tostring(e), "init_spec.lua:") and has(tostring(e), "provides"), tostring(e))
-    wait_off(s)
+    local deps = deps_of(log)
+    eq({}, deps.reviews.tabs(), "nothing is built yet")
+    local s1, p1 = deps.session_for(one.dir)
+    local s2, p2 = deps.session_for(two.dir)
+    held[s1], held[s2] = { [11] = { tab = 11 } }, { [21] = { tab = 21 }, [22] = { tab = 22 } }
+    local parts1, parts2 = deps.reviews.parts(s1, p1), deps.reviews.parts(s2, p2)
+    local open = deps.reviews.tabs()
+    table.sort(open)
+    eq({ 11, 21, 22 }, open)
+    for tab, parts in pairs({ [11] = parts1, [22] = parts2 }) do
+      local got, handle = deps.reviews.of_tab(tab)
+      truthy(rawequal(parts, got), tab)
+      eq(tab, handle.tab)
+    end
+    eq(nil, deps.reviews.of_tab(12))
+    held[s1][11] = nil
+    eq(nil, deps.reviews.of_tab(11), "asked at each call")
+    wait_off(s1)
+    wait_off(s2)
   end)
 
   it("AS-060: catch_up forwards to the CatchUpFn the provider gives for the Session, looked up at each call", function()

@@ -19,15 +19,8 @@ local text = require("lookout.core.text")
 
 local M = {}
 
----What thread_view's peek puts between two threads.
+---What a peek puts between two threads.
 local THREAD_SEPARATOR = { "", "---", "" }
-
----`n` for one line, `first-last` for more.
----@param r lookout.LineRange
----@return string
-local function span(r)
-  return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
-end
 
 ---Where the thread is, as its header names it.
 ---@param t lookout.Thread
@@ -35,11 +28,69 @@ end
 local function where(t)
   local a = t.anchor
   if a.kind == "lines" then
-    return ("%s:%s (%s)"):format(t.path, span(a.range), a.side)
+    return ("%s:%s (%s)"):format(t.path, text.range(a.range), a.side)
   elseif a.kind == "file" then
     return t.path .. " (file)"
   end
-  return ("%s:%s (outdated)"):format(t.path, span(a.original))
+  return ("%s:%s (outdated)"):format(t.path, text.range(a.original))
+end
+
+---Where a thread's floats say it is, and its state, e.g. "src/auth.lua:40 ● open", "src/auth.lua (file) ✓ resolved".
+---@param t lookout.Thread
+---@return string
+function M.heading(t)
+  local a, place = t.anchor, t.path
+  if a.kind == "lines" then
+    place = place .. ":" .. text.range(a.range)
+  elseif a.kind == "outdated" then
+    place = ("%s:%d (outdated)"):format(place, a.original.first)
+  else
+    place = place .. " (file)"
+  end
+  return text.single_line(text.sanitize(place .. (t.resolved and " ✓ resolved" or " ● open")))
+end
+
+---The reply area's title: its keys as configured, e.g. "reply  <C-s> send · <C-r> resolve · q close".
+---@param keys table<string, string>
+---@param resolved boolean
+---@return string
+function M.reply_title(keys, resolved)
+  return text.key_title("reply", text.key_hints(keys, {
+    { "send", "send" }, { "toggle_resolved", resolved and "unresolve" or "resolve" }, { "close", "close" },
+  }))
+end
+
+---The threads on a line as one float shows them: titled by the first one's place and state, and by how many there
+---are when there are more; their conversations with THREAD_SEPARATOR between two.
+---@param list lookout.Thread[]   at least one
+---@param markdown fun(t: lookout.Thread): string[]
+---@return string title
+---@return string[] lines
+function M.peek(list, markdown)
+  local lines = {}
+  for i, t in ipairs(list) do
+    if i > 1 then
+      vim.list_extend(lines, THREAD_SEPARATOR)
+    end
+    vim.list_extend(lines, markdown(t))
+  end
+  local title = M.heading(list[1])
+  return #list == 1 and title or ("%s · %d threads"):format(title, #list), lines
+end
+
+---What the reply area holding `held` becomes when a redraw says `area`; nil leaves it. Text the user typed there
+---is never overwritten: a posted reply is cleared only while it still holds that reply, and an unsent one is put
+---back only while it is blank.
+---@param held string
+---@param area lookout.ReplyArea
+---@return string?
+function M.reply_area(held, area)
+  if area.kind == "posted" and held == area.text then
+    return ""
+  elseif area.kind == "restore" and not held:find("%S") then
+    return area.text
+  end
+  return nil
 end
 
 ---@param actor lookout.Actor

@@ -1,6 +1,6 @@
 -- core/review_keys: the one declaration of every review-tab action (AD-17), `resolve` (remaps and
--- false, FR-075), `conflicts` (the clashes config.parse cannot see: with review-tab defaults, and a
--- keys.worktree lhs against a keys lhs in worktree buffers) and `help_lines` (g?, FR-037).
+-- false, FR-075), `conflicts` (what the user's keys clash with; every pair is checked against an oracle in
+-- review_keys_clash_spec), `help_lines` (g?, FR-037), and whose keys a shared buffer has (`claim_of`, `claim_followed`).
 
 local function rk()
   return require("lookout.core.review_keys")
@@ -279,10 +279,6 @@ describe("review_keys.conflicts", function()
     )
   end)
 
-  it("reads key notation as Vim does: <cr> is <CR>", function()
-    eq({ 'keys.toggle_viewed and keys.open (default) both map "<cr>" in panel buffers' }, rk().conflicts(rk().SPECS, { toggle_viewed = "<cr>" }))
-  end)
-
   it("names a keys.worktree lhs equal to a keys lhs that also binds in worktree buffers", function()
     eq(
       { 'keys.next_hunk and keys.worktree.comment both map "<leader>h" in worktree buffers' },
@@ -308,15 +304,6 @@ describe("review_keys.conflicts", function()
   it("lets keys swap or free a default", function()
     eq({}, rk().conflicts(rk().SPECS, { next_hunk = "]f", next_file = "]c" }))
     eq({}, rk().conflicts(rk().SPECS, { next_hunk = "]f", next_file = false }))
-  end)
-
-  it("leaves two user keys of one scope to config.parse, which refuses them", function()
-    local keys = { next_hunk = "x", prev_hunk = "x" }
-    eq({}, rk().conflicts(rk().SPECS, keys))
-    eq(false, config().parse({ keys = keys }).ok)
-    local worktree = { worktree = { comment = "x", suggest = "x" } }
-    eq({}, rk().conflicts(rk().SPECS, worktree))
-    eq(false, config().parse({ keys = worktree }).ok)
   end)
 
   it("refuses spec defects as resolve does, with resolve's message", function()
@@ -345,7 +332,7 @@ local gen_keys = oracle.gen_keys({ pool = POOL, false_one_in = 5, max_actions = 
 local function shares_lhs(resolved)
   local seen = {}
   for _, r in ipairs(resolved) do
-    local k = r.buf_kind .. "\0" .. rk().key_sequence(r.lhs)
+    local k = r.buf_kind .. "\0" .. require("lookout.core.key_clashes").sequence(r.lhs)
     if seen[k] then
       return true
     end
@@ -354,89 +341,15 @@ local function shares_lhs(resolved)
   return false
 end
 
--- The clash oracle (tests/support/clash_oracle.lua) compared with problems as config.parse words them:
--- each clash as a spot, a buffer kind, a key and the two settings meeting there.
-
----Two named settings meeting on a key in a buffer kind, as one string: the settings sorted.
-local function spot(kind, key, x, y)
-  local settings = { x, y }
-  table.sort(settings)
-  return table.concat({ kind, key, settings[1], settings[2] }, "\0")
-end
-
----Every spot of the oracle's clashes, or only of those config.parse leaves to conflicts, to true.
-local function oracle_spots(clashes, reportable_only)
-  local out = {}
-  for _, c in ipairs(clashes) do
-    if c.reportable or not reportable_only then
-      out[spot(c.kind, c.key, oracle.named(c.a), oracle.named(c.b))] = true
-    end
-  end
-  return out
-end
-
----Every spot `problems` names, to true: each problem worded as config.parse words its problems, naming
----two settings, the key they both map and every buffer kind where they meet. Fails the testcase on a
----problem worded otherwise or a pair of settings named twice.
-local function named_spots(problems)
-  local out, named_pairs = {}, {}
-  for _, line in ipairs(problems) do
-    local first, second, quoted, kinds = line:match('^(.-) and (.-) both map "(.-)" in (.-) buffers$')
-    truthy(first, "worded as config.parse's problems: " .. line)
-    local pair = spot("", "", first, second)
-    eq(nil, named_pairs[pair], "pair named twice: " .. line)
-    named_pairs[pair] = true
-    for _, kind in ipairs(vim.split((kinds:gsub(" and ", ", ")), ", ", { plain = true })) do
-      out[spot(kind, oracle.same_key(quoted), first, second)] = true
-    end
-  end
-  return out
-end
-
 describe("review_keys properties", function()
-  it("property: a remap table config.parse accepts with no conflicts resolves with no two actions on one lhs in a buffer kind", function()
+  it("property: a remap table config.parse accepts resolves with no two actions on one lhs in a buffer kind", function()
     property(gen_keys, function(keys)
       local parsed = config().parse({ keys = keys })
-      if parsed.ok and #rk().conflicts(rk().SPECS, parsed.value.keys) == 0 then
+      if parsed.ok then
         local resolved = rk().resolve(rk().SPECS, parsed.value.keys)
         eq(false, shares_lhs(resolved))
       end
     end)
-  end)
-
-  it("property: on a raw remap table, conflicts names only real clashes config.parse leaves to it, and every key they share", function()
-    local seen = { clashing = 0, clean = 0 }
-    property(gen_keys, function(keys)
-      local reported = named_spots(rk().conflicts(rk().SPECS, keys))
-      eq(oracle_spots(oracle.clashes(keys), true), reported, "exactly the clashes config.parse leaves to conflicts, each pair of settings where it meets")
-      local key = next(reported) and "clashing" or "clean"
-      seen[key] = seen[key] + 1
-    end)
-    truthy(seen.clashing > 0 and seen.clean > 0, "the property saw clean and clashing tables: " .. vim.inspect(seen))
-  end)
-
-  it("property: on a raw remap table, resolve raises exactly when conflicts is non-empty or two user keys of one scope clash, naming every clash", function()
-    local seen = { raised = 0, resolved = 0 }
-    property(gen_keys, function(keys)
-      local clashes = oracle.clashes(keys)
-      local scope_clash = vim.iter(clashes):any(function(c)
-        return not c.reportable
-      end)
-      local ok, err = pcall(rk().resolve, rk().SPECS, keys)
-      local raised = not ok
-      eq(#clashes > 0, raised, "resolve raises exactly on a clash")
-      if raised then
-        local listed = tostring(err):match("^review_keys: keys that config%.parse and conflicts refuse: (.+)$")
-        truthy(listed, "the clash error, not another: " .. tostring(err))
-        eq(oracle_spots(clashes, false), named_spots(vim.split(listed, "; ", { plain = true })), "the clash error names every clash: " .. listed)
-      end
-      if not scope_clash then
-        eq(#rk().conflicts(rk().SPECS, keys) > 0, raised, "without a clash config.parse refuses itself, resolve raises exactly when conflicts is non-empty")
-      end
-      local key = raised and "raised" or "resolved"
-      seen[key] = seen[key] + 1
-    end)
-    truthy(seen.raised > 0 and seen.resolved > 0, "the property saw resolve raise and succeed: " .. vim.inspect(seen))
   end)
 
   it("property: every action binds in exactly its own buffer kinds, under the setting that rules there", function()
@@ -469,15 +382,6 @@ describe("review_keys properties", function()
       end
     end)
     truthy(seen.checked > 0 and seen.refused > 0, "the property checked resolved tables and saw refused ones: " .. vim.inspect(seen))
-  end)
-
-  it("property: key_sequence agrees with config.parse on which two lhs are one key", function()
-    property(function(rand)
-      return { a = pick(rand, POOL), b = pick(rand, POOL) }
-    end, function(case)
-      local r = config().parse({ keys = { next_pr = case.a, prev_pr = case.b } })
-      eq(rk().key_sequence(case.a) ~= rk().key_sequence(case.b), r.ok, vim.inspect(r.error))
-    end)
   end)
 end)
 
@@ -588,19 +492,44 @@ describe("review_keys.help_lines", function()
       local want = {}
       for _, r in ipairs(resolved) do
         if case.registered[r.spec.id] and rk().applies(r.spec, case.kind) then
-          want[rk().key_sequence(r.lhs) .. "\0" .. r.spec.desc] = true
+          want[require("lookout.core.key_clashes").sequence(r.lhs) .. "\0" .. r.spec.desc] = true
         end
       end
       local got = {}
       for _, l in ipairs(lines) do
         local lhs, desc = l:match("^(%S+)%s+(.-)$")
         desc = desc:gsub(" %b()$", "")
-        local key = rk().key_sequence(lhs) .. "\0" .. desc
+        local key = require("lookout.core.key_clashes").sequence(lhs) .. "\0" .. desc
         eq(nil, got[key], "listed twice: " .. l)
         got[key] = true
       end
       eq(want, got)
     end)
     truthy(seen.checked > 0 and seen.refused > 0, "the property checked resolved tables and saw refused ones: " .. vim.inspect(seen))
+  end)
+end)
+
+describe("review_keys: a buffer several review tabs show", function()
+  local FIRST, LATEST = { tab = 3 }, { tab = 7 }
+  local BOTH = { FIRST, LATEST }
+
+  it("a key pressed in a tab runs for that tab's claim, and for none in a tab that does not review the buffer", function()
+    eq(FIRST, rk().claim_of(BOTH, 3))
+    eq(LATEST, rk().claim_of(BOTH, 7))
+    eq(nil, rk().claim_of(BOTH, 5))
+    eq(nil, rk().claim_of({}, 3))
+  end)
+
+  it("carries the keys of the tab the user is in, whether or not they are in the buffer", function()
+    for _, focused in ipairs({ true, false }) do
+      eq(FIRST, rk().claim_followed(BOTH, 3, focused))
+      eq(LATEST, rk().claim_followed(BOTH, 7, focused))
+    end
+  end)
+
+  it("in a tab that does not review it carries no keys while the user is in it, else the latest claim's", function()
+    eq(nil, rk().claim_followed(BOTH, 5, true))
+    eq(LATEST, rk().claim_followed(BOTH, 5, false))
+    eq(nil, rk().claim_followed({}, 5, false))
   end)
 end)

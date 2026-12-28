@@ -1,5 +1,5 @@
 -- The peek float (AS-012, AS-013, FR-011) and the blame answer (FR-060, AS-053, AS-054). Every buffer
--- comes from safe_buf (AD-8); every title and footer passes core/text.
+-- comes from safe_buf (AD-8). What a float says and how large it is are core/peek_card's.
 --
 -- show(path, source) opens a float under the cursor on source(1), a lookout.Peek (the Overlay's
 -- `peek(bufnr, line, i)` bound to a buffer and line): titled by the model's title, its diff as the
@@ -17,180 +17,13 @@
 -- Closing returns the cursor to the window the float was opened from. An uncommitted line maps neither
 -- yank nor open: it has no review and no URL.
 
-local actor = require("lookout.core.actor")
 local config = require("lookout.core.config")
+local peek_card = require("lookout.core.peek_card")
 local safe_buf = require("lookout.shell.safe_buf")
-local text = require("lookout.core.text")
-local urls = require("lookout.core.urls")
 
 local M = {}
 
 local GROUP = "lookout_peek"
-local ROWS_MAX = 20
-local WIDTH_MIN = 30
-local WIDTH_MAX = 100
-
--- Pure: what a float says and what its keys do --------------------------------------------------------
-
----Where `o` leads and what `y` copies; an uncommitted line has neither.
----@alias lookout.peek.Link
----| { kind: "review", request: lookout.TargetRequest, at: { path: lookout.RepoPath, line: integer }?, url: string }
----| { kind: "none" }
-
----Everything one float shows.
----@class lookout.peek.Card
----@field title string
----@field lines string[]
----@field filetype string
----@field link lookout.peek.Link
----@field index integer   which of the PRs on the line a peek shows; a blame answer is the 1st of 1
----@field count integer
-
----@param s string
----@return string
-local function one_line(s)
-  return text.single_line(text.sanitize(s))
-end
-
----@param sha lookout.Sha
----@return string
-local function short(sha)
-  return sha:sub(1, 7)
-end
-
----The index `by` steps from `index` among `count`, wrapping at both ends.
----@param index integer
----@param count integer
----@param by integer
----@return integer
-local function step(index, count, by)
-  return (index - 1 + by) % count + 1
-end
-
----@param p lookout.Peek
----@param path lookout.RepoPath
----@return lookout.peek.Card
-local function peek_card(p, path)
-  return {
-    title = one_line(p.title),
-    lines = p.diff,
-    filetype = "diff",
-    link = { kind = "review", request = { kind = "pr", number = p.pr.number }, at = { path = path, line = p.line }, url = p.url },
-    index = p.index,
-    count = p.count,
-  }
-end
-
----@param state lookout.PrRefState
----@param base string
----@return string
-local function state_text(state, base)
-  if state.kind == "merged" then
-    return "merged into " .. base
-  elseif state.kind == "closed" then
-    return "closed without merging into " .. base
-  end
-  return "open against " .. base
-end
-
----A blame answer's card: plain text, the 1st of 1.
----@param title string
----@param lines string[]
----@param link lookout.peek.Link
----@return lookout.peek.Card
-local function blame_shape(title, lines, link)
-  return { title = title, lines = lines, filetype = "", link = link, index = 1, count = 1 }
-end
-
----@param answer lookout.BlameAnswer
----@param repo lookout.GitHubRepo
----@return lookout.peek.Card
-local function blame_card(answer, repo)
-  if answer.kind == "pr" then
-    local pr = answer.pr
-    return blame_shape(
-      one_line(("#%d %s"):format(pr.number, pr.title)),
-      { ("by %s · %s"):format(actor.name(pr.author), state_text(pr.state, pr.base_ref)), "commit " .. short(answer.commit) },
-      { kind = "review", request = { kind = "pr", number = pr.number }, url = urls.pr(repo, pr.number) }
-    )
-  elseif answer.kind == "commit" then
-    return blame_shape(
-      one_line(short(answer.commit) .. " " .. answer.summary),
-      { "by " .. answer.git_author, "pushed directly, without a pull request" },
-      { kind = "review", request = { kind = "commit", rev = { kind = "full", sha = answer.commit } }, url = urls.commit(repo, answer.commit) }
-    )
-  end
-  return blame_shape(
-    "not committed yet",
-    { "No commit holds this line yet: it is an unsaved or uncommitted edit." },
-    { kind = "none" }
-  )
-end
-
----The footer: the peek's position among several PRs, then each bound key and what it does.
----@param card lookout.peek.Card
----@param keys table<string, string>
----@return string
-local function footer(card, keys)
-  local parts = {}
-  local function add(action, label)
-    if keys[action] then
-      parts[#parts + 1] = keys[action] .. " " .. label
-    end
-  end
-  if card.count > 1 then
-    parts[#parts + 1] = ("%d/%d"):format(card.index, card.count)
-    add("next", "next")
-    add("prev", "prev")
-  end
-  if card.link.kind == "review" then
-    add("open", "review")
-    add("yank", "copy URL")
-  end
-  add("close", "close")
-  return one_line(table.concat(parts, " · "))
-end
-
----The most a float may take of the editor: the editor less the float's border and a margin, and less
----the command line in height. Either may be below 1 on a tiny editor; the float still gets 1.
----@class lookout.peek.Room
----@field width integer
----@field height integer
-
----The cells `s` takes in the current buffer as safe_buf shows it, after text.sanitize: most controls
----are deleted and each line break becomes one space, so a NUL never reaches strdisplaywidth (which
----raises E976 on one). A tab takes the current buffer's 'tabstop'.
----@param s string
----@return integer
-local function measure(s)
-  return vim.fn.strdisplaywidth(text.sanitize(s))
-end
-
----The float's size, title and footer for `card` (its place is set once, when it opens): as wide as its
----widest line, title or footer within [WIDTH_MIN, WIDTH_MAX], one row per line up to ROWS_MAX, never
----more than `room` nor less than 1 in either. Every string is measured by `measure`, in the current
----buffer, which must be the float's own (see `fit`).
----@param card lookout.peek.Card
----@param keys table<string, string>
----@param room lookout.peek.Room
----@return vim.api.keyset.win_config
-local function frame(card, keys, room)
-  local bottom = footer(card, keys)
-  local longest = math.max(measure(card.title), measure(bottom))
-  for _, l in ipairs(card.lines) do
-    longest = math.max(longest, measure(l))
-  end
-  return {
-    width = math.max(1, math.min(math.max(longest, WIDTH_MIN), WIDTH_MAX, room.width)),
-    height = math.max(1, math.min(#card.lines, ROWS_MAX, room.height)),
-    title = card.title,
-    title_pos = "left",
-    footer = bottom,
-    footer_pos = "right",
-  }
-end
-
--- Shell -----------------------------------------------------------------------------------------------
 
 ---@class lookout.peek.Deps
 ---@field config lookout.Config
@@ -206,7 +39,7 @@ end
 ---@field win integer
 ---@field buf integer
 ---@field from integer
----@field card lookout.peek.Card
+---@field card lookout.PeekCard
 
 ---@param win integer?
 ---@return boolean
@@ -215,7 +48,7 @@ local function valid(win)
 end
 
 ---The editor's room for a float now.
----@return lookout.peek.Room
+---@return lookout.peek_card.Room
 local function room()
   return { width = vim.o.columns - 4, height = vim.o.lines - vim.o.cmdheight - 4 }
 end
@@ -237,7 +70,7 @@ function M.new(deps)
   ---@param s lookout.peek.Shown
   local function fit(s)
     vim.api.nvim_win_set_config(s.win, vim.api.nvim_buf_call(s.buf, function()
-      return frame(s.card, keys, room())
+      return peek_card.frame(s.card, keys, room(), safe_buf.width)
     end))
   end
 
@@ -298,7 +131,7 @@ function M.new(deps)
   end
 
   ---Opens `card` in a float under the cursor of the current window, replacing any float on screen.
-  ---@param card lookout.peek.Card
+  ---@param card lookout.PeekCard
   ---@param cycle (fun(s: lookout.peek.Shown, by: integer))?   peek floats only
   local function open(card, cycle)
     close()
@@ -330,16 +163,17 @@ function M.new(deps)
     if first == nil then
       return
     end
-    open(peek_card(first, path), function(s, by)
-      if s.card.count <= 1 then
+    open(peek_card.of_peek(first, path), function(s, by)
+      local i = peek_card.step(s.card, by)
+      if i == nil then
         return
       end
-      local p = source(step(s.card.index, s.card.count, by))
+      local p = source(i)
       if p == nil then
         close()
         return
       end
-      s.card = peek_card(p, path)
+      s.card = peek_card.of_peek(p, path)
       safe_buf.set_lines(s.buf, 0, -1, s.card.lines)
       fit(s)
     end)
@@ -348,7 +182,7 @@ function M.new(deps)
   ---@param answer lookout.BlameAnswer
   ---@param repo lookout.GitHubRepo
   local function blame(answer, repo)
-    open(blame_card(answer, repo))
+    open(peek_card.of_blame(answer, repo))
   end
 
   return { show = show, blame = blame }

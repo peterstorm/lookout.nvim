@@ -347,8 +347,11 @@ describe("store load and save", function()
     s.store.save(KEY, base, put(base, file_draft("d")), function()
       count = count + 1
     end)
-    vim.wait(100, function()
-      return false
+    vim.wait(budget.WAIT_MS, function()
+      return count >= 2
+    end, 10)
+    vim.wait(100, function() -- long enough for a second answer to show
+      return count > 2
     end, 10)
     eq(2, count)
   end)

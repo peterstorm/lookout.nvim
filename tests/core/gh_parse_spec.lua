@@ -1,7 +1,6 @@
 -- core/gh_parse: the GitHub trust boundary (AD-8, AD-19, AD-26). Pure. gh's stdout enters as text and
 -- leaves as typed values: the PR index, PR detail (PrState, Actor, ChecksState), review threads, my
--- reviews, the PRs of a commit, the viewer and the fork parent; a failed gh run is classified into the
--- closed error set (rate limit, auth, not found, fetch failure). A record that fails is dropped and
+-- reviews, the PRs of a commit, the viewer and the fork parent. A record that fails is dropped and
 -- reported in `dropped`, never partly trusted; nothing here throws on any input gh can produce.
 
 local function gh()
@@ -9,7 +8,6 @@ local function gh()
 end
 
 local VIEWER = "dana" -- index_page_1.json: #145 is dana's own PR, #142 requests dana's review
-local HOST = "github.com"
 
 local HEAD_142 = "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
 local BASE_142 = "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841"
@@ -20,30 +18,9 @@ local function stdout_of(name)
   return vim.json.encode(fixture(name))
 end
 
+local gh_answers = require("core.support.gh_answers")
 local results = require("support.results")
 local value_of, error_of = results.value_of, results.error_of
-
----The fields each error kind gh_parse builds must carry (T7's deferred advisory: kinds are parsed at
----the gh boundary with every field their describe line reads).
-local FIELDS = {
-  rate_limited = { reset_at = "number" },
-  gh_unauthenticated = { host = "string" },
-  pr_not_found = { number = "number" },
-  fetch_failed = { from = "string", op = "string", detail = "string" },
-}
-
-local function well_formed(e, what)
-  local fields = FIELDS[e and e.kind]
-  truthy(fields ~= nil, ("%s: error kind %s outside what gh_parse builds"):format(what, vim.inspect(e and e.kind)))
-  for k, t in pairs(fields) do
-    eq(t, type(e[k]), ("%s: %s.%s"):format(what, e.kind, k))
-  end
-  if e.kind == "fetch_failed" then
-    eq("github", e.from, what .. ": fetch_failed.from")
-  end
-  local ok, line = pcall(require("lookout.core.result").describe, e)
-  truthy(ok, what .. ": describe raised " .. tostring(line))
-end
 
 ---Edits a decoded fixture's PR detail node and answers it as gh's stdout.
 local function detail_with(edit, name)
@@ -226,7 +203,7 @@ describe("gh_parse.index_page", function()
     local e = error_of(gh().index_page('{"data":{"repository":null}}', VIEWER))
     eq("fetch_failed", e.kind)
     eq("LookoutOpenPrs", e.op)
-    well_formed(e, "no index")
+    gh_answers.well_formed(e, "no index")
     eq("fetch_failed", error_of(gh().index_page("<html>502</html>", VIEWER)).kind)
   end)
 
@@ -238,7 +215,7 @@ describe("gh_parse.index_page", function()
       eq("fetch_failed", e.kind)
       eq("LookoutOpenPrs", e.op)
       eq("totalCount is missing or malformed", e.detail)
-      well_formed(e, "bad totalCount")
+      gh_answers.well_formed(e, "bad totalCount")
     end
   end)
 
@@ -477,7 +454,7 @@ describe("gh_parse.pr_detail", function()
     local e = error_of(gh().pr_detail(bad_oid, 142))
     eq("fetch_failed", e.kind)
     eq("LookoutPrDetail", e.op)
-    well_formed(e, "bad head oid")
+    gh_answers.well_formed(e, "bad head oid")
     local unknown_state = detail_with(function(pr)
       pr.state = "LOCKED"
     end)
@@ -521,7 +498,7 @@ describe("gh_parse.pr_detail", function()
       eq("fetch_failed", e.kind, vim.inspect(bad))
       eq("LookoutPrDetail", e.op)
       truthy(e.detail:find("id is missing or malformed", 1, true), e.detail)
-      well_formed(e, "id " .. vim.inspect(bad))
+      gh_answers.well_formed(e, "id " .. vim.inspect(bad))
     end
   end)
 end)
@@ -900,97 +877,6 @@ describe("gh_parse.viewer and fork_parent", function()
   end)
 end)
 
--- gh auth status (moved from shell/gh.lua, AD-2) ---------------------------------------------------------------------
-
-describe("gh_parse.logged_in_as", function()
-  it("reads the account in gh's current report (`account <login>`) and its older one (`as <login>`)", function()
-    eq("octocat", gh().logged_in_as("github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n", HOST))
-    eq("hubot", gh().logged_in_as("github.com\n  ✓ Logged in to github.com as hubot (oauth_token)\n", HOST))
-  end)
-
-  it("names the active account when gh holds several for the host, else the first named", function()
-    local function report(active_first, active_second)
-      return table.concat({
-        "github.com",
-        "  ✓ Logged in to github.com account first (keyring)",
-        "  - Active account: " .. tostring(active_first),
-        "",
-        "  ✓ Logged in to github.com account second (keyring)",
-        "  - Active account: " .. tostring(active_second),
-        "",
-      }, "\n")
-    end
-    eq("second", gh().logged_in_as(report(false, true), HOST))
-    eq("first", gh().logged_in_as(report(true, false), HOST))
-    eq("first", gh().logged_in_as(report(false, false), HOST))
-  end)
-
-  it("reads only the host asked about, its name matched literally", function()
-    local out = "ghe.example.com\n  ✓ Logged in to ghe.example.com account enterprise (keyring)\n  - Active account: true\n"
-      .. "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n"
-    eq("enterprise", gh().logged_in_as(out, "ghe.example.com"))
-    eq("octocat", gh().logged_in_as(out, HOST))
-    eq(nil, gh().logged_in_as("  ✓ Logged in to gheXexample.com account mallory (keyring)\n", "ghe.example.com"))
-  end)
-
-  it("reads a login in GitHub's shape and stops at the first character outside it", function()
-    eq("octo-cat.bot[1]", gh().logged_in_as("  ✓ Logged in to github.com account octo-cat.bot[1] (keyring)\n", HOST))
-    eq("dana_", gh().logged_in_as("  ✓ Logged in to github.com account dana_\27[2J\n", HOST))
-  end)
-
-  it("answers nil when the report names no account it can read for the host", function()
-    for _, out in ipairs({
-      "",
-      "github.com\n  - Git operations protocol: https\n",
-      "You are not logged into any GitHub hosts. To log in, run: gh auth login\n",
-      "  ✓ Logged in to github.com account -dash (keyring)\n",
-      "  - Active account: true\n",
-    }) do
-      eq(nil, gh().logged_in_as(out, HOST), out)
-    end
-  end)
-end)
-
--- Reading helpers the gh shell and core/gh_mutation share (moved from shell/gh.lua, AD-2) ---------------------------
-
-describe("gh_parse reading helpers", function()
-  it("decode reads JSON with a null field absent and a null in a list kept; nil for anything not JSON", function()
-    eq({ a = { b = 1 } }, gh().decode('{"a":{"b":1},"c":null}'))
-    eq({ 1, vim.NIL, 3 }, gh().decode("[1,null,3]"))
-    for _, bad in ipairs({ "", "not json", "{", "false", 42, vim.NIL }) do
-      eq(nil, gh().decode(bad), vim.inspect(bad))
-    end
-  end)
-
-  it("at reads a path through tables, nil where a step is not one", function()
-    local v = { data = { review = { id = "PRR_1" }, list = { "x" } } }
-    eq("PRR_1", gh().at(v, "data", "review", "id"))
-    eq("x", gh().at(v, "data", "list", 1))
-    eq(v, gh().at(v))
-    eq(nil, gh().at(v, "data", "review", "id", "more"))
-    eq(nil, gh().at(nil, "data"))
-    eq(nil, gh().at(vim.NIL, "data"))
-  end)
-
-  it("is_name holds only a non-empty string; is_integer only a finite whole number", function()
-    eq({ true, false, false, false }, { gh().is_name("a"), gh().is_name(""), gh().is_name(1), gh().is_name(nil) })
-    for _, yes in ipairs({ 0, -3, 1100, 2 ^ 53 }) do
-      eq(true, gh().is_integer(yes), tostring(yes))
-    end
-    for _, no in ipairs({ 1.5, math.huge, -math.huge, 0 / 0, "1", vim.NIL }) do
-      eq(false, gh().is_integer(no), tostring(no))
-    end
-  end)
-
-  it("clean makes GitHub's text one line without control characters, at any length", function()
-    eq("refused because[2J locked", gh().clean("refused\nbecause\27[2J\tlocked\r\n"))
-    local long = ("x"):rep(1000)
-    eq(long, gh().clean(long))
-  end)
-end)
-
--- Logins (FR-152, NFR-012) ---------------------------------------------------------------------------------------------
-
 ---A login holding no control character (C0, DEL, C1) and in GitHub's login shape.
 local function clean_login(s)
   return type(s) == "string"
@@ -1138,132 +1024,6 @@ describe("gh_parse logins", function()
     end)
   end)
 end)
-
--- A failed gh run (AD-7, AD-13) ---------------------------------------------------------------------------------------
-
-describe("gh_parse.failure", function()
-  ---A recorded failure from errors.json as process.run answers it.
-  local function run(name)
-    local c = fixture("gh/errors.json")[name]
-    assert(c, "no case " .. name)
-    return {
-      code = c.exit,
-      stdout = type(c.stdout) == "table" and vim.json.encode(c.stdout) or c.stdout,
-      stderr = c.stderr,
-    }
-  end
-
-  local function failure(name, ctx)
-    return gh().failure(run(name), vim.tbl_extend("force", { op = "LookoutOpenPrs", host = HOST }, ctx or {}))
-  end
-
-  it("AD-13: GitHub's RATE_LIMITED answer is rate_limited, its reset read next", function()
-    eq({ kind = "rate_limited" }, failure("rate_limited_graphql"))
-    eq({ kind = "rate_limited" }, failure("rate_limited_rest"))
-  end)
-
-  it("AD-13: the reset time is rate_limit's resources.graphql.reset", function()
-    local text = vim.json.encode(fixture("gh/errors.json").rate_limit)
-    eq({ kind = "rate_limited", reset_at = 1797094200 }, value_of(gh().rate_limit(text)))
-    local e = error_of(gh().rate_limit('{"resources":{"graphql":{"reset":"soon"}}}'))
-    eq("fetch_failed", e.kind)
-    eq("rate_limit", e.op)
-  end)
-
-  it("a secondary rate limit is a fetch failure: rate_limit's reset does not apply to it", function()
-    local f = failure("secondary_rate_limited")
-    eq("error", f.kind)
-    eq("fetch_failed", f.error.kind)
-  end)
-
-  it("gh logged out or a revoked token is gh_unauthenticated for the host", function()
-    eq({ kind = "error", error = { kind = "gh_unauthenticated", host = HOST } }, failure("unauthenticated_no_token"))
-    eq({ kind = "error", error = { kind = "gh_unauthenticated", host = "ghe.example.com" } }, failure("unauthenticated_bad_credentials", { host = "ghe.example.com" }))
-  end)
-
-  it("FR-150: gh auth status's host-specific logged-out wording (exit 1, no 'gh auth login') is gh_unauthenticated for that host", function()
-    for _, host in ipairs({ "ghe.example.com", HOST }) do
-      local logged_out = { code = 1, stdout = "", stderr = ("You are not logged into any accounts on %s\n"):format(host) }
-      eq({ kind = "error", error = { kind = "gh_unauthenticated", host = host } }, gh().failure(logged_out, { op = "auth_status", host = host }), host)
-    end
-    local any_host = { code = 1, stdout = "", stderr = "You are not logged into any GitHub hosts. To log in, run: gh auth login\n" }
-    eq({ kind = "error", error = { kind = "gh_unauthenticated", host = HOST } }, gh().failure(any_host, { op = "auth_status", host = HOST }))
-  end)
-
-  it("GitHub's NOT_FOUND for a PR read is pr_not_found", function()
-    eq({ kind = "error", error = { kind = "pr_not_found", number = 999 } }, failure("not_found", { op = "LookoutPrDetail", number = 999 }))
-    eq("fetch_failed", failure("not_found").error.kind, "no PR named: not a PR read")
-  end)
-
-  it("anything else is fetch_failed from GitHub naming the op, its detail one clean line", function()
-    eq({
-      kind = "error",
-      error = { kind = "fetch_failed", from = "github", op = "LookoutOpenPrs", detail = "HTTP 502: Bad Gateway (https://api.github.com/graphql)" },
-    }, failure("server_error"))
-    local f = failure("network", { op = "LookoutReviewThreads" })
-    eq("error connecting to api.github.com", f.error.detail)
-    eq("LookoutReviewThreads", f.error.op)
-  end)
-
-  it("cuts a long detail to 300 bytes on a character boundary, keeping a whole character at the cut", function()
-    local function detail(stderr)
-      return gh().failure({ code = 1, stdout = "", stderr = stderr }, { op = "LookoutOpenPrs", host = HOST }).error.detail
-    end
-    local a = function(n)
-      return ("a"):rep(n)
-    end
-    eq(a(298) .. "é", detail(a(298) .. "é" .. "x"), "a whole two-byte character ends at the cut")
-    eq(a(299), detail(a(299) .. "é"), "a two-byte character straddles the cut")
-    eq(a(297), detail(a(297) .. "😀"), "a four-byte character straddles the cut")
-    eq(a(296) .. "😀", detail(a(296) .. "😀" .. "x"), "a whole four-byte character ends at the cut")
-    eq(a(300), detail(a(400)))
-  end)
-
-  it("every recorded failure lands in the closed set with its kind's fields", function()
-    for name in pairs(fixture("gh/errors.json")) do
-      if name ~= "rate_limit" then
-        local f = failure(name, { number = 5 })
-        if f.kind == "error" then
-          well_formed(f.error, name)
-        else
-          eq({ kind = "rate_limited" }, f, name)
-        end
-      end
-    end
-  end)
-end)
-
--- Never throws (AD-26) -----------------------------------------------------------------------------------------------
-
----A random JSON value: scalars, null, arrays and objects of bounded depth.
-local KEYS = { "data", "repository", "nodes", "login", "number", "state", "oid", "path", "line", "errors", "type", "x" }
-local function json_value(rand, depth)
-  local k = rand(1, depth > 2 and 6 or 8)
-  if k == 1 then
-    return vim.NIL
-  elseif k == 2 then
-    return rand(1, 2) == 1
-  elseif k == 3 then
-    return rand(-3, 2 ^ 31) + (rand(1, 4) == 1 and 0.5 or 0)
-  elseif k == 4 then
-    local s = { "", "OPEN", "MERGED", "x\27[2J\n", "2026-12-12T16:40:11Z", HEAD_142, "../a", "FILE" }
-    return s[rand(1, #s)]
-  elseif k == 5 or k == 6 then
-    return rand(1, 2) == 1 and vim.empty_dict() or {}
-  elseif k == 7 then
-    local list = {}
-    for i = 1, rand(1, 3) do
-      list[i] = json_value(rand, depth + 1)
-    end
-    return list
-  end
-  local obj = {}
-  for _ = 1, rand(1, 4) do
-    obj[KEYS[rand(1, #KEYS)]] = json_value(rand, depth + 1)
-  end
-  return obj
-end
-
 ---Every (table, key) in a decoded document.
 local function slots(t, out)
   out = out or {}
@@ -1284,7 +1044,7 @@ local function mutated(rand, name)
   for _ = 1, rand(1, 3) do
     local all = slots(d)
     local slot = all[rand(1, #all)]
-    slot[1][slot[2]] = rand(1, 5) == 1 and nil or json_value(rand, 2)
+    slot[1][slot[2]] = rand(1, 5) == 1 and nil or gh_answers.json_value(rand, 2)
   end
   local ok, text = pcall(vim.json.encode, d)
   if not ok then
@@ -1303,16 +1063,14 @@ local PARSERS = {
   { "graphql/history/commit_prs.json", "commit_prs" },
 }
 
-local NOISE = { "", "null", "[]", "{", '{"data":', "\0\255", "<html>", '"text"', "1e999", '{"data":{"repository":[]}}' }
-
 describe("gh_parse never throws", function()
   it("property: every parser answers a Result for mutated answers and noise, and keeps its invariants", function()
     property(300, function(rand)
       local p = PARSERS[rand(1, #PARSERS)]
       local text
       if rand(1, 4) == 1 then
-        local ok, s = pcall(vim.json.encode, json_value(rand, 0))
-        text = rand(1, 2) == 1 and NOISE[rand(1, #NOISE)] or (ok and s or "")
+        local ok, s = pcall(vim.json.encode, gh_answers.json_value(rand, 0))
+        text = rand(1, 2) == 1 and gh_answers.NOISE[rand(1, #gh_answers.NOISE)] or (ok and s or "")
       else
         text = mutated(rand, p[1])
       end
@@ -1323,7 +1081,7 @@ describe("gh_parse never throws", function()
       truthy(ok, "raised: " .. tostring(r))
       truthy(type(r) == "table" and type(r.ok) == "boolean", "not a Result: " .. vim.inspect(r))
       if not r.ok then
-        well_formed(r.error, case.parser)
+        gh_answers.well_formed(r.error, case.parser)
         return
       end
       truthy(type(r.value.dropped) == "table", "dropped is a list")
@@ -1343,26 +1101,19 @@ describe("gh_parse never throws", function()
     end)
   end)
 
-  it("property: viewer, fork_parent, rate_limit and failure never throw", function()
+  it("property: viewer and fork_parent never throw", function()
     property(200, function(rand)
-      local ok, s = pcall(vim.json.encode, json_value(rand, 0))
-      local text = rand(1, 3) == 1 and NOISE[rand(1, #NOISE)] or (ok and s or "")
-      return { text = text, stderr = rand(1, 2) == 1 and "gh: API rate limit exceeded (HTTP 403)\n" or NOISE[rand(1, #NOISE)], code = rand(0, 5) }
+      local ok, s = pcall(vim.json.encode, gh_answers.json_value(rand, 0))
+      local text = rand(1, 3) == 1 and gh_answers.NOISE[rand(1, #gh_answers.NOISE)] or (ok and s or "")
+      return { text = text }
     end, function(case)
       local g = gh()
-      for _, name in ipairs({ "viewer", "fork_parent", "rate_limit" }) do
+      for _, name in ipairs({ "viewer", "fork_parent" }) do
         local ok, r = pcall(g[name], case.text)
         truthy(ok and type(r) == "table" and type(r.ok) == "boolean", name .. " answered " .. tostring(r))
         if not r.ok then
-          well_formed(r.error, name)
+          gh_answers.well_formed(r.error, name)
         end
-      end
-      local ok, f = pcall(g.failure, { code = case.code, stdout = case.text, stderr = case.stderr }, { op = "LookoutOpenPrs", host = HOST, number = 3 })
-      truthy(ok, "failure raised: " .. tostring(f))
-      if f.kind == "error" then
-        well_formed(f.error, "failure")
-      else
-        eq({ kind = "rate_limited" }, f)
       end
     end)
   end)

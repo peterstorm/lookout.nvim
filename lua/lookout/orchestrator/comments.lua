@@ -1,5 +1,5 @@
--- orchestrator/comments: the drafts, threads, refused replies, local notes and review submission of every
--- review tab (AD-1, AD-5, AD-6, AD-20, AD-24; LC-1; FR-039, FR-050 to FR-058, FR-102, FR-105, FR-107).
+-- orchestrator/comments: the drafts, threads, refused replies and local notes of every review tab, and its submission
+-- (AD-1, AD-5, AD-6, AD-20, AD-24; LC-1; FR-039, FR-050 to FR-058, FR-102, FR-105, FR-107).
 -- Types: lookout.CommentsOrchestrator, lookout.CommentsPorts (types/comments.lua, CT-6) and the
 -- submission's (types/submit.lua, CT-7). One per Session; Review's on_open hands it each tab's
 -- ReviewHandle (attach). Its keys (]t [t K s c S C y) are registered by its wiring, not here.
@@ -37,19 +37,7 @@
 --                nothing, and one that did not post is still said, in one line. After a
 --                failed toggle the threads are read again. An answer redraws the thread's view only while
 --                that view is open: it opens none and closes none.
---   submission   LC-1 (core/submit_machine.lua) over AD-5's claims and settles, branching only on the steps
---                the machine answers. At rest the tab's LC-1 state is hydrate(live record); a press runs
---                one submission from there, and a step the machine refuses is a defect, raised. s with no
---                live record opens the submit view; confirm claims a new record, sends, and settles posted
---                or rejected, any other failure leaving the record live (unknown); confirm while a record
---                is live sends nothing and names when s may retry, and one whose event the PR no longer takes
---                (merged or closed since the view opened) sends nothing and says so. s with a live record queries first: a
---                match settles posted; no match inside the record's window waits (naming settle_until);
---                past it submit.replacement decides what the record becomes, usually a replace claim that
---                sends the same drafts once. A submission ends with its tab like any other flow (FR-034): a
---                post already started completes, and the record stays live for the next s. Every ending of
---                a submission says one line. The body typed in the submit view is kept, and the view opens
---                with it again, until a review holding it is posted.
+--   submission   s and its confirm: orchestrator/comments_submission, one per tab.
 --   copy_notes   y: every local note as markdown into the unnamed register; in the review of a commit or a
 --                catch-up, a note whose lines moved to the commit reviewed (a catch-up's last) is copied, and
 --                written back, at its new lines; one whose drift cannot be read is outdated, copied at the
@@ -58,14 +46,13 @@
 local async = require("lookout.async")
 local compose_core = require("lookout.core.compose")
 local drafts = require("lookout.core.drafts")
-local need = require("lookout.core.object_need")
 local notes = require("lookout.core.notes")
-local renames = require("lookout.core.renames")
 local result = require("lookout.core.result")
 local review_doc = require("lookout.core.review_doc")
-local submit = require("lookout.core.submit")
-local submit_machine = require("lookout.core.submit_machine")
 local threads = require("lookout.core.threads")
+
+local comments_reads = require("lookout.orchestrator.comments_reads")
+local comments_submission = require("lookout.orchestrator.comments_submission")
 
 local M = {}
 
@@ -94,19 +81,10 @@ local function shown_lines(win)
   return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
 end
 
----The tab's review submission (LC-1). At rest no submission runs, and the LC-1 state is the one the
----document's live record hydrates (core/submit_machine.lua), never kept beside it. Running, a press's
----claim, send, query or settle is in flight and `state` is where its steps have taken it: s and confirm do
----nothing until it ends.
----@alias lookout.comments.Submission
----| { kind: "resting" }
----| { kind: "running", state: lookout.SubmitState }
-
 ---One attached review tab.
 ---@class lookout.comments.Tab
 ---@field h lookout.ReviewHandle
----@field submission lookout.comments.Submission
----@field body string                               the review body typed and not posted yet ("" for none)
+---@field submission lookout.comments_submission.Submission
 ---@field reads { started: integer, taken: integer } the reads of the threads: how many were started, and which was
 ---                                                 the last whose answer was taken
 ---@field answered integer                          the replies and resolve toggles GitHub has done
@@ -158,7 +136,7 @@ end
 function M.new(objects, ports)
   local view, gh, notify = ports.view, ports.gh, ports.notify
   local tabs = {} ---@type table<integer, lookout.comments.Tab>
-  local viewer ---@type string?  the gh account's login, read once per Session
+  local reads = comments_reads.new(objects)
   ---@type lookout.CommentsOrchestrator
   local self = {}
 
@@ -166,13 +144,6 @@ function M.new(objects, ports)
   ---@param e lookout.Error
   local function report(e)
     notify(result.describe(e), ERROR)
-  end
-
-  ---Names the PR of a live record whose outcome is still unknown, and when s may retry it.
-  ---@param pr integer
-  ---@param retry_after integer
-  local function say_pending(pr, retry_after)
-    notify(result.describe({ kind = "submit_unknown", pr = pr, retry_after = retry_after }), WARN)
   end
 
   ---The tab's record while its review is open; a closed tab's is dropped.
@@ -211,84 +182,6 @@ function M.new(objects, ports)
   end
 
   -- Reads ---------------------------------------------------------------------------------------------------
-
-  ---The merge base GitHub diffs a PR's head against.
-  ---@param reads lookout.ObjectReads
-  ---@param pr lookout.PrCore
-  ---@return lookout.Result<lookout.Sha>
-  local function merge_base_of(reads, pr)
-    return async.await(function(cb)
-      reads.merge_base(pr.base_oid, pr.head_oid, cb)
-    end)
-  end
-
-  ---The lines of `path` a new comment on `side` counts, at the commit `origin` names: a PR's RIGHT side
-  ---at its pushed head, its LEFT side at the merge base GitHub diffs against, where a file the PR renamed or
-  ---copied is at its old path; a note's commit.
-  ---@param origin lookout.CommentOrigin  not the working tree
-  ---@param side lookout.Side
-  ---@param path lookout.RepoPath
-  ---@return lookout.Result<string[]>
-  local function file_lines(origin, side, path)
-    ---@param reads lookout.ObjectReads
-    ---@param rev lookout.Sha
-    ---@param at lookout.RepoPath
-    local function show(reads, rev, at)
-      return async.await(function(cb)
-        reads.show(rev, at, cb)
-      end)
-    end
-    if origin.kind == "note" then
-      local wanted = need.oids({ origin.rev.sha })
-      return wanted.ok and show(objects:reads(wanted.value), origin.rev.sha, path) or wanted
-    end
-    local pr = origin.pr
-    local reads = objects:reads(need.pr(pr.number))
-    if side == "RIGHT" then
-      return show(reads, pr.head_oid, path)
-    end
-    local base = merge_base_of(reads, pr)
-    if not base.ok then
-      return base
-    end
-    local changes = async.await(function(cb)
-      reads.diff_files(base.value, pr.head_oid, cb)
-    end)
-    return changes.ok and show(reads, base.value, renames.base_path(changes.value, path)) or changes
-  end
-
-  ---The lines GitHub can place an inline comment on: the PR's -U3 diff from the merge base.
-  ---@param pr lookout.PrCore
-  ---@return lookout.Result<lookout.submit.Placeable>
-  local function placeable_of(pr)
-    local reads = objects:reads(need.pr(pr.number))
-    local base = merge_base_of(reads, pr)
-    if not base.ok then
-      return base
-    end
-    local files = async.await(function(cb)
-      reads.diff(base.value, pr.head_oid, {}, 3, cb)
-    end)
-    return files.ok and result.ok(submit.placeable(files.value)) or files
-  end
-
-  ---The gh account's login now: what a send goes by, for the user may have switched accounts since the last one.
-  ---@return lookout.Result<string>
-  local function current_login()
-    local r = async.await(function(cb)
-      gh.viewer(cb)
-    end)
-    if r.ok then
-      viewer = r.value
-    end
-    return r
-  end
-
-  ---The gh account's login as last read: enough for what the submit view offers.
-  ---@return lookout.Result<string>
-  local function viewer_login()
-    return viewer and result.ok(viewer) or current_login()
-  end
 
   ---Reads a PR's threads into the tab's state (open, R); a target without a PR has none. An answer older than one
   ---already taken is dropped, a failure too: a later read tells more. One that GitHub answered a reply or toggle
@@ -378,15 +271,6 @@ function M.new(objects, ports)
     t.signed = signed
   end
 
-  ---The tab's document as a submission takes it: its drafts on the lines of the PR's head they stand on now
-  ---(drafts.follow). The placements are read first, the document as that read ended.
-  ---@param t lookout.comments.Tab
-  ---@return lookout.ReviewDoc
-  local function doc_to_send(t)
-    local placed = placed_items(t).drafts
-    return drafts.follow(assert(doc_of(t), "a review tab's document is loaded"), placed, t.h.target.pr.head_oid)
-  end
-
   -- The composer (AS-042, AS-043) -----------------------------------------------------------------------------
 
   ---Opens the composer on `d`; its save and q hand the text to `store`. `stored`: `d` is in the document,
@@ -452,7 +336,7 @@ function M.new(objects, ports)
     local shown = shown_lines(at.win)
     local lines = shown or {}
     if req.kind ~= "file" and not (origin.kind == "note" and origin.rev.kind == "worktree") then
-      local r = file_lines(origin, req.side or "RIGHT", req.path)
+      local r = reads.file_lines(origin, req.side or "RIGHT", req.path)
       if not r.ok then
         return report(r.error)
       end
@@ -543,353 +427,6 @@ function M.new(objects, ports)
     end
   end
 
-  -- Submission (LC-1, AD-5) -----------------------------------------------------------------------------------
-
-  ---The LC-1 state of the tab's running submission, where its next step starts.
-  ---@param t lookout.comments.Tab
-  ---@return lookout.SubmitState
-  local function running_state(t)
-    local running = t.submission
-    assert(running.kind == "running", "an LC-1 step needs a running submission")
-    return running.state
-  end
-
-  ---Moves the tab's running submission to the state of `s`, the step it just took. Every flow below takes
-  ---only the steps the machine declares from where it stands, so a refused step is a defect: raised, and
-  ---the submission ends.
-  ---@param t lookout.comments.Tab
-  ---@param s lookout.SubmitStep|lookout.UnmatchedStep
-  local function adopt(t, s)
-    if not s.ok then
-      error(("LC-1 refused %s from %s"):format(s.illegal.event, s.illegal.from), 0)
-    end
-    t.submission = { kind = "running", state = s.state }
-  end
-
-  ---One LC-1 step of the tab's running submission, on any event but unmatched.
-  ---@param t lookout.comments.Tab
-  ---@param event lookout.SubmitSettledEvent
-  local function step(t, event)
-    local s = submit_machine.transition(running_state(t), event)
-    adopt(t, s)
-  end
-
-  ---LC-1's unmatched step of the tab's running submission: the step, naming the next action.
-  ---@param t lookout.comments.Tab
-  ---@param queried_at integer
-  ---@return lookout.UnmatchedStep
-  local function unmatched_step(t, queried_at)
-    local s = submit_machine.unmatched(running_state(t), queried_at)
-    adopt(t, s)
-    return s
-  end
-
-  ---Runs a submission flow for the tab from LC-1's state at rest, hydrate(live record). While it runs, s
-  ---and confirm do nothing; when it returns or raises, the tab is at rest again. One that ends with its tab
-  ---is left as it stands: no key reaches a closed tab, and a new one starts from the record.
-  ---@param t lookout.comments.Tab
-  ---@param flow fun()
-  local function submission(t, flow)
-    local doc = doc_of(t)
-    t.submission = { kind = "running", state = submit_machine.hydrate(doc and review_doc.live_record(doc)) }
-    run(t, flow, function()
-      t.submission = { kind = "resting" }
-    end)
-  end
-
-  ---Settles the record (AD-5). Answers why not when the settle failed: the record then stays live, so the
-  ---next s reconciles.
-  ---@param t lookout.comments.Tab
-  ---@param s lookout.SubmissionSettle
-  ---@return string? failure
-  local function settle(t, s)
-    local r = async.await(function(cb)
-      t.h.state:settle_submission(s, cb)
-    end)
-    return not r.ok and result.reason(r.error) or nil
-  end
-
-  ---Settles posted: GitHub holds the review (succeed, match), so its body needs no keeping.
-  ---@param t lookout.comments.Tab
-  ---@param record lookout.SubmissionRecord
-  local function posted(t, record)
-    t.h.note_review_work()
-    if record.typed == t.body then
-      t.body = ""
-    end
-    local line = ("lookout: the review on PR #%d was posted"):format(record.pr)
-    local failure = settle(t, { kind = "posted", record_id = record.id })
-    if failure then
-      return notify(("%s, but its record could not be settled (%s); s finishes it, posting nothing"):format(line, failure), WARN)
-    end
-    step(t, { kind = "clear" })
-    notify(line, INFO)
-    run(t, function() -- its comments are threads now; a flow of its own, so s need not wait for it
-      read_threads(t)
-    end)
-  end
-
-  ---Keeps `typed`, the text of a review that will not be sent, for the next submit view; what the user typed since
-  ---comes first.
-  ---@param t lookout.comments.Tab
-  ---@param typed string
-  local function keep_body(t, typed)
-    if t.body == "" then
-      t.body = typed
-    end
-  end
-
-  ---Settles rejected, saying `line`, why nothing was posted, and with it that the record stayed when its settle
-  ---failed. True once it is settled.
-  ---@param t lookout.comments.Tab
-  ---@param record lookout.SubmissionRecord
-  ---@param line string
-  ---@param level integer
-  ---@return boolean
-  local function rejected(t, record, line, level)
-    local failure = settle(t, { kind = "rejected", record_id = record.id })
-    if failure then
-      line = ("%s; its record could not be settled (%s), so s asks GitHub about it again first"):format(line, failure)
-    end
-    notify(line, level)
-    return failure == nil
-  end
-
-  ---addPullRequestReview of `plan`, whose record a won claim stored. Posted and rejected settle; any other
-  ---failure leaves the outcome unknown and the record live, so the next s reconciles. Its cause (a timeout, an
-  ---error of GitHub's, gh missing, a spawn error) is named after the unknown line and written to the log, so an
-  ---environment problem reads as one and not only as "may have posted". Of an answer that came after the tab
-  ---closed nothing is said (FR-034); one that did not post is in the log.
-  ---@param t lookout.comments.Tab
-  ---@param plan lookout.SubmitPlan
-  ---@param record lookout.SubmissionRecord
-  local function send(t, plan, record)
-    step(t, { kind = "send" })
-    ---@param e lookout.Error
-    ---@return string
-    local function cause_of(e)
-      return e.kind == "submit_unknown" and e.cause or result.reason(e)
-    end
-    local r = async.await(function(cb)
-      gh.submit_review(plan, cb)
-    end, function(late)
-      if not late.ok then
-        ports.log(("submit of the review on PR #%d, answered after its review was closed: %s"):format(record.pr, cause_of(late.error)))
-      end
-    end)
-    if r.ok then
-      step(t, { kind = "succeed" })
-      return posted(t, record)
-    elseif r.error.kind == "submit_rejected" then
-      step(t, { kind = "reject" })
-      if rejected(t, record, result.describe(r.error), ERROR) then
-        step(t, { kind = "clear" })
-      end
-      return
-    end
-    step(t, { kind = "lose" })
-    local cause = cause_of(r.error)
-    ports.log(("submit of the review on PR #%d: outcome unknown, the cause: %s"):format(record.pr, cause))
-    notify(result.describe({ kind = "submit_unknown", pr = record.pr, cause = cause }), WARN)
-  end
-
-  ---A lost claim, in which nothing was sent. The claim's step goes by the document: unknown while a record is
-  ---live in it, idle when none is. What is said goes by why the claim lost:
-  ---  drafts_changed   another session changed the drafts it would have sent; a replace leaves its old record
-  ---                   live, so the next s asks GitHub again
-  ---  another record   its session's submission is out: named with its window
-  ---  none             a replace found its old record already settled by another session
-  ---@param t lookout.comments.Tab
-  ---@param outcome lookout.ClaimOutcome
-  local function lost(t, outcome)
-    local existing = review_doc.live_record(outcome.doc)
-    step(t, existing and { kind = "claim_lost_record", existing = existing } or { kind = "claim_lost_none" })
-    if outcome.kind == "drafts_changed" then
-      local next_s = existing and "s asks GitHub about it again, then sends them as they are now" or "s shows them again"
-      return notify(("lookout: the drafts changed in another session before the review was sent, so nothing was sent; %s"):format(next_s), WARN)
-    elseif existing then
-      return say_pending(existing.pr, existing.settle_until)
-    end
-    notify("lookout: another session settled the recorded review meanwhile, so nothing was sent; s shows the drafts still pending", WARN)
-  end
-
-  ---Claims `claim`; a won claim sends `plan`, a lost or failed one ends the press. The claim's kind names its
-  ---steps: a new one won is `record`, and failed takes none (the press ends where it began); a replace won is
-  ---`replaced`, failed `reconcile_failed`.
-  ---@param t lookout.comments.Tab
-  ---@param claim lookout.SubmissionClaim
-  ---@param plan lookout.SubmitPlan
-  local function claim_and_send(t, claim, plan)
-    local replacing = claim.kind == "replace"
-    local r = async.await(function(cb)
-      t.h.state:claim_submission(claim, cb)
-    end)
-    if not r.ok then
-      if replacing then
-        step(t, { kind = "reconcile_failed" })
-      end
-      return report(r.error)
-    end
-    if r.value.kind ~= "claimed" then
-      return lost(t, r.value)
-    end
-    step(t, { kind = replacing and "replaced" or "record" })
-    send(t, plan, claim.record)
-  end
-
-  ---confirm: plans the tab's drafts with the chosen event and body, claims a new record and sends. The target
-  ---may have been read again since the event was offered: one it no longer takes claims and sends nothing.
-  ---@param t lookout.comments.Tab
-  ---@param choice lookout.PermittedEvent
-  ---@param body string
-  local function send_new(t, choice, body)
-    local pr = t.h.target.pr
-    local login = current_login()
-    if not login.ok then
-      return report(login.error)
-    end
-    local at = submit.review_at(pr, login.value)
-    if not at.ok then
-      return report(at.error)
-    end
-    local placeable = placeable_of(pr)
-    if not placeable.ok then
-      return report(placeable.error)
-    end
-    if not submit.permitted_for(t.h.target, login.value, choice.event) then
-      local event = choice.event:lower():gsub("_", " ")
-      return notify(("lookout: PR #%d no longer takes the chosen event (%s), so nothing was sent; s offers what it takes now, your text kept"):format(pr.number, event), WARN)
-    end
-    local doc = doc_to_send(t)
-    local plan = submit.plan(review_doc.live(doc.drafts), placeable.value, choice, body, at.value)
-    local record = submit.record_of(ports.new_id(), plan, doc, ports.now(), ports.config.timeouts.submit_ms)
-    claim_and_send(t, { kind = "new", record = record }, plan)
-  end
-
-  ---Past the window with no review found, `old` becomes what submit.replacement answers: replaced in one
-  ---claim and its drafts sent once; settled rejected, nothing posted and every draft and its text kept, when the
-  ---target no longer offers its event or gh is logged in as someone else; or left live when the drafts cannot be
-  ---placed or the login not read. It is asked first without the
-  ---placeable lines, so they are read only when its answer needs them, and again with the document (its
-  ---drafts on the head's lines) and clock as the reads ended.
-  ---@param t lookout.comments.Tab
-  ---@param old lookout.SubmissionRecord
-  local function replace(t, old)
-    local login = current_login()
-    if not login.ok then
-      step(t, { kind = "reconcile_failed" })
-      return report(login.error)
-    end
-    local id = ports.new_id()
-    ---@param doc lookout.ReviewDoc
-    ---@param placeable lookout.Result<lookout.submit.Placeable>?
-    ---@return lookout.Replacement
-    local function ask(doc, placeable)
-      return submit.replacement({
-        target = t.h.target,
-        old = old,
-        viewer = login.value,
-        doc = doc,
-        placeable = placeable,
-        id = id,
-        now = ports.now(),
-        submit_ms = ports.config.timeouts.submit_ms,
-      })
-    end
-    local answer = ask(assert(doc_of(t), "a review tab's document is loaded"), nil)
-    if answer.kind == "needs_placeable" then
-      local placeable = placeable_of(t.h.target.pr)
-      answer = ask(doc_to_send(t), placeable)
-    end
-    if answer.kind == "replace" then
-      return claim_and_send(t, answer.claim, answer.plan)
-    end
-    step(t, { kind = "reconcile_failed" })
-    if answer.kind == "unplaceable" then
-      return report(answer.error)
-    end
-    assert(answer.kind ~= "needs_placeable", "submit.replacement asked again for the placeable lines it was given")
-    keep_body(t, old.typed)
-    local why = answer.kind == "unofferable" and "this PR no longer takes its event"
-      or ("it was written as @%s, while gh is now logged in as @%s"):format(old.login, login.value)
-    rejected(t, old, ("lookout: the review recorded for PR #%d never reached GitHub and %s, so it was not sent; its drafts stay pending"):format(old.pr, why), WARN)
-  end
-
-  ---s with a live record (AS-051): the viewer's reviews first. A match settles posted; no match ends
-  ---inside the record's window (nothing sent) or, past it, replaces the record. While one of the reviews could
-  ---not be read and may be it, nothing is sent and the record stays: it could be posted twice.
-  ---@param t lookout.comments.Tab
-  ---@param record lookout.SubmissionRecord
-  local function reconcile(t, record)
-    local queried_at = ports.now()
-    local r = async.await(function(cb)
-      gh.my_reviews(record.pr, record.login, cb)
-    end)
-    if not r.ok then
-      step(t, { kind = "reconcile_failed" })
-      return report(r.error)
-    end
-    local found = submit.match(record, r.value)
-    if found.kind == "posted" then
-      step(t, { kind = "match" })
-      return posted(t, record)
-    elseif found.kind == "unsure" then
-      step(t, { kind = "reconcile_failed" })
-      local which = found.unread == 1 and "one of your reviews" or ("%d of your reviews"):format(found.unread)
-      return notify(("lookout: %s on PR #%d could not be read and may be the one sent before, so nothing was sent; look at the PR on GitHub (:Lookout log says what could not be read)"):format(which, record.pr), WARN)
-    end
-    local unmatched = unmatched_step(t, queried_at)
-    if unmatched.next == "replace" then
-      return replace(t, unmatched.state.record)
-    end
-    say_pending(record.pr, unmatched.state.wait_until)
-  end
-
-  ---s with no live record: the submit view, offering the events allowed and the drafts as a plan of them
-  ---splits (placement depends on neither event nor body).
-  ---@param t lookout.comments.Tab
-  local function open_submit(t)
-    local h, pr = t.h, t.h.target.pr
-    local login = viewer_login()
-    if not login.ok then
-      return report(login.error)
-    end
-    local at = submit.review_at(pr, login.value)
-    if not at.ok then
-      return report(at.error)
-    end
-    local events = submit.allowed_events(h.target, login.value)
-    if #events == 0 then
-      return
-    end
-    local placeable = placeable_of(pr)
-    if not placeable.ok then
-      return report(placeable.error)
-    end
-    local doc = doc_to_send(t)
-    if t.submission.kind == "running" then
-      return -- an earlier s opened a view, already confirmed: a second would offer what is being sent
-    end
-    local plan = submit.plan(review_doc.live(doc.drafts), placeable.value, events[1], "", at.value)
-    local model = {
-      pr = pr.number,
-      events = events,
-      inline = vim.tbl_map(function(thread)
-        return review_doc.live_value(doc.drafts, thread.draft_id)
-      end, plan.inline),
-      to_body = plan.to_body,
-      body = t.body,
-    }
-    view.submit.open(h.tab, model, {
-      confirm = function(choice, body)
-        self:confirm(h.tab, choice, body)
-      end,
-      cancel = function(body)
-        t.body = body
-      end,
-    })
-  end
-
   -- Local notes (FR-058, FR-107) ------------------------------------------------------------------------------
 
   ---y: every note as markdown into the unnamed register. In the review of a commit or a catch-up, whose notes
@@ -923,6 +460,18 @@ function M.new(objects, ports)
     end
   end
 
+  local submissions = comments_submission.new({
+    gh = gh,
+    open = view.submit.open,
+    placeable_of = reads.placeable_of,
+    notify = notify,
+    report = report,
+    log = ports.log,
+    now = ports.now,
+    new_id = ports.new_id,
+    submit_ms = ports.config.timeouts.submit_ms,
+  })
+
   -- Fan-out ---------------------------------------------------------------------------------------------------
 
   ---Every change of the tab's document or threads (AD-24).
@@ -945,7 +494,7 @@ function M.new(objects, ports)
   -- Public ----------------------------------------------------------------------------------------------------
 
   function self:attach(h)
-    local t = { h = h, submission = { kind = "resting" }, body = "", reads = { started = 0, taken = 0 }, answered = 0, unread = 0, replying = {}, toggling = {}, signed = {}, drawing = 0 }
+    local t = { h = h, reads = { started = 0, taken = 0 }, answered = 0, unread = 0, replying = {}, toggling = {}, signed = {}, drawing = 0 }
     local unsubscribe_state = h.state:subscribe(function(_, why)
       on_change(t, why)
     end)
@@ -960,6 +509,18 @@ function M.new(objects, ports)
       unsubscribe_state()
       unsubscribe_items()
     end
+    t.submission = submissions({
+      h = h,
+      placed_drafts = function()
+        return placed_items(t).drafts
+      end,
+      run = function(fn, ended)
+        run(t, fn, ended)
+      end,
+      read_threads = function()
+        read_threads(t)
+      end,
+    })
     tabs[h.tab] = t
     run(t, function()
       read_threads(t)
@@ -1144,44 +705,16 @@ function M.new(objects, ports)
 
   function self:submit(tab)
     local t = tab_of(tab)
-    if not t then
-      return
+    if t then
+      t.submission.press()
     end
-    local doc = doc_of(t)
-    if not (doc and t.h.target.pr) or t.submission.kind == "running" then
-      return
-    end
-    local record = review_doc.live_record(doc)
-    if not record then
-      return run(t, function()
-        open_submit(t)
-      end)
-    end
-    submission(t, function()
-      step(t, { kind = "retry", record = record })
-      reconcile(t, record)
-    end)
   end
 
   function self:confirm(tab, choice, body)
     local t = tab_of(tab)
-    if not t then
-      return
+    if t then
+      t.submission.confirm(choice, body)
     end
-    t.body = body -- the view that held it is closed: kept until a review holding it is posted
-    local doc = doc_of(t)
-    if not (doc and t.h.target.pr) or t.submission.kind == "running" then
-      return
-    end
-    -- A record went live since the view opened (a reload brought another session's): a new claim would
-    -- lose to it, so nothing is claimed and the next s reconciles it.
-    local record = review_doc.live_record(doc)
-    if record then
-      return say_pending(record.pr, record.settle_until)
-    end
-    submission(t, function()
-      send_new(t, choice, body)
-    end)
   end
 
   function self:copy_notes(tab)

@@ -246,47 +246,6 @@ describe("note relocation (the rule is core/placement's worktree_relocations)", 
   end)
 end)
 
-describe("the working tree as a review opens it (pure)", function()
-  local base = numbered("t", 10)
-
-  it("AS-069: diff answers what on_change answers for the same lines, unsaved edits included", function()
-    local M = require(MODULE)
-    local now = numbered("t", 10, { [2] = 'local t2 = "two"' })
-    table.insert(now, 5, "local unsaved = true")
-    local live = changed_value(now, doc_of({}), { branch = M.new(fake_objects()) }).diff
-    eq(live, M.diff(PATH, base, now))
-    local additions, deletions = 0, 0
-    for _, h in ipairs(M.diff(PATH, base, now).hunks) do
-      additions, deletions = additions + h.new_count, deletions + h.old_count
-    end
-    eq({ 2, 1 }, { additions, deletions }, "the committed line and the unsaved one")
-  end)
-
-  it("AS-012: diff draws a file with every kind of change as its former hunk-rebuilding loop did: an edit, an insertion, a moved line, deletions inside and at the end", function()
-    local base_lines = { "local x = 1", "keep 1", "keep 2", "gone", "keep 3", "p", "q", "keep 4", "tail" }
-    local now = { "local x = 2", "keep 1", "inserted", "keep 2", "keep 3", "q", "p", "keep 4" }
-    eq({
-      path = PATH,
-      status = "M",
-      binary = false,
-      hunks = {
-        { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "local x = 1" }, new_lines = { "local x = 2" } },
-        { old_start = 2, old_count = 0, new_start = 3, new_count = 1, old_lines = {}, new_lines = { "inserted" } },
-        { old_start = 4, old_count = 1, new_start = 4, new_count = 0, old_lines = { "gone" }, new_lines = {} },
-        { old_start = 6, old_count = 1, new_start = 5, new_count = 0, old_lines = { "p" }, new_lines = {} },
-        { old_start = 7, old_count = 0, new_start = 7, new_count = 1, old_lines = {}, new_lines = { "p" } },
-        { old_start = 9, old_count = 1, new_start = 8, new_count = 0, old_lines = { "tail" }, new_lines = {} },
-      },
-    }, require(MODULE).diff(PATH, base_lines, now))
-  end)
-
-  it("AS-069: a path the merge base lacks is added, every line in one hunk", function()
-    local d = require(MODULE).diff(PATH, nil, { "a", "b" })
-    eq("A", d.status)
-    eq({ { old_start = 0, old_count = 0, new_start = 1, new_count = 2, old_lines = {}, new_lines = { "a", "b" } } }, d.hunks)
-  end)
-end)
-
 describe("preconditions", function()
   it("raises for a target that is no branch review", function()
     local branch = require(MODULE).new(fake_objects())

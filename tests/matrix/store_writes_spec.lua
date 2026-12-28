@@ -55,7 +55,7 @@
 --                    orchestrator/history.lua;
 --                (3) lookout.StorePort is a field type only in lookout.ReviewStatePorts (types/store.lua),
 --                    and lookout.HistoryStorePort only in lookout.HistoryPorts (types/history.lua) and
---                    lookout.ReviewParts (init.lua): the composition seam on which wiring/review hands
+--                    lookout.ReviewParts (setup/review_seam.lua): the composition seam on which wiring/review hands
 --                    wiring/history the Session's one Store (AD-1: wiring modules never require each
 --                    other). It carries the port to History's ports and nothing else may.
 
@@ -1165,7 +1165,7 @@ describe("persisted writes: catch-all", function()
   end)
 
   it("catch-all: lookout.StorePort is a field type only in ReviewStatePorts, HistoryStorePort only in HistoryPorts and the ReviewParts seam", function()
-    ---Each type -> the "<file> <class>" fields of it may be declared in. ReviewParts.store (init.lua) is
+    ---Each type -> the "<file> <class>" fields of it may be declared in. ReviewParts.store (setup/review_seam.lua) is
     ---the composition seam that hands History the Session's one Store: wiring/review builds the Store and
     ---wiring/history, which may not require it (AD-1), receives it as the HistoryStorePort its
     ---HistoryPorts takes. It carries the port and nothing reads the cache through it, so it is the one
@@ -1174,7 +1174,7 @@ describe("persisted writes: catch-all", function()
       ["lookout.StorePort"] = { ["lua/lookout/types/store.lua lookout.ReviewStatePorts"] = true },
       ["lookout.HistoryStorePort"] = {
         ["lua/lookout/types/history.lua lookout.HistoryPorts"] = true,
-        ["lua/lookout/init.lua lookout.ReviewParts"] = true,
+        ["lua/lookout/setup/review_seam.lua lookout.ReviewParts"] = true,
       },
     }
     local bad, seen = {}, {}
@@ -1193,7 +1193,7 @@ describe("persisted writes: catch-all", function()
     eq({}, bad)
     eq(1, seen["lua/lookout/types/store.lua lookout.ReviewStatePorts"], "the scan found ReviewStatePorts.store")
     eq(1, seen["lua/lookout/types/history.lua lookout.HistoryPorts"], "the scan found HistoryPorts.store")
-    eq(1, seen["lua/lookout/init.lua lookout.ReviewParts"], "the scan found ReviewParts.store")
+    eq(1, seen["lua/lookout/setup/review_seam.lua lookout.ReviewParts"], "the scan found ReviewParts.store")
   end)
 
   it("catch-all scanners: flag what they name, ignore comments, read-only opens and look-alikes", function()

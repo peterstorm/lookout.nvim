@@ -15,7 +15,7 @@
 --               itself while the Session's repository is not chosen, so the Session's facts and objects
 --               are there. The Review's collaborators: the Session's ObjectStore, Targets, Reviewed, a
 --               ReviewState per tab over the Session's one Store, a Placements per tab (deps.placements),
---               Checkouts, BranchReview and Interdiff.
+--               Checkouts and BranchReview.
 --               Targets' catch_up forwards to deps.reviews.catch_up at each call (History's, AD-1).
 --               The parts hand on the same Store (History's commit-prs cache), the keys port, the pane
 --               (Comments' signs, ]t / [t and where a comment key acts).
@@ -47,7 +47,6 @@
 
 local BranchReview = require("lookout.orchestrator.branch_review")
 local Checkouts = require("lookout.orchestrator.checkouts")
-local Interdiff = require("lookout.orchestrator.interdiff")
 local Review = require("lookout.orchestrator.review")
 local Reviewed = require("lookout.orchestrator.reviewed")
 local Targets = require("lookout.orchestrator.targets")
@@ -111,7 +110,6 @@ function M.attach(deps)
   local cfg = deps.config
   local checkouts_of = {} ---@type table<lookout.Session, lookout.Checkouts>  every Session init's registry made
   local reviews = {} ---@type lookout.ReviewOrchestrator[]  every Session's whose parts were built
-  local tabs = {} ---@type table<integer, lookout.ReviewOrchestrator>  every open review tab's, from on_open to close_tab
   local replaced = false -- whether another setup took over: a review this one was still opening has no owner
 
   ---@param n integer
@@ -142,7 +140,6 @@ function M.attach(deps)
     return {
       open_tab = tab_view.open,
       close_tab = function(tab)
-        tabs[tab] = nil
         file_pane.release(tab) -- first: a window hands its options to its buffer as it closes
         tab_view.close(tab)
       end,
@@ -245,7 +242,6 @@ function M.attach(deps)
       placements = deps.placements,
       checkouts = checkouts,
       branch = BranchReview.new(objects),
-      interdiff = Interdiff.new(objects),
     }, {
       git = git,
       view = view_over(pane),
@@ -258,7 +254,6 @@ function M.attach(deps)
       config = cfg,
     })
     review:on_open(function(h)
-      tabs[h.tab] = review
       if replaced then
         review:close(h.tab)
         return say_closed(1)
@@ -304,6 +299,14 @@ function M.attach(deps)
     return deps.reviews.parts(session, ports).review
   end
 
+  ---The Review of the open review tab `tab`; nil when it is none.
+  ---@param tab integer
+  ---@return lookout.ReviewOrchestrator?
+  local function review_in(tab)
+    local parts = deps.reviews.of_tab(tab)
+    return parts and parts.review
+  end
+
   define_highlights()
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = deps.augroup,
@@ -315,10 +318,10 @@ function M.attach(deps)
     group = deps.augroup,
     desc = "lookout: end the review of a closed review tab",
     callback = function()
-      for _, tab in ipairs(vim.tbl_keys(tabs)) do
-        local review = tabs[tab] -- a close earlier in this loop leaves the others' records
+      for _, tab in ipairs(deps.reviews.tabs()) do
+        local review = review_in(tab) -- nil: closed by a close earlier in this loop
         if review and not tab_view.is_open(tab) then
-          review:close(tab) -- its close_tab drops the record
+          review:close(tab)
         end
       end
     end,
@@ -341,8 +344,8 @@ function M.attach(deps)
   end)
 
   deps.fill("focus_gained", "review_reload", function()
-    for tab, review in pairs(tabs) do
-      review:reload_state(tab)
+    for _, tab in ipairs(deps.reviews.tabs()) do
+      review_in(tab):reload_state(tab) -- it returns at once, so none closes meanwhile
     end
   end)
 
@@ -356,13 +359,13 @@ function M.attach(deps)
 
   deps.review_command("worktree", function(_, session, ports)
     local tab = vim.api.nvim_get_current_tabpage()
-    local review = tabs[tab] or review_of(session, ports)
+    local review = review_in(tab) or review_of(session, ports)
     review:worktree(tab) -- Review says so when the tab reviews no open PR
   end)
 
   deps.review_command("close", function()
     local tab = vim.api.nvim_get_current_tabpage()
-    local review = tabs[tab]
+    local review = review_in(tab)
     if not review then
       deps.notify("lookout: :Review close closes a review tab, and this tab holds no review", vim.log.levels.WARN)
       return
@@ -372,16 +375,19 @@ function M.attach(deps)
 
   deps.on_replace({
     refuse = function()
-      if vim.iter(vim.tbl_keys(tabs)):any(composer.unsaved_in) then
+      if vim.iter(deps.reviews.tabs()):any(composer.unsaved_in) then
         return "a review tab holds text you have not saved or sent: save, send or discard it, then call setup again"
       end
     end,
     close = function()
       replaced = true
-      local open = vim.tbl_keys(tabs)
+      local open = deps.reviews.tabs()
       for _, tab in ipairs(open) do
         async.surfacing(function()
-          tabs[tab]:close(tab)
+          local review = review_in(tab)
+          if review then -- nil: closed by a close earlier in this loop
+            review:close(tab)
+          end
         end)
       end
       if #open > 0 then
@@ -392,7 +398,7 @@ function M.attach(deps)
 
   deps.status("review", function()
     local tab = vim.api.nvim_get_current_tabpage()
-    local review = tabs[tab]
+    local review = review_in(tab)
     return review and review:status(tab) or ""
   end)
 

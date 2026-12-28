@@ -6,15 +6,17 @@
 --
 -- Rules:
 --   orchestrators  ADR-0001 "Module graph": an orchestrator requires only lookout.core.*, lookout.types,
---                  lookout.async and the orchestrator edges session → object_store, review → review_loads and
---                  review → branch_review. None requires lookout.shell.*, a wiring module or another
---                  orchestrator.
+--                  lookout.async and the orchestrator edges session → object_store, and review and comments → their
+--                  own parts (ADR-0035), which require no orchestrator themselves. None requires lookout.shell.*,
+--                  a wiring module or another orchestrator.
 --   shell          a shell adapter requires no orchestrator, wiring module, init.lua or health.lua: the
 --                  composition root (init.lua, the wiring modules) wires adapters to orchestrators, never
 --                  the reverse (ADR-0001 "Composition root").
 --   wiring         no wiring module requires another; wiring/shared (helpers, not a wiring module) may be
 --                  required by all and requires none (ADR-0001: Review's parts and the catch-up reach
 --                  wiring/comments and wiring/history through the ReviewSeam, not a require).
+--   setup          the composition root's parts (lookout.setup.*) are init.lua's: no orchestrator, shell adapter or
+--                  wiring module requires one, and none requires a wiring module (ADR-0035).
 --   object buffers ADR-0011 and ADR-0022: shell/object_buf and shell/fugitive run no git and start no
 --                  process. Neither reaches lookout.shell.process, git, gh or ports through any chain of
 --                  requires; with tests/architecture/owners_spec.lua (only shell/process.lua starts a
@@ -28,7 +30,19 @@ local source = require("architecture.source")
 
 local ORCHESTRATOR_EDGES = {
   ["lookout.orchestrator.session"] = { ["lookout.orchestrator.object_store"] = true },
-  ["lookout.orchestrator.review"] = { ["lookout.orchestrator.branch_review"] = true, ["lookout.orchestrator.review_loads"] = true },
+  ["lookout.orchestrator.comments"] = {
+    ["lookout.orchestrator.comments_reads"] = true,
+    ["lookout.orchestrator.comments_submission"] = true,
+  },
+  ["lookout.orchestrator.review"] = {
+    ["lookout.orchestrator.review_checkout"] = true,
+    ["lookout.orchestrator.review_edits"] = true,
+    ["lookout.orchestrator.review_links"] = true,
+    ["lookout.orchestrator.review_loads"] = true,
+    ["lookout.orchestrator.review_pick"] = true,
+    ["lookout.orchestrator.review_reads"] = true,
+    ["lookout.orchestrator.review_record"] = true,
+  },
 }
 
 local NO_PROCESS = { "lookout.shell.process", "lookout.shell.git", "lookout.shell.gh", "lookout.shell.ports" }
@@ -73,7 +87,7 @@ local function shell_refuses(name)
     return "an orchestrator"
   elseif under(name, "lookout.wiring") then
     return "a wiring module"
-  elseif name == "lookout" or name == "lookout.health" then
+  elseif name == "lookout" or name == "lookout.health" or under(name, "lookout.setup") then
     return "the composition root or the health check"
   end
   return nil
@@ -84,7 +98,9 @@ end
 ---@param name string
 ---@return string?
 local function wiring_refuses(from, name)
-  if not under(name, "lookout.wiring") then
+  if under(name, "lookout.setup") then
+    return "the composition root's own part"
+  elseif not under(name, "lookout.wiring") then
     return nil
   elseif from == "lookout.wiring.shared" then
     return "wiring/shared requires no wiring module"
@@ -117,6 +133,8 @@ local function violations(rel, src)
         why = shell_refuses(name)
       elseif vim.startswith(from, "lookout.wiring.") then
         why = wiring_refuses(from, name)
+      elseif vim.startswith(from, "lookout.setup.") and under(name, "lookout.wiring") then
+        why = "a wiring module"
       end
       if why then
         report(r.line, ('require("%s"): %s'):format(name, why))
@@ -161,11 +179,16 @@ describe("dependency scan", function()
     flags(ORCH, 'local x = require("plenary.async")', "outside lookout.core")
   end)
 
-  it("allows only session → object_store and review → branch_review between orchestrators", function()
+  it("allows only session → object_store, and review and comments → their own parts between orchestrators", function()
     passes("lua/lookout/orchestrator/session.lua", 'local o = require("lookout.orchestrator.object_store")')
-    passes("lua/lookout/orchestrator/review.lua", 'local b = require("lookout.orchestrator.branch_review")')
+    passes("lua/lookout/orchestrator/review.lua", 'local l = require("lookout.orchestrator.review_loads")')
+    flags("lua/lookout/orchestrator/review.lua", 'local b = require("lookout.orchestrator.branch_review")', "another orchestrator")
+    flags("lua/lookout/orchestrator/review_links.lua", 'local r = require("lookout.orchestrator.review_reads")', "another orchestrator")
+    flags("lua/lookout/orchestrator/comments.lua", 'local r = require("lookout.orchestrator.review_record")', "another orchestrator")
     flags("lua/lookout/orchestrator/review.lua", 'local o = require("lookout.orchestrator.object_store")', "another orchestrator")
     flags("lua/lookout/orchestrator/comments.lua", 'local b = require("lookout.orchestrator.branch_review")', "another orchestrator")
+    passes("lua/lookout/orchestrator/comments.lua", 'local s = require("lookout.orchestrator.comments_submission")')
+    flags("lua/lookout/orchestrator/review.lua", 'local r = require("lookout.orchestrator.comments_reads")', "another orchestrator")
     flags("lua/lookout/orchestrator/object_store.lua", 'local s = require("lookout.orchestrator.session")', "another orchestrator")
   end)
 
@@ -189,6 +212,7 @@ local t = require("lookout.types.overlay")
     flags(shell, 'local s = require("lookout.orchestrator.session")', "an orchestrator")
     flags(shell, 'local w = require("lookout.wiring.shared")', "a wiring module")
     flags(shell, 'local l = require("lookout")', "the composition root")
+    flags(shell, 'local l = require("lookout.setup.sessions")', "the composition root")
     passes(shell, 'local sb = require("lookout.shell.safe_buf")\nlocal t = require("lookout.core.text")')
   end)
 
@@ -196,6 +220,14 @@ local t = require("lookout.types.overlay")
     flags("lua/lookout/wiring/comments.lua", 'local r = require("lookout.wiring.review")', "another wiring module")
     passes("lua/lookout/wiring/comments.lua", 'local s = require("lookout.wiring.shared")')
     flags("lua/lookout/wiring/shared.lua", 'local s = require("lookout.wiring.review")', "wiring/shared requires no wiring module")
+  end)
+
+  it("flags the composition root's parts required by a wiring module or an orchestrator, and one requiring a wiring module", function()
+    local use = 'local s = require("lookout.setup.review_seam")'
+    flags("lua/lookout/wiring/comments.lua", use, "the composition root's own part")
+    flags(ORCH, use, "outside lookout.core, lookout.types and lookout.async")
+    passes("lua/lookout/init.lua", use)
+    flags("lua/lookout/setup/review_seam.lua", 'local r = require("lookout.wiring.review")', "a wiring module")
   end)
 
   it("flags an optional plugin required while a module loads, and allows it inside a function", function()
@@ -235,6 +267,7 @@ describe("ADR-0001, ADR-0011: lua/lookout's dependency direction", function()
     for _, want in ipairs({
       "lua/lookout/init.lua",
       "lua/lookout/orchestrator/session.lua",
+      "lua/lookout/setup/review_seam.lua",
       "lua/lookout/shell/object_buf.lua",
       "lua/lookout/wiring/shared.lua",
     }) do

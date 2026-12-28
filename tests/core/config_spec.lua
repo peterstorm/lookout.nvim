@@ -260,29 +260,13 @@ describe("config.parse one action per lhs in a scope (FR-075)", function()
     refuses_shared({ keys = { close = "Q", copy_notes = "Q" } }, { "keys.close", "keys.copy_notes" }, "Q")
   end)
 
-  it("names every pair once, after the first action holding the lhs, in a stable order", function()
+  it("names every pair once, beside the other problems, in a stable order", function()
     local opts = { keys = { next_hunk = "x", prev_hunk = "x", refresh = "x", views = { log = { close = 1 } } } }
     local e = refused(opts)
     local _, pairs_named = e.detail:gsub("both map", "")
-    eq(2, pairs_named, e.detail)
+    eq(3, pairs_named, e.detail)
     truthy(contains(e.detail, "keys.views.log.close"), "the type problem is named too: " .. e.detail)
     eq(e.detail, refused(opts).detail)
-  end)
-
-  it("reads key notation as Vim does: names and Ctrl letters without case, <A-> as <M->, modifiers in any order", function()
-    refuses_shared({ keys = { views = { peek = { yank = "<esc>" } } } }, { "keys.views.peek.close_alt", "keys.views.peek.yank" }, "<esc>")
-    refuses_shared({ keys = { next_pr = "<C-X>", prev_pr = "<c-x>" } }, { "keys.next_pr", "keys.prev_pr" }, "<c-x>")
-    refuses_shared({ keys = { next_pr = "<s-TAB>", prev_pr = "<S-Tab>" } }, { "keys.next_pr", "keys.prev_pr" }, "<S-Tab>")
-    refuses_shared({ keys = { next_pr = "<C-S-k>", prev_pr = "<S-C-k>" } }, { "keys.next_pr", "keys.prev_pr" }, "<S-C-k>")
-    refuses_shared({ keys = { next_pr = "<A-j>", prev_pr = "<M-j>" } }, { "keys.next_pr", "keys.prev_pr" }, "<M-j>")
-    refuses_shared({ keys = { next_pr = "<Leader>x", prev_pr = "<leader>x" } }, { "keys.next_pr", "keys.prev_pr" }, "<leader>x")
-  end)
-
-  it("keeps keys apart that Vim keeps apart: case outside notation, and a letter under Alt or Shift", function()
-    parsed({ keys = { next_pr = "gx", prev_pr = "gX" } })
-    parsed({ keys = { next_pr = "<M-x>", prev_pr = "<M-X>" } })
-    parsed({ keys = { next_pr = "<leader>x", prev_pr = "<leader>X" } })
-    parsed({ keys = { next_pr = "<S-a>", prev_pr = "<S-A>" } })
   end)
 
   it("accepts any number of disabled keys, swaps, and a default freed by its remap", function()
@@ -313,11 +297,6 @@ describe("config.parse one action per lhs in a scope (FR-075)", function()
       "<leader>x"
     )
     refuses_shared({ keys = { worktree = { suggest = "]c" } } }, { "keys.next_hunk (default)", "keys.worktree.suggest" }, "]c")
-  end)
-
-  it("reads key notation as Vim does across the review tab", function()
-    refuses_shared({ keys = { refresh = "<cr>" } }, { "keys.refresh", "keys.open (default)" }, "<cr>")
-    refuses_shared({ keys = { worktree = { comment = "<LEADER>rS" } } }, { "keys.worktree.comment", "keys.worktree.suggest (default)" }, "<LEADER>rS")
   end)
 
   it("accepts review-tab keys that never meet in one buffer kind, and defaults freed by a remap or false", function()
