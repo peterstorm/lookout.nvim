@@ -794,3 +794,32 @@ describe("hunks.from_lines", function()
     end)
   end)
 end)
+
+describe("hunks.buffer_diff: a working-tree file's live diff (AS-069)", function()
+  local hunks = require("lookout.core.hunks")
+
+  it("AS-012: diff draws a file with every kind of change as its former hunk-rebuilding loop did: an edit, an insertion, a moved line, deletions inside and at the end", function()
+    local base_lines = { "local x = 1", "keep 1", "keep 2", "gone", "keep 3", "p", "q", "keep 4", "tail" }
+    local now = { "local x = 2", "keep 1", "inserted", "keep 2", "keep 3", "q", "p", "keep 4" }
+    eq({
+      path = "src/a.lua",
+      status = "M",
+      binary = false,
+      hunks = {
+        { old_start = 1, old_count = 1, new_start = 1, new_count = 1, old_lines = { "local x = 1" }, new_lines = { "local x = 2" } },
+        { old_start = 2, old_count = 0, new_start = 3, new_count = 1, old_lines = {}, new_lines = { "inserted" } },
+        { old_start = 4, old_count = 1, new_start = 4, new_count = 0, old_lines = { "gone" }, new_lines = {} },
+        { old_start = 6, old_count = 1, new_start = 5, new_count = 0, old_lines = { "p" }, new_lines = {} },
+        { old_start = 7, old_count = 0, new_start = 7, new_count = 1, old_lines = {}, new_lines = { "p" } },
+        { old_start = 9, old_count = 1, new_start = 8, new_count = 0, old_lines = { "tail" }, new_lines = {} },
+      },
+    }, hunks.buffer_diff("src/a.lua", base_lines, now))
+  end)
+
+  it("AS-069: a path the merge base lacks is added, every line in one hunk", function()
+    local d = hunks.buffer_diff("src/a.lua", nil, { "a", "b" })
+    eq("A", d.status)
+    eq({ { old_start = 0, old_count = 0, new_start = 1, new_count = 2, old_lines = {}, new_lines = { "a", "b" } } }, d.hunks)
+  end)
+end)
+

@@ -17,6 +17,7 @@
 
 local path = require("lookout.core.path")
 local repo = require("lookout.core.repo")
+local target_kind = require("lookout.core.target_kind")
 
 local M = {}
 
@@ -237,22 +238,12 @@ function M.hidden_line(count)
   return nil
 end
 
----The ReviewTarget kinds that review a PR: each carries `pr`, and its diff runs from the merge base.
----@type table<lookout.ReviewTargetKind, true>
-local PR_KINDS = { open_pr = true, merged_pr = true, closed_pr = true }
-
 ---Whether `t` reviews a PR, by its kind; a kind outside lookout.ReviewTarget's closed set is a defect,
 ---raised.
 ---@param t lookout.ReviewTarget
 ---@return boolean
 function M.is_pr(t)
-  local kind = t.kind
-  if PR_KINDS[kind] then
-    return true
-  elseif kind == "commit" or kind == "since_last_look" or kind == "branch" then
-    return false
-  end
-  error(("core/target: a ReviewTarget kind outside the closed set: %s"):format(tostring(kind)), 2)
+  return target_kind.is_pr(t.kind)
 end
 
 ---The commit each side of a target shows, by which sides are commits. A narrowed view's object buffer

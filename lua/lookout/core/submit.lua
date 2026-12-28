@@ -28,6 +28,7 @@
 local result = require("lookout.core.result")
 local review_event = require("lookout.core.review_event")
 local sha256 = require("lookout.core.sha256")
+local target_kind = require("lookout.core.target_kind")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -64,10 +65,15 @@ local function own(pr, viewer)
   return pr.viewer_is_author or (author.kind == "user" and author.login:lower() == viewer:lower())
 end
 
----target kind -> the events it allows the viewer (false: no PR, nothing to submit; a kind absent from
----the table is outside the closed set)
----@type table<lookout.ReviewTargetKind, (fun(target: lookout.ReviewTarget, viewer: string): lookout.ReviewEvent[])|false>
-local EVENTS_FOR = {
+---No PR, nothing to submit.
+---@return lookout.ReviewEvent[]
+local function no_events()
+  return {}
+end
+
+---target kind -> the events it allows the viewer
+---@type fun(kind: lookout.ReviewTargetKind): fun(target: lookout.ReviewTarget, viewer: string): lookout.ReviewEvent[]
+local events_for = target_kind.total({
   open_pr = function(target, viewer)
     return own(target.pr, viewer) and COMMENT_ONLY or ALL_EVENTS
   end,
@@ -77,10 +83,10 @@ local EVENTS_FOR = {
   closed_pr = function()
     return COMMENT_ONLY
   end,
-  commit = false,
-  branch = false,
-  since_last_look = false,
-}
+  commit = no_events,
+  branch = no_events,
+  since_last_look = no_events,
+})
 
 ---The events the viewer may submit on the target, each a fresh PermittedEvent: Comment only on the
 ---viewer's own PR (GitHub's flag, or the author's login in any case) and on merged and closed PRs;
@@ -89,15 +95,8 @@ local EVENTS_FOR = {
 ---@param viewer string  the gh account's login
 ---@return lookout.PermittedEvent[]
 function M.allowed_events(target, viewer)
-  local events_for = EVENTS_FOR[target.kind]
-  if events_for == nil then
-    error(("ReviewTarget kind outside the closed set: %s"):format(tostring(target.kind)), 2)
-  end
-  if not events_for then
-    return {}
-  end
   local out = {}
-  for i, event in ipairs(events_for(target, viewer)) do
+  for i, event in ipairs(events_for(target.kind)(target, viewer)) do
     out[i] = permit(event)
   end
   return out

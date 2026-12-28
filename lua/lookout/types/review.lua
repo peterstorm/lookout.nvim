@@ -69,10 +69,11 @@
 
 ---Only an open-PR review tracks its reviewed head: `tracked` iff the target is `open_pr`. review_core.new
 ---decides which; with_ref and recorded build the next `tracked` from one and refuse an `untracked`.
----`ref` is `unread` until reviewed:read has answered: a failed read is no "never reviewed", and Review reads it
+---`ref` (lookout.TrackedRef) is `unread` until reviewed:read has answered: a failed read is no "never reviewed", and Review reads it
 ---again before it records. `recorded` turns true once this tab's record at its loaded head was answered.
+---@alias lookout.TrackedRef lookout.ReviewedRef | { kind: "unread" }
 ---@alias lookout.ReviewedHead
----| { kind: "tracked", ref: lookout.ReviewedRef | { kind: "unread" }, recorded: boolean }
+---| { kind: "tracked", ref: lookout.TrackedRef, recorded: boolean }
 ---| { kind: "untracked" }
 
 ---What the files and diffs span: the whole target, one commit of it, or the interdiff. `interdiff`
@@ -175,12 +176,12 @@
 ---@field base string                  the base branch name, e.g. `main`
 ---@field checks lookout.ChecksState
 
----Only `open_pr` carries checkout, divergence and the reviewed line. `reviewed` is the tab's Baseline,
----set iff Review.reviewed.ref is `behind` (review_core.header copies it from there).
+---Only `open_pr` carries checkout, divergence and the reviewed head: `reviewed` is Review.reviewed.ref, and the
+---↻ line is there while it is `behind`.
 ---@class lookout.OpenPrByline : lookout.PrBylineCommon
 ---@field kind "open_pr"
 ---@field checkout lookout.Checkout
----@field reviewed lookout.Baseline?
+---@field reviewed lookout.TrackedRef
 
 ---@class lookout.MergedPrByline : lookout.PrBylineCommon
 ---@field kind "merged_pr"

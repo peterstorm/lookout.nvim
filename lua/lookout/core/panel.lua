@@ -26,6 +26,7 @@
 local actor = require("lookout.core.actor")
 local inline = require("lookout.core.inline")
 local review_core = require("lookout.core.review")
+local target_kind = require("lookout.core.target_kind")
 local text = require("lookout.core.text")
 local threads_core = require("lookout.core.threads")
 local time = require("lookout.core.time")
@@ -129,8 +130,8 @@ local function pr_parts(b, tail)
 end
 
 ---Line 2's parts per Byline variant.
----@type table<lookout.ReviewTargetKind, fun(b: lookout.Byline, now: integer): lookout.panel.Part[]>
-local BYLINE = {
+---@type fun(kind: lookout.ReviewTargetKind): fun(b: lookout.Byline, now: integer): lookout.panel.Part[]
+local byline_of = target_kind.total({
   open_pr = function(b)
     return pr_parts(b, checkout_text(b.checkout))
   end,
@@ -149,7 +150,7 @@ local BYLINE = {
   since_last_look = function(b)
     return { ("%s · %s..%s"):format(b.branch, b.from_short, b.to_short) }
   end,
-}
+})
 
 local TARGET = { kind = "target" }
 
@@ -165,8 +166,8 @@ local function optional_lines(r, m)
     if c.kind == "checked_out" and (c.local_only > 0 or c.pr_only > 0) then
       out[#out + 1] = line({ ("⚠ local +%d / PR +%d (reviewing PR head)"):format(c.local_only, c.pr_only) }, TARGET)
     end
-    if b.reviewed then
-      out[#out + 1] = line({ ("↻ %s since your last look [i]"):format(count(b.reviewed.commits, "commit")) }, { kind = "interdiff" })
+    if b.reviewed.kind == "behind" then
+      out[#out + 1] = line({ ("↻ %s since your last look [i]"):format(count(b.reviewed.baseline.commits, "commit")) }, { kind = "interdiff" })
     end
   end
   local view = r.view
@@ -505,16 +506,13 @@ local function items_of(list)
   end
 end
 
----@type table<lookout.ReviewTargetKind, true>
-local PR_KINDS = { open_pr = true, merged_pr = true, closed_pr = true }
-
 ---@param r lookout.Review
 ---@param m lookout.PanelModel
 ---@return string header
 ---@return fun(): lookout.panel.Entry[]
 local function pending(r, m)
   local list = partition(m)
-  return ("Pending  %s"):format(count(#list, PR_KINDS[r.target.kind] and "draft" or "note")), items_of(list)
+  return ("Pending  %s"):format(count(#list, target_kind.is_pr(r.target.kind) and "draft" or "note")), items_of(list)
 end
 
 ---@param m lookout.PanelModel
@@ -558,7 +556,7 @@ function M.render(r, m)
   local h = m.header
   local out = {
     line({ h.identity }, TARGET),
-    line(BYLINE[h.byline.kind](h.byline, m.now), TARGET),
+    line(byline_of(h.byline.kind)(h.byline, m.now), TARGET),
   }
   vim.list_extend(out, optional_lines(r, m))
   for _, s in ipairs(SECTIONS) do

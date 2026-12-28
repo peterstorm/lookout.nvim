@@ -433,13 +433,14 @@ describe("review_core.header", function()
   it("an open PR: identity, author, base, checks, snapshot, no reviewed line before any review", function()
     eq({
       identity = "#142 Refactor auth",
-      byline = { kind = "open_pr", author = ALICE, base = "main", checks = "passing", checkout = { kind = "snapshot" } },
+      byline = { kind = "open_pr", author = ALICE, base = "main", checks = "passing", checkout = { kind = "snapshot" }, reviewed = { kind = "none" } },
     }, core().header(open_review({ kind = "none" }), now))
-    eq(nil, core().header(open_review({ kind = "at_head" }), now).byline.reviewed)
   end)
 
-  it("an open PR behind its last review carries the Baseline", function()
-    eq(BASELINE, core().header(open_review(BEHIND), now).byline.reviewed)
+  it("an open PR's byline carries its reviewed ref as it was read", function()
+    for _, ref in ipairs({ { kind = "none" }, { kind = "at_head" }, BEHIND }) do
+      eq(ref, core().header(open_review(ref), now).byline.reviewed)
+    end
   end)
 
   it("every ChecksState passes through", function()

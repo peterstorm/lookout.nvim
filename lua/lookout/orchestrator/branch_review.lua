@@ -17,30 +17,13 @@
 -- Viewed marks get no change. A mark names the blob the file was viewed at, and Review's file entry
 -- the blob of the content now, so review_core.status_of already answers `changed` after an edit and
 -- `viewed` once the content is back; a whole-file mark has no range to move.
---
--- Pure, for Review to call as a branch review opens (AS-069), with no buffer edited yet:
---   diff(path, base, lines)        the diff on_change answers for those lines
 
-local content = require("lookout.core.content")
 local hunks = require("lookout.core.hunks")
 local need = require("lookout.core.object_need")
 local placement = require("lookout.core.placement")
 local result = require("lookout.core.result")
 
 local M = {}
-
--- Pure: the diff ----------------------------------------------------------------------------------------
-
-
----@param path lookout.RepoPath
----@param base string[]?  the file at the merge base; nil when the merge base lacks it
----@param lines string[]  the buffer's lines
----@return lookout.FileDiff
-function M.diff(path, base, lines)
-  return { path = path, status = base and "M" or "A", binary = false, hunks = hunks.from_lines(base or {}, content.of_buffer(lines, base)) }
-end
-
--- Shell -------------------------------------------------------------------------------------------------------
 
 ---@alias lookout.branch_review.Base
 ---| { kind: "loaded", lines: string[]? }                                   -- nil: the merge base lacks the path
@@ -108,7 +91,7 @@ function M.new(objects)
       if not base.ok then
         return cb(base)
       end
-      cb(result.ok({ diff = M.diff(edit.path, base.value, now), changes = changes }))
+      cb(result.ok({ diff = hunks.buffer_diff(edit.path, base.value, now), changes = changes }))
     end)
   end
 

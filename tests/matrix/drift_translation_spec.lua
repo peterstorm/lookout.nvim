@@ -8,7 +8,7 @@
 --      rule, built on drift.translate_range. Owner: lua/lookout/core/placement.lua.
 -- Siblings (one describe each when a row drives them): core/mapping.lua, core/placement.lua,
 -- core/inline.lua (pairing, word spans, its changes), orchestrator/review.lua (gF, placing),
--- orchestrator/comments.lua (placing), orchestrator/branch_review.lua (diff, on_change's notes),
+-- orchestrator/comments.lua (placing), core/hunks.lua (buffer_diff), orchestrator/branch_review.lua (on_change's notes),
 -- orchestrator/overlay.lua (marks, peek). Each sibling row drives the SCRIPTS below through its own entry
 -- point and checks it agrees with drift.translate_range, or for a hunk derivation with hunks.from_lines.
 -- Rows here: the owner (translate_range, changes, from_lines); core/mapping; core/placement (relocate; a
@@ -17,7 +17,7 @@
 -- on each script's head, a push of its new lines and R in the review panel, AS-045 / AS-046); core/inline
 -- (added and deleted lines, the pairing of a change's lines and their word spans, against drift and
 -- drift.word_spans; its deletions and additions are from_lines'); orchestrator/branch_review
--- (diff is from_lines', and on_change relocating a note through the drift from the lines it was placed on);
+-- (its diff, hunks.buffer_diff, is from_lines', and on_change relocating a note through the drift from the lines it was placed on);
 -- orchestrator/overlay (marks where drift puts a PR hunk's lines; the peek's diff is from_lines');
 -- orchestrator/review (gF, through setup in the CT-5 review world).
 -- Not covered: branch_review's viewed marks, which take no translation (a mark names a blob, and Review
@@ -500,13 +500,12 @@ end)
 
 describe("sibling: orchestrator/branch_review", function()
   local PATH = NOTE_PATH
+  local hunks = require("lookout.core.hunks")
   local result = require("lookout.core.result")
 
   for _, script in ipairs(SCRIPTS) do
     it(script.name .. ": diff's hunks are hunks.from_lines' from the merge base to the buffer", function()
-      local branch_review = require("lookout.orchestrator.branch_review")
-      local hunks = require("lookout.core.hunks")
-      eq(hunks.from_lines(script.old, script.new), branch_review.diff(PATH, script.old, script.new).hunks)
+      eq(hunks.from_lines(script.old, script.new), hunks.buffer_diff(PATH, script.old, script.new).hunks)
     end)
 
     it(script.name .. ": on_change relocates notes through the drift from the lines they were placed on to the new ones", function()
@@ -521,8 +520,8 @@ describe("sibling: orchestrator/branch_review", function()
         end)
       end
       eq(2, #answers, "both changes answered")
-      eq({ ok = true, value = { diff = branch_review.diff(PATH, script.old, script.old), changes = {} } }, answers[1], "nothing moved yet")
-      eq({ ok = true, value = { diff = branch_review.diff(PATH, script.old, script.new), changes = moves(script, by_id) } }, answers[2])
+      eq({ ok = true, value = { diff = hunks.buffer_diff(PATH, script.old, script.old), changes = {} } }, answers[1], "nothing moved yet")
+      eq({ ok = true, value = { diff = hunks.buffer_diff(PATH, script.old, script.new), changes = moves(script, by_id) } }, answers[2])
     end)
   end
 end)

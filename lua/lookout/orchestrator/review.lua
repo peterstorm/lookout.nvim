@@ -104,12 +104,12 @@
 -- sets the span; item drifts, their reads and their one warning are Placements' (orchestrator/placements).
 
 local async = require("lookout.async")
-local branch_review = require("lookout.orchestrator.branch_review")
 local actor = require("lookout.core.actor")
 local checkout_mode = require("lookout.core.checkout_mode")
 local content = require("lookout.core.content")
 
 local generated = require("lookout.core.generated")
+local hunks = require("lookout.core.hunks")
 local index_machine = require("lookout.core.index_machine")
 local inline = require("lookout.core.inline")
 local need = require("lookout.core.object_need")
@@ -729,7 +729,7 @@ function M.new(deps, ports)
 
   ---Each present working-tree file as I have it now (AS-069), with its blob and its diff. The rule is
   ---core/review's (worktree_candidates, worktree_file, worktree_merge); here are only its reads: the loaded
-  ---buffers, each candidate's merge-base lines, a loaded buffer's diff from them (branch_review.diff,
+  ---buffers, each candidate's merge-base lines, a loaded buffer's diff from them (hunks.buffer_diff,
   ---computed only when the rule asks for it), and each kept file's blob.
   ---@param span lookout.WorktreeReviewSpan
   ---@param changes lookout.FileChange[]   git's, from the files on disk
@@ -753,7 +753,7 @@ function M.new(deps, ports)
         buffer = lines and {
           lines = lines,
           diff = function()
-            return branch_review.diff(path, base, lines)
+            return hunks.buffer_diff(path, base, lines)
           end,
         },
       })

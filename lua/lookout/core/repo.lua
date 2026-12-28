@@ -15,6 +15,7 @@
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local sha256 = require("lookout.core.sha256")
+local target_kind = require("lookout.core.target_kind")
 
 local M = {}
 
@@ -278,8 +279,8 @@ end
 
 ---ReviewTarget kind -> its key. Every PR state shares the PR's key, so drafts and viewed marks outlive
 ---a merge or close; a detached HEAD has no branch name, so its branch review is keyed by its commit.
----@type table<lookout.ReviewTargetKind, fun(t: lookout.ReviewTarget): lookout.ReviewKey>
-local KEY_OF = {
+---@type fun(kind: lookout.ReviewTargetKind): fun(t: lookout.ReviewTarget): lookout.ReviewKey
+local key_of = target_kind.total({
   open_pr = pr_key,
   merged_pr = pr_key,
   closed_pr = pr_key,
@@ -295,17 +296,13 @@ local KEY_OF = {
     end
     return { kind = "commit", sha = t.head.oid }
   end,
-}
+})
 
 ---The key a review's state is stored under; the only builder of lookout.ReviewKey.
 ---@param target lookout.ReviewTarget
 ---@return lookout.ReviewKey
 function M.review_key(target)
-  local key_of = KEY_OF[target.kind]
-  if not key_of then
-    error("review target kind outside ReviewTarget: " .. tostring(target.kind), 2)
-  end
-  return key_of(target)
+  return key_of(target.kind)(target)
 end
 
 local SLUG_MAX = 64

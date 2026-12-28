@@ -7,14 +7,12 @@
 -- raises.
 
 local key_clashes = require("lookout.core.key_clashes")
+local target_kind = require("lookout.core.target_kind")
 
 local M = {}
 
 ---@type lookout.ReviewBufKind[]
 local BUF_KINDS = { "panel", "object", "worktree", "thread" }
-
----@type lookout.ReviewTargetKind[]
-local TARGET_KINDS = { "open_pr", "merged_pr", "closed_pr", "commit", "branch", "since_last_look" }
 
 ---Where a buffer kind's keys act, as g? names it.
 ---@type table<lookout.ReviewBufKind, string>
@@ -56,7 +54,7 @@ M.SPECS = {
   tab_wide("toggle_layout", "t", "toggle inline and side-by-side diff", "<leader>rt"),
   tab_wide("browse", "gx", "open in the browser"),
   panel("help", "g?", "list the review keys"),
-  panel("submit", "s", "submit the review", { "open_pr", "merged_pr", "closed_pr" }),
+  panel("submit", "s", "submit the review", target_kind.PR),
   panel("refresh", "R", "refresh the review"),
   panel("interdiff", "i", "show what changed since your last review", { "open_pr" }),
   panel("caught_up", "D", "mark the catch-up done", { "since_last_look" }),
@@ -68,7 +66,7 @@ M.SPECS = {
   tab_wide("comment", "c", "comment on the line or range", "<leader>rc"),
   tab_wide("suggest", "S", "suggest a change to the lines", "<leader>rS"),
   tab_wide("file_comment", "C", "comment on the file", "<leader>rC"),
-  panel("copy_notes", "y", "copy the local notes as markdown", { "commit", "branch", "since_last_look" }),
+  panel("copy_notes", "y", "copy the local notes as markdown", target_kind.LOCAL),
 }
 
 ---The action ids, in SPECS order: the review-tab actions config's `keys` accepts.
@@ -158,8 +156,8 @@ local function check(specs, user_keys)
       defect(at .. " needs a non-empty lhs and desc")
     elseif not some_of(spec.buffers, BUF_KINDS) then
       defect(at .. ": buffers must list some of " .. table.concat(BUF_KINDS, ", "))
-    elseif spec.targets ~= nil and not some_of(spec.targets, TARGET_KINDS) then
-      defect(at .. ": targets, when given, must list some of " .. table.concat(TARGET_KINDS, ", "))
+    elseif spec.targets ~= nil and not some_of(spec.targets, target_kind.ALL) then
+      defect(at .. ": targets, when given, must list some of " .. table.concat(target_kind.ALL, ", "))
     elseif spec.worktree_lhs ~= nil and not (is_text(spec.worktree_lhs) and vim.list_contains(spec.buffers, "worktree")) then
       defect(at .. ": a worktree lhs needs a worktree buffer and must be a non-empty string")
     end
@@ -209,25 +207,25 @@ function M.resolve(specs, user_keys)
   end, binds)
 end
 
----True when the action applies to a review of `target_kind`.
+---True when the action applies to a review of `kind`.
 ---@param spec lookout.ReviewKeySpec
----@param target_kind lookout.ReviewTargetKind
+---@param kind lookout.ReviewTargetKind
 ---@return boolean
-function M.applies(spec, target_kind)
-  return spec.targets == nil or vim.list_contains(spec.targets, target_kind)
+function M.applies(spec, kind)
+  return spec.targets == nil or vim.list_contains(spec.targets, kind)
 end
 
----g?'s lines: each registered action that applies to `target_kind`, once per key it binds, in SPECS
+---g?'s lines: each registered action that applies to `kind`, once per key it binds, in SPECS
 ---order; the lhs first, then its description in one aligned column. An action bound under different
 ---keys in different buffer kinds says where each one acts. A target kind outside the closed set is a
 ---caller defect, raised.
 ---@param resolved lookout.ResolvedReviewKey[]
 ---@param registered table<lookout.ReviewActionId, true>
----@param target_kind lookout.ReviewTargetKind
+---@param kind lookout.ReviewTargetKind
 ---@return string[]
-function M.help_lines(resolved, registered, target_kind)
-  if not vim.list_contains(TARGET_KINDS, target_kind) then
-    error("target kind outside the closed set: " .. tostring(target_kind))
+function M.help_lines(resolved, registered, kind)
+  if not vim.list_contains(target_kind.ALL, kind) then
+    error("target kind outside the closed set: " .. tostring(kind))
   end
   ---@type { lhs: string, spec: lookout.ReviewKeySpec, places: string[] }[]
   local rows = {}
@@ -235,7 +233,7 @@ function M.help_lines(resolved, registered, target_kind)
   local keys_of = {} ---@type table<lookout.ReviewActionId, integer>  how many rows the action has
   for _, r in ipairs(resolved) do
     local id = r.spec.id
-    if registered[id] and M.applies(r.spec, target_kind) then
+    if registered[id] and M.applies(r.spec, kind) then
       local key = id .. "\0" .. key_clashes.sequence(r.lhs)
       if by_key[key] == nil then
         by_key[key] = { lhs = r.lhs, spec = r.spec, places = {} }

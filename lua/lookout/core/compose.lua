@@ -10,6 +10,7 @@
 -- Whether the request resumes a stored item is core/drafts' and core/notes' to say, from where it stands.
 
 local drift = require("lookout.core.drift")
+local target_kind = require("lookout.core.target_kind")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -20,9 +21,9 @@ local function pr_origin(target)
   return { kind = "draft", pr = target.pr }
 end
 
----ReviewTarget kind -> where its comments go (the closed set; a kind outside it is a defect).
----@type table<lookout.ReviewTargetKind, fun(target: lookout.ReviewTarget): lookout.CommentOrigin>
-local ORIGIN = {
+---ReviewTarget kind -> where its comments go.
+---@type fun(kind: lookout.ReviewTargetKind): fun(target: lookout.ReviewTarget): lookout.CommentOrigin
+local origin_of = target_kind.total({
   open_pr = pr_origin,
   merged_pr = pr_origin,
   closed_pr = pr_origin,
@@ -35,7 +36,7 @@ local ORIGIN = {
   branch = function()
     return { kind = "note", rev = { kind = "worktree" } }
   end,
-}
+})
 
 ---Where a target's new comments go: a PR's are drafts at its pushed head (FR-039); a commit's and a
 ---catch-up's are local notes on the commit reviewed (a catch-up's last); a branch review's are notes on
@@ -43,7 +44,7 @@ local ORIGIN = {
 ---@param target lookout.ReviewTarget
 ---@return lookout.CommentOrigin
 function M.origin(target)
-  return assert(ORIGIN[target.kind], "ReviewTarget kind outside the closed set")(target)
+  return origin_of(target.kind)(target)
 end
 
 ---Why no comment can be made of `req` at `origin`, as the line the user is shown; nil when one can. A note
