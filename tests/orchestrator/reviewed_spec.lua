@@ -20,6 +20,8 @@ local ok, err, sha = results.ok, results.err, results.sha
 local HEAD, OLDER, OTHER = sha(0xaaa), sha(0xbbb), sha(0xccc)
 
 local answers = require("orchestrator.support.answers")
+local defects = require("support.defects")
+local surfaced_by, surfaced_once, answered_defect = defects.surfaced_by, defects.surfaced_once, defects.answered_defect
 local answer, call = answers.answer, answers.call
 
 -- In-memory ports ------------------------------------------------------------------------------------
@@ -209,40 +211,6 @@ describe("reviewed:record", function()
     end
   end)
 end)
-
----Runs `fn` and answers every defect it handed to async.surface.
----@param fn fun()
----@return string[]
-local function surfaced_by(fn)
-  local surfaced = {}
-  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
-    surfaced[#surfaced + 1] = msg
-  end), fn)
-  return surfaced
-end
-
----Fails unless `surfaced` is one error naming `defect`, with a traceback.
----@param surfaced string[]
----@param defect string
----@param what string
-local function surfaced_once(surfaced, defect, what)
-  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
-  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
-  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
-end
-
----Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
----@param got lookout.Result[]
----@param op string
----@param defect string
----@param what string
-local function answered_defect(got, op, defect, what)
-  eq(1, #got, what .. ": answers " .. vim.inspect(got))
-  local e = results.error_of(got[1], what, "local_failed")
-  eq(op, e.op, what)
-  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
-  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
-end
 
 describe("a defect in Reviewed", function()
   ---An ObjectStore of a PR two commits past OLDER, answering at once.

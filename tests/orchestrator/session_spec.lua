@@ -14,6 +14,8 @@ local ORIGIN = { name = "origin", url = "https://github.com/o/r.git" }
 local ORIGIN_REPO = { host = "github.com", owner = "o", name = "r" }
 
 local REFS = require("support.refs").of("o/r")
+local defects = require("support.defects")
+local surfaced_by, surfaced_once = defects.surfaced_by, defects.surfaced_once
 local pr_ref, base_ref = REFS.pr, REFS.base
 
 ---A PrSummary of PR n at `head`.
@@ -235,46 +237,6 @@ local function heads_of(state)
     heads[pr.number] = pr.head_oid
   end
   return heads
-end
-
----Runs fn and the loop until what it scheduled ran; answers every error raised on a later tick, the way a
----defect surfaces (async.surface), and raises what fn itself raises.
----@param fn fun()
----@return string[]
-local function surfaced_by(fn)
-  local original, surfaced, drained = vim.schedule, {}, false
-  vim.schedule = function(cb)
-    original(function()
-      local good, e = pcall(cb)
-      if not good then
-        surfaced[#surfaced + 1] = tostring(e)
-      end
-    end)
-  end
-  local good, e = xpcall(fn, debug.traceback)
-  vim.schedule(function()
-    vim.schedule(function() -- after what the first tick scheduled
-      drained = true
-    end)
-  end)
-  local waited = pcall(await, function()
-    return drained
-  end)
-  vim.schedule = original
-  if not good then
-    error(e, 0)
-  end
-  truthy(waited, "the scheduled work did not run")
-  return surfaced
-end
-
----Fails unless surfaced is one error naming defect, with a traceback.
----@param surfaced string[]
----@param defect string
-local function surfaced_once(surfaced, defect)
-  eq(1, #surfaced, vim.inspect(surfaced))
-  truthy(surfaced[1]:find(defect, 1, true), surfaced[1])
-  truthy(surfaced[1]:find("stack traceback", 1, true), surfaced[1])
 end
 
 local GH_502 = { kind = "fetch_failed", from = "github", op = "LookoutOpenPrs", detail = "HTTP 502" }

@@ -9,6 +9,8 @@ local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
 local objects_support = require("orchestrator.support.object_store")
+local defects = require("support.defects")
+local surfaced_by, surfaced_once, answered_defect = defects.surfaced_by, defects.surfaced_once, defects.answered_defect
 
 local FACTS = objects_support.facts("/repo")
 
@@ -220,46 +222,6 @@ local function index_of(numbers, total_open)
     return { number = n, head_oid = sha(1000 + n) }
   end, numbers)
   return { prs = prs, total_open = total_open or #prs, shown = #prs }
-end
-
----Runs fn and the loop until what it scheduled ran; answers every error raised on a later tick, the way a
----defect surfaces (async.surface), and raises what fn itself raises.
----@param fn fun()
----@return string[]
-local function surfaced_by(fn)
-  local original, surfaced, drained = vim.schedule, {}, false
-  vim.schedule = function(cb)
-    original(function()
-      local good, e = pcall(cb)
-      if not good then
-        surfaced[#surfaced + 1] = tostring(e)
-      end
-    end)
-  end
-  local good, e = xpcall(fn, debug.traceback)
-  vim.schedule(function()
-    vim.schedule(function() -- after what the first tick scheduled
-      drained = true
-    end)
-  end)
-  local waited = pcall(await, function()
-    return drained
-  end)
-  vim.schedule = original
-  if not good then
-    error(e, 0)
-  end
-  truthy(waited, "the scheduled work did not run")
-  return surfaced
-end
-
----Fails unless surfaced is one error naming defect, with a traceback.
----@param surfaced string[]
----@param defect string
-local function surfaced_once(surfaced, defect)
-  eq(1, #surfaced, vim.inspect(surfaced))
-  truthy(surfaced[1]:find(defect, 1, true), surfaced[1])
-  truthy(surfaced[1]:find("stack traceback", 1, true), surfaced[1])
 end
 
 -- fetch_pr ---------------------------------------------------------------------------------------------
@@ -1169,14 +1131,6 @@ end)
 -- Defects (FR-032, NFR-021) ---------------------------------------------------------------------------------------
 
 describe("a defect", function()
-  ---Fails unless got is one local_failed{op} naming the defect on one line.
-  local function answered_defect(got, op, defect)
-    eq(1, #got, op .. ": answers")
-    local e = got[1].error or {}
-    eq({ false, "local_failed", op }, { got[1].ok, e.kind, e.op })
-    truthy(e.detail:find(defect, 1, true), e.detail)
-    eq(nil, e.detail:find("\n", 1, true), e.detail)
-  end
 
   ---Each flow: how it starts, every git method it calls itself, and its answer's value (nil: none).
   local FLOWS = {

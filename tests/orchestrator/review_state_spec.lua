@@ -19,6 +19,8 @@ local NOW = 1000000
 local FILE = "/common/lookout/reviews/github.com_lookout_demo/pr-7.json"
 
 local results = require("support.results")
+local defects = require("support.defects")
+local surfaced_by, surfaced_once = defects.surfaced_by, defects.surfaced_once
 local ok, err = results.ok, results.err
 
 -- Values ----------------------------------------------------------------------------------------------------------
@@ -243,46 +245,6 @@ local function loaded_tab(store)
   local t = tab(store or fake_store())
   value(now(t, "load"))
   return t
-end
-
----Runs fn and the loop until what it scheduled ran; answers every error raised on a later tick, the way a
----defect surfaces (async.surface), and raises what fn itself raises.
----@param fn fun()
----@return string[]
-local function surfaced_by(fn)
-  local original, surfaced, drained = vim.schedule, {}, false
-  vim.schedule = function(cb)
-    original(function()
-      local good, e = pcall(cb)
-      if not good then
-        surfaced[#surfaced + 1] = tostring(e)
-      end
-    end)
-  end
-  local good, e = xpcall(fn, debug.traceback)
-  vim.schedule(function()
-    vim.schedule(function() -- after what the first tick scheduled
-      drained = true
-    end)
-  end)
-  local waited = pcall(await, function()
-    return drained
-  end)
-  vim.schedule = original
-  if not good then
-    error(e, 0)
-  end
-  truthy(waited, "the scheduled work did not run")
-  return surfaced
-end
-
----Fails unless surfaced is one error naming defect, with a traceback.
----@param surfaced string[]
----@param defect string
-local function surfaced_once(surfaced, defect)
-  eq(1, #surfaced, vim.inspect(surfaced))
-  truthy(surfaced[1]:find(defect, 1, true), surfaced[1])
-  truthy(surfaced[1]:find("stack traceback", 1, true), surfaced[1])
 end
 
 -- Load ----------------------------------------------------------------------------------------------------------
@@ -808,12 +770,8 @@ describe("ReviewState: threads and subscribers", function()
 
   ---Fails unless answers is one local_failed{op} naming the review and the defect on one line.
   local function answered_defect(answers, op, defect)
-    eq(1, #answers, op .. ": answers")
-    local r = answers[1]
-    eq({ false, "local_failed", op }, { r.ok, r.error and r.error.kind, r.error and r.error.op })
-    truthy(r.error.detail:find("the review pr-7 stopped on a defect: ", 1, true), r.error.detail)
-    truthy(r.error.detail:find(defect, 1, true), r.error.detail)
-    eq(nil, r.error.detail:find("\n", 1, true), r.error.detail)
+    defects.answered_defect(answers, op, defect)
+    truthy(answers[1].error.detail:find("the review pr-7 stopped on a defect: ", 1, true), answers[1].error.detail)
   end
 
   ---Each operation of a loaded tab: its method, its argument (nil: none), its op, the store method it calls.

@@ -16,6 +16,7 @@ local scan = require("support.source_scan")
 require("support.world") -- setup, in the wiring case, runs over its stand-ins
 
 local placements = require("lookout.orchestrator.placements")
+local surfaced_by = require("support.defects").surfaced_by
 
 local ok, err = results.ok, results.err
 local WARN = vim.log.levels.WARN
@@ -143,22 +144,6 @@ local function tab(doc, opts)
     table.remove(t.objects.held, 1)()
   end
   return t
-end
-
----Runs `fn` with vim.schedule collecting instead of scheduling: the errors the scheduled functions raise.
-local function surfaced(fn)
-  local real, scheduled = vim.schedule, {}
-  vim.schedule = function(f)
-    scheduled[#scheduled + 1] = f
-  end
-  local fine, why = xpcall(fn, debug.traceback)
-  vim.schedule = real
-  truthy(fine, why)
-  return vim.tbl_map(function(f)
-    local returned, e = pcall(f)
-    eq(false, returned, "only a defect is scheduled")
-    return tostring(e)
-  end, scheduled)
 end
 
 -- Reads -------------------------------------------------------------------------------------------------------
@@ -315,7 +300,7 @@ describe("Placements spans", function()
     t.objects.answers.show = show
     t.p:loaded(PR2)
     t.objects.release()
-    eq({}, surfaced(old))
+    eq({}, surfaced_by(old))
     eq({ { { d = 9 } }, {} }, { got, t.said })
     eq({ { d = 9 } }, t.ask())
   end)
@@ -547,7 +532,7 @@ describe("Placements defects", function()
       cb(r)
       cb(r)
     end)
-    local raised = surfaced(t.ask)
+    local raised = surfaced_by(t.ask)
     eq(1, #raised)
     truthy(raised[1]:find("answered twice", 1, true), raised[1])
   end)
@@ -578,7 +563,7 @@ describe("Placements defects", function()
     end
     t.p:placed(broken_caller)
     local after = t.ask()
-    local raised = surfaced(t.objects.release)
+    local raised = surfaced_by(t.objects.release)
     local outdated = { { d = "outdated: unreadable" } }
     eq({ outdated, outdated }, { before, after })
     eq({ { warning("1 draft", "is", "a.lua", "local operation show failed: gone"), WARN } }, t.said)
@@ -596,7 +581,7 @@ describe("Placements defects", function()
     end
     t.p:placed(broken_caller)
     local got = t.ask()
-    local raised = surfaced(function()
+    local raised = surfaced_by(function()
       t.p:loaded(PR)
       t.p:placed(broken_caller)
     end)
@@ -625,7 +610,7 @@ describe("Placements defects", function()
 
     t.p:loaded(PR)
     local got = t.ask()
-    local raised = surfaced(function()
+    local raised = surfaced_by(function()
       with_illegal(t.objects.release)
     end)
     eq({ 1, 0 }, { #raised, #got })

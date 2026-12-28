@@ -12,6 +12,7 @@ local world = require("support.world")
 local repo = require("support.repo")
 local gh = require("support.gh")
 local patch = require("support.patch")
+local surfaced_by = require("support.defects").surfaced_by
 
 local WIRING = {
   "lookout.wiring.overlay",
@@ -86,17 +87,6 @@ end
 
 local function has(s, needle)
   return s:find(needle, 1, true) ~= nil
-end
-
----Runs `fn` and answers every defect it handed to async.surface: what surfaces on the next tick.
----@param fn fun()
----@return string[]
-local function surfaced_by(fn)
-  local surfaced = {}
-  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
-    surfaced[#surfaced + 1] = msg
-  end), fn)
-  return surfaced
 end
 
 ---A repository whose `repos` override names SLUG, so its Session chooses it without asking GitHub.
