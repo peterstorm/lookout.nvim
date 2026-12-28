@@ -11,7 +11,7 @@
 ---@field argv_summary string
 ---@field ms integer               how long the run took
 ---@field timeout_ms integer       the timeout the run was armed with
----@field outcome lookout.LogOutcome
+---@field outcome lookout.LogOutcome   ok: it ended with an exit that is an answer (process's `answers`)
 ---@field error_kind string?       a lookout.Error kind; only on a run that did not end ok
 
 ---@class lookout.Log

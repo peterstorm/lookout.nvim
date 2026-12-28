@@ -11,6 +11,7 @@ local driver = require("support.driver")
 local world = require("support.world")
 local repo = require("support.repo")
 local gh = require("support.gh")
+local patch = require("support.patch")
 
 local WIRING = {
   "lookout.wiring.overlay",
@@ -85,6 +86,17 @@ end
 
 local function has(s, needle)
   return s:find(needle, 1, true) ~= nil
+end
+
+---Runs `fn` and answers every defect it handed to async.surface: what surfaces on the next tick.
+---@param fn fun()
+---@return string[]
+local function surfaced_by(fn)
+  local surfaced = {}
+  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
+    surfaced[#surfaced + 1] = msg
+  end), fn)
+  return surfaced
 end
 
 ---A repository whose `repos` override names SLUG, so its Session chooses it without asking GitHub.
@@ -185,6 +197,75 @@ describe("setup", function()
     eq(11, log[#log].deps.config.max_prs)
     driver.fire("BufEnter", vim.api.nvim_create_buf(true, false))
     eq(1, calls, "one BufEnter handler")
+  end)
+
+  it("with other options closes what the old wiring has open, in attach order, while that setup still stands; the same options close nothing", function()
+    local trail = {}
+    local function closing(name)
+      return function(deps)
+        deps.on_replace({
+          close = function()
+            trail[#trail + 1] = { name, lookout().health_deps().config.max_prs }
+          end,
+        })
+      end
+    end
+    stand_in_wiring({ overlay = closing("overlay"), review = closing("review") })
+    lookout().setup({ max_prs = 9 })
+    lookout().setup({ max_prs = 9 })
+    eq({}, trail)
+    lookout().setup({ max_prs = 11 })
+    eq({ { "overlay", 9 }, { "review", 9 } }, trail)
+    eq(11, lookout().health_deps().config.max_prs)
+  end)
+
+  it("with other options changes nothing while a wiring module refuses to be replaced, and says why in one line", function()
+    local closed, why = 0, "a review tab holds unsaved text"
+    local function close()
+      closed = closed + 1
+    end
+    local log = stand_in_wiring({
+      overlay = function(deps)
+        deps.on_replace({ close = close })
+      end,
+      review = function(deps)
+        deps.on_replace({
+          refuse = function()
+            return why
+          end,
+          close = close,
+        })
+      end,
+    })
+    lookout().setup({ max_prs = 9 })
+    local autocmds = #lookout_autocmds()
+    lookout().setup({ max_prs = 11 })
+    eq(0, closed, "nothing was closed")
+    eq(9, lookout().health_deps().config.max_prs)
+    eq({ 5, autocmds }, { #log, #lookout_autocmds() }, "attached once, its autocmds in place")
+    eq({ "lookout: setup with other options changed nothing: a review tab holds unsaved text" }, driver.messages())
+    why = nil
+    lookout().setup({ max_prs = 11 })
+    eq({ 2, 11 }, { closed, lookout().health_deps().config.max_prs }, "called again, it goes")
+  end)
+
+  it("with other options goes on past a close that raises, which surfaces", function()
+    stand_in_wiring({
+      overlay = function(deps)
+        deps.on_replace({
+          close = function()
+            error("close exploded")
+          end,
+        })
+      end,
+    })
+    lookout().setup({ max_prs = 9 })
+    local surfaced = surfaced_by(function()
+      lookout().setup({ max_prs = 11 })
+    end)
+    eq(1, #surfaced, vim.inspect(surfaced))
+    truthy(has(surfaced[1], "close exploded"), surfaced[1])
+    eq(11, lookout().health_deps().config.max_prs)
   end)
 
   it("raises when a wiring module fails to load, naming it", function()
@@ -448,6 +529,53 @@ describe("the Session registry's fallbacks", function()
     truthy(any_has(lines, "which does not exist") and any_has(lines, dir .. "/gone"), vim.inspect(lines))
   end)
 
+  it("a pointer the system cannot resolve or that names a file says which, never that it does not exist", function()
+    local dir = world.tmpdir("registry-file-pointer")
+    write(dir .. "/plain", "x")
+    for _, c in ipairs({ { "/plain/inside", "which cannot be resolved (ENOTDIR" }, { "/plain", "which is no directory" } }) do
+      write(dir .. "/.git", "gitdir: " .. dir .. c[1] .. "\n")
+      package.loaded["lookout"] = nil
+      local _, ports = registry()(dir)
+      local lines = logged(ports)
+      truthy(any_has(lines, dir .. c[1] .. ", " .. c[2]), vim.inspect(lines))
+      eq(false, any_has(lines, "does not exist"), vim.inspect(lines))
+    end
+  end)
+
+  it("a commondir that fails to be read, is empty, blank or names a missing directory shares nothing, and its log says which", function()
+    local r = repo.new()
+    local wt = r:add_worktree("wt")
+    local commondir = vim.fs.normalize(r.dir .. "/.git/worktrees/wt/commondir")
+    local function gone()
+      vim.fn.delete(commondir, "rf")
+    end
+    for what, c in vim.spairs({
+      ["a read error"] = { function()
+        vim.fn.mkdir(commondir) -- opened, then EISDIR at the read
+      end, "commondir: Is a directory" },
+      ["an empty file"] = { function()
+        write(commondir, "")
+      end, "commondir is empty" },
+      ["a blank line"] = { function()
+        write(commondir, "  \n")
+      end, "commondir names no directory: its first line is blank" },
+      ["a missing directory"] = { function()
+        write(commondir, "../nowhere\n")
+      end, "/nowhere, which does not exist" },
+    }) do
+      gone()
+      c[1]()
+      package.loaded["lookout"] = nil
+      local session_for = registry()
+      local _, main_ports = session_for(r.dir)
+      local _, split_ports = session_for(wt.dir)
+      eq(false, main_ports.shared == split_ports.shared, what)
+      truthy(any_has(logged(split_ports), c[2]), what .. ": " .. vim.inspect(logged(split_ports)))
+    end
+    gone()
+    write(commondir, "../..\n") -- as git wrote it: the after-each check reads this worktree
+  end)
+
   it("a plain repository, its linked worktree and a directory outside any log nothing", function()
     local r = repo.new()
     local wt = r:add_worktree("wt")
@@ -563,6 +691,32 @@ describe("autocmd slots", function()
     eq({ { "overlay enter", b }, { "review enter", b }, { "overlay leave", b } }, calls)
   end)
 
+  it("a handler that raises surfaces and keeps none after it from running, in a buffer event and in a trigger's slots", function()
+    local ran = {}
+    local function raising(name)
+      return function()
+        ran[#ran + 1] = name
+        error(name .. " exploded")
+      end
+    end
+    stand_in_wiring({
+      overlay = function(deps)
+        deps.on_buf("BufEnter", raising("enter 1"))
+        deps.on_buf("BufEnter", raising("enter 2"))
+        deps.fill("focus_gained", "session_refresh", raising("focus 1"))
+        deps.fill("focus_gained", "review_reload", raising("focus 2"))
+      end,
+    })
+    lookout().setup({})
+    local buf = vim.api.nvim_create_buf(true, false)
+    local surfaced = surfaced_by(function()
+      driver.fire("BufEnter", buf)
+      driver.fire("FocusGained")
+    end)
+    eq({ "enter 1", "enter 2", "focus 1", "focus 2" }, ran)
+    eq(4, #surfaced, vim.inspect(surfaced))
+  end)
+
   it("with no handler in any slot, every autocmd still dispatches cleanly", function()
     stand_in_wiring()
     lookout().setup({})
@@ -620,7 +774,7 @@ describe(":Review dispatch", function()
     eq({ kind = "open", request = { kind = "pr", number = 142 } }, got[1])
   end)
 
-  it("after a failed repository choice a PR URL names no repository: one usage line, no handler; other commands still dispatch", function()
+  it("after a failed repository choice a PR URL shows why the choice failed, as a PR number does, and invalid arguments the usage line; other commands still dispatch", function()
     local got = {}
     stand_in_wiring({
       review = function(deps)
@@ -636,17 +790,19 @@ describe(":Review dispatch", function()
     vim.api.nvim_set_current_dir(plain)
     lookout().setup({})
     wait_off(lookout().health_deps().session_for(plain)) -- not_git_repo: the choice failed
-    driver.review("https://github.com/lookout/init/pull/142")
-    local msg = await(function()
-      return driver.messages()[1]
-    end, nil, "the usage line")
-    truthy(has(msg, ":Review ["), msg)
+    for i, args in ipairs({ "https://github.com/lookout/init/pull/142", "142", "frobnicate" }) do
+      driver.review(args)
+      local msg = await(function()
+        return driver.messages()[i]
+      end, nil, "the line of :Review " .. args)
+      truthy(has(msg, args == "frobnicate" and ":Review [" or "is not inside a git repository"), args .. ": " .. msg)
+    end
     driver.review("refresh")
     await(function()
       return #got == 1
     end, nil, "the refresh handler")
     eq({ { kind = "refresh" } }, got, "the PR URL reached no handler")
-    eq(1, #driver.messages(), vim.inspect(driver.messages()))
+    eq(3, #driver.messages(), vim.inspect(driver.messages()))
   end)
 
   it("accepts a PR URL of the repository a later refresh chose after the first choice failed", function()
@@ -679,9 +835,9 @@ describe(":Review dispatch", function()
     driver.review("https://github.com/lookout/init/pull/142")
     await(function()
       return vim.iter(driver.messages()):any(function(m)
-        return has(m, ":Review [")
+        return has(m, "HTTP 502")
       end)
-    end, nil, "the usage line while no repository is chosen")
+    end, nil, "why no repository is chosen")
     eq({}, got)
 
     local refreshed
@@ -737,6 +893,32 @@ describe(":Review dispatch", function()
       return #got == 1 or #driver.messages() > said
     end, nil, "the open handler, or a refusal")
     eq({ { kind = "open", request = { kind = "pr", number = 142 } } }, got, vim.inspect(driver.messages()))
+  end)
+
+  it("runs every command that waited for the repository choice, though the handler of one before it raises", function()
+    local got = {}
+    stand_in_wiring({
+      review = function(deps)
+        deps.review_command("open", function(command)
+          got[#got + 1] = command.request.number
+          error("open exploded on " .. command.request.number)
+        end)
+      end,
+    })
+    local r, opts = github_repo()
+    vim.api.nvim_set_current_dir(r.dir)
+    lookout().setup(opts)
+    local surfaced = surfaced_by(function()
+      driver.review("1")
+      driver.review("2")
+      eq({}, got, "precondition: both wait for the choice")
+      await(function()
+        return #got == 2
+      end, nil, "both handlers")
+    end)
+    eq({ 1, 2 }, got)
+    eq(2, #surfaced, vim.inspect(surfaced))
+    truthy(has(surfaced[1], "open exploded on 1") and has(surfaced[2], "open exploded on 2"), vim.inspect(surfaced))
   end)
 
   it("FR-022: shows one usage line for invalid arguments and calls no handler", function()
@@ -1057,6 +1239,41 @@ describe("deps.reviews", function()
     eq(true, deps.reviews.parts(s, ports) == parts, "the same parts again")
     eq(1, #built, "built once")
     eq(2, #seen, "subscribers ran once")
+    wait_off(s)
+  end)
+
+  it("an on_parts or on_session fn that raises keeps none after it from running, and surfaces", function()
+    local ran = {}
+    local function raising(name)
+      return function()
+        ran[#ran + 1] = name
+        error(name .. " exploded")
+      end
+    end
+    local log = stand_in_wiring({
+      review = function(deps)
+        deps.reviews.provide(function(session)
+          return { session = session }
+        end)
+        deps.on_session(raising("session 1"))
+        deps.reviews.on_parts(raising("parts 1"))
+      end,
+      comments = function(deps)
+        deps.on_session(raising("session 2"))
+        deps.reviews.on_parts(raising("parts 2"))
+      end,
+    })
+    local r = repo.new()
+    lookout().setup({})
+    local s, parts
+    local surfaced = surfaced_by(function()
+      local ports
+      s, ports = deps_of(log).session_for(r.dir)
+      parts = deps_of(log).reviews.parts(s, ports)
+    end)
+    eq({ "session 1", "session 2", "parts 1", "parts 2" }, ran)
+    eq(4, #surfaced, vim.inspect(surfaced))
+    eq(true, parts.session == s, "parts answers all the same")
     wait_off(s)
   end)
 

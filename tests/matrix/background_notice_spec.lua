@@ -559,6 +559,7 @@ describe("row: orchestrator/checkouts.lua", function()
     gh.scenario({ responses = { [INDEX_OP] = { stdout = EMPTY_INDEX, repeats = true } } })
     local checkouts = require("lookout.orchestrator.checkouts").new(session, vim.tbl_extend("error", local_ports(ports), {
       turns = ports.shared.checkouts,
+      log = ports.log,
       unsaved_under = require("lookout.shell.buffers").unsaved_under,
     }))
     local created = fixtures.answer_of(function(cb)
@@ -945,7 +946,7 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
       driver.settle(SETTLE_MS)
     end)
     local line = result.describe({ kind = "object_missing", sha = gone })
-    eq({ line, line }, msgs, "one line per run, from the review alone (FR-074)")
+    eq({ line, line }, vim.tbl_map(results.uncaused, msgs), "one line per run, from the review alone (FR-074)")
     eq(1, #vim.api.nvim_list_tabpages(), "no catch-up tab opened")
   end)
 
@@ -1155,7 +1156,7 @@ describe("row: orchestrator/placements (through setup)", function()
       gone:sub(1, 7),
       result.reason({ kind = "object_missing", sha = gone, pr = rw.PR })
     )
-    eq({ outdated, outdated }, msgs, "one line per R")
+    eq({ outdated, outdated }, vim.tbl_map(results.uncaused, msgs), "one line per R")
     eq(gone, cw.draft(w, body).commit, "the draft stays, outdated")
   end)
 end)

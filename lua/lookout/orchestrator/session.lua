@@ -20,10 +20,10 @@
 -- Otherwise index_machine.decide says: skip (answers the state), gated (a manual trigger answers
 -- rate_limited{reset_at} and calls no gh; an automatic one answers the state), or go: reset LC-2 when
 -- off, choose the repository if none is chosen, then the open-PR index and the checkout's facts (HEAD
--- moves; the choice is kept), objects:sync_heads of the PRs whose head is new or moved since the last
--- good index (FR-103), the `succeed` transition, objects:prune(index). The index becomes LC-2's only
--- once its changed heads are local: a failed sync leaves the last good index stale, so the next refresh
--- syncs the same heads again. Every refresh that went fires `refreshed` with the state it left, then
+-- moves; the choice is kept), each taken whether or not the other could be read, objects:sync_heads of the PRs
+-- whose head is new or moved since the last good index (FR-103), the `succeed` transition, objects:prune(index).
+-- The index becomes LC-2's only once its changed heads are local: a failed sync leaves the last good index
+-- stale, so the next refresh syncs the same heads again. Every refresh that went fires `refreshed` with the state it left, then
 -- answers; a refresh answers after it returned, outside a fast event (NFR-001).
 --
 -- Who shows a failure (AD-13), so callers never show a refresh's answer again: a quiet error nothing
@@ -43,6 +43,8 @@ local index_machine = require("lookout.core.index_machine")
 local object_store = require("lookout.orchestrator.object_store")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
+
+local surfacing = async.surfacing
 
 local M = {}
 
@@ -114,15 +116,6 @@ local function choose_repo(ports, facts)
   end
   local parent = async.await(ports.gh_for(origin.repo).fork_parent)
   return parent.ok and repo.choose(facts, parent.value, nil) or parent
-end
-
----Runs `fn`; a raise in it surfaces, and what follows still runs.
----@param fn fun()
-local function surfacing(fn)
-  local good, raised = xpcall(fn, debug.traceback)
-  if not good then
-    async.surface(tostring(raised))
-  end
 end
 
 ---One refresh in flight: every caller waiting on it, and whether a manual trigger did.
@@ -252,13 +245,10 @@ function M.for_dir(cwd, ports, cb)
       return made.ok and async.await(open_prs) or made
     end
     local index, now = unpack(async.all({ open_prs, read_facts }))
-    if not index.ok then
-      return index
-    elseif not now.ok then
-      return now
+    if now.ok then -- whatever GitHub answered: HEAD moves while it cannot be reached
+      choice = { kind = "chosen", facts = repo_facts(now.value, at.facts.github), objects = at.objects }
     end
-    choice = { kind = "chosen", facts = repo_facts(now.value, at.facts.github), objects = at.objects }
-    return index
+    return (now.ok or not index.ok) and index or now
   end
 
   ---Inside a flow: one refresh that goes (LC-2's decide said go).

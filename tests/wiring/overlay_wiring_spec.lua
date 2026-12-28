@@ -181,6 +181,50 @@ describe("overlay wiring: peek and picker", function()
     eq({ "lookout: no open PR changes " .. AUTH }, messages())
   end)
 
+  it("a peek and a pick say why it is not known whether a PR changes the place while the open PRs could not be read", function()
+    local t = start({ { fail = "network" } })
+    autocmd("BufEnter", t.buf)
+    wait_for("the failed refresh", function()
+      return t.events.count("LookoutRefreshed") > 0
+    end)
+    local said = #messages() -- the refresh's own background notice
+    vim.api.nvim_win_set_cursor(0, { 45, 0 })
+    keys("<leader>rp")
+    keys("<leader>rP")
+    local lines = vim.list_slice(messages(), said + 1)
+    eq(2, #lines, vim.inspect(lines))
+    truthy(vim.startswith(lines[1], "lookout: whether an open PR changes line 45 is not known: fetching "), lines[1])
+    truthy(vim.startswith(lines[2], "lookout: whether an open PR changes this file is not known: fetching "), lines[2])
+  end)
+
+  it("a peek and a pick while the open PRs are read say it is not known yet; a press in a buffer no BufEnter reached starts reading them", function()
+    local t = start({ { prs = { 142 }, delay_ms = 300 } })
+    vim.api.nvim_win_set_cursor(0, { 45, 0 })
+    keys("<leader>rp")
+    keys("<leader>rP")
+    eq({
+      "lookout: whether an open PR changes line 45 is not known yet: the open PRs' changes here are still to be read",
+      "lookout: whether an open PR changes this file is not known yet: the open PRs' changes here are still to be read",
+    }, messages())
+    wait_marks(t.buf, MARKS_142) -- with no BufEnter
+    keys("<leader>rp")
+    eq("lookout: no open PR changes line 45", messages()[3])
+  end)
+
+  it("another setup drops the old one's buffers: its reads still in flight draw nothing", function()
+    local t = start({ { prs = { 142 }, delay_ms = 400 } })
+    autocmd("BufEnter", t.buf)
+    wait_for("the index query", function()
+      return ow.index_queries() > 0
+    end)
+    t.lookout.setup({ virt_text = false })
+    settle(1500)
+    eq(0, t.events.count("LookoutOverlayChanged", t.buf), "the old Overlay drew over the new setup's")
+    autocmd("BufEnter", t.buf)
+    wait_marks(t.buf, MARKS_142)
+    eq({}, ow.labels(t.buf), "drawn with the new options")
+  end)
+
   it("AS-004: choosing a PR in the picker peeks that PR first, and <Tab> cycles to the other PR on its line", function()
     local t = start({ { prs = { 170, 171 } } })
     autocmd("BufEnter", t.buf)

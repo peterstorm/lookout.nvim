@@ -20,6 +20,9 @@
 --
 -- `Generations` makes the tokens: one current generation per key (a bufnr, a tab).
 --
+-- `surface` shows a defect on the next tick; `surfacing` calls a function so, for a list of callbacks where one
+-- that raises must not keep the others from running.
+--
 -- `lane` keeps work that must not overlap apart: one turn at a time, in the order asked for.
 
 local result = require("lookout.core.result")
@@ -81,13 +84,13 @@ local function once(cb)
   end
 end
 
----Calls `fn`, handing a raise in it to `on_error` with its traceback.
+---Calls `fn` with the arguments after it, handing a raise in it to `on_error` with its traceback.
 ---@param on_error fun(msg: string)
----@param fn fun()
-local function guarded(on_error, fn)
+---@param fn fun(...: any)
+local function guarded(on_error, fn, ...)
   local good, msg = xpcall(fn, function(raised)
     return debug.traceback(tostring(raised), 2)
-  end)
+  end, ...)
   if not good then
     on_error(msg)
   end
@@ -283,6 +286,13 @@ function M.surface(msg)
   vim.schedule(function()
     error(msg, 0)
   end)
+end
+
+---Calls `fn` with the arguments after it; a raise in it surfaces, so what follows the call still runs: the
+---other callbacks of a list one of them raised in.
+---@param fn fun(...: any)
+function M.surfacing(fn, ...)
+  guarded(M.surface, fn, ...)
 end
 
 ---For an effect flow that answers a caller: the callback the flow answers through, in place of `cb`, and the

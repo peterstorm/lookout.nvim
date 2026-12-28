@@ -1105,12 +1105,13 @@ describe("CT-10 loud error kinds, one line each", function()
     eq(tabs, #vim.api.nvim_list_tabpages(), "tab pages after :Review 999")
   end)
 
-  it("FR-071: SC-008 object_missing: :Review <sha> of a commit neither the repository nor the origin has refetches it once, then shows exactly the object_missing line", function()
+  it("FR-071: SC-008 object_missing: :Review <sha> of a commit neither the repository nor the origin has refetches it once, then shows one object_missing line naming it and why the refetch failed", function()
     local w = new_world()
     local sha = ("c0ffee"):rep(6) .. "c0ff"
     setup()
     review(sha)
-    expect_exact_line({ kind = "object_missing", sha = sha }, ":Review " .. sha)
+    local line = expect_one_line({ kind = "object_missing", sha = sha, cause = ANY }, ":Review " .. sha)
+    truthy(line:find("not our ref " .. sha, 1, true), "git's reason: " .. line)
     local fetches = vim.tbl_filter(function(c)
       return vim.iter(c.argv):any(function(a)
         return a:find(sha, 1, true) ~= nil

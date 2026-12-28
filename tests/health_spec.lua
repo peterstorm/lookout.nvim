@@ -253,6 +253,11 @@ describe("health.report: the repository in use (FR-076)", function()
     truthy(advises(e, ":Lookout log"), vim.inspect(e))
   end)
 
+  it("a wait for the choice the user broke off is a warning saying so, never a time that passed", function()
+    local e = expect(report(facts(ready({ kind = "interrupted" }))), { "warn" }, "interrupted")
+    eq(nil, e.text:find("within", 1, true), e.text)
+  end)
+
   it("no Session for the directory, or a choice still running, is a warning naming it", function()
     expect(report(facts(ready({ kind = "no_session", dir = "/tmp/elsewhere" }))), { "warn" }, "/tmp/elsewhere")
     local e = expect(report(facts(ready({ kind = "pending", waited_ms = 1234 }))), { "warn" }, "1234")
@@ -283,6 +288,18 @@ describe("health.report: private checkouts kept (FR-106)", function()
       truthy(has(e.text, want.dir) and has(e.text, want.why), e.text)
       eq("lookout: repository", e.section, "listed with the repository in use")
       truthy(advises(e, want.cure) and advises(e, "git worktree remove --force " .. want.dir), vim.inspect(e))
+    end
+  end)
+
+  it("FR-106: the command that removes one names its directory as one shell word, whatever is in it", function()
+    local function removal(dir)
+      local r = report(facts(ready(chosen(nil, nil, { { kind = "uncommitted", dir = dir } }))))
+      return at(r, { "warn" })[1].advice[2]
+    end
+    truthy(has(removal(DIR .. "142"), "`git worktree remove --force " .. DIR .. "142`"), "a plain path stays as it is")
+    for _, dir in ipairs({ "/my  repos/x-142", "/it's/x-142", "/a;b/$HOME/(x)-142", "/ærlig/x-142" }) do
+      local command = removal(dir):match("`git worktree remove %-%-force (.*)`$")
+      eq(dir, vim.fn.system({ "sh", "-c", "printf %s " .. command }), "what a shell reads of " .. command)
     end
   end)
 
@@ -502,6 +519,19 @@ describe("health.report: the last failure per kind (AD-12)", function()
     eq("last non-zero exit: git rev-parse (rev-parse), 5 min ago, after 42 ms", e.text)
   end)
 
+  it("files a non-zero exit under its operation, so one's never hides another's", function()
+    local r = report(facts({
+      log = {
+        entry({ at = NOW - 90, op = "fetch", argv_summary = "git fetch", outcome = "failed" }),
+        entry({ at = NOW - 80, op = "delete_ref", argv_summary = "git update-ref old", outcome = "failed" }),
+        entry({ at = NOW - 10, op = "delete_ref", argv_summary = "git update-ref new", outcome = "failed" }),
+      },
+    }))
+    expect(r, { "info" }, "last non-zero exit: git fetch (fetch)")
+    expect(r, { "info" }, "last non-zero exit: git update-ref new (delete_ref)")
+    eq(nil, find(r, nil, "git update-ref old"), "one per operation")
+  end)
+
   it("says how long ago in seconds below 2 min, in minutes below 2 h, in hours from there", function()
     local function ago(seconds)
       local r = report(facts({ log = { entry({ at = NOW - seconds, outcome = "timed_out" }) } }))
@@ -697,6 +727,24 @@ describe(":checkhealth lookout", function()
     expect_line(checkhealth(), "OK", "lookout/demo")
   end)
 
+  it("Ctrl-C ends the wait for the choice, and is told as an interrupt", function()
+    gh.scenario({ responses = { [""] = GH_VERSION } })
+    stand_in_lookout({
+      config = CONFIG,
+      session_for = function()
+        vim.defer_fn(function()
+          vim.api.nvim_input("<C-c>")
+        end, 100)
+        return session({ kind = "empty" }, 60000)
+      end,
+    })
+    local started = vim.uv.now()
+    local lines = checkhealth()
+    truthy(vim.uv.now() - started < 9000, "the check did not wait on")
+    expect_line(lines, "WARN", "the wait for the repository choice was interrupted")
+    expect_line(lines, "OK", "gh 2.63.0") -- the reads after it had their own wait
+  end)
+
   it("reports a Session switched off before it chose a repository, and a directory with no Session", function()
     gh.scenario({ responses = { [""] = GH_VERSION } })
     local off = {
@@ -773,6 +821,24 @@ describe(":checkhealth lookout", function()
     expect_line(lines, "", ("%sas draft"):format(leader))
     expect_line(lines, "", ("%sab add"):format(leader))
     eq(nil, line_with(lines, "", ("%sat"):format(leader)), "relay's keys that send no selection (its target picker) are not named")
+  end)
+
+  it("FR-151: names relay's keys with Ctrl, Alt or a function key as they are pressed", function()
+    gh.scenario({ responses = { [""] = GH_VERSION } })
+    world.use_deps({ "relay.nvim" })
+    require("relay").setup({ replies = { enabled = false } })
+    stand_in_empty_session()
+    local draft = vim.iter(vim.api.nvim_get_keymap("n")):find(function(m)
+      return require("lookout.shell.relay").action_of(m.desc) == "draft"
+    end)
+    for _, lhs in ipairs({ "<C-X>a", "<M-r>", "<F5>" }) do
+      vim.keymap.set("n", lhs, "<Nop>", { desc = draft.desc })
+    end
+    local lines = checkhealth()
+    for _, lhs in ipairs({ "<C-X>a", "<M-r>", "<F5>" }) do
+      vim.keymap.del("n", lhs)
+      expect_line(lines, "", lhs .. " draft")
+    end
   end)
 
   it("reports telescope.nvim as active once it loads, and as not active without it", function()

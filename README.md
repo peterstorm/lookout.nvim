@@ -167,12 +167,13 @@ for pickers with previews, [vim-fugitive](https://github.com/tpope/vim-fugitive)
 ```
 
 `require("lookout").setup(opts)` starts it; calling it again with the same options changes
-nothing. An invalid option is named in one message and lookout runs with the defaults.
+nothing, and with other options closes the open review tabs and rebuilds everything (or changes
+nothing, and says so, while one of them holds text you have not saved or sent). An invalid option is named in one message and lookout runs with the defaults.
 
 `:checkhealth lookout` shows what is reachable, each problem with how to fix it: setup, `gh` and
 the account logged in to the repository's host, the GitHub repository in use and how it was
 chosen, its open-PR index (and how many PRs `max_prs` leaves out), private checkouts kept because
-removing them would lose work, Neovim, git and LuaJIT `ffi`, the last failed run of each kind, and the
+removing them would lose work, Neovim, git and LuaJIT `ffi`, the last failed run of each kind and operation, and the
 optional integrations:
 
 - **relay.nvim**: active, not active, or failed to load (a warning). When active, the relay keys

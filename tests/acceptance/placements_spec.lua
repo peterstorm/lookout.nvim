@@ -19,6 +19,7 @@
 -- what it waited for and the panel's lines.
 
 local world = require("support.world")
+local results = require("support.results")
 local result = require("lookout.core.result")
 local repo_core = require("lookout.core.repo")
 local rw = require("acceptance.support.review_world")
@@ -450,7 +451,9 @@ describe("an item drift that cannot be read", function()
         msg = ("lookout: 2 drafts and 1 note on src/auth.lua written at %s are outdated, as how that file changed since could not be read (%s); R reads it again"):format(rw.short(c.sha), why),
         level = vim.log.levels.WARN,
       },
-    }, warnings())
+    }, vim.tbl_map(function(w)
+      return { msg = results.uncaused(w.msg), level = w.level }
+    end, warnings()))
   end)
 
   it("FR-021: the line names only the kinds affected, in the singular for one item", function()

@@ -223,6 +223,19 @@ describe("gitcmd goldens", function()
     end
   end)
 
+  it("names exit 1 as an answer for exactly the questions git answers `no` to with it", function()
+    local asks = {}
+    for _, g in ipairs(GOLDENS) do
+      local cmd = value_of(call(g.op, g.args), g.op)
+      if vim.deep_equal({ 0, 1 }, cmd.answers) then
+        asks[g.op == "facts" and "facts " .. g.args[1] or g.op] = true
+      else
+        eq({ 0 }, cmd.answers, g.op)
+      end
+    end
+    eq({ ["facts head"] = true, ["facts remotes"] = true, is_ancestor = true, rev_parse = true }, asks)
+  end)
+
   it("covers the whole closed op set", function()
     local seen = {}
     for _, g in ipairs(GOLDENS) do

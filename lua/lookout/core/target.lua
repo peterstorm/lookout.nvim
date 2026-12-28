@@ -51,9 +51,9 @@ local PR_URL = "^(https?://[^/]+)/([^/]+)/([^/]+)/pull/(%d+)"
 ---The PR a URL names when it is a PR page of `of` (`http[s]://<host>/<owner>/<name>/pull/<n>`, then
 ---nothing or a trailing page, query or fragment); nil for any other URL. The host is read as
 ---core/repo.lua reads it (www.github.com is github.com); owner and name compare case-insensitively, as
----GitHub's do, and otherwise exactly, so `<name>.git` names no PR page.
+---GitHub's do, and otherwise exactly, so `<name>.git` names no PR page. With no `of`, any repository's PR page.
 ---@param word string
----@param of lookout.GitHubRepo
+---@param of lookout.GitHubRepo?
 ---@return lookout.PrNumber?
 local function pr_of_url(word, of)
   local site, owner, name, digits = word:match(PR_URL .. "$")
@@ -62,15 +62,13 @@ local function pr_of_url(word, of)
   end
   local named = site and repo.parse_url(("%s/%s/%s"):format(site, owner, name))
   local same = named
-    and named.host == of.host:lower()
-    and owner:lower() == of.owner:lower()
-    and name:lower() == of.name:lower()
+    and (of == nil or (named.host == of.host:lower() and owner:lower() == of.owner:lower() and name:lower() == of.name:lower()))
   return same and value(path.pr_number(digits)) or nil
 end
 
 ---One argument as a TargetRequest, or nil when it is none of the single-argument forms.
 ---@param word string
----@param of lookout.GitHubRepo
+---@param of lookout.GitHubRepo?
 ---@return lookout.TargetRequest?
 local function request_of(word, of)
   local number = word:match("^#(%d+)$") or word:match("^(%d%d?%d?%d?%d?%d?)$")
@@ -88,7 +86,7 @@ end
 
 ---The command `words` spell, or nil when they spell none.
 ---@param words string[]
----@param of lookout.GitHubRepo
+---@param of lookout.GitHubRepo?
 ---@return lookout.ReviewCommand?
 local function command_of(words, of)
   local first, second = words[1], words[2]
@@ -110,9 +108,10 @@ local function command_of(words, of)
 end
 
 ---`:Review <args>` as a ReviewCommand; never raises. `of` is the session's chosen repository
----(lookout.RepoChoice's repo), the only one whose PR URLs are accepted.
+---(lookout.RepoChoice's repo), the only one whose PR URLs are accepted; nil while none is chosen: a PR URL of
+---any repository then parses as the PR it numbers, for the caller to say why nothing can be opened.
 ---@param args string
----@param of lookout.GitHubRepo
+---@param of lookout.GitHubRepo?
 ---@return lookout.ReviewCommand
 function M.parse(args, of)
   local words = vim.split(vim.trim(args), "%s+", { trimempty = true })

@@ -713,6 +713,21 @@ describe("session:refresh", function()
     eq("origin", session:facts().github.reason, "the repository choice is kept")
   end)
 
+  it("whose index query fails still takes the checkout's facts, so facts() follows HEAD while GitHub cannot be reached", function()
+    local w = fake_world()
+    local session = open(w)
+    refresh(session)
+    w.head = { kind = "branch", name = "topic", oid = sha(2) }
+    w.index = err(GH_502)
+    local seen
+    session:on_refreshed(function(state)
+      seen = { state = state.kind, head = session:facts().head }
+    end)
+    eq(err(GH_502), refresh(session))
+    eq({ state = "stale", head = w.head }, seen, "a subscriber of that refresh already sees it")
+    eq("origin", session:facts().github.reason, "the repository choice is kept")
+  end)
+
   it("whose index query fails with no good index answers it and leaves LC-2 failing with no fetch; a manual one shows its line once", function()
     local w = fake_world()
     local session = open(w)

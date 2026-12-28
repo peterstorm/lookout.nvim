@@ -73,7 +73,7 @@
 8 undefined-field lookout/core/gitcmd.lua
 2 undefined-field lookout/core/store_parse.lua
 19 undefined-field lookout/health.lua
-4 undefined-field lookout/init.lua
+3 undefined-field lookout/init.lua
 1 undefined-field lookout/orchestrator/comments.lua
 4 undefined-field lookout/orchestrator/history.lua
 3 undefined-field lookout/orchestrator/object_store.lua
@@ -86,7 +86,7 @@
 1 undefined-field lookout/shell/files.lua
 4 undefined-field lookout/shell/fugitive.lua
 37 undefined-field lookout/shell/gh.lua
-16 undefined-field lookout/shell/git.lua
+15 undefined-field lookout/shell/git.lua
 2 undefined-field lookout/shell/paths.lua
 1 undefined-field lookout/shell/ports.lua
 14 undefined-field lookout/shell/process.lua

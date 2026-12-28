@@ -66,8 +66,11 @@ With lazy.nvim: >lua
 require("lookout").setup({opts})
     Starts lookout with {opts} (|lookout-config|). Calling it again with
     the same options changes nothing; other options rebuild everything with
-    them. An invalid option is named, with every other problem, in one
-    message, and lookout runs with the defaults.
+    them. Open review tabs belong to the options they opened with, so they
+    are closed, and one line says so: open them again with |:Review|. While
+    one of them holds text you have not saved or sent, the call changes
+    nothing and says that instead. An invalid option is named, with every
+    other problem, in one message, and lookout runs with the defaults.
 
 Run |:checkhealth| lookout to see what is reachable (|lookout-health|).
 
@@ -127,7 +130,11 @@ Global Normal-mode keys, each remappable or `false` (|lookout-keys|):
                 (|lookout-blame|)
 
 A peek on a line no PR marks, or a pick in a file no PR touches, says so in
-one line.
+one line. The line says "no open PR" only when that is known: while the open
+PRs are still being read, or when they or one PR's changes to the file could
+not be, it says that and why. An index older than its last failed refresh is
+named with its age, and one |lookout-config| `max_prs` cuts short with how many
+PRs it shows.
 
                                                                *lookout-peek*
 The peek float opens under the cursor, titled by the PR, and shows the PR's
@@ -304,8 +311,9 @@ The file is
   `fugitive://` buffer with vim-fugitive, |lookout-fugitive|).
 
 An object missing locally (after a force-push, say) is fetched once and
-read again before lookout gives up with `object_missing`: one line at each
-key or command that needs it, once per session for the overlay.
+read again before lookout gives up with `object_missing`, naming why the fetch
+failed: one line at each key or command that needs it, once per session for
+the overlay.
 
 ==============================================================================
 6. REVIEW KEYS                                          *lookout-review-keys*
@@ -897,7 +905,8 @@ any file you open.
   - telescope.nvim: active (the pickers use it), not active (the pickers
     use |vim.ui.select()|), or failed to load (a warning; the pickers use
     |vim.ui.select()| meanwhile) (|lookout-telescope|).
-- the last failed run of each kind in |lookout-log|.
+- the last failed run of each kind in |lookout-log|; a command that exited
+  with an error is told per operation.
 It waits for the repository choice and for its own `gh` and `git` reads at
 most as long as |lookout-timeouts| allow. It changes nothing and notifies
 nothing.
@@ -913,7 +922,8 @@ Every failure is one line naming what failed. The kinds:
                        unknown, the line says GitHub may have done it:
                        check the thread before sending it again
   pr_not_found         no such PR in this repository
-  object_missing       a git object is gone and one refetch did not help
+  object_missing       a git object is gone and one refetch did not help; when
+                       that refetch failed, the line ends with why
   submit_rejected      GitHub refused the review; nothing was posted
   submit_unknown       no answer: the review may have posted, and the next
                        `s` checks first. The cause (a timeout, an error

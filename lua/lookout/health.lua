@@ -3,7 +3,7 @@
 -- max_prs hides, through core/target's sentence) and the private checkouts lookout keeps because
 -- removing them would lose work, Neovim, git and LuaJIT ffi, the optional integrations (relay.nvim with the
 -- relay keys that send review context, vim-fugitive, telescope.nvim), and the last failed run of each
--- kind in the ring log.
+-- kind in the ring log, a non-zero exit under its operation, so that one's never hides another's.
 --
 --   report(facts) -> Section[]   pure: the whole report as data, from what the shell gathered
 --   check()                      the shell: gathers the facts, then renders the report through vim.health
@@ -12,12 +12,13 @@
 -- directory and the private checkouts that Session keeps (init.lua provides them once setup ran; nil
 -- before). It waits, on the event loop, for that Session's repository choice and for its own reads
 -- (`gh --version`, `gh auth status` for the chosen repository's host, `git --version`), each bounded by
--- the configured timeouts, since vim.health reads a check synchronously. It notifies nothing and changes
--- nothing.
+-- the configured timeouts, since vim.health reads a check synchronously; one broken off with Ctrl-C is told
+-- as interrupted. It notifies nothing and changes nothing.
 
 local result = require("lookout.core.result")
 local target = require("lookout.core.target")
 local text = require("lookout.core.text")
+local wait = require("lookout.shell.wait")
 
 local M = {}
 
@@ -37,6 +38,7 @@ local M = {}
 ---| { kind: "chosen", choice: lookout.RepoChoice, state: lookout.IndexState, kept: lookout.KeptCheckout[] }   -- kept: the closed PRs' private checkouts not removed (FR-106)
 ---| { kind: "unchosen", error: lookout.Error }      -- the Session's choice() failed
 ---| { kind: "pending", waited_ms: integer }         -- the choice had not finished when the check gave up
+---| { kind: "interrupted" }                         -- the user broke off the wait for the choice
 ---| { kind: "no_session", dir: string }             -- health_deps' session_for answered none for dir
 ---| { kind: "unreadable", detail: string }          -- the Session's choice() raised, which only a defect does
 
@@ -265,6 +267,17 @@ local function index_entries(state)
   return { fail("the overlay is off for this repository: " .. line(state.reason), advice_for(state.reason)) }
 end
 
+---`s` as one word of a POSIX shell's command line: as it is when no character in it means anything there, else
+---single-quoted.
+---@param s string
+---@return string
+local function shell_word(s)
+  if s:find("^[%w/._@%%+=:,-]+$") then
+    return s
+  end
+  return "'" .. s:gsub("'", [['\'']]) .. "'"
+end
+
 ---Why a closed PR's private checkout is kept, and how to let it go: lookout removes it on a refresh once
 ---nothing would be lost.
 ---@type table<string, fun(k: lookout.KeptCheckout): string, string>
@@ -291,10 +304,11 @@ local KEPT_FOR = {
 local function kept_entries(kept)
   return vim.tbl_map(function(k)
     local d = clean(k.dir)
+    local arg = shell_word(text.sanitize(k.dir)) -- its runs of spaces stay: the command must name the directory
     local why, cure = KEPT_FOR[k.kind](k)
     return warn(("private checkout %s is kept: its PR is closed and %s"):format(d, why), {
       cure .. "; lookout removes the checkout on the next refresh",
-      ("or remove it yourself, with what it holds: `git worktree remove --force %s`"):format(d),
+      ("or remove it yourself, with what it holds: `git worktree remove --force %s`"):format(arg),
     })
   end, kept)
 end
@@ -323,6 +337,8 @@ local function repository_entries(repository)
         SEE_LOG,
       }),
     }
+  elseif repository.kind == "interrupted" then
+    return { warn("the wait for the repository choice was interrupted", { "run :checkhealth lookout again" }) }
   elseif repository.kind == "unreadable" then
     return {
       fail("lookout cannot read the repository this directory's session chose: " .. clean(repository.detail), {
@@ -459,11 +475,15 @@ local function ago(seconds)
   return ("%d h ago"):format(math.floor(s / 3600))
 end
 
----What a failed run is filed under: its error kind, else how it ended.
+---What a failed run is filed under: its error kind, that it was stopped at its timeout, or the operation whose
+---command exited non-zero.
 ---@param e lookout.LogEntry
 ---@return string
 local function failure_kind(e)
-  return e.error_kind or e.outcome
+  if e.error_kind then
+    return "error " .. e.error_kind
+  end
+  return e.outcome == "timed_out" and "timed out" or "exit of " .. e.op
 end
 
 ---@param e lookout.LogEntry
@@ -519,7 +539,6 @@ end
 
 -- Shell -----------------------------------------------------------------------------------------------
 
-local WAIT_STEP_MS = 10
 local SLACK_MS = 1000 -- past the adapters' own timeouts: their answer is resumed through vim.schedule
 local DEFAULT_HOST = "github.com"
 
@@ -566,15 +585,15 @@ local function repository_of(deps, dir, ms)
     return { kind = "no_session", dir = dir }
   end
   local repository
-  vim.wait(ms, function()
+  local ended = wait(ms, function()
     repository = settled(deps, session)
     return repository ~= nil
-  end, WAIT_STEP_MS)
-  return repository or { kind = "pending", waited_ms = ms }
+  end)
+  return repository or (ended == "interrupted" and { kind = "interrupted" } or { kind = "pending", waited_ms = ms })
 end
 
 ---Starts every read in `reads` and waits up to `ms` for all their answers; one that has not answered
----by then answers local_failed{op = "health"}.
+---by then, or when the user broke off the wait, answers local_failed{op = "health"}.
 ---@param reads table<string, fun(cb: lookout.Callback<any>)>
 ---@param ms integer
 ---@return table<string, lookout.Result>
@@ -585,16 +604,17 @@ local function answers(reads, ms)
       got[name] = r
     end)
   end
-  vim.wait(ms, function()
+  local ended = wait(ms, function()
     for name in pairs(reads) do
       if got[name] == nil then
         return false
       end
     end
     return true
-  end, WAIT_STEP_MS)
+  end)
+  local why = ended == "interrupted" and "had not answered when the wait was interrupted" or ("gave no answer within %d ms"):format(ms)
   for name in pairs(reads) do
-    got[name] = got[name] or result.err({ kind = "local_failed", op = "health", detail = ("%s gave no answer within %d ms"):format(name, ms) })
+    got[name] = got[name] or result.err({ kind = "local_failed", op = "health", detail = ("%s %s"):format(name, why) })
   end
   return got
 end
@@ -626,7 +646,7 @@ local function relay_state()
     for _, m in ipairs(vim.api.nvim_get_keymap(mode)) do
       local action = relay.action_of(m.desc)
       if action then
-        keys[#keys + 1] = { lhs = vim.fn.keytrans(m.lhs), action = action }
+        keys[#keys + 1] = { lhs = vim.fn.keytrans(m.lhsraw), action = action }
       end
     end
   end

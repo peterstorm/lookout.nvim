@@ -27,8 +27,8 @@
 -- Session keeps its latest read (a DiffRead: pending, then done with its answer) for the next presses,
 -- read again once it failed (a branch's base side, diffed against the working tree, is read at each
 -- press); the press waits for it on the event loop, at most the git and fetch
--- timeouts, since relay takes what it sends at once. A failed or late read is raised as its error line:
--- relay's key sends nothing then.
+-- timeouts, since relay takes what it sends at once. A failed or late read, or a wait broken off with Ctrl-C,
+-- is raised as its error line: relay's key sends nothing then.
 --
 -- Every rule these choices follow is pure and lives in the core: the relay side, the overlapping hunks
 -- and the root commit's diff in core/relay_item, the threads a float shows and the selected one in
@@ -46,6 +46,7 @@ local review_target = require("lookout.core.target")
 local threads = require("lookout.core.threads")
 local object_buf = require("lookout.shell.object_buf")
 local relay = require("lookout.shell.relay")
+local wait = require("lookout.shell.wait")
 
 local M = {}
 
@@ -216,11 +217,13 @@ function M.attach(deps)
     end
     local read = span_read(parts, target)
     local ms = timeouts.git_ms + timeouts.fetch_ms
-    vim.wait(ms, function()
+    local ended = wait(ms, function()
       return read.state().kind == "done"
-    end, 10)
+    end)
     local state = read.state()
-    if state.kind == "pending" then
+    if state.kind == "pending" and ended == "interrupted" then
+      error("lookout: the wait for the review's diff was interrupted: nothing was sent", 0)
+    elseif state.kind == "pending" then
       error(("lookout: the review's diff gave no answer within %d ms: nothing was sent"):format(ms), 0)
     elseif not state.answer.ok then
       error(result.describe(state.answer.error), 0)

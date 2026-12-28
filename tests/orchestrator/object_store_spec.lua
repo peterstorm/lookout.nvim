@@ -17,6 +17,13 @@ local READ_METHODS = { "show", "diff", "diff_files", "log", "merge_base", "rev_l
 ---How many arguments each read takes before its callback (lookout.ObjectReads).
 local ARITY = objects_support.ARITY
 
+---What origin answers a fetch of the object sha(n) it does not serve.
+---@param n integer
+---@return string
+local function not_served(n)
+  return "upload-pack: not our ref " .. sha(n)
+end
+
 ---A fake GitPort over an in-memory repository: local refs and objects, and the objects origin serves.
 ---Fetches are held until the test lands them (`land`, `drain`), or land at once with `auto`; every
 ---object read answers object_missing for the first full object id in its arguments that is not local.
@@ -458,7 +465,7 @@ describe("read_objects", function()
     objects:fetch_pr(7, { head = sha(1), base = sha(2) }, function() end) -- origin serves neither
     local got, cb = answers()
     objects:reads(need().pr(7)).show(sha(1), "a.lua", cb)
-    eq({ err({ kind = "object_missing", sha = sha(1), pr = 7 }) }, got)
+    eq({ err({ kind = "object_missing", sha = sha(1), pr = 7, cause = not_served(1) }) }, got)
     eq(1, git.read_count("show"))
     eq({}, backgrounds)
   end)
@@ -472,7 +479,7 @@ describe("read_objects", function()
     objects:reads(need().pr(7)).show(sha(1), "a.lua", cb)
     local cause = { kind = "fetch_failed", from = "remote", op = "fetch", detail = "fatal: unable to access 'https://github.com/o/r/': Could not resolve host" }
     git.land(err(cause))
-    local missing = { kind = "object_missing", sha = sha(1), pr = 7 }
+    local missing = { kind = "object_missing", sha = sha(1), pr = 7, cause = cause.detail }
     eq({ err(missing) }, got)
     eq({}, backgrounds)
     eq({ describe_error(cause), describe_error(missing) }, logged)
@@ -502,7 +509,7 @@ describe("read_objects", function()
     local git = fake_git({ auto = true })
     local got, cb = answers()
     store(git):reads(need().oids({ sha(5) }).value).show(sha(5), "a.lua", cb)
-    eq({ err({ kind = "object_missing", sha = sha(5) }) }, got)
+    eq({ err({ kind = "object_missing", sha = sha(5), cause = not_served(5) }) }, got)
   end)
 
   it("a timeout or other failure of the read is answered as is: no refetch, no notice", function()
@@ -552,8 +559,9 @@ describe("read_objects", function()
     git.land(ok(nil))
     local got, cb = answers()
     objects:reads(need().pr(7)).show(sha(1), "a.lua", cb)
-    git.land(err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "fatal: Unable to create '/repo/.git/packed-refs.lock': File exists." }))
-    eq({ err({ kind = "object_missing", sha = sha(1), pr = 7 }) }, got)
+    local locked = "fatal: Unable to create '/repo/.git/packed-refs.lock': File exists."
+    git.land(err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = locked }))
+    eq({ err({ kind = "object_missing", sha = sha(1), pr = 7, cause = locked }) }, got)
     eq(2, git.read_count("show"))
   end)
 end)
@@ -659,7 +667,7 @@ describe("the fetch queue", function()
       objects:reads(need().pr(7)).show(sha(1), "a.lua", cb)
     end
     git.drain() -- origin does not serve sha(1)
-    local missing = { kind = "object_missing", sha = sha(1), pr = 7 }
+    local missing = { kind = "object_missing", sha = sha(1), pr = 7, cause = not_served(1) }
     eq({ err(missing), err(missing) }, got)
     eq(2, #git.fetches)
   end)
@@ -702,7 +710,7 @@ describe("the fetch queue", function()
   it("such a read takes a failed fetch's answer too", function()
     local git, _, got = late_miss(err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "timed out" }))
     eq(1, #git.fetches, "one refetch for both reads")
-    local missing = err({ kind = "object_missing", sha = sha(1) })
+    local missing = err({ kind = "object_missing", sha = sha(1), cause = "timed out" })
     eq({ missing, missing }, got)
   end)
 
@@ -1288,8 +1296,9 @@ describe("a defect", function()
     local surfaced = surfaced_by(function()
       FLOWS.read.start(objects, cb)
     end)
-    local missing = { kind = "object_missing", sha = sha(1) }
-    eq({ err(missing) }, got)
+    local missing = got[1].error
+    truthy(missing.cause:find("fetch exploded", 1, true), "the refetch's defect is the cause: " .. missing.cause)
+    eq({ err({ kind = "object_missing", sha = sha(1), cause = missing.cause }) }, got)
     eq(1, git.read_count("show"), "a refetch that failed runs the read no more")
     surfaced_once(surfaced, "fetch exploded")
     eq(2, #logged, vim.inspect(logged))

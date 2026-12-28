@@ -996,3 +996,76 @@ describe("overlay: touching", function()
     end
   end)
 end)
+
+describe("overlay knowledge: what finding no PR means", function()
+  it("is read, with the index and no PR unread, once every PR's hunks answered", function()
+    local w = world()
+    w.overlay:buf_enter(1)
+    eq({ kind = "read", index = w.state, unread = {} }, w.overlay:knowledge(1))
+  end)
+
+  it("is not_read before the first index and while hunks load, on the first load and on a refresh", function()
+    local w = world({ state = { kind = "empty" } })
+    w.overlay:buf_enter(1)
+    eq({ kind = "not_read" }, w.overlay:knowledge(1), "no index yet")
+    w.hold = true
+    w.refresh(fresh({ PR1 }))
+    eq({ kind = "not_read" }, w.overlay:knowledge(1), "the first load")
+    w.release()
+    eq("read", w.overlay:knowledge(1).kind)
+    w.refresh(fresh({ PR1, PR2 }))
+    eq({ kind = "not_read" }, w.overlay:knowledge(1), "a PR new to the index is still loading")
+    eq({ 1 }, pr_numbers(w.overlay:touching(1)), "what is loaded still answers")
+    w.release()
+    eq("read", w.overlay:knowledge(1).kind)
+  end)
+
+  it("names each PR whose hunks could not be read, though marks of an earlier load stay for it, until it is read", function()
+    local w = world({ answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = FAILED }) })
+    w.overlay:buf_enter(1)
+    local unread = { { pr = 2, error = FAILED.error } }
+    eq({ kind = "read", index = w.state, unread = unread }, w.overlay:knowledge(1), "left out")
+    w.overlay:buf_changed(1)
+    eq(unread, w.overlay:knowledge(1).unread, "an edit reads nothing again")
+    w.answers = ANSWERS
+    w.refresh(fresh({ PR1, PR2, PR3 }))
+    eq({}, w.overlay:knowledge(1).unread)
+    w.answers = vim.tbl_extend("force", {}, ANSWERS, { [2] = FAILED })
+    w.refresh(fresh({ PR1, PR2, PR3 }))
+    eq(unread, w.overlay:knowledge(1).unread, "its earlier marks stay")
+  end)
+
+  it("is no_index while the index fails and off when the overlay is, each with why", function()
+    local why = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "network" }
+    local w = world({ state = { kind = "failing", tried_at = NOW, error = why } })
+    w.overlay:buf_enter(1)
+    eq({ kind = "no_index", error = why }, w.overlay:knowledge(1))
+    w.refresh({ kind = "off", reason = { kind = "gh_missing" } })
+    eq({ kind = "off", reason = { kind = "gh_missing" } }, w.overlay:knowledge(1))
+  end)
+
+  it("is no_file for a buffer that is no repository file, and not_read for one that became another file since its load", function()
+    local w = world({ path = false })
+    w.overlay:buf_enter(1)
+    eq({ kind = "no_file" }, w.overlay:knowledge(1))
+    local renamed = world()
+    renamed.overlay:buf_enter(1)
+    renamed.buffers[1].path = "src/other.lua"
+    eq({ kind = "not_read" }, renamed.overlay:knowledge(1), "the loaded hunks are another file's")
+  end)
+
+  it("a load that ends in a defect leaves nothing loading for good", function()
+    local w = world()
+    w.overlay:buf_enter(1)
+    local surfaced = {}
+    local async = require("lookout.async")
+    require("support.patch").with_patched(require("support.patch").field(async, "surface", function(msg)
+      surfaced[#surfaced + 1] = msg
+    end), function()
+      w.answers = { [1] = ok({}) } -- hunks without a diff: a port's defect
+      w.refresh(fresh({ PR1 }))
+    end)
+    eq(1, #surfaced, vim.inspect(surfaced))
+    eq("read", w.overlay:knowledge(1).kind, "what the load before it knew")
+  end)
+end)

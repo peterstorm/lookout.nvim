@@ -50,7 +50,7 @@
 -- directory. The repository's other worktrees have Checkouts over the same directories, and take turns with this
 -- one (`ports.turns`). Each is an effect flow: no tab owns it and it draws nothing. create's staleness is that of
 -- Review's view flow awaiting it (tests/matrix/stale_work_spec.lua); no flow awaits cleanup_closed or
--- release. A defect in one is answered as local_failed{op = "checkouts.<op>"} and surfaces
+-- release. A defect in one is logged with its traceback, answered as local_failed{op = "checkouts.<op>"} and surfaces
 -- (async.answering), a raise in its caller's callback surfaces, and the next operation runs either way.
 
 local async = require("lookout.async")
@@ -167,7 +167,9 @@ function M.new(session, ports)
       local answer, on_error = async.answering(function(r)
         done() -- before `cb`: a raise there must not stop the queue
         cb(r)
-      end, "checkouts." .. op)
+      end, "checkouts." .. op, function(line)
+        ports.log(line) -- wrapped: the LogPort is a callable table, and answering takes a function
+      end)
       async.effect(function()
         answer(body())
       end, on_error)

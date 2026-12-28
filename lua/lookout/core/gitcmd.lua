@@ -1,7 +1,7 @@
 -- core/gitcmd: the closed set of git commands lookout runs (AD-8 "Arguments", FR-070, NFR-011). Pure.
 --
 -- Every op parses its arguments into typed values (core/path) and answers
--- Result<lookout.GitCmd { argv, kind, writes }>:
+-- Result<lookout.GitCmd { argv, kind, writes, answers }>:
 --   argv    the arguments after `git`. Each starts with the global options --literal-pathspecs (a path
 --           is never pathspec magic) and --no-optional-locks. `--` stands, per op:
 --             before the paths: diff, blame_line, check_attr
@@ -17,6 +17,8 @@
 --   kind    "fetch" for fetch (shell/git.lua arms it with fetch_ms), "local" for every other op (git_ms).
 --   writes  what the command writes: refs only under refs/lookout/, worktrees only under
 --           <common>/lookout/worktrees/<name>. Every other op writes nothing.
+--   answers the exits that are git's answer: 0, and also 1 for the questions whose "no" git tells by its
+--           exit (is_ancestor, rev_parse, facts' head and remotes). Any other exit is a failure.
 -- fetch forces ("+<oid>:<ref>") only refs/lookout/pr/* and refs/lookout/base/*, which a force-push
 -- moves; every other ref is "<oid>:<ref>", and refs/lookout/commit/<oid> must be named by its oid (FR-071).
 -- An argument that does not parse (a ref outside refs/lookout/, a directory outside the private
@@ -45,6 +47,7 @@ local M = {}
 ---@field argv string[]        the arguments after `git`
 ---@field kind lookout.GitCmdKind
 ---@field writes string[]      refs under refs/lookout/ and worktree directories the command writes
+---@field answers integer[]     the exits that are an answer: 0, and for a question whose "no" git tells by its exit also 1
 
 ---@alias lookout.GitFactsPart "paths" | "head" | "remotes" | "remote_heads"
 
@@ -90,6 +93,9 @@ local FACTS = {
   remotes = { "config", "--null", "--get-regexp", "^remote\\..*\\.url$" },
   remote_heads = { "for-each-ref", "--format=%(refname)%00%(symref)", "refs/remotes/*/HEAD" },
 }
+---The parts git answers "none" to with exit 1: a detached HEAD names no branch, a repository may have no remote.
+---@type table<lookout.GitFactsPart, true>
+local FACTS_ASKED = { head = true, remotes = true }
 local FACT_PARTS = { "paths", "head", "remotes", "remote_heads" }
 
 -- Argument parsers: any value in, Result out ----------------------------------------------------------
@@ -326,8 +332,9 @@ end
 ---@param op lookout.GitOp
 ---@param args gitcmd.Arg[]   { name, parser, value }
 ---@param build fun(v: any[]): string[], string[]?, lookout.GitCmdKind?   argv after GLOBAL, writes, kind
+---@param asks boolean?   the command asks a question whose "no" is exit 1 (GitCmd.answers)
 ---@return lookout.Result<lookout.GitCmd>
-local function command(op, args, build)
+local function command(op, args, build, asks)
   local values = {}
   for i, a in ipairs(args) do
     local r = a[2](a[3])
@@ -337,7 +344,12 @@ local function command(op, args, build)
     values[i] = r.value
   end
   local rest, writes, kind = build(values)
-  return result.ok({ argv = vim.list_extend(vim.list_slice(GLOBAL), rest), kind = kind or "local", writes = writes or {} })
+  return result.ok({
+    argv = vim.list_extend(vim.list_slice(GLOBAL), rest),
+    kind = kind or "local",
+    writes = writes or {},
+    answers = asks and { 0, 1 } or { 0 },
+  })
 end
 
 ---Flattens its arguments into one list, skipping nils: a string is one element, a table its elements.
@@ -360,7 +372,7 @@ end
 function M.facts(part)
   return command("facts", { { "part", facts_part, part } }, function(v)
     return vim.list_slice(FACTS[v[1]])
-  end)
+  end, FACTS_ASKED[part])
 end
 
 ---@param remote_or_url string
@@ -476,7 +488,7 @@ end
 function M.is_ancestor(a, b)
   return command("is_ancestor", { { "a", path.sha, a }, { "b", path.sha, b } }, function(v)
     return { "merge-base", "--is-ancestor", v[1], v[2] }
-  end)
+  end, true)
 end
 
 ---The commits of `range` (`<sha>` or `<sha>..<sha>`), newest first: per commit six NUL-terminated
@@ -586,7 +598,7 @@ end
 function M.rev_parse(rev)
   return command("rev_parse", { { "rev", rev_text, rev } }, function(v)
     return { "rev-parse", "--verify", "--quiet", "--end-of-options", v[1] .. "^{commit}" }
-  end)
+  end, true)
 end
 
 ---Every ref under `prefix` (refs/lookout/ or below), one "<oid> <ref>" per line.

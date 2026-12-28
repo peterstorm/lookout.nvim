@@ -196,10 +196,10 @@ local function fake_session(state, pins, common)
 end
 
 ---Checkouts over the fakes, and the background notices it made. It never notifies directly.
----`turns`: the lane another worktree's Checkouts share with it (default: its own). `unsaved[dir]`: a file under it has
+---What it logged is the third answer. `turns`: the lane another worktree's Checkouts share with it (default: its own). `unsaved[dir]`: a file under it has
 ---unsaved edits in Neovim.
 local function checkouts_over(git, session, turns, unsaved)
-  local notices = {}
+  local notices, logged = {}, {}
   local c = require(MODULE).new(session, {
     git = git,
     turns = turns or require("lookout.async").lane(),
@@ -209,12 +209,15 @@ local function checkouts_over(git, session, turns, unsaved)
     background = function(e)
       notices[#notices + 1] = e
     end,
+    log = function(line)
+      logged[#logged + 1] = line
+    end,
     unsaved_under = function(dir)
       return unsaved ~= nil and unsaved[dir] == true
     end,
     config = {},
   })
-  return c, notices
+  return c, notices, logged
 end
 
 ---The calls of `op` the fake git saw, in order.
@@ -882,7 +885,8 @@ describe("checkouts serialize their work", function()
     if op ~= "create" then
       git.trees[dir_of(142)] = { head = HEAD, clean = true }
     end
-    return git, (checkouts_over(git, fake_session(fresh({}), {})))
+    local checkouts, _, logged = checkouts_over(git, fake_session(fresh({}), {}))
+    return git, checkouts, logged
   end
 
   ---Gives every held answer, in order, and those the operations it resumes wait for.
@@ -892,11 +896,11 @@ describe("checkouts serialize their work", function()
     end
   end
 
-  it("a raise in any port answers local_failed{checkouts.<op>} once, surfaces once, and the queued operation still runs", function()
+  it("a raise in any port answers local_failed{checkouts.<op>} once, is logged with its traceback, surfaces once, and the queued operation still runs", function()
     for op, operation in pairs(OPERATIONS) do
       for _, port in ipairs(operation.ports) do
         local what = op .. " / " .. port
-        local git, checkouts = held_world(op)
+        local git, checkouts, logged = held_world(op)
         local working = git[port]
         git[port] = function()
           git[port] = working
@@ -910,6 +914,7 @@ describe("checkouts serialize their work", function()
           land(git)
         end), port .. " exploded", what)
         answered_defect(got, "checkouts." .. op, port .. " exploded", what)
+        surfaced_once(logged, port .. " exploded", what .. ", in the log")
         eq({ ok({ root = dir_of(7) }) }, queued, what .. ": the queued create")
       end
     end
@@ -928,6 +933,7 @@ describe("checkouts serialize their work", function()
           git.fail.worktree_list = nil
           error("background exploded")
         end,
+        log = function() end,
         config = {},
       })
       local got, collect = answers.collect()

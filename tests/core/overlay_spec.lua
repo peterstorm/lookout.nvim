@@ -497,3 +497,73 @@ describe("overlay status (FR-012)", function()
     end
   end)
 end)
+
+describe("overlay nothing_found: a look that found no PR", function()
+  local FETCH = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "timeout" }
+  local MISSING = { kind = "local_failed", op = "diff", detail = "git exited 128" }
+  local AT = 1000
+
+  local function index(shown, total)
+    return { prs = {}, shown = shown, total_open = total }
+  end
+  local function fresh(shown, total)
+    return { kind = "fresh", index = index(shown or 3, total or shown or 3), at = AT, tried_at = AT }
+  end
+  local function stale(shown, total)
+    return { kind = "stale", index = index(shown or 3, total or shown or 3), at = AT, tried_at = AT + 500, error = FETCH }
+  end
+  local function read(state, unread)
+    return { kind = "read", index = state, unread = unread or {} }
+  end
+  local function said(known, now)
+    return require("lookout.core.overlay").nothing_found("line 45", known, now or AT)
+  end
+
+  it("says no open PR changes it once every open PR was read", function()
+    eq("lookout: no open PR changes line 45", said(read(fresh())))
+  end)
+
+  it("says it is not known, and why, when the open PRs or a PR's changes could not be read", function()
+    eq("lookout: whether an open PR changes line 45 is not known: fetching open_prs from GitHub failed: timeout", said({ kind = "no_index", error = FETCH }))
+    eq(
+      "lookout: whether an open PR changes line 45 is not known: the changes of #142 in this file could not be read: local operation diff failed: git exited 128",
+      said(read(fresh(), { { pr = 142, error = MISSING } }))
+    )
+    truthy(said(read(fresh(), { { pr = 142, error = MISSING }, { pr = 150, error = FETCH } })):find("the changes of #142 and #150 in", 1, true))
+    truthy(
+      said(read(fresh(), { { pr = 142, error = MISSING }, { pr = 150, error = FETCH }, { pr = 7, error = FETCH } })):find("#142, #150 and #7", 1, true)
+    )
+  end)
+
+  it("says it is not known yet while the open PRs are still to be read", function()
+    eq("lookout: whether an open PR changes line 45 is not known yet: the open PRs' changes here are still to be read", said({ kind = "not_read" }))
+  end)
+
+  it("names the age of a stale index and the PRs max_prs hides", function()
+    eq(
+      "lookout: no open PR changes line 45, as of 9 min ago: fetching open_prs from GitHub failed: timeout",
+      said(read(stale()), AT + 9 * 60 + 59)
+    )
+    eq("lookout: no open PR changes line 45 (showing 200 of 240 open PRs)", said(read(fresh(200, 240))))
+    eq(
+      "lookout: no open PR changes line 45 (showing 200 of 240 open PRs), as of 0 min ago: fetching open_prs from GitHub failed: timeout",
+      said(read(stale(200, 240)))
+    )
+  end)
+
+  it("says the overlay is off and why, and that a buffer is no file of the repository", function()
+    eq("lookout: the overlay is off here: the GitHub CLI (gh) was not found on PATH", said({ kind = "off", reason = { kind = "gh_missing" } }))
+    eq("lookout: no open PR changes this buffer: it is no file of this repository", said({ kind = "no_file" }))
+  end)
+
+  it("invariant: claims `no open PR` without a reservation only from a fresh, whole index with every PR read", function()
+    for _, state in ipairs({ fresh(), stale(), fresh(2, 3), stale(2, 3) }) do
+      for _, unread in ipairs({ {}, { { pr = 1, error = MISSING } } }) do
+        local line = said(read(state, unread))
+        local whole = state.kind == "fresh" and state.index.shown == state.index.total_open and #unread == 0
+        eq(whole, line == "lookout: no open PR changes line 45", line)
+        eq(#unread == 0, line:find("no open PR changes", 1, true) ~= nil, line)
+      end
+    end
+  end)
+end)

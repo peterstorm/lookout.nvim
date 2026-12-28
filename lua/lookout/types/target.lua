@@ -352,7 +352,7 @@
 
 ---core/target.lua (pure)
 ---@class lookout.TargetCoreModule
----@field parse fun(args: string, repo: lookout.GitHubRepo): lookout.ReviewCommand                 -- "#N" or 1 to 6 digits -> pr; a PR URL of `repo` -> pr; 7+ hex -> commit
+---@field parse fun(args: string, repo: lookout.GitHubRepo?): lookout.ReviewCommand                -- "#N" or 1 to 6 digits -> pr; a PR URL of `repo` (nil, none chosen: of any repository) -> pr; 7+ hex -> commit
 ---@field choose_default fun(head: lookout.HeadState, default_branch: string, open_prs: lookout.PrSummary[]): lookout.DefaultTarget
 ---@field of_detail fun(d: lookout.PrDetail, mode: lookout.PrMode?): lookout.PrTarget             -- the variant follows d.state; mode is used for an open PR only (nil: snapshot)
 ---@field side_commits fun(t: lookout.ReviewTarget): lookout.TargetSides

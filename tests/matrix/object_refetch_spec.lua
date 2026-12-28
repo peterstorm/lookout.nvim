@@ -218,7 +218,7 @@ local KINDS = {
       reads.show(sha(1), "a.lua", cb)
     end,
     answer = { "a.lua at " .. sha(1) },
-    missing = { kind = "object_missing", sha = sha(1), pr = 7 },
+    missing = { kind = "object_missing", sha = sha(1), pr = 7, cause = "upload-pack: not our ref " .. sha(1) },
   },
   {
     kind = "oids",
@@ -231,7 +231,7 @@ local KINDS = {
       reads.merge_base(sha(5), sha(6), cb)
     end,
     answer = sha(5),
-    missing = { kind = "object_missing", sha = sha(5) },
+    missing = { kind = "object_missing", sha = sha(5), cause = "upload-pack: not our ref " .. sha(5) },
   },
   {
     kind = "pr_oids",
@@ -249,7 +249,7 @@ local KINDS = {
       reads.merge_base(sha(1), sha(3), cb)
     end,
     answer = sha(1),
-    missing = { kind = "object_missing", sha = sha(3), pr = 7 },
+    missing = { kind = "object_missing", sha = sha(3), pr = 7, cause = "upload-pack: not our ref " .. sha(3) },
   },
 }
 
@@ -435,7 +435,7 @@ describe("row: orchestrator/hunk_cache.lua hunks", function()
     local w = hunks_world()
     lose_head(w, true)
     local got, fetches = hunks_of(w)
-    eq(err({ kind = "object_missing", sha = w.head, pr = 1 }), got)
+    eq(err({ kind = "object_missing", sha = w.head, pr = 1 }), results.missing_uncaused(got))
     eq(1, #fetches, "one refetch")
     eq({}, world.notifications())
   end)
@@ -477,7 +477,7 @@ describe("row: orchestrator/reviewed.lua read", function()
     local reviewed = reviewed_over(w)
     lose_head(w, true)
     local got, fetches = reviewed_read(w, reviewed)
-    eq(err({ kind = "object_missing", sha = w.head, pr = 1 }), got)
+    eq(err({ kind = "object_missing", sha = w.head, pr = 1 }), results.missing_uncaused(got))
     eq(1, #fetches, "one refetch: rev_list_count and is_ancestor share it")
     eq({}, world.notifications())
   end)
@@ -584,7 +584,7 @@ end
 local function misses_logged()
   local _, ports = require("lookout").health_deps().session_for(vim.uv.cwd())
   return #vim.tbl_filter(function(note)
-    return note.line:find("^lookout: git object %x+.* is missing and could not be fetched$") ~= nil
+    return note.line:find("^lookout: git object %x+.* is missing and could not be fetched: ") ~= nil
   end, ports.log.notes())
 end
 
@@ -611,10 +611,10 @@ local function head_missing(w)
   return { kind = "object_missing", sha = w:pr().head, pr = rw.PR }
 end
 
----The messages shown so far are one line per given error, in order.
+---The messages shown so far are one line per given error, in order, each quoting why its refetch failed.
 ---@param ... lookout.Error
 local function said(...)
-  eq(vim.tbl_map(require("lookout.core.result").describe, { ... }), driver.messages())
+  eq(vim.tbl_map(require("lookout.core.result").describe, { ... }), vim.tbl_map(results.uncaused, driver.messages()))
 end
 
 for _, s in ipairs({ { state = "OPEN", what = "an open PR" }, { state = "MERGED", what = "a merged PR" }, { state = "CLOSED", what = "a closed PR" } }) do
@@ -996,7 +996,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     end, REVIEW_WAIT_MS, "the outdated line")
     settled()
     read_once(old)
-    eq({ outdated_line(old) }, driver.messages())
+    eq({ outdated_line(old) }, vim.tbl_map(results.uncaused, driver.messages()))
     eq("  src/auth.lua:40  follow me", section("Outdated")[2], "the draft is outdated: " .. vim.inspect(section("Outdated")))
 
     -- R on the same head forgets the unreadable item drift, so it is read again.
@@ -1006,7 +1006,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     end, REVIEW_WAIT_MS, "the refetch of the old head")
     settled()
     read_once(old)
-    eq({ outdated_line(old), outdated_line(old) }, driver.messages(), "the outdated line again")
+    eq({ outdated_line(old), outdated_line(old) }, vim.tbl_map(results.uncaused, driver.messages()), "the outdated line again")
   end)
 end)
 
@@ -1309,7 +1309,7 @@ for _, row in ipairs(DIRECT) do
       local w = hunks_world()
       lose_head(w, true)
       local got, fetches = direct_read(row, w)
-      eq(err({ kind = "object_missing", sha = w.head, pr = row.pr }), got)
+      eq(err({ kind = "object_missing", sha = w.head, pr = row.pr }), results.missing_uncaused(got))
       eq(1, #fetches, "one refetch")
       eq({}, world.notifications())
     end)

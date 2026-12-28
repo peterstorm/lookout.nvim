@@ -78,6 +78,7 @@
 ---@field kind "object_missing"
 ---@field sha string     the missing commit or blob, full hex
 ---@field pr integer?    the PR whose object it is, when one is known
+---@field cause string?  why the refetch failed; nil when it brought everything but this object, or nothing says where to fetch it from
 
 ---One thread's reason for GitHub refusing a review submission (all or nothing on GitHub).
 ---@class lookout.err.ThreadRejection

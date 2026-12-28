@@ -30,6 +30,8 @@
 --   labels_changed redraws every loaded buffer's overlay, asking nothing (FR-005). Whether labels
 --               show is ports.labels(), read at every draw: the one labels state is the wiring's, shared
 --               by every Overlay, and this module keeps no copy of it (CT-2 rev 8).
+--   knowledge   what is known of the PRs touching a buffer (lookout.OverlayKnowledge): what an empty prs_at or
+--               touching means. A PR counts as unread while its last read failed, though its earlier marks stay.
 --   status, prs_at, peek, touching read the loaded model: the statusline text (FR-012), the PRs marking
 --               a line, the peek float's model (AS-012, AS-013) and the picker's entries, each with its
 --               preview precomputed (AD-11).
@@ -83,6 +85,7 @@ local HEADER = "@@ -%d,%d +%d,%d @@"
 ---@field lines string[]
 ---@field touches { pr: lookout.PrSummary, hunks: lookout.overlay_orch.Placed[] }[]  sources, placed
 ---@field overlay lookout.Overlay
+---@field unread lookout.UnreadPr[]  the PRs whose hunks in the file could not be read, in index order
 
 ---The PR whose branch is checked out (FR-006): the one `:Review` opens by default.
 ---@param facts lookout.RepoFacts
@@ -190,6 +193,20 @@ local function failures(cands, answers, kept)
   return out
 end
 
+---The PRs whose hunks could not be read, whether or not marks of an earlier load stand in for them.
+---@param cands lookout.overlay_orch.Candidate[]
+---@param answers lookout.Result<lookout.PrHunks>[]  in the order of `cands`
+---@return lookout.UnreadPr[]
+local function unread(cands, answers)
+  local out = {}
+  for i, c in ipairs(cands) do
+    if not answers[i].ok then
+      out[#out + 1] = { pr = c.pr.number, error = answers[i].error }
+    end
+  end
+  return out
+end
+
 ---Each source's hunks placed in `lines`: one drift per distinct base (PRs sharing a merge base share
 ---its lines), merge base to buffer.
 ---@param srcs lookout.overlay_orch.Source[]
@@ -212,10 +229,18 @@ end
 ---@param path lookout.RepoPath
 ---@param srcs lookout.overlay_orch.Source[]
 ---@param lines string[]  at least one line, as in every buffer
+---@param failed lookout.UnreadPr[]
 ---@return lookout.overlay_orch.Loaded
-local function load_onto(path, srcs, lines)
+local function load_onto(path, srcs, lines, failed)
   local touches = place(srcs, lines)
-  return { path = path, sources = srcs, lines = lines, touches = touches, overlay = overlay_core.build(touches, NO_LOGIN, #lines) }
+  return {
+    path = path,
+    sources = srcs,
+    lines = lines,
+    touches = touches,
+    overlay = overlay_core.build(touches, NO_LOGIN, #lines),
+    unread = failed,
+  }
 end
 
 ---The touches marking `line`, in mark order.
@@ -359,6 +384,7 @@ function M.new(session, hunks, ports)
   local gens = async.Generations.new()
   local entered = {} ---@type table<integer, true>
   local loaded = {} ---@type table<integer, lookout.overlay_orch.Loaded>
+  local loading = {} ---@type table<integer, true>  a load whose hunks are still to come, over `loaded`'s or none
 
   ---@param bufnr integer
   ---@param l lookout.overlay_orch.Loaded
@@ -380,6 +406,7 @@ function M.new(session, hunks, ports)
   ---@param bufnr integer
   local function load(bufnr)
     local token = gens:bump(bufnr)
+    loading[bufnr] = nil -- the load it ends, if any
     local state = session:index_state()
     if state.kind == "off" then
       loaded[bufnr] = nil
@@ -393,12 +420,14 @@ function M.new(session, hunks, ports)
     end
     local path, prs = snap.path, state.index.prs
     local cands = candidates(prs, checked_out(session:facts(), prs), path, config.include_drafts)
+    loading[bufnr] = true
     async.view(token, function()
       local answers = async.all(vim.tbl_map(function(c)
         return function(cb)
           hunks:hunks(c.pr, asked_path(c), cb)
         end
       end, cands))
+      loading[bufnr] = nil
       local current = snapshot(bufnr)
       if current and current.path == path then
         local kept = kept_sources(loaded[bufnr], path)
@@ -408,11 +437,14 @@ function M.new(session, hunks, ports)
             background(failure.notice)
           end
         end
-        draw(bufnr, load_onto(path, sources(cands, answers, kept), current.lines))
+        draw(bufnr, load_onto(path, sources(cands, answers, kept), current.lines, unread(cands, answers)))
       else
         load(bufnr) -- it became another file, or none, while its hunks loaded
       end
-    end, async.surface)
+    end, function(msg)
+      loading[bufnr] = nil
+      async.surface(msg)
+    end)
   end
 
   session:on_refreshed(function()
@@ -435,7 +467,7 @@ function M.new(session, hunks, ports)
     end
     local snap = snapshot(bufnr)
     if snap and snap.path == l.path then
-      draw(bufnr, load_onto(l.path, l.sources, snap.lines))
+      draw(bufnr, load_onto(l.path, l.sources, snap.lines, l.unread))
     else
       forget(bufnr)
     end
@@ -443,7 +475,7 @@ function M.new(session, hunks, ports)
 
   function overlay:buf_leave(bufnr)
     gens:drop(bufnr)
-    entered[bufnr], loaded[bufnr] = nil, nil
+    entered[bufnr], loaded[bufnr], loading[bufnr] = nil, nil, nil
   end
 
   function overlay:labels_changed()
@@ -455,6 +487,24 @@ function M.new(session, hunks, ports)
   function overlay:status(bufnr)
     local l = loaded[bufnr]
     return overlay_core.status(session:index_state(), l and #l.sources or 0, now())
+  end
+
+  function overlay:knowledge(bufnr)
+    local state = session:index_state()
+    if state.kind == "off" then
+      return { kind = "off", reason = state.reason }
+    elseif state.kind == "failing" then
+      return { kind = "no_index", error = state.error }
+    elseif state.kind == "empty" then
+      return { kind = "not_read" }
+    end
+    local snap, l = snapshot(bufnr), loaded[bufnr]
+    if not (snap and snap.path) then
+      return { kind = "no_file" }
+    elseif loading[bufnr] or not (l and l.path == snap.path) then
+      return { kind = "not_read" }
+    end
+    return { kind = "read", index = state, unread = l.unread }
   end
 
   function overlay:prs_at(bufnr, line)
