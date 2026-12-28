@@ -78,6 +78,7 @@
 local driver = require("support.driver")
 local fixtures = require("matrix.support.fixtures")
 local scan = require("support.source_scan")
+local open = require("acceptance.support.overlay_world").open
 
 local ROOT = scan.ROOT
 
@@ -392,12 +393,6 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
     return fixtures.answer_of(start, what, 4 * world.WAIT_MS)
   end
 
-  ---Opens a repository file in the current window, running no autocmd: lookout's are not set up here.
-  local function open(r, path)
-    vim.cmd("noautocmd edit " .. vim.fn.fnameescape(r:path(path)))
-    return vim.api.nvim_get_current_buf()
-  end
-
   ---A copy of the CT-2 overlay world whose index lists #142 (src/auth.lua lines 40-41) and #210
   ---(src/third.lua line 3): the Session built as setup builds it and refreshed once (heads synced), and
   ---an Overlay over it, the real HunkCache and the real overlay_view behind a recorder of every draw
@@ -638,7 +633,7 @@ end
 local function start(make)
   local w = (make or review_world)()
   local view = record_view()
-  rw.after_this_testcase(fake_git.env({ PATH = GH_DIR .. ":" .. vim.env.PATH })())
+  require("support.cleanup").after_this_testcase(fake_git.env({ PATH = GH_DIR .. ":" .. vim.env.PATH })())
   require("lookout").setup(w:setup_opts())
   return w, view
 end

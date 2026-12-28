@@ -24,6 +24,8 @@ local rd = require("acceptance.support.review_driver")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local case = require("wiring.support.cases").case
+local private_worktree = rw.private_worktree
+local files_header = rw.files_header
 
 local WAIT = world.WAIT_MS
 local AUTH = "src/auth.lua"
@@ -68,22 +70,6 @@ local function open_review(...)
 end
 
 local open_file = rd.open_file
-
-local function files_header()
-  local lines = rw.panel_lines()
-  local row = rw.section(lines, "Files")
-  return row and lines[row]
-end
-
-local function private_worktree(w)
-  local root = w.git_dir .. "/lookout/worktrees/"
-  for _, wt in ipairs(rw.worktrees(w.repo)) do
-    if vim.startswith(wt.path, root) then
-      return wt
-    end
-  end
-  return nil
-end
 
 ---Serves #142 closed from now on. No refresh is running then: the case's own would join it (session.lua) and be
 ---answered #142 open.
@@ -602,7 +588,7 @@ describe("review wiring: R on a pushed head whose files cannot be read", functio
           ('exec "%s" "$@"'):format(git),
         }, shim .. "/git")
         vim.uv.fs_chmod(shim .. "/git", 493) -- 0755
-        rw.after_this_testcase(require("support.fake_git").env({ PATH = shim .. ":" .. vim.env.PATH })())
+        require("support.cleanup").after_this_testcase(require("support.fake_git").env({ PATH = shim .. ":" .. vim.env.PATH })())
       end,
     })
     open_review("142")

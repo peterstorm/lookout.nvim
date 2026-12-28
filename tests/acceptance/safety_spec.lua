@@ -88,63 +88,19 @@ local QUIET_MS = 500 -- a quiet error has no outcome to wait for: the time it ge
 -- Per-testcase cleanup ----------------------------------------------------------------------------------
 
 local START_DIR = vim.fn.getcwd()
-local cleanups = {} ---@type fun()[]
+local cleanup = require("support.cleanup")
+local on_cleanup, set_env = cleanup.after_this_testcase, cleanup.set_env
 
----Runs `fn` after this testcase, whatever its outcome (after the world's reset and the SC-002 check).
-local function on_cleanup(fn)
-  cleanups[#cleanups + 1] = fn
-end
-
-if _G.after_each_check then
-  _G.after_each_check(function()
-    local fns = cleanups
-    cleanups = {}
-    -- Every cleanup runs, a failing one included, so one bad restore cannot leak the others' state
-    -- into the next testcase; then every failure is raised, failing this testcase by name.
-    local errors = {}
-    for i = #fns, 1, -1 do
-      local ok, e = pcall(fns[i])
-      if not ok then
-        errors[#errors + 1] = tostring(e)
-      end
-    end
-    local ok, e = pcall(vim.api.nvim_set_current_dir, START_DIR)
-    if not ok then
-      errors[#errors + 1] = ("restoring the working directory %s: %s"):format(START_DIR, tostring(e))
-    end
-    if #errors > 0 then
-      error(("%d testcase cleanup(s) failed:\n%s"):format(#errors, table.concat(errors, "\n")), 0)
-    end
-  end)
-end
-
----Sets an environment variable for this testcase only.
-local function set_env(name, value)
-  local old = vim.env[name]
-  vim.env[name] = value
-  on_cleanup(function()
-    vim.env[name] = old
-  end)
-end
+after_each_check(function()
+  vim.api.nvim_set_current_dir(START_DIR)
+end)
 
 -- Loading lookout ---------------------------------------------------------------------------------------
-
----Requires a production module; one that does not exist yet fails the testcase as not implemented.
-local function load_module(name)
-  local ok, mod = pcall(require, name)
-  if ok then
-    return mod
-  end
-  if tostring(mod):find(("module '%s' not found"):format(name), 1, true) then
-    error(("not implemented: %s"):format(name), 0)
-  end
-  error(mod, 0)
-end
 
 ---The production entry point: real ports and wiring, no overrides (AD-15).
 ---@param opts table?
 local function setup(opts)
-  load_module("lookout").setup(opts or {})
+  require("lookout").setup(opts or {})
 end
 
 -- The world ---------------------------------------------------------------------------------------------
@@ -690,7 +646,7 @@ end
 
 ---The line for an error whose every field the scenario fixes: result.describe(e), exactly once.
 local function expect_exact_line(e, what)
-  local line = load_module("lookout.core.result").describe(e)
+  local line = require("lookout.core.result").describe(e)
   wait_for(("the line %q (%s)"):format(line, what), function()
     return vim.tbl_contains(messages(), line)
   end, nil, messages)
@@ -971,7 +927,7 @@ describe("CT-10 the closed set", function()
     eq(13, vim.tbl_count(half_of), "FR-071's kinds")
     eq({ "lookout.LoudError", "lookout.QuietError" }, sorted(aliases["lookout.Error"].types), "lookout.Error is the two halves")
     eq({ "lookout.LoudKind", "lookout.QuietKind" }, sorted(aliases["lookout.ErrorKind"].types), "lookout.ErrorKind is the two halves' kinds")
-    local split = load_module("lookout.core.result").split
+    local split = require("lookout.core.result").split
     local covered = {}
     for _, template in ipairs(KINDS) do
       truthy(half_of[template.kind], ("this file's kind %q is declared in types/errors.lua"):format(template.kind))
@@ -1072,7 +1028,7 @@ describe("CT-10 loud error kinds, one line each", function()
     local line = expect_exact_line({ kind = "rate_limited", reset_at = reset }, "the first :Review refresh")
     local queries = gh.count(OPS.index)
     truthy(queries >= 1, "the first :Review refresh queried the index")
-    local describe = load_module("lookout.core.result").describe
+    local describe = require("lookout.core.result").describe
     truthy(describe({ kind = "rate_limited", reset_at = reset + 3600 }) ~= line, "the rate_limited line names the reset time")
     review("refresh")
     wait_for("the second :Review refresh's rate_limited line", function()

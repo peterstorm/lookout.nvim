@@ -179,11 +179,9 @@ local function fresh_notices()
   vim.notify = function(msg)
     shown[#shown + 1] = msg
   end
-  local unregister
-  unregister = after_each_check(function()
+  require("support.cleanup").after_this_testcase(function()
     vim.notify = real
     package.loaded[NOTIFY] = nil
-    unregister()
   end)
   return notify, shown
 end
@@ -886,23 +884,6 @@ end)
 describe("row: orchestrator/placements.lua (the item drift of a draft written at a head since force-pushed away)", function()
   local cw = require("acceptance.support.comments_world")
 
-  ---The panel's section `name`: its header and its indented lines.
-  local function section(name)
-    local lines = rw.panel_lines()
-    local first = rw.section(lines, name)
-    if first == nil then
-      return {}
-    end
-    local block = { lines[first] }
-    for i = first + 1, #lines do
-      if not vim.startswith(lines[i], "  ") then
-        break
-      end
-      block[#block + 1] = lines[i]
-    end
-    return block
-  end
-
   ---The fetches the shim logged naming `sha`.
   local function fetches_of(sha)
     return vim.tbl_filter(function(c)
@@ -980,8 +961,8 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     local stored = scan.read(cw.review_file(w))
     reload()
     await(function()
-      return vim.deep_equal({ "Pending  1 draft", "  src/auth.lua:41 ↷  follow me" }, section("Pending"))
-    end, REVIEW_WAIT_MS, "the draft on its moved line: " .. vim.inspect(section("Pending")))
+      return vim.deep_equal({ "Pending  1 draft", "  src/auth.lua:41 ↷  follow me" }, rw.panel_block("Pending"))
+    end, REVIEW_WAIT_MS, "the draft on its moved line: " .. vim.inspect(rw.panel_block("Pending")))
     settled()
     eq(1, #fetches_of(old), "git fetches of the old head")
     eq({}, driver.messages())
@@ -997,7 +978,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     settled()
     read_once(old)
     eq({ outdated_line(old) }, vim.tbl_map(results.uncaused, driver.messages()))
-    eq("  src/auth.lua:40  follow me", section("Outdated")[2], "the draft is outdated: " .. vim.inspect(section("Outdated")))
+    eq("  src/auth.lua:40  follow me", rw.panel_block("Outdated")[2], "the draft is outdated: " .. vim.inspect(rw.panel_block("Outdated")))
 
     -- R on the same head forgets the unreadable item drift, so it is read again.
     reload()

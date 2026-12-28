@@ -18,6 +18,8 @@ local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local peer = require("acceptance.support.peer")
 local rd = require("acceptance.support.review_driver")
+local nb = require("acceptance.support.nonblocking")
+local tick_monitor, timed = nb.tick_monitor, nb.timed
 
 local WAIT = world.WAIT_MS
 local AUTH = "src/auth.lua"
@@ -42,33 +44,6 @@ local composer, type_text, write, close_composer = rd.composer, rd.type_text, rd
 ---`:q!` in the current window.
 local function force_quit()
   vim.api.nvim_cmd({ cmd = "quit", bang = true }, {})
-end
-
----A 10 ms repeating timer; `stop()` answers the largest gap between ticks in ms (NFR-001).
-local function tick_monitor()
-  local ticks = {}
-  local timer = assert(vim.uv.new_timer())
-  timer:start(0, 10, function()
-    ticks[#ticks + 1] = vim.uv.hrtime() / 1e6
-  end)
-  return {
-    stop = function()
-      timer:stop()
-      timer:close()
-      local gap = 0
-      for i = 2, #ticks do
-        gap = math.max(gap, ticks[i] - ticks[i - 1])
-      end
-      return gap
-    end,
-  }
-end
-
----Milliseconds one dispatch call took to return.
-local function timed(fn)
-  local t0 = vim.uv.hrtime()
-  fn()
-  return (vim.uv.hrtime() - t0) / 1e6
 end
 
 -- The world ---------------------------------------------------------------------------------------------------
@@ -111,32 +86,16 @@ end
 
 -- The panel ----------------------------------------------------------------------------------------------------
 
----The lines from a section header to the line before the next unindented line.
-local function section_block(lines, name)
-  local first = rw.section(lines, name)
-  if first == nil then
-    return {}
-  end
-  local block = { lines[first] }
-  for i = first + 1, #lines do
-    if not vim.startswith(lines[i], "  ") then
-      break
-    end
-    block[#block + 1] = lines[i]
-  end
-  return block
-end
-
 local function threads_block(tab)
-  return section_block(rw.panel_lines(tab), "Threads")
+  return rw.panel_block("Threads", tab)
 end
 
 local function pending_block(tab)
-  return section_block(rw.panel_lines(tab), "Pending")
+  return rw.panel_block("Pending", tab)
 end
 
 local function outdated_block(tab)
-  return section_block(rw.panel_lines(tab), "Outdated")
+  return rw.panel_block("Outdated", tab)
 end
 
 -- The composer and the thread view ---------------------------------------------------------------------------

@@ -6,6 +6,8 @@
 --   local nb = require("acceptance.support.nonblocking")
 --   local o = nb.observe(function() review("7") end, exits_at, ":Review 7", { delay_ms = 1000 })
 --   nb.assert_non_blocking(o, ":Review 7", require("support.budget").nfr001(1000))
+--
+-- For a spec that waits for something of its own: tick_monitor() is that timer, timed(fn) a dispatch's time.
 
 local world = require("support.world")
 
@@ -27,6 +29,39 @@ function M.wall_ms()
   return sec * 1000 + usec / 1000
 end
 
+---Milliseconds one dispatch call took to return.
+---@param fn fun()
+---@return number
+function M.timed(fn)
+  local t0 = vim.uv.hrtime()
+  fn()
+  return (vim.uv.hrtime() - t0) / 1e6
+end
+
+---Starts a TICK_MS repeating timer. `stop()` ends it and answers the longest it went without firing, in ms, from the
+---start and up to the stop, and how often it fired.
+---@return { stop: fun(): number, integer }
+function M.tick_monitor()
+  local last, gap, ticks = vim.uv.hrtime(), 0, 0
+  local function passed()
+    local now = vim.uv.hrtime()
+    gap, last = math.max(gap, now - last), now
+  end
+  local timer = assert(vim.uv.new_timer())
+  timer:start(M.TICK_MS, M.TICK_MS, function()
+    ticks = ticks + 1
+    passed()
+  end)
+  return {
+    stop = function()
+      passed()
+      timer:stop()
+      timer:close()
+      return gap / 1e6, ticks
+    end,
+  }
+end
+
 ---Runs `dispatch` with a TICK_MS repeating timer going, then the event loop until the delayed process
 ---has exited (`exits_at()` answers its exit time, nil until known) and 50 ms more, for at most
 ---`opts.delay_ms` + the wait budget.
@@ -36,12 +71,8 @@ end
 ---@param opts { delay_ms: integer }
 ---@return nonblocking.Observation
 function M.observe(dispatch, exits_at, what, opts)
-  local ticks = {}
-  local timer = assert(vim.uv.new_timer())
+  local monitor = M.tick_monitor()
   local t0 = vim.uv.hrtime()
-  timer:start(M.TICK_MS, M.TICK_MS, function()
-    ticks[#ticks + 1] = vim.uv.hrtime()
-  end)
   local ok, e = pcall(dispatch)
   local returned, returned_at = vim.uv.hrtime(), M.wall_ms()
   local exit
@@ -51,23 +82,12 @@ function M.observe(dispatch, exits_at, what, opts)
       return exit ~= nil and M.wall_ms() >= exit + 50
     end, 5)
   end
-  local done = vim.uv.hrtime()
-  timer:stop()
-  timer:close()
+  local gap_ms = monitor.stop()
   if not ok then
     error(e, 0)
   end
   truthy(exit, what .. ": the delayed process never ran")
-  local gap, last = 0, t0
-  for _, t in ipairs(ticks) do
-    if t > done then
-      break
-    end
-    gap = math.max(gap, t - last)
-    last = t
-  end
-  gap = math.max(gap, done - last)
-  return { returned_ms = (returned - t0) / 1e6, returned_at = returned_at, exits_at = exit, gap_ms = gap / 1e6 }
+  return { returned_ms = (returned - t0) / 1e6, returned_at = returned_at, exits_at = exit, gap_ms = gap_ms }
 end
 
 ---NFR-001: the dispatch returned at once, before its process exited, and the editor kept running.

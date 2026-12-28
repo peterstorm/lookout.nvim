@@ -8,6 +8,8 @@
 local world = require("support.world")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
+local private_worktree = rw.private_worktree
+local files_header = rw.files_header
 
 local WAIT = world.WAIT_MS
 local HEAD = rw.lines("head", "src/auth.lua")
@@ -16,12 +18,6 @@ local HEAD = rw.lines("head", "src/auth.lua")
 -- dispatcher, keys through Neovim's input queue with mappings applied, every wait bounded.
 local press, review, wait_for, wait_eq, settle = rd.press, rd.review, rd.wait_for, rd.wait_eq, rd.settle
 local start, panel_ready, open_review, open_file, compose, wait_pane = rd.start, rd.panel_ready, rd.open_review, rd.open_file, rd.compose, rd.wait_pane
-
-local function files_header()
-  local lines = rw.panel_lines()
-  local row = rw.section(lines, "Files")
-  return row and lines[row]
-end
 
 local function byline()
   return rw.panel_lines()[2]
@@ -123,23 +119,15 @@ describe("opening a review", function()
   it("FR-030: NFR-001 :Review returns within 50 ms and the editor keeps running while the PR detail takes 1 s", function()
     local limits = require("support.budget").nfr001(1000)
     start({ serve = { detail_delay_ms = 1000 } })
-    local ticks = {}
-    local timer = assert(vim.uv.new_timer())
-    timer:start(10, 10, function()
-      ticks[#ticks + 1] = vim.uv.hrtime()
+    local nb = require("acceptance.support.nonblocking")
+    local monitor = nb.tick_monitor()
+    local elapsed_ms = nb.timed(function()
+      review("142")
     end)
-    local t0 = vim.uv.hrtime()
-    review("142")
-    local elapsed_ms = (vim.uv.hrtime() - t0) / 1e6
     local shown = vim.wait(WAIT + 1000, panel_ready, 5)
-    timer:stop()
-    timer:close()
+    local gap = monitor.stop()
     truthy(elapsed_ms <= limits.return_ms, ("nvim_cmd returned after %.1f ms"):format(elapsed_ms))
     truthy(shown, "the panel shows once the detail answers")
-    local gap = (ticks[1] and (ticks[1] - t0) or math.huge) / 1e6
-    for i = 2, #ticks do
-      gap = math.max(gap, (ticks[i] - ticks[i - 1]) / 1e6)
-    end
     truthy(gap <= limits.gap_ms, ("the longest gap between 10 ms timer ticks was %.1f ms"):format(gap))
   end)
 end)
@@ -236,15 +224,6 @@ describe("file content", function()
 end)
 
 describe("private checkout", function()
-  local function private_worktree(w)
-    local root = w.git_dir .. "/lookout/worktrees/"
-    for _, wt in ipairs(rw.worktrees(w.repo)) do
-      if vim.startswith(wt.path, root) then
-        return wt
-      end
-    end
-    return nil
-  end
 
   it("AS-036: :Review worktree reopens the snapshot review on a private detached checkout of #142", function()
     local w = start()
@@ -399,13 +378,6 @@ describe("viewed marks", function()
 end)
 
 describe("narrowing", function()
-  local function expand_commits()
-    rw.focus_panel("^▸ Commits")
-    press("<CR>")
-    wait_for("the commit list", function()
-      return rw.find(rw.panel_lines(), "Harden session cookie", 1) ~= nil
-    end)
-  end
 
   it("AS-029: <CR> on a commit narrows the review to that commit, <BS> widens it back", function()
     start()
@@ -414,7 +386,7 @@ describe("narrowing", function()
     wait_eq("the files", all, function()
       return rw.paths(rw.panel_lines())
     end)
-    expand_commits()
+    rd.expand_commits()
     rw.focus_panel("Harden session cookie")
     press("<CR>")
     wait_eq("the narrowed files", { "src/auth.lua" }, function()
@@ -432,7 +404,7 @@ describe("narrowing", function()
     open_review("142")
     local head_win = wait_pane("src/auth.lua", HEAD)
     rw.focus(head_win, 47)
-    expand_commits()
+    rd.expand_commits()
     rw.focus_panel("Harden session cookie")
     press("<CR>")
     wait_eq("the narrowed files", { "src/auth.lua" }, function()

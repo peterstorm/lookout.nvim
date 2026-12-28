@@ -661,23 +661,6 @@ describe("sibling: core/placement through setup (Review and Comments placing dra
     return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
   end
 
-  ---The lines from a panel section's header to the line before the next unindented line.
-  local function section_block(name)
-    local lines = rw.panel_lines()
-    local first = rw.section(lines, name)
-    if first == nil then
-      return {}
-    end
-    local block = { lines[first] }
-    for i = first + 1, #lines do
-      if not vim.startswith(lines[i], "  ") then
-        break
-      end
-      block[#block + 1] = lines[i]
-    end
-    return block
-  end
-
   local function sorted(list)
     local out = vim.list_slice(list)
     table.sort(out)
@@ -771,7 +754,7 @@ describe("sibling: core/placement through setup (Review and Comments placing dra
       outdated = { header = ("Outdated  %d"):format(#outdated), entries = sorted(outdated) },
     }
     local function shown()
-      local p, o = section_block("Pending"), section_block("Outdated")
+      local p, o = rw.panel_block("Pending"), rw.panel_block("Outdated")
       return { pending = { header = p[1], entries = entries(p) }, outdated = { header = o[1], entries = entries(o) } }
     end
 

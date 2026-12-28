@@ -514,4 +514,27 @@ function M.lose_head(r, n)
   return oid
 end
 
+---The PR number the peek float shows: the first "#n" of its title, else of its lines.
+---@return integer?
+function M.peeked_pr()
+  local f = M.floats()[1]
+  if not f then
+    return nil
+  end
+  local n = f.title:match("#(%d+)")
+  for _, line in ipairs(f.lines) do
+    n = n or line:match("#(%d+)")
+  end
+  return tonumber(n)
+end
+
+---Opens a repository file in the current window without running autocmds: the specs dispatch them.
+---@param r lookout.test.Repo
+---@param path string
+---@return integer bufnr
+function M.open(r, path)
+  vim.cmd("noautocmd edit " .. vim.fn.fnameescape(r:path(path)))
+  return vim.api.nvim_get_current_buf()
+end
+
 return M

@@ -81,7 +81,7 @@ end
 
 -- Stand-ins for this testcase's OS and screen boundaries -------------------------------------------------------
 
-local after_this_testcase = rw.after_this_testcase
+local after_this_testcase = require("support.cleanup").after_this_testcase
 
 local function reload_clipboard_provider()
   vim.g.loaded_clipboard_provider = nil

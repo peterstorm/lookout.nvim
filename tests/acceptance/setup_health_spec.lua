@@ -61,6 +61,8 @@ local ow = require("acceptance.support.overlay_world")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
 local driver = require("support.driver")
+local open, peeked_pr = ow.open, ow.peeked_pr
+local private_worktree = rw.private_worktree
 
 local WAIT = world.WAIT_MS
 local HEALTH_WAIT_MS = 3 * WAIT -- the report runs gh and git processes
@@ -195,42 +197,12 @@ end
 -- Per-testcase cleanup ----------------------------------------------------------------------------------------
 
 local START_DIR = vim.fn.getcwd()
-local cleanups = {} ---@type fun()[]  (not `pending`: that is the runner's global)
+local cleanup = require("support.cleanup")
+local on_cleanup, set_env = cleanup.after_this_testcase, cleanup.set_env
 
-local function on_cleanup(fn)
-  cleanups[#cleanups + 1] = fn
-end
-
-if _G.after_each_check then
-  _G.after_each_check(function()
-    local fns = cleanups
-    cleanups = {}
-    -- Every cleanup runs, a failing one included, then every failure is raised naming this testcase.
-    local errors = {}
-    for i = #fns, 1, -1 do
-      local ok, e = pcall(fns[i])
-      if not ok then
-        errors[#errors + 1] = tostring(e)
-      end
-    end
-    local ok, e = pcall(vim.api.nvim_set_current_dir, START_DIR)
-    if not ok then
-      errors[#errors + 1] = ("restoring the working directory %s: %s"):format(START_DIR, tostring(e))
-    end
-    if #errors > 0 then
-      error(("%d testcase cleanup(s) failed:\n%s"):format(#errors, table.concat(errors, "\n")), 0)
-    end
-  end)
-end
-
----Sets an environment variable for this testcase only.
-local function set_env(name, value)
-  local old = vim.env[name]
-  vim.env[name] = value
-  on_cleanup(function()
-    vim.env[name] = old
-  end)
-end
+after_each_check(function()
+  vim.api.nvim_set_current_dir(START_DIR)
+end)
 
 ---PATH without gh for this testcase: only the git shim and bash (the shim's interpreter).
 local function remove_gh()
@@ -525,12 +497,6 @@ local function serve_overlay(prs, total, overrides)
   })
 end
 
----Opens a repository file in the current window without running autocmds: the specs dispatch them.
-local function open(r, path)
-  vim.cmd("noautocmd edit " .. vim.fn.fnameescape(r:path(path)))
-  return vim.api.nvim_get_current_buf()
-end
-
 ---@class ct11.OverlayCase
 ---@field lookout table
 ---@field repo lookout.test.Repo
@@ -583,19 +549,6 @@ end
 
 local function cursor_line()
   return vim.api.nvim_win_get_cursor(0)[1]
-end
-
----The PR number the peek float shows: the first "#n" of its title, else of its lines.
-local function peeked_pr()
-  local f = ow.floats()[1]
-  if not f then
-    return nil
-  end
-  local n = f.title:match("#(%d+)")
-  for _, line in ipairs(f.lines) do
-    n = n or line:match("#(%d+)")
-  end
-  return tonumber(n)
 end
 
 ---Opens the peek on line 41 (#142 and #170 both change it) with the default peek key.
@@ -657,17 +610,6 @@ local function close_review(close_lhs)
   wait_for("the review tab to close", function()
     return not vim.api.nvim_tabpage_is_valid(tab)
   end)
-end
-
----lookout's private checkout of #142, or nil.
-local function private_worktree(w)
-  local root = w.git_dir .. "/lookout/worktrees/"
-  for _, wt in ipairs(rw.worktrees(w.repo)) do
-    if vim.startswith(wt.path, root) then
-      return wt
-    end
-  end
-  return nil
 end
 
 ---Opens #142's review and reopens it on lookout's private checkout, its file in the pane; returns that checkout.

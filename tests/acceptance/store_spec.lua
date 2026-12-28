@@ -22,6 +22,7 @@ local cw = require("acceptance.support.comments_world")
 local peer = require("acceptance.support.peer")
 local rd = require("acceptance.support.review_driver")
 local driver = require("support.driver")
+local files_header = rw.files_header
 
 local WAIT = world.WAIT_MS
 local LOCK_WAIT_MS = 2000 -- AD-4: a held lock is retried for up to 2 s, then local_failed
@@ -160,30 +161,8 @@ end
 
 -- The panel ----------------------------------------------------------------------------------------------------
 
-local function files_header()
-  local lines = rw.panel_lines()
-  local row = rw.section(lines, "Files")
-  return row and lines[row]
-end
-
----The lines from a section header to the line before the next unindented line.
-local function section_block(lines, name)
-  local first = rw.section(lines, name)
-  if first == nil then
-    return {}
-  end
-  local block = { lines[first] }
-  for i = first + 1, #lines do
-    if not vim.startswith(lines[i], "  ") then
-      break
-    end
-    block[#block + 1] = lines[i]
-  end
-  return block
-end
-
 local function pending_block(tab)
-  return section_block(rw.panel_lines(tab), "Pending")
+  return rw.panel_block("Pending", tab)
 end
 
 ---The Pending block with its entries sorted: a comparison that holds whatever order they are listed in.

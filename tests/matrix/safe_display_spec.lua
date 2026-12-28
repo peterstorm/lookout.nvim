@@ -1523,10 +1523,8 @@ describe("sibling: the comment views, object_buf and start_picker through setup"
         return ("%s/blob/%s/%s"):format(rw.URL, opts.commit, opts.path)
       end,
     }
-    local unregister
-    unregister = after_each_check(function()
+    require("support.cleanup").after_this_testcase(function()
       vim.g.fugitive_browse_handlers = nil
-      unregister()
     end)
     local pane = open_hostile_file(w)
     local head = vim.api.nvim_win_get_buf(pane)

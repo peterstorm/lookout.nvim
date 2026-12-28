@@ -43,18 +43,6 @@ local GROUP = "review_latency_spec"
 
 -- Loading lookout ------------------------------------------------------------------------------------
 
----The production entry point; a module that does not exist yet fails the testcase as not implemented.
-local function lookout()
-  local ok, mod = pcall(require, "lookout")
-  if ok then
-    return mod
-  end
-  if tostring(mod):find("module 'lookout' not found", 1, true) then
-    error("not implemented: lookout (lua/lookout/init.lua)", 0)
-  end
-  error(mod, 0)
-end
-
 -- The benchmark world as GitHub --------------------------------------------------------------------------
 
 ---bench.lua's index node in CT-5's index shape: open, not the viewer's, each file with its changeType.
@@ -116,7 +104,7 @@ local review = driver.review
 ---setup, then one untimed refresh so the index is cached and every head is at its OID.
 ---@return lookout.bench.World
 local function start()
-  local L = lookout()
+  local L = require("lookout")
   local w = bench.world()
   local root = assert(vim.uv.fs_realpath(w.repo.dir))
   bg.as_github(w.repo, SLUG)

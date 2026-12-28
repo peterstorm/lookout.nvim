@@ -97,7 +97,7 @@ end
 ---order the drafts were written in is the order posted.
 local function ids_in_order()
   local n = 0
-  rw.after_this_testcase(patch.field(vim.uv, "random", function(bytes)
+  require("support.cleanup").after_this_testcase(patch.field(vim.uv, "random", function(bytes)
     n = n + 1
     return ("%0" .. bytes .. "d"):format(n)
   end)())

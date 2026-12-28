@@ -41,6 +41,9 @@ local world = require("support.world")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
+local agent = require("acceptance.support.relay_agent")
+local use_relay, delivered, send_lines, peek_thread = agent.use_relay, agent.delivered, agent.send_lines, agent.peek_thread
+local lines_of, line_index, expect_line, block_after, pr_line = agent.lines_of, agent.line_index, agent.expect_line, agent.block_after, agent.pr_line
 
 local FILE = "src/auth.lua"
 local HEAD = rw.lines("head", FILE)
@@ -62,89 +65,6 @@ local review, press, wait_for, settle = rd.review, rd.press, rd.wait_for, rd.set
 
 -- relay with a capturing transport ------------------------------------------------------------------------
 
----@class integrations.Delivery
----@field items table[]      the relay.Item list of the payload
----@field delivery string    "draft" | "submit"
----@field question string?
----@field text string        the message relay rendered for the agent
-
----Loads relay.nvim from its pinned checkout with its transport replaced by a capturing fake, and runs
----relay's own setup. Returns the deliveries, in order.
----@return integrations.Delivery[]
-local function use_relay()
-  world.use_deps({ "relay.nvim" })
-  local deliveries = {}
-  package.loaded["relay.shell.probe"] = {
-    take = function(config)
-      local cwd = assert(vim.uv.fs_realpath(vim.fn.getcwd()))
-      return {
-        cwd = cwd,
-        home = vim.env.HOME,
-        tmux = { kind = "panes", raw = ("%%1\t@1\tclaude\t%s\tagent:0.0\n"):format(cwd) },
-        registrations = {},
-        terminals = {},
-        claude_commands = config.claude_commands,
-      }
-    end,
-    tree_pids = function()
-      return {}
-    end,
-  }
-  package.loaded["relay.shell.tmux"] = {
-    deliver = function(_, payload, text, _, cb)
-      deliveries[#deliveries + 1] = {
-        items = vim.deepcopy(payload.items),
-        delivery = payload.delivery,
-        question = payload.question,
-        text = text,
-      }
-      cb({ ok = true })
-    end,
-  }
-  require("relay").setup({ replies = { enabled = false }, ui = { picker = "native" } })
-  return deliveries
-end
-
----The one delivery a key press made.
----@param deliveries integrations.Delivery[]
----@return integrations.Delivery
-local function delivered(deliveries)
-  local d = wait_for("relay to deliver to the agent", function()
-    return deliveries[1]
-  end)
-  settle(200)
-  eq(1, #deliveries, "one delivery per key press")
-  return d
-end
-
----@param text string
----@return string[]
-local function lines_of(text)
-  return vim.split(text, "\n", { plain = true })
-end
-
----The row of the first line that is `expected`, alone or as relay's numbered item header ("2. <line>").
----@param lines string[]
----@param expected string
----@return integer?
-local function line_index(lines, expected)
-  for i, line in ipairs(lines) do
-    if line == expected or line:match("^%d+%. (.*)$") == expected then
-      return i
-    end
-  end
-  return nil
-end
-
----Raises unless a line of the message the agent received is exactly `expected`.
-local function expect_line(d, expected, what)
-  local at = line_index(lines_of(d.text), expected)
-  if at == nil then
-    error(("%s: no line %q in the message the agent received:\n%s"):format(what, expected, d.text), 2)
-  end
-  return at
-end
-
 ---Raises unless the payload holds relay's ref item for path:first-last.
 local function expect_ref(d, path, first, last)
   for _, item in ipairs(d.items) do
@@ -155,25 +75,8 @@ local function expect_ref(d, path, first, last)
   error(("no ref %s:%d-%d among the items sent:\n%s"):format(path, first, last, vim.inspect(d.items)), 2)
 end
 
----The fenced block opening on the line after row `at`: its fence, info string and inner lines.
----@param lines string[]
----@param at integer
----@return { fence: string, info: string, lines: string[] }?
-local function block_after(lines, at)
-  local fence, info = (lines[at + 1] or ""):match("^(```+)(.*)$")
-  if fence == nil then
-    return nil
-  end
-  for j = at + 2, #lines do
-    if lines[j] == fence then
-      return { fence = fence, info = info, lines = vim.list_slice(lines, at + 2, j - 1) }
-    end
-  end
-  return nil
-end
-
 ---Raises unless the message holds `author`'s attribution line followed by exactly `body`, fenced.
----@param d integrations.Delivery
+---@param d relay_agent.Delivery
 ---@param author string   the login as it must arrive
 ---@param body string[]   the comment's lines as they must arrive
 local function expect_quote(d, author, body)
@@ -186,22 +89,6 @@ local function expect_quote(d, author, body)
 end
 
 -- Context lines (types/relay.lua), spelled out -------------------------------------------------------------
-
----@param pr review_world.Pr
----@param path string
----@param title string?   the title as it must arrive (default: pr.title)
-local function pr_line(pr, path, title)
-  return ('PR #%d "%s" by %s · base %s · head %s · see: git diff %s...%s -- %s'):format(
-    pr.number,
-    title or pr.title,
-    pr.author,
-    short(pr.base),
-    short(pr.head),
-    pr.base,
-    pr.head,
-    path
-  )
-end
 
 -- The review tab ---------------------------------------------------------------------------------------------
 
@@ -244,30 +131,6 @@ local function open_file(path, lines)
       rw.focus(assert(rw.panel(), "no review panel"), assert(panel_row(p), "the panel lists no " .. p))
     end,
   })
-end
-
----Selects lines first..last of `win` (folds open) and presses relay's draft key on the selection.
-local function send_lines(win, first, last)
-  vim.api.nvim_set_current_win(win)
-  press(("zR%dGV%dG<leader>as"):format(first, last))
-end
-
----K on `line` of `win`; returns the window, other than `win` and the panel, whose lookout buffer shows
----`needle` (the thread's peek).
-local function peek_thread(win, line, needle)
-  require("acceptance.support.comments_world").wait_signs(win, { line }) -- the thread placed first
-  rw.focus(win, line)
-  press("K")
-  return wait_for("the thread's peek", function()
-    local panel = rw.panel()
-    for _, other in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-      local buf = vim.api.nvim_win_get_buf(other)
-      if other ~= win and other ~= panel and rw.is_safe(buf) and table.concat(rw.buf_lines(buf), "\n"):find(needle, 1, true) then
-        return other
-      end
-    end
-    return nil
-  end)
 end
 
 -- Stand-in gh answers ----------------------------------------------------------------------------------------
@@ -393,7 +256,7 @@ local function browse_handler()
       return ("%s/blob/%s/%s#L%d-L%d"):format(rw.URL, opts.commit, opts.path, opts.line1, opts.line2)
     end,
   }
-  rw.after_this_testcase(function()
+  require("support.cleanup").after_this_testcase(function()
     vim.g.fugitive_browse_handlers = nil
   end)
   return seen

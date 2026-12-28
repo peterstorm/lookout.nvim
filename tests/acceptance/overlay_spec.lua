@@ -24,20 +24,14 @@ local LIMITS = require("support.budget").nfr001(DELAY_MS)
 -- support.driver: autocommands, keys as typed (mappings applied), `:Review` through the command
 -- dispatcher, bounded waits answering the predicate's value (a timeout shows `detail()`, when given).
 local driver = require("support.driver")
+local nb = require("acceptance.support.nonblocking")
+local open, peeked_pr = ow.open, ow.peeked_pr
+local tick_monitor, timed = nb.tick_monitor, nb.timed
 local autocmd, keys, review, wait_until, settle = driver.fire, driver.press, driver.review, driver.wait_for, driver.settle
 
 local wait_marks = ow.wait_marks
 
 -- The world ---------------------------------------------------------------------------------------------------
-
----Opens a repository file in the current window without running autocmds: the specs dispatch them.
----@param r lookout.test.Repo
----@param path string
----@return integer bufnr
-local function open(r, path)
-  vim.cmd("noautocmd edit " .. vim.fn.fnameescape(r:path(path)))
-  return vim.api.nvim_get_current_buf()
-end
 
 ---@class OverlayCase
 ---@field lookout table
@@ -75,46 +69,6 @@ local function switch_to(t, path)
   local buf = open(t.repo, path)
   autocmd("BufEnter", buf)
   return buf
-end
-
----The PR number the peek float shows: the first "#n" of its title, else of its lines.
-local function peeked_pr()
-  local f = ow.floats()[1]
-  if not f then
-    return nil
-  end
-  local n = f.title:match("#(%d+)")
-  for _, line in ipairs(f.lines) do
-    n = n or line:match("#(%d+)")
-  end
-  return tonumber(n)
-end
-
----A 10 ms repeating timer; `stop()` answers the largest gap between ticks in ms (NFR-001).
-local function tick_monitor()
-  local ticks = {}
-  local timer = assert(vim.uv.new_timer())
-  timer:start(0, 10, function()
-    ticks[#ticks + 1] = vim.uv.hrtime() / 1e6
-  end)
-  return {
-    stop = function()
-      timer:stop()
-      timer:close()
-      local gap = 0
-      for i = 2, #ticks do
-        gap = math.max(gap, ticks[i] - ticks[i - 1])
-      end
-      return gap, #ticks
-    end,
-  }
-end
-
----Milliseconds one dispatch call took to return.
-local function timed(fn)
-  local t0 = vim.uv.hrtime()
-  fn()
-  return (vim.uv.hrtime() - t0) / 1e6
 end
 
 -- On screen ------------------------------------------------------------------------------------------------------

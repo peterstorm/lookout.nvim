@@ -383,19 +383,6 @@ function World:block_worktrees()
   fd:close()
 end
 
--- The testcase's lifetime ------------------------------------------------------------------------------------
-
----Runs `restore` once, after the current testcase: the runner's after-each checks are process-wide, so
----the check unregisters itself before restoring.
----@param restore fun()
-function M.after_this_testcase(restore)
-  local unregister
-  unregister = after_each_check(function()
-    unregister()
-    restore()
-  end)
-end
-
 -- The stand-in gh's answers (pure over the model) ---------------------------------------------------------
 
 ---A time as GitHub writes it: ISO-8601 UTC, whole seconds.
@@ -820,6 +807,42 @@ end
 ---@return integer?
 function M.section(lines, name)
   return M.find(lines, "^▸ " .. name .. "%f[^%w]") or M.find(lines, "^" .. name .. "%f[^%w]")
+end
+
+---The panel's section `name`: its header and the lines indented under it; {} when the panel has none.
+---@param name string
+---@param tab integer?
+---@return string[]
+function M.panel_block(name, tab)
+  local lines = M.panel_lines(tab)
+  local first = M.section(lines, name)
+  if first == nil then
+    return {}
+  end
+  local block = { lines[first] }
+  for i = first + 1, #lines do
+    if not vim.startswith(lines[i], "  ") then
+      break
+    end
+    block[#block + 1] = lines[i]
+  end
+  return block
+end
+
+---The panel's "Files  n/m viewed" line, or nil.
+---@return string?
+function M.files_header()
+  return M.panel_block("Files")[1]
+end
+
+---lookout's private checkout of a PR, or nil.
+---@param w review_world.World
+---@return { path: string }?
+function M.private_worktree(w)
+  local root = w.git_dir .. "/lookout/worktrees/"
+  return vim.iter(M.worktrees(w.repo)):find(function(wt)
+    return vim.startswith(wt.path, root)
+  end)
 end
 
 local MARKS = { ["✓"] = "viewed", ["•"] = "changed", [" "] = "unviewed" }

@@ -41,22 +41,10 @@ local FIRST_WAIT_MS = 3 * world.WAIT_MS -- a first refresh fetches all 200 heads
 
 -- Loading lookout -------------------------------------------------------------------------------------------------
 
----lookout's entry point (lua/lookout/init.lua); while it does not exist the testcase fails as not implemented.
-local function lookout()
-  local ok, mod = pcall(require, "lookout")
-  if ok then
-    return mod
-  end
-  if tostring(mod):find("module 'lookout' not found", 1, true) then
-    error("not implemented: lookout (lua/lookout/init.lua)", 0)
-  end
-  error(mod, 0)
-end
-
 ---Calls the real setup with the default config; answers a recorder of lookout's User events from now on.
 ---@return lookout.test.OverlayEvents
 local function setup()
-  lookout().setup({})
+  require("lookout").setup({})
   return ow.record_events()
 end
 
@@ -221,7 +209,7 @@ end
 
 describe("CT-13 overlay latency (AD-16)", function()
   it("FR-001: NFR-002 marks within 50 ms of BufEnter, PR data and hunks cached", function()
-    lookout() -- first: fails fast, before any world is built
+    require("lookout") -- first: fails fast, before any world is built
     local t = bench_case()
     setup()
     first_draw(t)
@@ -248,7 +236,7 @@ describe("CT-13 overlay latency (AD-16)", function()
   end)
 
   it("FR-001: NFR-002 marks within 300 ms of BufEnter on a hunk-cache miss", function()
-    lookout()
+    require("lookout")
     local t = bench_case()
     local other = vim.fn.bufadd(t.w.repo:path(OTHER))
     vim.fn.bufload(other)
@@ -280,7 +268,7 @@ describe("CT-13 overlay latency (AD-16)", function()
   end)
 
   it("FR-009: NFR-002 marks within 30 ms after the 150 ms edit pause ends", function()
-    lookout()
+    require("lookout")
     local t = bench_case()
     setup()
     first_draw(t)
@@ -315,7 +303,7 @@ describe("CT-13 overlay latency (AD-16)", function()
   end)
 
   it("FR-008: NFR-005 a refresh of the index for 200 open PRs finishes within 2 s", function()
-    lookout()
+    require("lookout")
     local t ---@type BenchCase
     local wrong = {}
     assert_within({

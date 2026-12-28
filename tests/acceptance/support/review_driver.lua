@@ -220,6 +220,15 @@ function M.open_file(path, lines, opts)
   return M.wait_pane(path, lines, opts.ms)
 end
 
+---Unfolds the panel's commit list (the Commits section starts folded) and waits for review_world's commits.
+function M.expand_commits()
+  rw.focus_panel("^▸ Commits")
+  driver.press("<CR>")
+  driver.wait_for("the commit list", function()
+    return rw.find(rw.panel_lines(), "Harden session cookie", 1) ~= nil
+  end)
+end
+
 ---Waits for the composer: the current window a lookout float holding an editable buffer (buftype
 ---acwrite). Answers its window and buffer.
 ---@return integer win

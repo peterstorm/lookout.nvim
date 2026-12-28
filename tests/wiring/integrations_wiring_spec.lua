@@ -34,8 +34,10 @@ local cases = require("wiring.support.cases")
 local gh = require("support.gh")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local agent = require("acceptance.support.relay_agent")
+local use_relay, delivered, send_lines, peek_thread = agent.use_relay, agent.delivered, agent.send_lines, agent.peek_thread
+local lines_of, line_index, expect_line, block_after, pr_line = agent.lines_of, agent.line_index, agent.expect_line, agent.block_after, agent.pr_line
 
-local WAIT = world.WAIT_MS
 local FILE = "src/auth.lua"
 local HEAD = rw.lines("head", FILE)
 local MAP_MODES = { "n", "x" }
@@ -46,96 +48,6 @@ local SHADOW = "lookout: relay: "
 local review, press, wait_for, settle = driver.review, driver.press, driver.wait_for, driver.settle
 
 -- relay with a capturing transport --------------------------------------------------------------------------
-
----relay.nvim from its pinned checkout, its session discovery answering one Claude pane in the cwd and
----its tmux adapter recording each delivery; relay's own setup with its default keys.
----@return { items: table[], delivery: string, text: string }[]
-local function use_relay()
-  world.use_deps({ "relay.nvim" })
-  local deliveries = {}
-  package.loaded["relay.shell.probe"] = {
-    take = function(config)
-      local cwd = assert(vim.uv.fs_realpath(vim.fn.getcwd()))
-      return {
-        cwd = cwd,
-        home = vim.env.HOME,
-        tmux = { kind = "panes", raw = ("%%1\t@1\tclaude\t%s\tagent:0.0\n"):format(cwd) },
-        registrations = {},
-        terminals = {},
-        claude_commands = config.claude_commands,
-      }
-    end,
-    tree_pids = function()
-      return {}
-    end,
-  }
-  package.loaded["relay.shell.tmux"] = {
-    deliver = function(_, payload, text, _, cb)
-      deliveries[#deliveries + 1] = { items = vim.deepcopy(payload.items), delivery = payload.delivery, text = text }
-      cb({ ok = true })
-    end,
-  }
-  require("relay").setup({ replies = { enabled = false }, ui = { picker = "native" } })
-  return deliveries
-end
-
-local function delivered(deliveries)
-  local d = wait_for("relay to deliver to the agent", function()
-    return deliveries[1]
-  end)
-  settle(150)
-  eq(1, #deliveries, "one delivery per key press")
-  return d
-end
-
-local function lines_of(text)
-  return vim.split(text, "\n", { plain = true })
-end
-
----The row of the first message line that is `expected`, alone or as relay's numbered item header.
-local function line_index(lines, expected)
-  for i, line in ipairs(lines) do
-    if line == expected or line:match("^%d+%. (.*)$") == expected then
-      return i
-    end
-  end
-  return nil
-end
-
-local function expect_line(d, expected, what)
-  local at = line_index(lines_of(d.text), expected)
-  if at == nil then
-    error(("%s: no line %q in the message the agent received:\n%s"):format(what, expected, d.text), 2)
-  end
-  return at
-end
-
----The fenced block opening on the line after row `at`.
-local function block_after(lines, at)
-  local fence, info = (lines[at + 1] or ""):match("^(```+)(.*)$")
-  if fence == nil then
-    return nil
-  end
-  for j = at + 2, #lines do
-    if lines[j] == fence then
-      return { info = info, lines = vim.list_slice(lines, at + 2, j - 1) }
-    end
-  end
-  return nil
-end
-
-local function pr_line(pr, path)
-  return ('PR #%d "%s" by %s · base %s · head %s · see: git diff %s...%s -- %s'):format(
-    pr.number,
-    pr.title,
-    pr.author,
-    rw.short(pr.base),
-    rw.short(pr.head),
-    pr.base,
-    pr.head,
-    path
-  )
-end
 
 ---The kinds of the items a delivery sent.
 local function kinds(d)
@@ -178,29 +90,6 @@ end
 ---@return integer buf
 local function open_file(path, lines)
   return rd.open_file(path, assert(lines, "the lines the pane must show"), { focus = focus_row })
-end
-
-local function send_lines(win, first, last)
-  vim.api.nvim_set_current_win(win)
-  press(("zR%dGV%dG<leader>as"):format(first, last))
-end
-
----K on `line` of `win`; returns the window, other than `win` and the panel (which lists the threads
----too), whose lookout buffer shows `needle` (the thread's peek).
-local function peek_thread(win, line, needle)
-  cw.wait_signs(win, { line }) -- the thread placed first: K on a line without one is the hover
-  rw.focus(win, line)
-  press("K")
-  return wait_for("the thread's peek", function()
-    local panel = rw.panel()
-    for _, other in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-      local buf = vim.api.nvim_win_get_buf(other)
-      if other ~= win and other ~= panel and rw.is_safe(buf) and table.concat(rw.buf_lines(buf), "\n"):find(needle, 1, true) then
-        return other
-      end
-    end
-    return nil
-  end)
 end
 
 ---"<mode> <lhs>" of every buffer-local map of `buf` whose desc marks a shadow of relay's keys.
@@ -293,15 +182,6 @@ local function press_failing(keys)
   vim.v.errmsg = ""
   press(keys)
   return vim.v.errmsg
-end
-
----The panel's commit list unfolded (the Commits section starts folded).
-local function expand_commits()
-  rw.focus_panel("^▸ Commits")
-  press("<CR>")
-  wait_for("the commit list", function()
-    return rw.find(rw.panel_lines(), "Harden session cookie", 1) ~= nil
-  end)
 end
 
 ---The split layout, base window left, from a real file of the pane (whose toggle key is <leader>rt:
@@ -582,7 +462,7 @@ describe("wiring/integrations: a narrowed view", function()
     local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
-    expand_commits()
+    rd.expand_commits()
     rw.focus_panel("Harden session cookie")
     press("<CR>")
     wait_for("the view narrowed to the first commit", function()
@@ -614,7 +494,7 @@ describe("wiring/integrations: a view narrowed to the target's own head", functi
     local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
-    expand_commits()
+    rd.expand_commits()
     rw.focus_panel("Add token module")
     press("<CR>")
     wait_for("the view narrowed to the head commit", function()

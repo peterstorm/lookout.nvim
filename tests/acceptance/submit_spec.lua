@@ -53,6 +53,8 @@ local SLOW_MS = 1500 -- a slower answer inside it, long enough to edit a draft d
 local BODY = "Overall this reads well."
 -- NFR-001's limits, scaled for a loaded host and capped below DELAY_MS (support/budget.lua says how)
 local LIMITS = require("support.budget").nfr001(DELAY_MS)
+local nb = require("acceptance.support.nonblocking")
+local tick_monitor, timed = nb.tick_monitor, nb.timed
 local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
 
 ---The three drafts most cases start from: 32 and 45 go inline, 10 into the body.
@@ -298,38 +300,6 @@ local function submit(body)
   local view = open_submit()
   type_body(view, body or BODY)
   confirm(view)
-end
-
-local function wall_ms()
-  local sec, usec = vim.uv.gettimeofday()
-  return sec * 1000 + usec / 1000
-end
-
----A 10 ms repeating timer; `stop()` answers the largest gap between ticks in ms (NFR-001).
-local function tick_monitor()
-  local ticks = {}
-  local timer = assert(vim.uv.new_timer())
-  timer:start(0, 10, function()
-    ticks[#ticks + 1] = vim.uv.hrtime() / 1e6
-  end)
-  return {
-    stop = function()
-      timer:stop()
-      timer:close()
-      local gap = 0
-      for i = 2, #ticks do
-        gap = math.max(gap, ticks[i] - ticks[i - 1])
-      end
-      return gap
-    end,
-  }
-end
-
----Milliseconds one dispatch call took to return.
-local function timed(fn)
-  local t0 = vim.uv.hrtime()
-  fn()
-  return (vim.uv.hrtime() - t0) / 1e6
 end
 
 -- The submit view ----------------------------------------------------------------------------------------------------------
@@ -922,7 +892,7 @@ describe("two sessions over one review", function()
     wait_for("the edit stored", function()
       return cw.draft(w, edited) ~= nil
     end)
-    truthy(wall_ms() < call.at_ms + SLOW_MS, "premise: the edit was stored before GitHub answered")
+    truthy(nb.wall_ms() < call.at_ms + SLOW_MS, "premise: the edit was stored before GitHub answered")
     wait_eq("the edited draft alone pending", { drafts_header(1), entry({ line = 45, body = edited }) }, function()
       return pending(tab)
     end, WAIT + SLOW_MS)
@@ -947,7 +917,7 @@ describe("two sessions over one review", function()
     wait_for("the peer's edit stored", function()
       return cw.draft(w, edited) ~= nil
     end)
-    truthy(wall_ms() < call.at_ms + SLOW_MS, "premise: the peer's edit was stored before GitHub answered")
+    truthy(nb.wall_ms() < call.at_ms + SLOW_MS, "premise: the peer's edit was stored before GitHub answered")
     wait_eq("the peer's edited draft alone pending here", { drafts_header(1), entry({ line = 45, body = edited }) }, function()
       return pending(tab)
     end, WAIT + SLOW_MS)

@@ -25,22 +25,6 @@ local HEAD = rw.lines("head", "src/auth.lua")
 local press, review, wait_for, wait_eq = rd.press, rd.review, rd.wait_for, rd.wait_eq
 local start, open_review, open_file, compose = rd.start, rd.open_review, rd.open_file, rd.compose
 
----The lines from a section header to the line before the next unindented line.
-local function section_block(lines, name)
-  local first = rw.section(lines, name)
-  if first == nil then
-    return {}
-  end
-  local block = { lines[first] }
-  for i = first + 1, #lines do
-    if not vim.startswith(lines[i], "  ") then
-      break
-    end
-    block[#block + 1] = lines[i]
-  end
-  return block
-end
-
 local FILES_GOLDEN = {
   "Files  0/7 viewed",
   "    M src/auth.lua  +4 −2",
@@ -131,12 +115,12 @@ describe("review panel", function()
       "  " .. rw.short(commits[1]) .. " Harden session cookie",
       "  " .. rw.short(commits[2]) .. " Add token module",
     }, function()
-      return section_block(rw.panel_lines(), "Commits")
+      return rw.panel_block("Commits")
     end)
     rw.focus_panel("^Commits")
     press("<CR>")
     wait_eq("the collapsed commit list", { "▸ Commits (2)" }, function()
-      return section_block(rw.panel_lines(), "Commits")
+      return rw.panel_block("Commits")
     end)
   end)
 
@@ -151,7 +135,7 @@ describe("review panel", function()
     press("c")
     compose("check secure")
     wait_for("two pending drafts", function()
-      local block = section_block(rw.panel_lines(), "Pending")
+      local block = rw.panel_block("Pending")
       return block[1] == "Pending  2 drafts" and #block == 3
     end)
 
@@ -163,7 +147,7 @@ describe("review panel", function()
     press("R")
     wait_for("the rewritten line's draft to become outdated", function()
       local lines = rw.panel_lines()
-      local pending, outdated = section_block(lines, "Pending"), section_block(lines, "Outdated")
+      local pending, outdated = rw.panel_block("Pending"), rw.panel_block("Outdated")
       return pending[1] == "Pending  1 draft"
         and #pending == 2
         and pending[2]:find("src/auth.lua:40", 1, true) ~= nil
@@ -322,12 +306,12 @@ describe("panel header and sections", function()
       rw.focus_panel("^" .. vim.pesc(s.header) .. "$")
       press("<CR>")
       wait_eq(s.name .. " collapsed", { "▸ " .. s.header }, function()
-        return section_block(rw.panel_lines(), s.name)
+        return rw.panel_block(s.name)
       end)
       rw.focus_panel("^▸ " .. vim.pesc(s.header) .. "$")
       press("<CR>")
       wait_for(s.name .. " expanded again", function()
-        local block = section_block(rw.panel_lines(), s.name)
+        local block = rw.panel_block(s.name)
         return block[1] == s.header and #block == 1 + s.entries
       end)
     end
@@ -339,7 +323,7 @@ describe("generated files", function()
     start()
     open_review("142")
     wait_eq("the Files section", FILES_GOLDEN, function()
-      return section_block(rw.panel_lines(), "Files")
+      return rw.panel_block("Files")
     end)
   end)
 
@@ -347,7 +331,7 @@ describe("generated files", function()
     start()
     open_review("142")
     wait_eq("the Files section", FILES_GOLDEN, function()
-      return section_block(rw.panel_lines(), "Files")
+      return rw.panel_block("Files")
     end)
     rw.focus_panel("2 generated")
     press("<CR>")
@@ -359,7 +343,7 @@ describe("generated files", function()
     rw.focus_panel("generated")
     press("<CR>")
     wait_eq("the Files section collapsed again", FILES_GOLDEN, function()
-      return section_block(rw.panel_lines(), "Files")
+      return rw.panel_block("Files")
     end)
   end)
 end)
