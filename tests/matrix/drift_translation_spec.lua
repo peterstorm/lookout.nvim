@@ -511,15 +511,7 @@ describe("sibling: orchestrator/branch_review", function()
 
     it(script.name .. ": on_change relocates notes through the drift from the lines they were placed on to the new ones", function()
       local branch_review = require("lookout.orchestrator.branch_review")
-      local objects = {}
-      function objects:reads()
-        return {
-          show = function(_, _, cb)
-            cb(result.ok(script.old))
-          end,
-        }
-      end
-      local review = branch_review.new(objects)
+      local review = branch_review.new(require("orchestrator.support.object_store").new({ answers = { show = result.ok(script.old) } }))
       local target = { kind = "branch", branch = "feat", base_branch = "main", merge_base = SHA, root = "/r" }
       local doc, by_id = doc_of(script)
       local answers = {}

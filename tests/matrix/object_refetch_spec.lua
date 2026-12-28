@@ -118,49 +118,42 @@ local FACTS = {
 
 -- An in-memory repository with a remote ------------------------------------------------------------------
 
----A GitPort over local refs and objects and the objects origin serves. Every answer arrives on a later
+---A GitPort over local refs and objects and the objects origin serves (memory_git). Every answer arrives on a later
 ---turn of the event loop, as the real adapter's do. `fetch_log` stands in for the git shim's log.
 local function repository()
-  local r = { refs = {}, objects = {}, origin = {}, fetch_log = {} }
-
-  local function later(cb, answer)
-    vim.schedule(function()
-      cb(answer)
-    end)
-  end
-
-  function r.fetch(remote, specs, cb)
-    r.fetch_log[#r.fetch_log + 1] = { remote = remote, specs = vim.deepcopy(specs) }
-    for _, s in ipairs(specs) do
-      if not r.origin[s.oid] then
-        return later(cb, err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "upload-pack: not our ref " .. s.oid }))
+  local r
+  r = require("orchestrator.support.memory_git").new({
+    origin = {},
+    on_call = function(method, remote, specs)
+      if method == "fetch" then
+        r.fetch_log[#r.fetch_log + 1] = { remote = remote, specs = vim.deepcopy(specs) }
       end
-    end
-    for _, s in ipairs(specs) do
-      r.objects[s.oid], r.refs[s.ref] = true, s.oid
-    end
-    later(cb, ok(nil))
-  end
+    end,
+    deliver = function(cb, answer)
+      vim.schedule(function()
+        cb(answer)
+      end)
+    end,
+  })
+  r.fetch_log = {}
 
-  function r.read_ref(ref, cb)
-    later(cb, ok(r.refs[ref]))
-  end
-
-  function r.show(rev, path, cb)
-    if not r.objects[rev] then
-      return later(cb, err({ kind = "object_missing", sha = rev }))
-    end
-    later(cb, ok({ path .. " at " .. rev }))
-  end
-
-  function r.merge_base(a, b, cb)
-    for _, oid in ipairs({ a, b }) do
+  ---`value` once each of `oids` is here, else object_missing for the first that is not.
+  local function read_of(oids, value)
+    for _, oid in ipairs(oids) do
       if not r.objects[oid] then
-        return later(cb, err({ kind = "object_missing", sha = oid }))
+        return err({ kind = "object_missing", sha = oid })
       end
     end
-    later(cb, ok(a))
+    return ok(value)
   end
+
+  r.method("show", 2, function(rev, path)
+    return read_of({ rev }, { path .. " at " .. rev })
+  end)
+
+  r.method("merge_base", 2, function(a, b)
+    return read_of({ a, b }, a)
+  end)
 
   ---Deletes the ref and loses the object, as a prune and a gc would.
   function r.lose(ref, oid)
