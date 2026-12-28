@@ -36,23 +36,7 @@ local BLOB = { auth = ("d1"):rep(20), token = ("d2"):rep(20), user = ("d3"):rep(
 local ALICE = { kind = "user", login = "alice" }
 local BOB = { kind = "user", login = "bob" }
 
-local function pr_core(overrides)
-  return vim.tbl_extend("force", {
-    number = 142,
-    title = "Refactor auth",
-    body = "Moves session handling into auth.",
-    author = ALICE,
-    url = "https://github.com/lookout/demo/pull/142",
-    is_draft = false,
-    base_ref = "main",
-    base_oid = BASE,
-    head_ref = "feature/auth",
-    head_oid = HEAD,
-    viewer_is_author = false,
-    checks = "passing",
-    updated_at = 1700000000,
-  }, overrides or {})
-end
+local pr_core = require("core.support.pr").between(BASE, HEAD)
 
 ---One target per ReviewTargetKind.
 local TARGETS = {
@@ -65,17 +49,7 @@ local TARGETS = {
 }
 local KINDS = { "open_pr", "merged_pr", "closed_pr", "commit", "branch", "since_last_look" }
 
-local function entry(path, status, blob, extra)
-  return vim.tbl_extend("force", {
-    path = path,
-    status = status,
-    blob = blob,
-    additions = 1,
-    deletions = 1,
-    generated = false,
-    threads = 0,
-  }, extra or {})
-end
+local entry = require("core.support.pr").entry
 
 ---The review world's seven files, in path order.
 local function files()

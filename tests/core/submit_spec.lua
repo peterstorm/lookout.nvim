@@ -12,21 +12,13 @@ end
 
 ---A PrCore with the fields allowed_events reads; the rest as gh_parse would give them.
 local function pr_core(author, viewer_is_author)
-  return {
-    number = 142,
+  return require("core.support.pr").core({
     title = "Parse nested tables",
-    body = "",
-    author = author,
-    url = "https://github.com/acme/widgets/pull/142",
-    is_draft = false,
-    base_ref = "main",
     base_oid = OLDER,
-    head_ref = "feat/nested",
     head_oid = HEAD,
+    author = author,
     viewer_is_author = viewer_is_author,
-    checks = "passing",
-    updated_at = 1765447351,
-  }
+  })
 end
 
 local function user(login)

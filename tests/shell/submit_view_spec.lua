@@ -21,12 +21,7 @@ local function settle()
   driver.settle(30)
 end
 
----A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
----@param s string
----@return boolean
-local function has_control(s)
-  return display.has_control(s, { tab = true })
-end
+local has_control = display.shows_control
 
 ---@return table
 local function submit_view()
@@ -42,21 +37,13 @@ end
 
 ---PR #142's core, written by `author`.
 local function pr_core(author, viewer_is_author)
-  return {
-    number = 142,
+  return require("core.support.pr").core({
     title = "Parse nested tables",
-    body = "",
-    author = { kind = "user", login = author },
-    url = "https://github.com/acme/widgets/pull/142",
-    is_draft = false,
-    base_ref = "main",
     base_oid = ("b"):rep(40),
-    head_ref = "feat",
     head_oid = HEAD,
+    author = { kind = "user", login = author },
     viewer_is_author = viewer_is_author,
-    checks = "passing",
-    updated_at = 1765447351,
-  }
+  })
 end
 
 ---What allowed_events offers bob on alice's open PR: Comment, Approve, Request changes.

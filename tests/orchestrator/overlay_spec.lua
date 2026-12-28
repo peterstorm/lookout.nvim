@@ -221,23 +221,9 @@ local function world(opts)
   return w
 end
 
----Marks as { [line] = { "kind:style:pr", ... } }.
-local function marks(ov)
-  local out = {}
-  for _, m in ipairs(ov.marks) do
-    out[m.line] = out[m.line] or {}
-    table.insert(out[m.line], ("%s:%s:%d"):format(m.kind, m.style, m.pr))
-  end
-  return out
-end
+local marks = require("core.support.overlay").marks_by_line
 
-local function labels(ov)
-  local out = {}
-  for _, l in ipairs(ov.labels) do
-    out[l.line] = l.text
-  end
-  return out
-end
+local labels = require("core.support.overlay").labels_by_line
 
 local function numbers(prs)
   return vim.tbl_map(function(p)
