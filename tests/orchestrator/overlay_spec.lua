@@ -221,23 +221,9 @@ local function world(opts)
   return w
 end
 
----Marks as { [line] = { "kind:style:pr", ... } }.
-local function marks(ov)
-  local out = {}
-  for _, m in ipairs(ov.marks) do
-    out[m.line] = out[m.line] or {}
-    table.insert(out[m.line], ("%s:%s:%d"):format(m.kind, m.style, m.pr))
-  end
-  return out
-end
+local marks = require("core.support.overlay").marks_by_line
 
-local function labels(ov)
-  local out = {}
-  for _, l in ipairs(ov.labels) do
-    out[l.line] = l.text
-  end
-  return out
-end
+local labels = require("core.support.overlay").labels_by_line
 
 local function numbers(prs)
   return vim.tbl_map(function(p)
@@ -913,11 +899,7 @@ describe("overlay knowledge: what finding no PR means", function()
   it("a load that ends in a defect leaves nothing loading for good", function()
     local w = world()
     w.overlay:buf_enter(1)
-    local surfaced = {}
-    local async = require("lookout.async")
-    require("support.patch").with_patched(require("support.patch").field(async, "surface", function(msg)
-      surfaced[#surfaced + 1] = msg
-    end), function()
+    local surfaced = require("support.defects").surfaced_by(function()
       w.answers = { [1] = ok({}) } -- hunks without a diff: a port's defect
       w.refresh(fresh({ PR1 }))
     end)

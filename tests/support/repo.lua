@@ -105,12 +105,7 @@ function M.canonical_dir(path)
   return vim.fs.normalize(assert(vim.uv.fs_realpath(path), "cannot resolve " .. path))
 end
 
-local function write_file(path, content)
-  vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
-  local fd = assert(io.open(path, "wb"), "cannot write " .. path)
-  fd:write(content)
-  fd:close()
-end
+local write_file = require("support.files").write
 
 local function sorted_paths(files)
   local paths = vim.tbl_keys(files)
@@ -329,9 +324,7 @@ function M.copy(r, dest, opts)
   for _, f in ipairs(vim.fs.find(function(name)
     return name == "config" or name == "gitdir" or name == ".git" or name == "alternates"
   end, { path = dest, limit = math.huge, type = "file" })) do
-    local fd = assert(io.open(f, "rb"))
-    local text = fd:read("*a")
-    fd:close()
+    local text = assert(require("support.files").read(f))
     local rewritten, n = text:gsub(pattern, replacement)
     if n > 0 then
       write_file(f, rewritten)

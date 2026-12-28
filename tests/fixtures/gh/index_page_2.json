@@ -9,14 +9,17 @@
         },
         "nodes": [
           {
+            "id": "PR_kwDOHx7Yk85b127",
             "number": 127,
             "title": "Fix off-by-one in hunk header",
+            "url": "https://github.com/acme/widgets/pull/127",
             "author": null,
             "isDraft": false,
             "isCrossRepository": true,
             "headRefName": "main",
             "headRefOid": "658f22ec5a887596f010a8d64123825928795969",
             "baseRefName": "main",
+            "baseRefOid": "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841",
             "updatedAt": "2026-12-09T08:30:12Z",
             "viewerDidAuthor": false,
             "reviewRequests": {
@@ -46,8 +49,10 @@
             }
           },
           {
+            "id": "PR_kwDOHx7Yk85b119",
             "number": 119,
             "title": "Docs: describe keymaps",
+            "url": "https://github.com/acme/widgets/pull/119",
             "author": {
               "login": "carol"
             },
@@ -56,6 +61,7 @@
             "headRefName": "carol/keymap-docs",
             "headRefOid": "d3ffc037ae5275c15a6510e809495f6353afe0cf",
             "baseRefName": "main",
+            "baseRefOid": "0fbb86803c5aa0e6c463d3ce8db9e1a05dcd3841",
             "updatedAt": "2026-11-30T12:00:00Z",
             "viewerDidAuthor": false,
             "reviewRequests": { "nodes": [] },

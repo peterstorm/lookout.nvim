@@ -28,4 +28,12 @@ function M.lookout_map(buf, mode, lhs)
   return nil
 end
 
+---lookout_map in normal mode.
+---@param buf integer
+---@param lhs string
+---@return table?
+function M.normal_map(buf, lhs)
+  return M.lookout_map(buf, "n", lhs)
+end
+
 return M

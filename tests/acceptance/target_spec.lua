@@ -16,10 +16,13 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
 
-local OPS = rw.OPS
+local OPS = github.OPS
 local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the pick scenarios' updatedAt values count up from here
 local HEADER_340 = "showing 200 of 340 open PRs"
 local USAGE_WORDS = { "since", "pick", "worktree", "refresh", "close", "done" }
@@ -108,27 +111,27 @@ end
 
 ---The current tab's panel text, or nil when it has no lookout panel.
 local function panel_text()
-  if rw.panel() == nil then
+  if screen.panel() == nil then
     return nil
   end
-  return table.concat(rw.panel_lines(), "\n")
+  return table.concat(screen.panel_lines(), "\n")
 end
 
 ---Waits until the current tab's panel satisfies pred(text, lines); returns its lines.
 local function wait_panel(what, pred)
   wait_for(what, function()
     local text = panel_text()
-    return text ~= nil and pred(text, rw.panel_lines())
+    return text ~= nil and pred(text, screen.panel_lines())
   end, nil, function()
     return ("panel:\n%s\nnotifications: %s"):format(panel_text() or "(none)", vim.inspect(world.notifications()))
   end)
-  return rw.panel_lines()
+  return screen.panel_lines()
 end
 
 ---Waits for #142's open-PR panel; returns its lines.
 local function wait_pr_panel()
   return wait_panel("the review panel of #142", function(_, lines)
-    return lines[1] == "#142 Refactor auth" and rw.section(lines, "Files") ~= nil
+    return lines[1] == "#142 Refactor auth" and screen.section(lines, "Files") ~= nil
   end)
 end
 
@@ -137,7 +140,7 @@ local function detail_numbers()
   local out = {}
   for _, c in ipairs(gh.calls()) do
     if c.operationName == OPS.detail then
-      out[#out + 1] = c.variables and c.variables[rw.NUMBER_VAR]
+      out[#out + 1] = c.variables and c.variables[github.NUMBER_VAR]
     end
   end
   return out
@@ -211,7 +214,7 @@ end
 
 ---The `lookout preview` float the native pick opens beside vim.ui.select (AD-11), or nil.
 local function preview_float()
-  return vim.iter(rw.floats({ all_tabs = true })):find(function(f)
+  return vim.iter(screen.floats({ all_tabs = true })):find(function(f)
     return contains(f.title, "lookout preview") or contains(vim.api.nvim_buf_get_name(f.buf), "lookout preview")
   end)
 end
@@ -295,16 +298,16 @@ end
 ---@param p target_spec.PickPr
 local function pick_node(w, p)
   local request = p.requested and { requestedReviewer = { __typename = "User", login = p.requested } } or nil
-  local is_142 = p.number == rw.PR
+  local is_142 = p.number == content.PR
   local pr142 = w:pr()
-  return rw.index_node({
+  return github.index_node({
     number = p.number,
     title = p.title,
     author = p.author,
     state = "OPEN",
     is_draft = false,
-    viewer_did_author = p.author == rw.VIEWER,
-    head_ref = is_142 and rw.HEAD_REF or ("pick/%d"):format(p.number),
+    viewer_did_author = p.author == content.VIEWER,
+    head_ref = is_142 and content.HEAD_REF or ("pick/%d"):format(p.number),
     head = is_142 and pr142.head or pr142.base,
     base_ref = "main",
     base = pr142.base,
@@ -317,19 +320,19 @@ end
 
 ---One index page answer.
 local function page(nodes, total, has_next, cursor)
-  return rw.index_page(nodes, { total = total, has_next = has_next, cursor = cursor })
+  return github.index_page(nodes, { total = total, has_next = has_next, cursor = cursor })
 end
 
 ---Seven open PRs: two request the viewer's review, two are the viewer's, three are the rest (one
 ---requests another user's review). Index order is GitHub's (updated, newest first).
 ---@type target_spec.PickPr[]
 local PICK = {
-  { number = 305, title = "My newer change", author = rw.VIEWER, updated = 900 },
+  { number = 305, title = "My newer change", author = content.VIEWER, updated = 900 },
   { number = 310, title = "Tidy docs", author = "erin", updated = 800 },
   { number = 312, title = "Fix lint", author = "frank", updated = 700, requested = "zoe" },
-  { number = 301, title = "Bump parser", author = "dave", updated = 500, requested = rw.VIEWER },
-  { number = 142, title = "Refactor auth", author = "alice", updated = 400, requested = rw.VIEWER },
-  { number = 306, title = "My older change", author = rw.VIEWER, updated = 100 },
+  { number = 301, title = "Bump parser", author = "dave", updated = 500, requested = content.VIEWER },
+  { number = 142, title = "Refactor auth", author = "alice", updated = 400, requested = content.VIEWER },
+  { number = 306, title = "My older change", author = content.VIEWER, updated = 100 },
   { number = 311, title = "Old idea", author = "grace", updated = 50 },
 }
 
@@ -488,11 +491,7 @@ local function class_kind(src, class)
   return nil
 end
 
-local function sorted(list)
-  local out = vim.list_extend({}, list)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 ---The `kind` literals of union alias `name`'s variants in types file `rel` (named classes and inline
 ---tables), sorted.
@@ -515,7 +514,7 @@ end
 -- Tests ---------------------------------------------------------------------------------------------------------
 
 describe(":Review arguments", function()
-  for _, form in ipairs({ "142", "#142", rw.URL .. "/pull/142" }) do
+  for _, form in ipairs({ "142", "#142", content.URL .. "/pull/142" }) do
     it(("FR-022: :Review %s opens the review of #142"):format(form), function()
       start()
       review(form)
@@ -555,12 +554,12 @@ describe(":Review arguments", function()
 
   it("FR-022: an abbreviated SHA naming no commit opens nothing and shows one local_failed line naming it", function()
     start()
-    local before = rw.layout()
+    local before = screen.layout()
     review("0badc0de1")
     local msg = one_message()
     truthy(contains(msg, "0badc0de1"), "the message names the revision: " .. msg)
     truthy(contains(msg, "resolve_rev"), "the message is resolve_rev's local_failed line: " .. msg)
-    eq(before, rw.layout(), "no tab, no window")
+    eq(before, screen.layout(), "no tab, no window")
   end)
 
   it("FR-022: :Review since <rev> opens a catch-up from that revision to the head", function()
@@ -590,13 +589,13 @@ describe(":Review arguments", function()
     it(("FR-022: %s with no stored last-look point and no merge to start from opens nothing and says how to start a catch-up"):format(form.name), function()
       local w = start({ before = set_origin_head })
       settle(300)
-      local before = rw.layout()
+      local before = screen.layout()
       review(unpack(form.args))
       local msg = one_message()
       truthy(is_local_failed(msg), "a local_failed line: " .. msg)
       truthy(contains(msg, ":Review since"), "it says how to start one: " .. msg)
       eq(0, #world.selects(), "no empty start-point choice")
-      eq(before, rw.layout(), "no tab, no window")
+      eq(before, screen.layout(), "no tab, no window")
       eq({}, last_look_refs(w), "nothing stored")
     end)
 
@@ -608,15 +607,15 @@ describe(":Review arguments", function()
         end,
       })
       settle(300)
-      local before = rw.layout()
+      local before = screen.layout()
       review(unpack(form.args))
       local sel = wait_select()
       truthy(#sel.items > 0, "the choice offers the merge")
-      eq(before, rw.layout(), "no tab while the start point is asked")
+      eq(before, screen.layout(), "no tab while the start point is asked")
       sel.cancel()
       local msg = one_message()
       truthy(is_local_failed(msg), "a cancelled choice is one local_failed line: " .. msg)
-      eq(before, rw.layout(), "no tab, no window")
+      eq(before, screen.layout(), "no tab, no window")
       eq({}, last_look_refs(w), "nothing stored")
     end)
   end
@@ -624,14 +623,14 @@ describe(":Review arguments", function()
   it("FR-022: :Review refresh runs one index query and opens nothing", function()
     start()
     settle(500)
-    local before, queries = rw.layout(), gh.count(OPS.index)
+    local before, queries = screen.layout(), gh.count(OPS.index)
     review("refresh")
     wait_for("an index query", function()
       return gh.count(OPS.index) > queries
     end)
     settle(300)
     eq(queries + 1, gh.count(OPS.index), "exactly one index query")
-    eq(before, rw.layout(), "no tab, no window")
+    eq(before, screen.layout(), "no tab, no window")
     eq({}, world.notifications(), "no message")
   end)
 
@@ -659,7 +658,7 @@ describe(":Review arguments", function()
 
   it("FR-022: :Review close closes the review tab and leaves the user's tabs as they were", function()
     start()
-    local before = rw.layout()
+    local before = screen.layout()
     review("142")
     wait_pr_panel()
     eq(#before + 1, #vim.api.nvim_list_tabpages(), "the review's tab")
@@ -667,7 +666,7 @@ describe(":Review arguments", function()
     wait_for("the review tab closed", function()
       return #vim.api.nvim_list_tabpages() == #before
     end)
-    eq(before, rw.layout(), "the user's tabs and windows")
+    eq(before, screen.layout(), "the user's tabs and windows")
   end)
 
   it("FR-022: :Review done in a catch-up moves the last-look point to the reviewed head", function()
@@ -695,7 +694,7 @@ describe(":Review arguments", function()
     it(("FR-022: :Review %s opens nothing and shows one usage line listing every accepted form"):format(table.concat(args, " ")), function()
       start()
       settle(300)
-      local before = rw.layout()
+      local before = screen.layout()
       review(unpack(args))
       local msg = one_message()
       eq(nil, msg:find("\n", 1, true), "one line: " .. msg)
@@ -703,7 +702,7 @@ describe(":Review arguments", function()
         truthy(contains(msg, word), ("the usage line names %q: %s"):format(word, msg))
       end
       truthy(contains(msg, "#"), "the usage line names the #<number> form: " .. msg)
-      eq(before, rw.layout(), "no tab, no window")
+      eq(before, screen.layout(), "no tab, no window")
       eq({}, detail_numbers(), "no PR-detail query")
     end)
   end
@@ -780,7 +779,7 @@ describe("open-PR review modes", function()
     local lines = wait_pr_panel()
     truthy(vim.endswith(lines[2] or "", "snapshot"), "a snapshot: " .. tostring(lines[2]))
     local _, buf = open_file("src/auth.lua")
-    eq(rw.lines("head", "src/auth.lua"), rw.buf_lines(buf), "the PR head's content")
+    eq(content.lines("head", "src/auth.lua"), screen.buf_lines(buf), "the PR head's content")
     eq(false, vim.bo[buf].modifiable, "read-only")
   end)
 
@@ -790,7 +789,7 @@ describe("open-PR review modes", function()
     local lines = wait_pr_panel()
     truthy(vim.endswith(lines[2] or "", "checked out"), "checked out: " .. tostring(lines[2]))
     local _, buf = open_file("src/auth.lua")
-    eq(w:path("src/auth.lua"), rw.buf_path(buf), "the working tree's file")
+    eq(w:path("src/auth.lua"), screen.buf_path(buf), "the working tree's file")
     eq(true, vim.bo[buf].modifiable, "editable")
   end)
 end)
@@ -828,7 +827,7 @@ describe("PR state", function()
         pr.state, pr.closed_by, pr.closed_at = "CLOSED", "carol", T0 - 2 * 86400
       end,
     })
-    review(rw.URL .. "/pull/142")
+    review(content.URL .. "/pull/142")
     wait_panel("the closed PR's review", function(_, l)
       return l[1] == "#142 Refactor auth" and contains(l[2] or "", "closed without merging by carol · ")
     end)
@@ -843,10 +842,10 @@ describe("PR state", function()
       end,
     })
     settle(300)
-    local before = rw.layout()
-    review(rw.URL .. "/pull/999")
+    local before = screen.layout()
+    review(content.URL .. "/pull/999")
     eq(line_of({ kind = "pr_not_found", number = 999 }), one_message(), "the pr_not_found line")
-    eq(before, rw.layout(), "no tab, no window")
+    eq(before, screen.layout(), "no tab, no window")
     local asked = detail_numbers()
     truthy(#asked > 0, "the PR's state was asked of GitHub")
     for _, n in ipairs(asked) do
@@ -861,12 +860,12 @@ describe("PR state", function()
       end,
     })
     settle(300)
-    local before = rw.layout()
+    local before = screen.layout()
     review("#142")
     local msg = one_message()
     truthy(is_github_fetch_failed(msg), "a fetch_failed line from GitHub: " .. msg)
     truthy(contains(msg, "502"), "the line carries GitHub's answer: " .. msg)
-    eq(before, rw.layout(), "no tab, no window")
+    eq(before, screen.layout(), "no tab, no window")
   end)
 end)
 
@@ -911,7 +910,7 @@ describe(":Review pick", function()
 
   it("FR-024: a cancelled pick closes the preview float and opens nothing", function()
     start({ serve = pick_serve })
-    local before = rw.layout()
+    local before = screen.layout()
     review("pick")
     local sel = wait_select()
     wait_for("the lookout preview float", function()
@@ -922,7 +921,7 @@ describe(":Review pick", function()
       return preview_float() == nil
     end)
     settle(300)
-    eq(before, rw.layout(), "no tab, no window")
+    eq(before, screen.layout(), "no tab, no window")
     eq({}, detail_numbers(), "no PR-detail query")
   end)
 
@@ -1000,12 +999,12 @@ describe(":Review pick", function()
   it("FR-024: with no open PR, :Review pick opens no picker and shows one line saying there are no open PRs", function()
     start({ serve = empty_serve })
     settle(300)
-    local before = rw.layout()
+    local before = screen.layout()
     review("pick")
     local msg = one_message()
     truthy(contains(msg, "no open PRs"), "the line says there are no open PRs: " .. msg)
     eq(0, #world.selects(), "vim.ui.select not called")
-    eq(before, rw.layout(), "no picker window, no tab")
+    eq(before, screen.layout(), "no picker window, no tab")
   end)
 
   it("FR-024: when GitHub fails the index read, :Review pick opens no picker and shows one fetch_failed line carrying GitHub's answer", function()
@@ -1015,7 +1014,7 @@ describe(":Review pick", function()
       end,
     })
     settle(500)
-    local before, earlier = rw.layout(), #world.notifications()
+    local before, earlier = screen.layout(), #world.notifications()
     review("pick")
     wait_for("a line for the pick", function()
       return #world.notifications() > earlier
@@ -1030,7 +1029,7 @@ describe(":Review pick", function()
     truthy(contains(msg, "502"), "the line carries GitHub's answer: " .. msg)
     eq(0, #world.selects(), "vim.ui.select not called")
     eq(nil, preview_float(), "no preview float")
-    eq(before, rw.layout(), "no picker window, no tab")
+    eq(before, screen.layout(), "no picker window, no tab")
   end)
 end)
 
@@ -1040,7 +1039,7 @@ describe("repository choice", function()
     w:serve(choice_serve(nil))
     w:enter()
     setup({})
-    eq({ rw.SLUG }, refresh_and_read_repos(), "the repositories the GraphQL reads named")
+    eq({ content.SLUG }, refresh_and_read_repos(), "the repositories the GraphQL reads named")
   end)
 
   it("FR-076: when origin is a fork and a local remote points at its parent, lookout uses the parent's PRs", function()
@@ -1067,7 +1066,7 @@ describe("repository choice", function()
     w:serve(choice_serve("upstream-org/demo"))
     w:enter()
     setup({})
-    eq({ rw.SLUG }, refresh_and_read_repos(), "the repositories the GraphQL reads named")
+    eq({ content.SLUG }, refresh_and_read_repos(), "the repositories the GraphQL reads named")
   end)
 
   it("FR-076: a per-repository setting naming a remote wins over the fork parent", function()
@@ -1076,7 +1075,7 @@ describe("repository choice", function()
     w:serve(choice_serve("upstream-org/demo"))
     w:enter()
     setup({ repos = { [w.root] = "origin" } })
-    eq({ rw.SLUG }, refresh_and_read_repos(), "the repositories the GraphQL reads named")
+    eq({ content.SLUG }, refresh_and_read_repos(), "the repositories the GraphQL reads named")
   end)
 
   it("FR-076: a per-repository setting naming owner/name wins over origin", function()

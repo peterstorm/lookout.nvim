@@ -18,6 +18,7 @@
 -- Each answers what `fn` answers. The stand-ins live in fresh directories under support.world's temp tree
 -- (world.tmpdir, required on first use).
 
+local files = require("support.files")
 local patch = require("support.patch")
 
 local M = {}
@@ -48,22 +49,13 @@ function M.with_env(vars, fn)
   return patch.with_patched(M.env(vars), fn)
 end
 
----@param file string
----@param content string
-local function write_file(file, content)
-  local f = assert(io.open(file, "wb"))
-  f:write(content)
-  f:close()
-end
-
 ---A fresh executable stand-in git running the shell script `body`; answers its path.
 ---@param body string
 ---@return string
 function M.stand_in(body)
   local dir = require("support.world").tmpdir("fake-git")
   local git = dir .. "/git"
-  write_file(git, "#!/bin/sh\n" .. body .. "\n")
-  assert(vim.uv.fs_chmod(git, tonumber("755", 8)))
+  files.script(git, "#!/bin/sh\n" .. body .. "\n")
   return git
 end
 
@@ -81,7 +73,7 @@ end
 ---@return ...
 function M.with_git_answering(stdout, fn)
   local dir = require("support.world").tmpdir("fake-git-stdout")
-  write_file(dir .. "/stdout", stdout)
+  files.write(dir .. "/stdout", stdout)
   return M.with_git_running(("cat >/dev/null\ncat '%s/stdout'"):format(dir), fn)
 end
 

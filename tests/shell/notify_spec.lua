@@ -8,13 +8,6 @@ local result = require("lookout.core.result")
 
 local MODULE = "lookout.shell.notify"
 
----The module as a new Neovim session loads it: nothing seen yet.
----@return table
-local function fresh_notify()
-  package.loaded[MODULE] = nil
-  return require(MODULE)
-end
-
 ---Runs `fn` with vim.notify replaced by a stand-in that records each call; returns the records.
 ---@param fn fun()
 ---@return { msg: any, level: any, n: integer }[]
@@ -42,7 +35,7 @@ local WARN = vim.log.levels.WARN
 
 describe("line", function()
   it("hands vim.notify the message cleaned to one line, with the level unchanged", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local calls = captured(function()
       notify.line("lookout: first\nsecond\r\n\27[31mred\27[0m\0 \194\155x \194\133nel\226\128\168ls\ttab  end \n", vim.log.levels.ERROR)
     end)
@@ -50,7 +43,7 @@ describe("line", function()
   end)
 
   it("leaves a clean line as it is", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local calls = captured(function()
       notify.line("lookout: PR #12 was not found in this repository", vim.log.levels.INFO)
     end)
@@ -58,7 +51,7 @@ describe("line", function()
   end)
 
   it("looks vim.notify up at each call, so a stand-in installed after loading receives the line", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local first = captured(function()
       notify.line("one", WARN)
     end)
@@ -70,7 +63,7 @@ describe("line", function()
   end)
 
   it("never shows a line break or a control character other than \\t, for any message", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local alphabet = { "a", "Z", " ", "\t", "\n", "\r", "\v", "\f", "\0", "\27", "\127", "\194\133", "\194\155", "\226\128\168", "\226\128\169", "é", "[" }
     property(function(rand)
       local parts = {}
@@ -96,7 +89,7 @@ describe("background", function()
   local fetch = { kind = "fetch_failed", from = "github", op = "pr list", detail = "HTTP 502" }
 
   it("shows the first failure of a kind as its described line, at WARN", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local calls = captured(function()
       notify.background(fetch)
     end)
@@ -104,7 +97,7 @@ describe("background", function()
   end)
 
   it("shows nothing for a second failure of the same kind, whatever its fields", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local calls = captured(function()
       notify.background(fetch)
       notify.background(fetch)
@@ -115,7 +108,7 @@ describe("background", function()
   end)
 
   it("keeps kinds apart: each kind shows once", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local missing = { kind = "object_missing", sha = "abc123", pr = 7 }
     local calls = captured(function()
       notify.background(fetch)
@@ -130,17 +123,17 @@ describe("background", function()
 
   it("a new Neovim session shows the kind again", function()
     local first = captured(function()
-      fresh_notify().background(fetch)
+      require("support.fresh").module(MODULE).background(fetch)
     end)
     local second = captured(function()
-      fresh_notify().background(fetch)
+      require("support.fresh").module(MODULE).background(fetch)
     end)
     eq(1, #first)
     eq(1, #second)
   end)
 
   it("cleans hostile fields to one line", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local calls = captured(function()
       notify.background({ kind = "local_failed", op = "store\nsave", detail = "disk\27[2J full\r\n" })
     end)
@@ -149,7 +142,7 @@ describe("background", function()
   end)
 
   it("remembers nothing it did not show: a kind whose notification raised shows on the next failure", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local real = vim.notify
     vim.notify = function()
       error("notify failed")
@@ -164,7 +157,7 @@ describe("background", function()
   end)
 
   it("refuses a quiet error as a defect and notifies nothing", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     for _, quiet in ipairs({
       { kind = "not_git_repo", cwd = "/tmp" },
       { kind = "no_github_remote", remotes = {} },
@@ -181,7 +174,7 @@ describe("background", function()
   end)
 
   it("refuses an error outside the closed set and notifies nothing", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local ok
     local calls = captured(function()
       ok = pcall(notify.background, { kind = "made_up" })

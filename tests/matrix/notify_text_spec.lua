@@ -153,15 +153,9 @@ end
 
 -- Rows --------------------------------------------------------------------------------------------------------
 
----The module as a new Neovim session loads it.
-local function fresh_notify()
-  package.loaded[MODULE] = nil
-  return require(MODULE)
-end
-
 describe("owner: shell/notify.line", function()
   it("hands the stand-in one clean line for a message full of line breaks and controls", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     notify.line("lookout: " .. HOSTILE, vim.log.levels.ERROR)
     eq(1, #notified)
     eq(nil, unclean(notified[1].msg))
@@ -225,7 +219,7 @@ describe("row: core/result.describe", function()
   end)
 
   it("notify.line shows each described line unchanged", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     for _, e in ipairs(ALL_KINDS) do
       notify.line(result.describe(e), vim.log.levels.WARN)
     end
@@ -317,7 +311,7 @@ describe("row: core/notice.unreadable_items", function()
   end)
 
   it("a hostile path and a hostile reason of every kind give one clean line that keeps the path's words, shown unchanged", function()
-    local notify = fresh_notify()
+    local notify = require("support.fresh").module(MODULE)
     local lines = vim.tbl_map(function(e)
       return line_of(2, 1, HOSTILE, e)
     end, ALL_KINDS)
@@ -356,7 +350,7 @@ describe("row: core/notice.unreadable_items", function()
       token = function()
         return true
       end,
-      notify = fresh_notify().line,
+      notify = require("support.fresh").module(MODULE).line,
       content_of = function() end,
     })
     placements:loaded({ kind = "commits", base = ("a"):rep(40), head = ("b"):rep(40) })
@@ -494,7 +488,8 @@ end)
 -- Through setup in the CT-6 comments world: PR #142 with its open thread on src/auth.lua:40
 -- (tests/acceptance/support/comments_world.lua), GitHub's refusals and rejection carrying HOSTILE.
 describe("row: wiring/comments and orchestrator/comments (through setup)", function()
-  local rw = require("acceptance.support.review_world")
+  local content = require("acceptance.support.review_content")
+  local screen = require("acceptance.support.review_screen")
   local cw = require("acceptance.support.comments_world")
 
   local SUBMIT = "LookoutAddPullRequestReview"
@@ -524,9 +519,9 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     cw.serve(w, { review = { responses = responses } })
     w:enter()
     require("lookout").setup(w:setup_opts())
-    command("Review", tostring(rw.PR))
+    command("Review", tostring(content.PR))
     await(function()
-      return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
+      return screen.panel() ~= nil and screen.section(screen.panel_lines(), "Files") ~= nil
     end, 2 * world.WAIT_MS, "the review panel of #142")
     return w
   end
@@ -549,7 +544,7 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
       [cw.OPS.reply] = reply,
       [cw.OPS.resolve] = refusal("resolveReviewThread", { "resolveReviewThread" }),
     })
-    rw.focus_panel(OPEN_ENTRY)
+    screen.focus_panel(OPEN_ENTRY)
     press("<CR>")
     await(function()
       return cw.editing() ~= nil and cw.conversation("should this be httpOnly?") ~= nil
@@ -566,16 +561,16 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     local w = open_review({
       [SUBMIT] = refusal("addPullRequestReview", { "addPullRequestReview", "threads", 0 }),
     })
-    rw.focus_file("src/auth.lua")
+    screen.focus_file("src/auth.lua")
     press("<CR>")
     local pane = await(function()
-      local win, buf = rw.pane()
+      local win, buf = screen.pane()
       return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/src/auth.lua") and win
     end, nil, "the pane to show src/auth.lua")
-    rw.focus(pane, 45)
+    screen.focus(pane, 45)
     press("c")
     await(function()
-      return rw.in_float() and cw.editing() ~= nil
+      return screen.in_float() and cw.editing() ~= nil
     end, nil, "the composer")
     press("<Esc>ggcGinline at 45<Esc>")
     vim.api.nvim_cmd({ cmd = "write" }, {})
@@ -583,7 +578,7 @@ describe("row: wiring/comments and orchestrator/comments (through setup)", funct
     await(function()
       return cw.draft(w, "inline at 45") ~= nil
     end, nil, "the draft stored")
-    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    screen.focus(assert(screen.panel(), "no review panel"), 1)
     press("s")
     await(function()
       return cw.editing() ~= nil

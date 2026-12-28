@@ -203,11 +203,7 @@ local function inside(range, len)
   return range.first >= 1 and range.first <= range.last and range.last <= len
 end
 
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local sorted_keys = require("support.sorted").keys
 
 local function seen(counts, key)
   counts[key] = (counts[key] or 0) + 1

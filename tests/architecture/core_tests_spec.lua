@@ -26,7 +26,7 @@ end, {
   "overlay_buffer", "review_pages", "review_loaded", "checkout_mode", "review_doc",
 })
 
-local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "architecture.source" }
+local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "support.lua_lexer", "architecture.source" }
 
 ---Processes, buffers and temporary files: each name, and every field of it.
 local FORBIDDEN = {

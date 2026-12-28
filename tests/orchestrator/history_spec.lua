@@ -10,6 +10,7 @@ local MODULE = "lookout.orchestrator.history"
 
 local history_core = require("lookout.core.history")
 local results = require("support.results")
+local surfaced_by = require("support.defects").surfaced_by
 local ok, err, sha = results.ok, results.err, results.sha
 
 local DEFAULT = "main"
@@ -238,22 +239,6 @@ local function blame(h, snap, line)
   local got, cb = collector()
   h:blame(snap, line, cb)
   return got
-end
-
----Runs `fn` with vim.schedule collecting instead of scheduling: the errors the scheduled functions raise.
-local function surfaced(fn)
-  local real, scheduled = vim.schedule, {}
-  vim.schedule = function(f)
-    scheduled[#scheduled + 1] = f
-  end
-  local fine, why = xpcall(fn, debug.traceback)
-  vim.schedule = real
-  truthy(fine, why)
-  return vim.tbl_map(function(f)
-    local returned, e = pcall(f)
-    eq(false, returned, "only a defect is scheduled")
-    return tostring(e)
-  end, scheduled)
 end
 
 -- Blame to PR (US9, FR-060, FR-104) ------------------------------------------------------------------------
@@ -1026,7 +1011,7 @@ describe("history defects", function()
     w.ports.default_branch = broken
     w.hold.blame_line = true
     local got = blame(new_history(w), snapshot(), 3)
-    local raised = surfaced(w.release)
+    local raised = surfaced_by(w.release)
     eq({ 1, 0 }, { #raised, #got })
     truthy(raised[1]:find("it broke", 1, true), raised[1])
   end)
@@ -1036,7 +1021,7 @@ describe("history defects", function()
     w.logs[DIRECT] = ok({ { sha = MERGE, parents = { FROM, PR_COMMIT }, subject = "Merge", author = "Bob", at = 200 } })
     w.ports.start_picker = { choose = broken }
     local got
-    local raised = surfaced(function()
+    local raised = surfaced_by(function()
       got = catch_up(new_history(w), { branch = "main" })
     end)
     eq({ 1, 1 }, { #raised, #got })
@@ -1048,7 +1033,7 @@ describe("history defects", function()
     local w = looked_world()
     w.prs[DIRECT] = ok({ 7 }) -- choosing among them raises; the other commit reads well
     local got
-    local raised = surfaced(function()
+    local raised = surfaced_by(function()
       got = catch_up(new_history(w), { branch = "main" })
     end)
     eq({ 1, 1 }, { #raised, #got })
@@ -1081,7 +1066,7 @@ describe("history defects", function()
       answered = answered + 1
       broken()
     end
-    local raised = surfaced(function()
+    local raised = surfaced_by(function()
       h:blame(snapshot(), 3, broken_caller)
       h.catch_up({ branch = "main" }, broken_caller)
     end)

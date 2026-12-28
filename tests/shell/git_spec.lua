@@ -797,9 +797,7 @@ describe("shell/git private worktrees", function()
     eq("clean", ok_of(function(cb)
       git.worktree_state(dir, cb)
     end, "worktree_state"))
-    local f = assert(io.open(dir .. "/scratch.txt", "wb"))
-    f:write("dirty\n")
-    f:close()
+    require("support.files").write(dir .. "/scratch.txt", "dirty\n")
     eq("changed", ok_of(function(cb)
       git.worktree_state(dir, cb)
     end, "worktree_state dirty"))
@@ -824,9 +822,7 @@ describe("shell/git private worktrees", function()
     end, "worktree_add")
     local function write(name)
       vim.fn.mkdir(vim.fs.dirname(dir .. "/" .. name), "p")
-      local f = assert(io.open(dir .. "/" .. name, "wb"))
-      f:write("x\n")
-      f:close()
+      require("support.files").write(dir .. "/" .. name, "x\n")
     end
     local function state()
       return ok_of(function(cb)
@@ -834,9 +830,7 @@ describe("shell/git private worktrees", function()
       end, "worktree_state")
     end
     vim.fn.mkdir(w.common .. "/info", "p")
-    local exclude = assert(io.open(w.common .. "/info/exclude", "wb"))
-    exclude:write(".env\nnode_modules/\n")
-    exclude:close()
+    require("support.files").write(w.common .. "/info/exclude", ".env\nnode_modules/\n")
     eq("clean", state())
     write(".env")
     eq("ignored", state())
@@ -1070,36 +1064,9 @@ end)
 
 local patch = require("support.patch")
 
-local function boom()
-  error("boom", 0)
-end
+local broken = require("shell.support.broken_process")
 
----Every answer `start`'s callback was given and every defect handed to async.surface, once it answered and
----any second answer had its time to arrive.
----@param start fun(cb: fun(r: lookout.Result))
----@param what string
----@param on_answer fun(r: lookout.Result)?  what the caller does with each answer
----@return { answers: lookout.Result[], surfaced: string[] }
-local function outcome(start, what, on_answer)
-  local seen = { answers = {}, surfaced = {} }
-  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
-    seen.surfaced[#seen.surfaced + 1] = msg
-  end), function()
-    start(function(r)
-      seen.answers[#seen.answers + 1] = r
-      if on_answer then
-        on_answer(r)
-      end
-    end)
-    await(function()
-      return #seen.answers > 0
-    end, WAIT, what)
-    vim.wait(40, function()
-      return false
-    end, 5)
-  end)
-  return seen
-end
+local outcome = broken.outcome
 
 ---`start` answered local_failed{op} with "boom" once, and surfaced that defect once, with its traceback.
 ---@param start fun(cb: fun(r: lookout.Result))
@@ -1141,36 +1108,11 @@ local CALLS = {
   hash_object = function(git, cb) git.hash_object("x\n", cb) end,
 }
 
----@param t table<string, any>
----@return string[]
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local sorted_keys = require("support.sorted").keys
 
----Runs `fn` with process.run raising.
----@param fn fun()
-local function with_broken_process(fn)
-  patch.with_patched(patch.field(require("lookout.shell.process"), "run", boom), fn)
-end
+local with_broken_process = broken.with_broken_process
 
----Runs `fn` with process answering each run whose argv holds `word` with an ok output that raises when
----read, in a tick of its own as a real answer comes; every other run is process's own.
----@param word string
----@param fn fun()
-local function with_unreadable_output(word, fn)
-  local process = require("lookout.shell.process")
-  local run = process.run
-  patch.with_patched(patch.field(process, "run", function(spec, cb)
-    if not vim.list_contains(spec.argv, word) then
-      return run(spec, cb)
-    end
-    vim.schedule(function()
-      cb({ ok = true, value = setmetatable({}, { __index = boom }) })
-    end)
-  end), fn)
-end
+local with_unreadable_output = broken.with_unreadable_output
 
 describe("shell/git defects", function()
   for _, op in ipairs(sorted_keys(CALLS)) do
@@ -1197,7 +1139,7 @@ describe("shell/git defects", function()
   end)
 
   it("FR-032: a defect raised after git answered (an on_dropped that raises) is answered once, then surfaced", function()
-    local git = port(world.tmpdir("fake-git-cwd"), nil, boom)
+    local git = port(world.tmpdir("fake-git-cwd"), nil, broken.boom)
     with_git_answering('diff --git "unclosed\n', function()
       answers_defect(function(cb)
         CALLS.diff(git, cb)
@@ -1232,7 +1174,7 @@ describe("shell/git defects", function()
   it("FR-032: a caller that raises on its answer is surfaced, and answered no second time", function()
     local git = port(world.tmpdir("fake-git-cwd"))
     with_git_answering("", function()
-      local seen = outcome(git.worktree_list, "worktree_list", boom)
+      local seen = outcome(git.worktree_list, "worktree_list", broken.boom)
       eq({ true }, vim.tbl_map(function(r)
         return r.ok
       end, seen.answers))

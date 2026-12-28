@@ -4,13 +4,7 @@
 
 local source = require("architecture.source")
 
----@param list string[]
----@return string[]
-local function sorted(list)
-  local out = vim.deepcopy(list)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 describe("types/*.lua aliases and the core's closed lists", function()
   it("core/review_keys ACTIONS is the ReviewActionId alias of types/review.lua", function()

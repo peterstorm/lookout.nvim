@@ -22,6 +22,7 @@ local target_core = require("lookout.core.target")
 local text = require("lookout.core.text")
 
 local results = require("support.results")
+local surfaced_by = require("support.defects").surfaced_by
 local ok, err, sha = results.ok, results.err, results.sha
 
 local BASE, MB, OLD, HEAD, COMMIT, GONE = sha(0xb), sha(0xa), sha(0xc), sha(0xd), sha(0xe), sha(0x99)
@@ -603,22 +604,6 @@ end
 
 local function last(list)
   return list[#list]
-end
-
----Runs `fn` with vim.schedule collecting instead of scheduling: the errors the scheduled functions raise.
-local function surfaced(fn)
-  local real, scheduled = vim.schedule, {}
-  vim.schedule = function(f)
-    scheduled[#scheduled + 1] = f
-  end
-  local fine, why = xpcall(fn, debug.traceback)
-  vim.schedule = real
-  truthy(fine, why)
-  return vim.tbl_map(function(f)
-    local returned, e = pcall(f)
-    eq(false, returned, "only a defect is scheduled")
-    return tostring(e)
-  end, scheduled)
 end
 
 -- Attach ---------------------------------------------------------------------------------------------------
@@ -1377,7 +1362,7 @@ describe("threads", function()
         s.gh.reply = function(_, _, cb)
           fails(cb)
         end
-        surfaced(function()
+        surfaced_by(function()
           n.c:reply(tab.tab, "PRRT_open", "first")
         end)
         s.gh.reply = real
@@ -1661,7 +1646,7 @@ describe("threads", function()
     s.gh.reply = function()
       error("gh broke")
     end
-    local raised = surfaced(function()
+    local raised = surfaced_by(function()
       n.c:reply(tab.tab, "PRRT_open", "hello")
     end)
     eq(1, #raised)
@@ -2251,7 +2236,7 @@ describe("submission", function()
     s.gh.submit_review = function()
       error("gh broke")
     end
-    local raised = surfaced(function()
+    local raised = surfaced_by(function()
       submit(n, tab)
     end)
     eq(1, #raised)

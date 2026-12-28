@@ -38,23 +38,9 @@ local function insert(after, added)
   return { mapping = { kind = "insert", after = after }, added = added }
 end
 
----Marks as { [line] = { "kind:style:pr", ... } }, in the order build returned them.
-local function marks_by_line(ov)
-  local out = {}
-  for _, m in ipairs(ov.marks) do
-    out[m.line] = out[m.line] or {}
-    table.insert(out[m.line], ("%s:%s:%d"):format(m.kind, m.style, m.pr))
-  end
-  return out
-end
+local marks_by_line = require("core.support.overlay").marks_by_line
 
-local function labels_by_line(ov)
-  local out = {}
-  for _, l in ipairs(ov.labels) do
-    out[l.line] = l.text
-  end
-  return out
-end
+local labels_by_line = require("core.support.overlay").labels_by_line
 
 describe("overlay build: marks", function()
   it("an exact mapping marks every line of its range in the PR's style, once per line", function()

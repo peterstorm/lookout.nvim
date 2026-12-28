@@ -6,6 +6,7 @@
 --   closed.matches_kind(line, { kind = "fetch_failed", from = "github", op = closed.ANY, detail = closed.ANY })
 --   closed.kind_of(line)          -- the kind, or nil outside the set
 --   closed.assert_closed_set()    -- every notification so far one clean line, every failure in the set
+--   local aliases, kind_of_class = closed.declarations()   -- the set as types/errors.lua declares it
 
 local world = require("support.world")
 
@@ -129,6 +130,46 @@ function M.assert_closed_set()
       truthy(M.kind_of(n.msg), "a failure line outside FR-071's 13 kinds: " .. vim.inspect(n.msg))
     end
   end
+end
+
+---@class closed_set.Alias
+---@field types string[]     the `lookout.*` type names it lists
+---@field literals string[]  the string literals it lists
+
+---types/errors.lua as declared: each `lookout.*` alias's members, and each `lookout.err.*` class's
+---`kind` literal. LuaLS cannot check that lookout.QuietKind and lookout.LoudKind re-list the kinds of
+---the QuietError and LoudError variants, so CT-10's 13-kind guard reads the declarations themselves.
+---@return table<string, closed_set.Alias> aliases
+---@return table<string, string> kind_of_class
+function M.declarations()
+  local path = vim.api.nvim_get_runtime_file("lua/lookout/types/errors.lua", false)[1]
+  truthy(path, "lua/lookout/types/errors.lua on the runtimepath")
+  local aliases, kind_of_class = {}, {}
+  local alias, class
+  for line in io.lines(path) do
+    local name, members = line:match("^%-%-%-@alias (lookout%.[%w_%.]+)(.*)$")
+    if name then
+      alias = { types = {}, literals = {} }
+      aliases[name] = alias
+    elseif alias then
+      members = line:match("^%-%-%-|(.*)$")
+      alias = members and alias or nil
+    end
+    if alias then
+      for t in members:gmatch("lookout%.[%w_%.]+") do
+        alias.types[#alias.types + 1] = t
+      end
+      for l in members:gmatch('"([%w_]+)"') do
+        alias.literals[#alias.literals + 1] = l
+      end
+    end
+    class = line:match("^%-%-%-@class (lookout%.err%.%w+)") or class
+    local kind = line:match('^%-%-%-@field kind "([%w_]+)"')
+    if kind and class then
+      kind_of_class[class] = kind
+    end
+  end
+  return aliases, kind_of_class
 end
 
 return M

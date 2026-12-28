@@ -56,6 +56,14 @@ function M.close_floats()
   end
 end
 
+---Deletes `buf` if it is still there.
+---@param buf integer
+function M.wipe(buf)
+  if vim.api.nvim_buf_is_valid(buf) then
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
+end
+
 ---`body` as a testcase body that closes every float after it, failed or not, then runs `after` (when
 ---given), and only then re-raises `body`'s error with its traceback.
 ---@param body fun()

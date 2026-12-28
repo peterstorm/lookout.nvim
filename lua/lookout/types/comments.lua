@@ -337,10 +337,8 @@
 --
 -- Every call is `gh api graphql --input -` with one JSON body { query, variables, operationName }; the
 -- stand-in gh answers by operationName, so these names and variables are part of the contract. The
--- answer fields listed are the ones lookout reads, and so the ones an answer must carry; an answer may
--- carry more (GitHub's, and the fixture's: isCollapsed, resolvedBy, viewerCanReply, viewerCanResolve,
--- viewerCanUnresolve, and on each comment outdated, replyTo, commit.oid and originalCommit.oid), which
--- lookout ignores.
+-- answer fields listed are the ones each document selects, so the ones GitHub answers, no other
+-- (tests/harness/graphql_answer_spec.lua holds the fixtures to that).
 --   LookoutReviewThreads    read; variables { owner, name, number, after? } (CT-5's review world answers
 --                           it). data.repository.pullRequest.reviewThreads { totalCount, pageInfo, nodes },
 --                           each node { id, isResolved, isOutdated, subjectType, path, diffSide,

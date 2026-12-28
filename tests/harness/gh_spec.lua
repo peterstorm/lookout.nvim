@@ -117,9 +117,7 @@ describe("stand-in gh", function()
 
   it("answers by `when`, repeats, and reads stdout_file relative to the repository root", function()
     local dir = world.tmpdir("gh-file")
-    local fd = assert(io.open(dir .. "/page.json", "wb"))
-    fd:write('{"from":"file"}')
-    fd:close()
+    require("support.files").write(dir .. "/page.json", '{"from":"file"}')
     gh.scenario({ responses = {
       Page = {
         { stdout = "two", when = { after = "c1" }, repeats = true },
@@ -157,7 +155,7 @@ describe("stand-in gh", function()
         { exit = 1, stderr = "lost", append = { to = "reviews", value = { id = "R${seq}", body = "$variables.input.body" } } },
       },
       MyReviews = {
-        stdout_state = { list = "reviews", template = { data = { node = { reviews = { nodes = "$list" } } } } },
+        stdout_state = { list = "reviews", template = { data = { node = { reviews = { totalCount = "$count", nodes = "$list" } } } } },
         repeats = true,
       },
       Raw = { stdout_state = "reviews" },
@@ -173,7 +171,7 @@ describe("stand-in gh", function()
     truthy(reviews[1].at:match("^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$"), reviews[1].at)
     eq({ "R2", "@/etc/hostname" }, { reviews[2].id, reviews[2].body })
     local mine = vim.json.decode(graphql({ query = "query MyReviews { x }", variables = {} }).stdout)
-    eq(reviews, mine.data.node.reviews.nodes)
+    eq({ totalCount = 2, nodes = reviews }, mine.data.node.reviews)
     eq(reviews, vim.json.decode(graphql({ query = "query Raw { x }" }).stdout))
     eq(2, gh.count("SubmitReview"))
     eq(4, gh.server_state().seq, "one tick per call")
@@ -220,16 +218,14 @@ describe("stand-in gh", function()
     local paths = gh.scenario({ responses = {} })
     local complete = vim.json.encode({ argv = { "auth", "status" }, key = "auth status", at_ms = 1 })
     local appended = vim.json.encode({ argv = { "repo", "view" }, key = "repo view", at_ms = 2 })
-    local fd = assert(io.open(paths.log, "wb"))
-    fd:write(complete .. "\n" .. appended:sub(1, 20))
-    fd:close()
+    require("support.files").write(paths.log, complete .. "\n" .. appended:sub(1, 20))
     eq({ "auth status" }, vim.tbl_map(function(c)
       return c.key
     end, gh.calls()))
     eq(1, gh.count("auth status"))
     eq(0, gh.count("repo view"))
 
-    fd = assert(io.open(paths.log, "ab"))
+    local fd = assert(io.open(paths.log, "ab"))
     fd:write(appended:sub(21) .. "\n")
     fd:close()
     eq(1, gh.count("repo view"))

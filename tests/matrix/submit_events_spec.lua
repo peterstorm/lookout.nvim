@@ -301,7 +301,8 @@ end)
 describe("through setup", function()
   local world = require("support.world")
   local gh = require("support.gh")
-  local rw = require("acceptance.support.review_world")
+  local content = require("acceptance.support.review_content")
+  local screen = require("acceptance.support.review_screen")
   local cw = require("acceptance.support.comments_world")
 
   local OPS = { submit = "LookoutAddPullRequestReview", my_reviews = "LookoutMyReviews" }
@@ -349,9 +350,9 @@ describe("through setup", function()
 
   ---`:Review 142`; waits for its panel.
   local function open_review()
-    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(rw.PR) } }, {})
+    vim.api.nvim_cmd({ cmd = "Review", args = { tostring(content.PR) } }, {})
     await(function()
-      return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
+      return screen.panel() ~= nil and screen.section(screen.panel_lines(), "Files") ~= nil
     end, 2 * world.WAIT_MS, "the review panel of #142")
     return vim.api.nvim_get_current_tabpage()
   end
@@ -361,10 +362,10 @@ describe("through setup", function()
     local summary, editor
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
       local buf = vim.api.nvim_win_get_buf(win)
-      if rw.is_safe(buf) and vim.api.nvim_win_get_config(win).relative ~= "" then
+      if screen.is_safe(buf) and vim.api.nvim_win_get_config(win).relative ~= "" then
         if vim.bo[buf].buftype == "acwrite" then
           editor = win
-        elseif rw.find(rw.buf_lines(buf), "^Event: ") then
+        elseif screen.find(screen.buf_lines(buf), "^Event: ") then
           summary = buf
         end
       end
@@ -374,15 +375,15 @@ describe("through setup", function()
 
   ---`s` on the panel's first line; waits for the submit view.
   local function open_submit()
-    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    screen.focus(assert(screen.panel(), "no review panel"), 1)
     driver.press("s")
     return await(submit_view, nil, "the submit view")
   end
 
   ---The summary's event line.
   local function event_line(v)
-    local lines = rw.buf_lines(v.summary)
-    return lines[assert(rw.find(lines, "^Event: "), "no Event: line")]
+    local lines = screen.buf_lines(v.summary)
+    return lines[assert(screen.find(lines, "^Event: "), "no Event: line")]
   end
 
   ---#142 as each row has it: written by someone else and open, mine, merged, closed.
@@ -392,7 +393,7 @@ describe("through setup", function()
       name = "one's own open PR",
       offers = { "COMMENT" },
       pr = function(pr)
-        pr.author, pr.viewer_did_author = rw.VIEWER, true
+        pr.author, pr.viewer_did_author = content.VIEWER, true
       end,
     },
     {
@@ -463,10 +464,10 @@ describe("through setup", function()
     local pr = w:pr()
     pr.state, pr.merged_by, pr.merged_at = "MERGED", "bob", pr.updated_at
     serve(w, "posted")
-    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    screen.focus(assert(screen.panel(), "no review panel"), 1)
     driver.press("R")
     await(function()
-      return rw.find(rw.panel_lines(tab), "[Mm]erged") ~= nil
+      return screen.find(screen.panel_lines(tab), "[Mm]erged") ~= nil
     end, 2 * world.WAIT_MS, "the panel to show the PR merged")
     vim.api.nvim_set_current_win(v.editor)
     driver.press("<C-s>")
@@ -509,16 +510,16 @@ describe("through setup", function()
     w:enter()
     setup(w)
     local tab = open_review()
-    rw.focus_file("src/auth.lua")
+    screen.focus_file("src/auth.lua")
     driver.press("<CR>")
     local pane = await(function()
-      local win, buf = rw.pane()
+      local win, buf = screen.pane()
       return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/src/auth.lua") and win
     end, nil, "the pane to show src/auth.lua")
-    rw.focus(pane, 45)
+    screen.focus(pane, 45)
     driver.press("c")
     await(function()
-      return rw.in_float() and cw.editing() ~= nil
+      return screen.in_float() and cw.editing() ~= nil
     end, nil, "the composer")
     driver.press("<Esc>ggcGkeep me<Esc>")
     vim.api.nvim_cmd({ cmd = "write" }, {})
@@ -553,7 +554,7 @@ describe("through setup", function()
     local answers = replacement_answers()
     local reopened = open_review()
     local before = #world.notifications()
-    rw.focus(assert(rw.panel(), "no review panel"), 1)
+    screen.focus(assert(screen.panel(), "no review panel"), 1)
     driver.press("s")
     return {
       w = w,
@@ -586,8 +587,8 @@ describe("through setup", function()
     end, nil, "the record settled")
     eq(1, #cw.drafts(r.w), "the draft is still stored")
     eq(nil, submit_view(), "no submit view opened")
-    local lines = rw.panel_lines(r.tab)
-    eq("Pending  1 draft", lines[rw.section(lines, "Pending")])
+    local lines = screen.panel_lines(r.tab)
+    eq("Pending  1 draft", lines[screen.section(lines, "Pending")])
   end)
 
   it("orchestrator/comments: the same record in the tab of the PR still open is replaced through submit.replacement: its Approve posts once", function()

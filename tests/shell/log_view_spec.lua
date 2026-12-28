@@ -22,13 +22,7 @@ local function title_of(win)
   return vim.trim(display.win_title(win))
 end
 
----The buffer-local lookout normal-mode map for `lhs` in `buf`, or nil.
----@param buf integer
----@param lhs string
----@return table?
-local function lookout_map(buf, lhs)
-  return require("support.keymap").lookout_map(buf, "n", lhs)
-end
+local lookout_map = require("support.keymap").normal_map
 
 local AT = 1765400000
 

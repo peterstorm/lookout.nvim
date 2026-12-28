@@ -65,7 +65,7 @@ describe("world stand-ins", function()
   end)
 
   it("restore puts the real functions back and install brings fresh stand-ins", function()
-    local WORLD_SOURCE = "@" .. world.ROOT .. "/tests/support/world.lua"
+    local STAND_INS = { ["@" .. world.ROOT .. "/tests/support/world.lua"] = true, ["@" .. world.ROOT .. "/tests/support/lifetime.lua"] = true }
     local function installed()
       return {
         notify = vim.notify,
@@ -83,7 +83,7 @@ describe("world stand-ins", function()
     end
     local function from_world(fns)
       return vim.tbl_map(function(f)
-        return debug.getinfo(f, "S").source == WORLD_SOURCE
+        return STAND_INS[debug.getinfo(f, "S").source] == true
       end, fns)
     end
     local stand_ins = installed()
@@ -515,9 +515,7 @@ describe("world.reset from whatever windows a testcase left", function()
 
   it("refuses to load outside tests/run.lua, where no after-each check would run SC-002 or the cleanup", function()
     local script = world.tmpdir("outside") .. "/load_world.lua"
-    local fd = assert(io.open(script, "wb"))
-    fd:write(("package.path = %q .. package.path\nrequire('support.world')\n"):format(world.ROOT .. "/tests/?.lua;"))
-    fd:close()
+    require("support.files").write(script, ("package.path = %q .. package.path\nrequire('support.world')\n"):format(world.ROOT .. "/tests/?.lua;"))
     local res = require("support.system").run({ vim.v.progpath, "--headless", "--clean", "-l", script }):wait(60000)
     truthy(res.code ~= 0, "loaded without the runner's hook")
     truthy(res.stderr:find("support.world: run specs through tests/run.lua", 1, true), res.stderr)

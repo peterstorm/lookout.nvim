@@ -32,12 +32,17 @@ local patch = require("support.patch")
 local rd = require("acceptance.support.review_driver")
 local cases = require("wiring.support.cases")
 local gh = require("support.gh")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
+local agent = require("acceptance.support.relay_agent")
+local use_relay, delivered, send_lines, peek_thread = agent.use_relay, agent.delivered, agent.send_lines, agent.peek_thread
+local lines_of, line_index, expect_line, block_after, pr_line = agent.lines_of, agent.line_index, agent.expect_line, agent.block_after, agent.pr_line
 
-local WAIT = world.WAIT_MS
 local FILE = "src/auth.lua"
-local HEAD = rw.lines("head", FILE)
+local HEAD = content.lines("head", FILE)
 local MAP_MODES = { "n", "x" }
 local SHADOW = "lookout: relay: "
 
@@ -46,96 +51,6 @@ local SHADOW = "lookout: relay: "
 local review, press, wait_for, settle = driver.review, driver.press, driver.wait_for, driver.settle
 
 -- relay with a capturing transport --------------------------------------------------------------------------
-
----relay.nvim from its pinned checkout, its session discovery answering one Claude pane in the cwd and
----its tmux adapter recording each delivery; relay's own setup with its default keys.
----@return { items: table[], delivery: string, text: string }[]
-local function use_relay()
-  world.use_deps({ "relay.nvim" })
-  local deliveries = {}
-  package.loaded["relay.shell.probe"] = {
-    take = function(config)
-      local cwd = assert(vim.uv.fs_realpath(vim.fn.getcwd()))
-      return {
-        cwd = cwd,
-        home = vim.env.HOME,
-        tmux = { kind = "panes", raw = ("%%1\t@1\tclaude\t%s\tagent:0.0\n"):format(cwd) },
-        registrations = {},
-        terminals = {},
-        claude_commands = config.claude_commands,
-      }
-    end,
-    tree_pids = function()
-      return {}
-    end,
-  }
-  package.loaded["relay.shell.tmux"] = {
-    deliver = function(_, payload, text, _, cb)
-      deliveries[#deliveries + 1] = { items = vim.deepcopy(payload.items), delivery = payload.delivery, text = text }
-      cb({ ok = true })
-    end,
-  }
-  require("relay").setup({ replies = { enabled = false }, ui = { picker = "native" } })
-  return deliveries
-end
-
-local function delivered(deliveries)
-  local d = wait_for("relay to deliver to the agent", function()
-    return deliveries[1]
-  end)
-  settle(150)
-  eq(1, #deliveries, "one delivery per key press")
-  return d
-end
-
-local function lines_of(text)
-  return vim.split(text, "\n", { plain = true })
-end
-
----The row of the first message line that is `expected`, alone or as relay's numbered item header.
-local function line_index(lines, expected)
-  for i, line in ipairs(lines) do
-    if line == expected or line:match("^%d+%. (.*)$") == expected then
-      return i
-    end
-  end
-  return nil
-end
-
-local function expect_line(d, expected, what)
-  local at = line_index(lines_of(d.text), expected)
-  if at == nil then
-    error(("%s: no line %q in the message the agent received:\n%s"):format(what, expected, d.text), 2)
-  end
-  return at
-end
-
----The fenced block opening on the line after row `at`.
-local function block_after(lines, at)
-  local fence, info = (lines[at + 1] or ""):match("^(```+)(.*)$")
-  if fence == nil then
-    return nil
-  end
-  for j = at + 2, #lines do
-    if lines[j] == fence then
-      return { info = info, lines = vim.list_slice(lines, at + 2, j - 1) }
-    end
-  end
-  return nil
-end
-
-local function pr_line(pr, path)
-  return ('PR #%d "%s" by %s · base %s · head %s · see: git diff %s...%s -- %s'):format(
-    pr.number,
-    pr.title,
-    pr.author,
-    rw.short(pr.base),
-    rw.short(pr.head),
-    pr.base,
-    pr.head,
-    path
-  )
-end
 
 ---The kinds of the items a delivery sent.
 local function kinds(d)
@@ -147,11 +62,11 @@ end
 -- The review tab -------------------------------------------------------------------------------------------
 
 local function panel_row(path)
-  local _, buf = rw.panel()
+  local _, buf = screen.panel()
   if buf == nil then
     return nil
   end
-  local f = rw.file(rw.buf_lines(buf), path)
+  local f = screen.file(screen.buf_lines(buf), path)
   return f and f.row
 end
 
@@ -168,7 +83,7 @@ end
 ---The cursor on the panel's line for `path`, read from the panel as drawn now.
 ---@param path string
 local function focus_row(path)
-  rw.focus(assert(rw.panel(), "no review panel"), assert(panel_row(path), "the panel lists no " .. path))
+  screen.focus(assert(screen.panel(), "no review panel"), assert(panel_row(path), "the panel lists no " .. path))
 end
 
 ---<CR> on the panel's line for `path`; waits until the pane shows `lines`. Answers its window and buffer.
@@ -178,29 +93,6 @@ end
 ---@return integer buf
 local function open_file(path, lines)
   return rd.open_file(path, assert(lines, "the lines the pane must show"), { focus = focus_row })
-end
-
-local function send_lines(win, first, last)
-  vim.api.nvim_set_current_win(win)
-  press(("zR%dGV%dG<leader>as"):format(first, last))
-end
-
----K on `line` of `win`; returns the window, other than `win` and the panel (which lists the threads
----too), whose lookout buffer shows `needle` (the thread's peek).
-local function peek_thread(win, line, needle)
-  cw.wait_signs(win, { line }) -- the thread placed first: K on a line without one is the hover
-  rw.focus(win, line)
-  press("K")
-  return wait_for("the thread's peek", function()
-    local panel = rw.panel()
-    for _, other in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-      local buf = vim.api.nvim_win_get_buf(other)
-      if other ~= win and other ~= panel and rw.is_safe(buf) and table.concat(rw.buf_lines(buf), "\n"):find(needle, 1, true) then
-        return other
-      end
-    end
-    return nil
-  end)
 end
 
 ---"<mode> <lhs>" of every buffer-local map of `buf` whose desc marks a shadow of relay's keys.
@@ -219,39 +111,11 @@ end
 
 ---One GitHub thread on head line 40 of src/auth.lua, with these comments ({ author, body, id }).
 local function thread_answer(comments)
-  local nodes = {}
+  local list = {}
   for i, c in ipairs(comments) do
-    nodes[i] = {
-      id = "PRRC_" .. c.id,
-      databaseId = c.id,
-      author = { login = c.author },
-      body = c.body,
-      createdAt = os.date("!%Y-%m-%dT%H:%M:%SZ", 1765411200 + i * 60),
-      url = ("%s/pull/%d#discussion_r%d"):format(rw.URL, rw.PR, c.id),
-    }
+    list[i] = { id = c.id, author = c.author, body = c.body, created_at = content.BASE_TIME + i * 60 }
   end
-  local thread = {
-    id = "PRRT_wiring",
-    isResolved = false,
-    isOutdated = false,
-    subjectType = "LINE",
-    path = FILE,
-    line = 40,
-    originalLine = 40,
-    startLine = vim.NIL,
-    diffSide = "RIGHT",
-    comments = { totalCount = #nodes, nodes = nodes },
-  }
-  return {
-    {
-      stdout = { data = { repository = { pullRequest = { reviewThreads = {
-        totalCount = 1,
-        pageInfo = { hasNextPage = false, endCursor = vim.NIL },
-        nodes = { thread },
-      } } } } },
-      repeats = true,
-    },
-  }
+  return { { stdout = github.threads_answer({ { id = "PRRT_wiring", path = FILE, line = 40, resolved = false, comments = list } }), repeats = true } }
 end
 
 ---The one delivery a press made, waited for; the list is emptied for the next press.
@@ -295,22 +159,13 @@ local function press_failing(keys)
   return vim.v.errmsg
 end
 
----The panel's commit list unfolded (the Commits section starts folded).
-local function expand_commits()
-  rw.focus_panel("^▸ Commits")
-  press("<CR>")
-  wait_for("the commit list", function()
-    return rw.find(rw.panel_lines(), "Harden session cookie", 1) ~= nil
-  end)
-end
-
 ---The split layout, base window left, from a real file of the pane (whose toggle key is <leader>rt:
 ---`t` stays the user's own in a working-tree buffer).
 local function split_real_file(win)
   vim.api.nvim_set_current_win(win)
   press("<leader>rt")
   return wait_for("the split layout", function()
-    return rw.split()
+    return screen.split()
   end)
 end
 
@@ -340,7 +195,7 @@ describe("wiring/integrations: real files", function()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
     local win, buf = open_file(FILE, HEAD)
-    eq(w:path(FILE), rw.buf_path(buf), "precondition: the pane shows the checked-out file")
+    eq(w:path(FILE), screen.buf_path(buf), "precondition: the pane shows the checked-out file")
 
     send_lines(win, 40, 62)
     local d = delivered(deliveries)
@@ -401,7 +256,7 @@ describe("wiring/integrations: real files", function()
 
     review("close")
     wait_for("the review tab to close", function()
-      return rw.panel() == nil
+      return screen.panel() == nil
     end)
     vim.api.nvim_cmd({ cmd = "edit", args = { w:path(FILE) } }, {})
     eq(buf, vim.api.nvim_get_current_buf(), "precondition: the same buffer, outside any review")
@@ -464,7 +319,7 @@ describe("wiring/integrations: real files", function()
     patch.with_patched(patch.field(vim.o, "eventignore", "BufEnter,WinEnter"), function()
       review("close")
       wait_for("the review tab to close", function()
-        return rw.panel() == nil
+        return screen.panel() == nil
       end)
       vim.api.nvim_cmd({ cmd = "edit", args = { w:path(FILE) } }, {})
     end)
@@ -531,7 +386,7 @@ describe("wiring/integrations: read-only files", function()
     vim.api.nvim_set_current_win(win)
     press("t") -- a read-only file's own toggle key
     local pair = wait_for("the split layout", function()
-      return rw.split()
+      return screen.split()
     end)
     vim.api.nvim_set_current_win(pair.base)
     truthy(#shadows(vim.api.nvim_win_get_buf(pair.base)) > 0, "the PR's base pane shadows relay's keys")
@@ -551,8 +406,8 @@ describe("wiring/integrations: read-only files", function()
   it("AS-071: once the base branch has moved past the merge base, base lines name the merge base they come from, not the base branch's tip", function()
     local w = rw.new()
     local merge_base = w:pr().base
-    local moved = vim.list_extend({ "-- moved" }, rw.lines("base", FILE))
-    w:pr().base = w.repo:commit({ [FILE] = rw.text(moved) }, "Move the base")
+    local moved = vim.list_extend({ "-- moved" }, content.lines("base", FILE))
+    w:pr().base = w.repo:commit({ [FILE] = content.text(moved) }, "Move the base")
     w.repo:push("main")
     w:serve()
     w:enter()
@@ -563,9 +418,9 @@ describe("wiring/integrations: read-only files", function()
     vim.api.nvim_set_current_win(win)
     press("t")
     local pair = wait_for("the split layout", function()
-      return rw.split()
+      return screen.split()
     end)
-    eq(rw.lines("base", FILE), rw.buf_lines(vim.api.nvim_win_get_buf(pair.base)), "precondition: the pane shows the merge base's lines")
+    eq(content.lines("base", FILE), screen.buf_lines(vim.api.nvim_win_get_buf(pair.base)), "precondition: the pane shows the merge base's lines")
 
     send_lines(pair.base, 29, 31)
     local d = delivered(deliveries)
@@ -582,20 +437,20 @@ describe("wiring/integrations: a narrowed view", function()
     local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
-    expand_commits()
-    rw.focus_panel("Harden session cookie")
+    rd.expand_commits()
+    screen.focus_panel("Harden session cookie")
     press("<CR>")
     wait_for("the view narrowed to the first commit", function()
-      return vim.deep_equal({ FILE }, rw.paths(rw.panel_lines()))
+      return vim.deep_equal({ FILE }, screen.paths(screen.panel_lines()))
     end)
-    local narrowed_win, narrowed = open_file(FILE, rw.lines("c1", FILE))
+    local narrowed_win, narrowed = open_file(FILE, content.lines("c1", FILE))
     vim.api.nvim_set_current_win(narrowed_win)
     eq({}, shadows(narrowed), "the commit's file is not the target's head: relay's keys stay relay's own")
 
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press("<BS>")
     wait_for("the view widened back", function()
-      return vim.list_contains(rw.paths(rw.panel_lines()), "src/token.lua")
+      return vim.list_contains(screen.paths(screen.panel_lines()), "src/token.lua")
     end)
     local win, buf = open_file(FILE, HEAD)
     vim.api.nvim_set_current_win(win)
@@ -614,21 +469,21 @@ describe("wiring/integrations: a view narrowed to the target's own head", functi
     local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
-    expand_commits()
-    rw.focus_panel("Add token module")
+    rd.expand_commits()
+    screen.focus_panel("Add token module")
     press("<CR>")
     wait_for("the view narrowed to the head commit", function()
-      return vim.iter(rw.panel_lines()):any(function(l)
+      return vim.iter(screen.panel_lines()):any(function(l)
         return l:find("Narrowed to", 1, true) ~= nil
       end)
     end)
     local win = open_file(FILE, HEAD)
     vim.api.nvim_set_current_win(win)
     press("t")
-    local c1 = rw.lines("c1", FILE)
+    local c1 = content.lines("c1", FILE)
     local pair = wait_for("the split's base to show the first commit's lines", function()
-      local split = rw.split() -- the pane keeps the whole PR's file until the narrowed one is read
-      return split and vim.deep_equal(c1, rw.buf_lines(vim.api.nvim_win_get_buf(split.base))) and split
+      local split = screen.split() -- the pane keeps the whole PR's file until the narrowed one is read
+      return split and vim.deep_equal(c1, screen.buf_lines(vim.api.nvim_win_get_buf(split.base))) and split
     end)
 
     send_lines(pair.base, 29, 31)
@@ -661,11 +516,11 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     local pushed = edited(HEAD, { [62] = "local v60 = 600" })
     local new_head = w:push({ [FILE] = pushed }, "Tweak v60")
     w:serve()
-    local detail = gh.count(rw.OPS.detail)
-    rw.focus(assert(rw.panel()), 1)
+    local detail = gh.count(github.OPS.detail)
+    screen.focus(assert(screen.panel()), 1)
     press("R")
     wait_for("the refresh to read the PR again", function()
-      return gh.count(rw.OPS.detail) > detail
+      return gh.count(github.OPS.detail) > detail
     end)
     settle(300)
     win = open_file(FILE, pushed)
@@ -766,8 +621,8 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     local w = rw.new()
     local r = w.repo
     local from = r:rev("main")
-    local login = vim.list_extend({ "-- login", "local login = true" }, rw.lines("base", FILE))
-    r:commit({ [FILE] = rw.text(login) }, "Add login")
+    local login = vim.list_extend({ "-- login", "local login = true" }, content.lines("base", FILE))
+    r:commit({ [FILE] = content.text(login) }, "Add login")
     r:push("main")
     w:serve()
     w:enter()
@@ -778,7 +633,7 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     world.git_log()
 
     for _ = 1, 2 do
-      send_lines(assert(rw.split()).base, 1, 3) -- the pane may draw its split anew between presses
+      send_lines(assert(screen.split()).base, 1, 3) -- the pane may draw its split anew between presses
       local d = take(deliveries)
       local at = expect_line(d, ("%s:%s:1-3"):format(rw.short(from), FILE), "the catch-up's base origin")
       eq({ "@@ -0,0 +1,2 @@", "+-- login", "+local login = true" }, assert(block_after(lines_of(d.text), at)).lines, "the added lines")
@@ -791,8 +646,8 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     local r = w.repo
     local merge_base = r:rev("main")
     r:checkout("topic", { create = true })
-    local topic = vim.list_extend({ "-- topic", "local topic = true" }, rw.lines("base", FILE))
-    r:commit({ [FILE] = rw.text(topic) }, "Topic work")
+    local topic = vim.list_extend({ "-- topic", "local topic = true" }, content.lines("base", FILE))
+    r:commit({ [FILE] = content.text(topic) }, "Topic work")
     w:serve()
     w:enter()
     local deliveries = use_relay()
@@ -802,7 +657,7 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     world.git_log()
 
     for _ = 1, 2 do
-      send_lines(assert(rw.split()).base, 1, 3) -- the pane may draw its split anew between presses
+      send_lines(assert(screen.split()).base, 1, 3) -- the pane may draw its split anew between presses
       local d = take(deliveries)
       local at = expect_line(d, ("%s:%s:1-3"):format(rw.short(merge_base), FILE), "the branch's base origin")
       eq({ "@@ -0,0 +1,2 @@", "+-- topic", "+local topic = true" }, assert(block_after(lines_of(d.text), at)).lines, "the added lines")
@@ -841,7 +696,7 @@ end)
 describe("wiring/integrations: GitHub threads", function()
   it("AS-072: the thread a peek float shows is sent with every comment attributed to its author, fenced", function()
     local w = rw.new()
-    w:serve({ responses = { [rw.OPS.threads] = thread_answer(COMMENTS) } })
+    w:serve({ responses = { [github.OPS.threads] = thread_answer(COMMENTS) } })
     w:enter()
     local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
@@ -873,13 +728,13 @@ describe("wiring/integrations: GitHub threads", function()
     open_review(FILE, "142")
     open_file(FILE, HEAD)
     local row = wait_for("the panel's thread line", function()
-      return rw.find(rw.panel_lines(), "use a constant here", 1)
+      return screen.find(screen.panel_lines(), "use a constant here", 1)
     end)
-    rw.focus(assert(rw.panel()), row)
+    screen.focus(assert(screen.panel()), row)
     press("<CR>")
     local conversation = wait_for("the thread view", function()
-      for _, f in ipairs(rw.floats()) do
-        if f.safe and vim.list_contains(f.lines, rw.THREADS[2].body) then
+      for _, f in ipairs(screen.floats()) do
+        if f.safe and vim.list_contains(f.lines, content.THREADS[2].body) then
           return f.win
         end
       end
@@ -891,7 +746,7 @@ describe("wiring/integrations: GitHub threads", function()
     local d = delivered(deliveries)
     expect_line(d, ("#142:%s:52 (GitHub thread)"):format(FILE), "the thread's origin")
     local at = expect_line(d, "Written by @bob on GitHub, not by me:", "bob's attribution")
-    eq({ rw.THREADS[2].body }, assert(block_after(lines_of(d.text), at)).lines, "bob's comment")
+    eq({ content.THREADS[2].body }, assert(block_after(lines_of(d.text), at)).lines, "bob's comment")
     expect_line(d, pr_line(w:pr(), FILE), "the PR's context line")
   end)
 
@@ -905,9 +760,9 @@ describe("wiring/integrations: GitHub threads", function()
     open_file(FILE, HEAD)
     local body = cw.thread(w, "PRRT_open").body
     local row = wait_for("the panel's thread line", function()
-      return rw.find(rw.panel_lines(), body, 1)
+      return screen.find(screen.panel_lines(), body, 1)
     end)
-    rw.focus(assert(rw.panel()), row)
+    screen.focus(assert(screen.panel()), row)
     press("<CR>")
     local conversation = wait_for("the thread view", function()
       return cw.conversation(body)
@@ -922,7 +777,7 @@ describe("wiring/integrations: GitHub threads", function()
     end)
     press("<leader>as")
     local d = delivered(deliveries)
-    expect_line(d, ("Written by @%s on GitHub, not by me:"):format(rw.VIEWER), "the reply's attribution")
+    expect_line(d, ("Written by @%s on GitHub, not by me:"):format(content.VIEWER), "the reply's attribution")
     expect_line(d, "thanks, done", "the reply")
   end)
 
@@ -932,7 +787,7 @@ describe("wiring/integrations: GitHub threads", function()
       { id = 3102, author = "bob", body = "Second \27]0;title\7look" },
     }
     local w = rw.new()
-    w:serve({ responses = { [rw.OPS.threads] = thread_answer(hostile) } })
+    w:serve({ responses = { [github.OPS.threads] = thread_answer(hostile) } })
     w:enter()
     local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
@@ -977,7 +832,7 @@ describe("wiring/integrations: GitHub threads", function()
 
   it("AS-072: a float of someone else's showing a thread's exact lines over a PR gets no shadow: only lookout's own floats send threads", function()
     local w = rw.new()
-    w:serve({ responses = { [rw.OPS.threads] = thread_answer(COMMENTS) } })
+    w:serve({ responses = { [github.OPS.threads] = thread_answer(COMMENTS) } })
     w:enter()
     use_relay()
     require("lookout").setup(w:setup_opts())
@@ -987,12 +842,12 @@ describe("wiring/integrations: GitHub threads", function()
     vim.api.nvim_set_current_win(peek)
     local peek_buf = vim.api.nvim_win_get_buf(peek)
     truthy(#shadows(peek_buf) > 0, "precondition: lookout's peek of the thread carries relay's shadows")
-    local copied = rw.buf_lines(peek_buf)
+    local copied = screen.buf_lines(peek_buf)
     vim.api.nvim_win_close(peek, true)
 
     local buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, copied)
-    eq(false, rw.is_safe(buf), "precondition: not one of lookout's buffers")
+    eq(false, screen.is_safe(buf), "precondition: not one of lookout's buffers")
     local float = vim.api.nvim_open_win(buf, false, {
       relative = "win",
       win = win,
@@ -1021,7 +876,7 @@ describe("wiring/integrations: relay absent, and nothing written for an agent", 
     open_review(FILE, "142")
     local win, buf = open_file(FILE, HEAD)
     vim.api.nvim_set_current_win(win)
-    local peek = peek_thread(win, 40, rw.THREADS[1].body)
+    local peek = peek_thread(win, 40, content.THREADS[1].body)
     vim.api.nvim_set_current_win(peek)
     settle(200)
 
@@ -1085,13 +940,13 @@ describe("wiring/integrations: relay absent, and nothing written for an agent", 
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
     cw.wait_signs(win, { 40, 52 }) -- the threads read: the panel lists them from here on
-    local panel_before = rw.panel_lines()
+    local panel_before = screen.panel_lines()
 
     send_lines(win, 40, 62)
     wait_for("the selection's delivery", function()
       return deliveries[1]
     end)
-    local peek = peek_thread(win, 40, rw.THREADS[1].body)
+    local peek = peek_thread(win, 40, content.THREADS[1].body)
     vim.api.nvim_set_current_win(peek)
     press("<leader>as")
     wait_for("the thread's delivery", function()
@@ -1107,7 +962,7 @@ describe("wiring/integrations: relay absent, and nothing written for an agent", 
       end
     end
     eq({}, mutations, "no GitHub mutation")
-    eq(panel_before, rw.panel_lines(), "no draft, reply or note appeared in the panel")
+    eq(panel_before, screen.panel_lines(), "no draft, reply or note appeared in the panel")
   end)
 end)
 

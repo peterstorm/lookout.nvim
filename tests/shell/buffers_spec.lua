@@ -27,12 +27,7 @@ local function buf_named(name, lines)
   return bufnr
 end
 
----@param bufnr integer
-local function wipe(bufnr)
-  if vim.api.nvim_buf_is_valid(bufnr) then
-    vim.api.nvim_buf_delete(bufnr, { force = true })
-  end
-end
+local wipe = require("support.view").wipe
 
 describe("buffers.snapshot", function()
   it("takes the buffer's lines with unsaved edits, its changedtick and its repo-relative path", function()
@@ -337,7 +332,6 @@ describe("buffers.debounce", function()
     eq({}, settled(d, fired))
   end)
 end)
-
 
 describe("buffers.unsaved_under", function()
   it("is whether a loaded buffer of a file under the directory has unsaved edits, a file not written yet and a symlinked name included", function()

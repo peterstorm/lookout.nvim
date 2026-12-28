@@ -9,6 +9,13 @@ local results = require("support.results")
 local ok, err, sha = results.ok, results.err, results.sha
 
 local objects_support = require("orchestrator.support.object_store")
+local defects = require("support.defects")
+local surfaced_by, surfaced_once, answered_defect = defects.surfaced_by, defects.surfaced_once, defects.answered_defect
+
+---What `delete_ref` answers for a ref another process holds locked.
+local function locked(ref)
+  return { kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }
+end
 
 local FACTS = objects_support.facts("/repo")
 
@@ -29,34 +36,20 @@ end
 ---object read answers object_missing for the first full object id in its arguments that is not local.
 local function fake_git(opts)
   opts = opts or {}
-  local g = {
-    refs = {}, ---@type table<string, string>
-    objects = {}, ---@type table<string, true>
-    origin = {}, ---@type table<string, true>
-    fetches = {}, ---@type { remote: string, specs: lookout.FetchSpec[] }[]
-    held = {},
-    in_flight = 0,
-    most_in_flight = 0,
-    reads = {}, ---@type { name: string, args: any[] }[]
-    deletes = {}, ---@type { ref: string, old: string }[]
-    answers = {}, ---@type table<string, fun(...): lookout.Result>  per-method answer override
-    fail_delete = {}, ---@type table<string, true>
-    auto = opts.auto,
-  }
-
-  ---What fetching `specs` does to the repository: every object origin serves lands with its ref.
-  function g.serve(specs)
-    for _, s in ipairs(specs) do
-      if not g.origin[s.oid] then
-        return err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "upload-pack: not our ref " .. s.oid })
+  local deletes = {} ---@type { ref: string, old: string }[]
+  local g = require("orchestrator.support.memory_git").new({
+    origin = {},
+    on_call = function(method, ref, old)
+      if method == "delete_ref" then
+        deletes[#deletes + 1] = { ref = ref, old = old }
       end
-    end
-    for _, s in ipairs(specs) do
-      g.objects[s.oid] = true
-      g.refs[s.ref] = s.oid
-    end
-    return ok(nil)
-  end
+    end,
+  })
+  g.deletes = deletes
+  g.fetches = {} ---@type { remote: string, specs: lookout.FetchSpec[] }[]
+  g.held, g.in_flight, g.most_in_flight, g.auto = {}, 0, 0, opts.auto
+  g.reads = {} ---@type { name: string, args: any[] }[]
+  g.answers = {} ---@type table<string, fun(...): lookout.Result>  per-method answer override
 
   function g.fetch(remote, specs, cb)
     g.fetches[#g.fetches + 1] = { remote = remote, specs = vim.deepcopy(specs) }
@@ -79,32 +72,6 @@ local function fake_git(opts)
     while #g.held > 0 do
       g.land()
     end
-  end
-
-  function g.read_ref(ref, cb)
-    cb(ok(g.refs[ref]))
-  end
-
-  function g.list_refs(prefix, cb)
-    local entries = {}
-    for ref, oid in pairs(g.refs) do
-      if vim.startswith(ref, prefix) then
-        entries[#entries + 1] = { ref = ref, oid = oid }
-      end
-    end
-    table.sort(entries, function(a, b)
-      return a.ref < b.ref
-    end)
-    cb(ok(entries))
-  end
-
-  function g.delete_ref(ref, old, cb)
-    g.deletes[#g.deletes + 1] = { ref = ref, old = old }
-    if g.fail_delete[ref] or g.refs[ref] ~= old then
-      return cb(err({ kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }))
-    end
-    g.refs[ref] = nil
-    cb(ok(nil))
   end
 
   ---The first full object id in the arguments (strings, lists of strings) that is not local.
@@ -201,18 +168,9 @@ local function commit_ref(oid)
   return "refs/lookout/commit/" .. oid
 end
 
----Sorted, as the queue canonicalizes a fetch's refspecs.
-local function sorted(list)
-  local copy = vim.list_slice(list)
-  table.sort(copy)
-  return copy
-end
+local sorted = require("support.sorted").list
 
-local function raises(fn, needle)
-  local good, e = pcall(fn)
-  truthy(not good, "expected an error")
-  truthy(tostring(e):find(needle, 1, true), ("expected an error containing %q, got %q"):format(needle, tostring(e)))
-end
+local raises = require("core.support.contract").raises
 
 ---A PrIndex holding PRs numbered `numbers`; complete unless `total_open` says more are open.
 local function index_of(numbers, total_open)
@@ -220,46 +178,6 @@ local function index_of(numbers, total_open)
     return { number = n, head_oid = sha(1000 + n) }
   end, numbers)
   return { prs = prs, total_open = total_open or #prs, shown = #prs }
-end
-
----Runs fn and the loop until what it scheduled ran; answers every error raised on a later tick, the way a
----defect surfaces (async.surface), and raises what fn itself raises.
----@param fn fun()
----@return string[]
-local function surfaced_by(fn)
-  local original, surfaced, drained = vim.schedule, {}, false
-  vim.schedule = function(cb)
-    original(function()
-      local good, e = pcall(cb)
-      if not good then
-        surfaced[#surfaced + 1] = tostring(e)
-      end
-    end)
-  end
-  local good, e = xpcall(fn, debug.traceback)
-  vim.schedule(function()
-    vim.schedule(function() -- after what the first tick scheduled
-      drained = true
-    end)
-  end)
-  local waited = pcall(await, function()
-    return drained
-  end)
-  vim.schedule = original
-  if not good then
-    error(e, 0)
-  end
-  truthy(waited, "the scheduled work did not run")
-  return surfaced
-end
-
----Fails unless surfaced is one error naming defect, with a traceback.
----@param surfaced string[]
----@param defect string
-local function surfaced_once(surfaced, defect)
-  eq(1, #surfaced, vim.inspect(surfaced))
-  truthy(surfaced[1]:find(defect, 1, true), surfaced[1])
-  truthy(surfaced[1]:find("stack traceback", 1, true), surfaced[1])
 end
 
 -- fetch_pr ---------------------------------------------------------------------------------------------
@@ -1069,7 +987,7 @@ describe("prune", function()
 
   it("passes a failed delete to background, answers it, and still runs the other deletes", function()
     local git = seeded()
-    git.fail_delete[pr_ref(2)] = true
+    git.fail.delete_ref = { [pr_ref(2)] = locked(pr_ref(2)) }
     local objects, backgrounds = store(git)
     local got, cb = answers()
     objects:prune(index_of({ 1, 3 }, 5), cb)
@@ -1081,16 +999,13 @@ describe("prune", function()
 
   it("logs and passes every failed delete to background, not only the first, and answers the first", function()
     local git = seeded()
-    git.fail_delete[pr_ref(2)], git.fail_delete[pr_ref(3)] = true, true
+    git.fail.delete_ref = { [pr_ref(2)] = locked(pr_ref(2)), [pr_ref(3)] = locked(pr_ref(3)) }
     local objects, backgrounds, logged = store(git)
     local got, cb = answers()
     objects:prune(index_of({ 1 }, 5), cb)
-    local function failed(ref)
-      return { kind = "local_failed", op = "delete_ref", detail = "cannot lock ref " .. ref }
-    end
-    eq({ shown_err(failed(pr_ref(2))) }, got)
-    eq({ failed(pr_ref(2)), failed(pr_ref(3)) }, backgrounds)
-    eq({ describe_error(failed(pr_ref(2))), describe_error(failed(pr_ref(3))) }, logged)
+    eq({ shown_err(locked(pr_ref(2))) }, got)
+    eq({ locked(pr_ref(2)), locked(pr_ref(3)) }, backgrounds)
+    eq({ describe_error(locked(pr_ref(2))), describe_error(locked(pr_ref(3))) }, logged)
     eq(nil, git.refs[base_ref(3)])
   end)
 
@@ -1156,7 +1071,7 @@ describe("drop_reviewed", function()
   it("passes a failed delete to background and answers it", function()
     local git = fake_git({ auto = true })
     git.refs[reviewed_ref(7)] = sha(1)
-    git.fail_delete[reviewed_ref(7)] = true
+    git.fail.delete_ref = locked(reviewed_ref(7))
     local objects, backgrounds, logged = store(git)
     local got, cb = answers()
     objects:drop_reviewed(7, cb)
@@ -1169,14 +1084,6 @@ end)
 -- Defects (FR-032, NFR-021) ---------------------------------------------------------------------------------------
 
 describe("a defect", function()
-  ---Fails unless got is one local_failed{op} naming the defect on one line.
-  local function answered_defect(got, op, defect)
-    eq(1, #got, op .. ": answers")
-    local e = got[1].error or {}
-    eq({ false, "local_failed", op }, { got[1].ok, e.kind, e.op })
-    truthy(e.detail:find(defect, 1, true), e.detail)
-    eq(nil, e.detail:find("\n", 1, true), e.detail)
-  end
 
   ---Each flow: how it starts, every git method it calls itself, and its answer's value (nil: none).
   local FLOWS = {

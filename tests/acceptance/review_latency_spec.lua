@@ -23,13 +23,15 @@
 -- `number`) in tests/fixtures/graphql/review/pr_detail.json's shape, threads "LookoutReviewThreads";
 -- the panel's first line is `#<n> <title>` and its file lines `  <mark> <change> <path>`; the file pane
 -- is the tab's rightmost window, holding the head's lines inline (deleted lines are virtual, FR-033).
--- Each sample also checks the first file's inline diff marks as CT-5's AS-025 reads them (rw.virt_lines,
--- rw.line_highlighted "DiffAdd", rw.foldclosed): src/big.lua's one hunk replaces 10 lines and inserts 3,
+-- Each sample also checks the first file's inline diff marks as CT-5's AS-025 reads them (screen.virt_lines,
+-- screen.line_highlighted "DiffAdd", screen.foldclosed): src/big.lua's one hunk replaces 10 lines and inserts 3,
 -- so its 10 base lines are virtual above the hunk, the 3 inserted lines are added and line 1 is folded.
 
 local world = require("support.world")
 local bench = require("support.bench")
-local rw = require("acceptance.support.review_world")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local bg = require("acceptance.support.bench_github")
 local driver = require("support.driver")
 
@@ -43,18 +45,6 @@ local GROUP = "review_latency_spec"
 
 -- Loading lookout ------------------------------------------------------------------------------------
 
----The production entry point; a module that does not exist yet fails the testcase as not implemented.
-local function lookout()
-  local ok, mod = pcall(require, "lookout")
-  if ok then
-    return mod
-  end
-  if tostring(mod):find("module 'lookout' not found", 1, true) then
-    error("not implemented: lookout (lua/lookout/init.lua)", 0)
-  end
-  error(mod, 0)
-end
-
 -- The benchmark world as GitHub --------------------------------------------------------------------------
 
 ---bench.lua's index node in CT-5's index shape: open, not the viewer's, each file with its changeType.
@@ -63,7 +53,7 @@ local index_node = bg.index_node(bg.OPEN)
 ---A benchmark PR's detail in pr_detail.json's shape: review_world's builder over bench's values.
 ---@param pr lookout.bench.Pr
 local function pr_detail(pr)
-  local body = rw.detail_body({
+  local body = github.detail_body({
     number = pr.number,
     title = pr.title,
     body = "",
@@ -90,19 +80,19 @@ end
 local function serve(w)
   local no_threads = { totalCount = 0, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = {} }
   bench.scenario(w, {
-    index_op = rw.OPS.index,
-    detail_op = rw.OPS.detail,
-    number_var = rw.NUMBER_VAR,
+    index_op = github.OPS.index,
+    detail_op = github.OPS.detail,
+    number_var = github.NUMBER_VAR,
     slug = SLUG,
     node = index_node,
     detail = pr_detail,
   }, {
-    [rw.OPS.threads] = {
+    [github.OPS.threads] = {
       { stdout = { data = { repository = { pullRequest = { reviewThreads = no_threads } } } }, repeats = true },
     },
-    [rw.OPS.viewer] = { { stdout = { data = { viewer = { login = rw.VIEWER } } }, repeats = true } },
-    ["user"] = { { stdout = { login = rw.VIEWER }, repeats = true } },
-    [rw.OPS.commit_prs] = {
+    [github.OPS.viewer] = { { stdout = { data = { viewer = { login = content.VIEWER } } }, repeats = true } },
+    ["user"] = { { stdout = { login = content.VIEWER }, repeats = true } },
+    [github.OPS.commit_prs] = {
       { stdout = { data = { repository = { object = { associatedPullRequests = { nodes = {} } } } } }, repeats = true },
     },
   })
@@ -116,7 +106,7 @@ local review = driver.review
 ---setup, then one untimed refresh so the index is cached and every head is at its OID.
 ---@return lookout.bench.World
 local function start()
-  local L = lookout()
+  local L = require("lookout")
   local w = bench.world()
   local root = assert(vim.uv.fs_realpath(w.repo.dir))
   bg.as_github(w.repo, SLUG)
@@ -242,7 +232,7 @@ end
 ---@param probes { added: integer[], folded: integer[] }
 local function inline_marks(win, buf, probes)
   local deleted = {}
-  for _, v in ipairs(rw.virt_lines(buf)) do
+  for _, v in ipairs(screen.virt_lines(buf)) do
     local at = v.above and v.row + 1 or v.row + 2
     local texts = vim.tbl_map(function(s)
       return (s:gsub("%s+$", ""))
@@ -256,12 +246,12 @@ local function inline_marks(win, buf, probes)
   end
   local added, folded = {}, {}
   for _, row in ipairs(probes.added) do
-    if rw.line_highlighted(buf, row, "DiffAdd") then
+    if screen.line_highlighted(buf, row, "DiffAdd") then
       added[#added + 1] = row
     end
   end
   for _, row in ipairs(probes.folded) do
-    if rw.foldclosed(win, row) ~= -1 then
+    if screen.foldclosed(win, row) ~= -1 then
       folded[#folded + 1] = row
     end
   end
@@ -271,12 +261,12 @@ end
 ---What the current tab shows, in expected_view's terms; absent parts are nil.
 ---@param probes { added: integer[], folded: integer[] }
 local function current_view(probes)
-  if rw.panel() == nil then
+  if screen.panel() == nil then
     return {}
   end
-  local lines = rw.panel_lines()
-  local view = { header = lines[1], paths = rw.paths(lines) }
-  local win, buf = rw.pane()
+  local lines = screen.panel_lines()
+  local view = { header = lines[1], paths = screen.paths(lines) }
+  local win, buf = screen.pane()
   if buf ~= nil then
     view.first = vim.api.nvim_buf_get_name(buf):match("([^/]+/[^/]+)$")
     view.first_lines = vim.api.nvim_buf_line_count(buf)
@@ -322,7 +312,7 @@ local function review_sample(model, what, budget_ms, wrong)
       if not vim.deep_equal(want, got) then
         note(i, warmup, ("the tab shows %s, want %s"):format(vim.inspect(got), vim.inspect(want)))
       end
-      if rw.panel() ~= nil then
+      if screen.panel() ~= nil then
         review("close")
       end
       if not vim.wait(world.WAIT_MS, function()

@@ -108,12 +108,7 @@ local function reply_answer(body)
   end)
 end
 
----The logged calls of one key (operationName, REST path or `auth status`/`repo view`).
-local function calls_of(key)
-  return vim.tbl_filter(function(c)
-    return c.key == key
-  end, gh.calls())
-end
+local calls_of = gh.calls_of
 
 ---Every logged call passes no value as a field, and every GraphQL call reads its body from stdin on the
 ---bound host.
@@ -128,9 +123,7 @@ local function assert_argv_clean()
   end
 end
 
-local function viewer_answer(login)
-  return { stdout = { data = { viewer = { login = login } } }, repeats = true }
-end
+local viewer_answer = gh.viewer
 
 ---The timeouts each logged run of process was armed with, by op.
 local function armed()
@@ -979,35 +972,9 @@ end)
 
 -- Defects ------------------------------------------------------------------------------------------------------------
 
-local function boom()
-  error("boom", 0)
-end
+local broken = require("shell.support.broken_process")
 
----Every answer `start`'s callback was given and every defect handed to async.surface, once it answered and
----any second answer had its time to arrive.
----@param start fun(cb: fun(r: lookout.Result))
----@param on_answer fun(r: lookout.Result)?  what the caller does with each answer
----@return { answers: lookout.Result[], surfaced: string[] }
-local function outcome(start, on_answer)
-  local seen = { answers = {}, surfaced = {} }
-  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
-    seen.surfaced[#seen.surfaced + 1] = msg
-  end), function()
-    start(function(r)
-      seen.answers[#seen.answers + 1] = r
-      if on_answer then
-        on_answer(r)
-      end
-    end)
-    vim.wait(world.WAIT_MS, function()
-      return #seen.answers > 0
-    end, 5)
-    vim.wait(SETTLE_MS, function()
-      return false
-    end, 5)
-  end)
-  return seen
-end
+local outcome = broken.outcome
 
 ---`start` answered `expected` once, and surfaced `surfaced` "boom" defects (default 1), each with its
 ---traceback.
@@ -1015,7 +982,7 @@ end
 ---@param expected lookout.Error
 ---@param surfaced integer?
 local function answers_and_surfaces(start, expected, surfaced)
-  local seen = outcome(start)
+  local seen = outcome(start, "the port")
   eq({ { ok = false, error = expected } }, seen.answers)
   eq(surfaced or 1, #seen.surfaced, "surfaced " .. vim.inspect(seen.surfaced))
   for _, msg in ipairs(seen.surfaced) do
@@ -1031,28 +998,9 @@ local function answers_defect(start, op, surfaced)
   answers_and_surfaces(start, { kind = "local_failed", op = op, detail = "boom" }, surfaced)
 end
 
----Runs `fn` with process.run raising.
----@param fn fun()
-local function with_broken_process(fn)
-  patch.with_patched(patch.field(require("lookout.shell.process"), "run", boom), fn)
-end
+local with_broken_process = broken.with_broken_process
 
----Runs `fn` with process answering each run whose argv holds `word` with an ok output that raises when
----read, in a tick of its own as a real answer comes; every other run is process's own.
----@param word string
----@param fn fun()
-local function with_unreadable_output(word, fn)
-  local process = require("lookout.shell.process")
-  local run = process.run
-  patch.with_patched(patch.field(process, "run", function(spec, cb)
-    if not vim.list_contains(spec.argv, word) then
-      return run(spec, cb)
-    end
-    vim.schedule(function()
-      cb({ ok = true, value = setmetatable({}, { __index = boom }) })
-    end)
-  end), fn)
-end
+local with_unreadable_output = broken.with_unreadable_output
 
 ---Calls of the port that run gh once, each with the method it calls and the op it carries.
 ---@type { method: string, op: string, call: fun(p: lookout.GhPort, cb: fun(r: lookout.Result)) }[]
@@ -1163,7 +1111,7 @@ describe("shell/gh defects", function()
         cb(case.answer, case.ran)
       end, function()
         for op, call in pairs(THREAD_CALLS) do
-          eq({ answers = { { ok = false, error = case.expected } }, surfaced = {} }, outcome(call), op)
+          eq({ answers = { { ok = false, error = case.expected } }, surfaced = {} }, outcome(call, op), op)
         end
       end)
     end
@@ -1171,7 +1119,7 @@ describe("shell/gh defects", function()
 
   it("FR-032: a defect while a rate-limited mutation's reset time is read is local_failed, surfaced: GitHub did not do it", function()
     with_rate_limited_mutations(function(cb)
-      cb({ ok = true, value = setmetatable({}, { __index = boom }) }, true)
+      cb({ ok = true, value = setmetatable({}, { __index = broken.boom }) }, true)
     end, function()
       for op, call in pairs(THREAD_CALLS) do
         answers_defect(call, op)
@@ -1209,7 +1157,7 @@ describe("shell/gh defects", function()
     local page = fixture("gh/threads.json")
     page.data.repository.pullRequest.reviewThreads.nodes[3].path = 42
     gh.scenario({ responses = { LookoutReviewThreads = { stdout = page } } })
-    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = boom }, TIMEOUTS)
+    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = broken.boom }, TIMEOUTS)
     answers_defect(function(cb)
       p.threads(142, cb)
     end, "LookoutReviewThreads")
@@ -1233,7 +1181,7 @@ describe("shell/gh defects", function()
     local page = fixture("gh/index_page_2.json")
     page.data.repository.pullRequests.nodes[1].number = "x"
     gh.scenario({ responses = { LookoutOpenPrs = { stdout = page, repeats = true } } })
-    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = boom }, TIMEOUTS)
+    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = broken.boom }, TIMEOUTS)
     answers_defect(function(cb)
       p.open_prs(5, cb)
     end, "LookoutOpenPrs")
@@ -1249,7 +1197,7 @@ describe("shell/gh defects", function()
 
   it("FR-032: a caller that raises on its answer is surfaced, and answered no second time", function()
     gh.scenario({ responses = { LookoutViewer = viewer_answer("octocat") } })
-    local seen = outcome(port().viewer, boom)
+    local seen = outcome(port().viewer, "viewer", broken.boom)
     eq({ { ok = true, value = "octocat" } }, seen.answers)
     eq(1, #seen.surfaced)
     truthy(seen.surfaced[1]:find("boom", 1, true), seen.surfaced[1])

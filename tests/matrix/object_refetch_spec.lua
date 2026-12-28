@@ -95,6 +95,9 @@ local driver = require("support.driver")
 local fixtures = require("matrix.support.fixtures")
 local repo = require("support.repo")
 local results = require("support.results")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local scan = require("support.source_scan")
 local world = require("support.world")
@@ -118,49 +121,42 @@ local FACTS = {
 
 -- An in-memory repository with a remote ------------------------------------------------------------------
 
----A GitPort over local refs and objects and the objects origin serves. Every answer arrives on a later
+---A GitPort over local refs and objects and the objects origin serves (memory_git). Every answer arrives on a later
 ---turn of the event loop, as the real adapter's do. `fetch_log` stands in for the git shim's log.
 local function repository()
-  local r = { refs = {}, objects = {}, origin = {}, fetch_log = {} }
-
-  local function later(cb, answer)
-    vim.schedule(function()
-      cb(answer)
-    end)
-  end
-
-  function r.fetch(remote, specs, cb)
-    r.fetch_log[#r.fetch_log + 1] = { remote = remote, specs = vim.deepcopy(specs) }
-    for _, s in ipairs(specs) do
-      if not r.origin[s.oid] then
-        return later(cb, err({ kind = "fetch_failed", from = "remote", op = "fetch", detail = "upload-pack: not our ref " .. s.oid }))
+  local r
+  r = require("orchestrator.support.memory_git").new({
+    origin = {},
+    on_call = function(method, remote, specs)
+      if method == "fetch" then
+        r.fetch_log[#r.fetch_log + 1] = { remote = remote, specs = vim.deepcopy(specs) }
       end
-    end
-    for _, s in ipairs(specs) do
-      r.objects[s.oid], r.refs[s.ref] = true, s.oid
-    end
-    later(cb, ok(nil))
-  end
+    end,
+    deliver = function(cb, answer)
+      vim.schedule(function()
+        cb(answer)
+      end)
+    end,
+  })
+  r.fetch_log = {}
 
-  function r.read_ref(ref, cb)
-    later(cb, ok(r.refs[ref]))
-  end
-
-  function r.show(rev, path, cb)
-    if not r.objects[rev] then
-      return later(cb, err({ kind = "object_missing", sha = rev }))
-    end
-    later(cb, ok({ path .. " at " .. rev }))
-  end
-
-  function r.merge_base(a, b, cb)
-    for _, oid in ipairs({ a, b }) do
+  ---`value` once each of `oids` is here, else object_missing for the first that is not.
+  local function read_of(oids, value)
+    for _, oid in ipairs(oids) do
       if not r.objects[oid] then
-        return later(cb, err({ kind = "object_missing", sha = oid }))
+        return err({ kind = "object_missing", sha = oid })
       end
     end
-    later(cb, ok(a))
+    return ok(value)
   end
+
+  r.method("show", 2, function(rev, path)
+    return read_of({ rev }, { path .. " at " .. rev })
+  end)
+
+  r.method("merge_base", 2, function(a, b)
+    return read_of({ a, b }, a)
+  end)
 
   ---Deletes the ref and loses the object, as a prune and a gc would.
   function r.lose(ref, oid)
@@ -179,11 +175,9 @@ local function fresh_notices()
   vim.notify = function(msg)
     shown[#shown + 1] = msg
   end
-  local unregister
-  unregister = after_each_check(function()
+  require("support.cleanup").after_this_testcase(function()
     vim.notify = real
     package.loaded[NOTIFY] = nil
-    unregister()
   end)
   return notify, shown
 end
@@ -350,15 +344,7 @@ local SLUG = "lookout/refetch"
 local REFS = require("support.refs").of(SLUG)
 local FILE = "a.lua"
 
----Every lookout module unloaded, so what the row requires next loads as a new Neovim session would:
----nothing noticed yet.
-local function fresh_lookout()
-  for name in pairs(package.loaded) do
-    if name == "lookout" or vim.startswith(name, "lookout.") then
-      package.loaded[name] = nil
-    end
-  end
-end
+local fresh_lookout = require("support.fresh").lookout
 
 ---PR #1's head gone from the working repository, and with `origin_too` from the origin as well, as a force
 ---push that dropped it would: no fetch can restore it.
@@ -497,7 +483,7 @@ end
 ---@param path string
 ---@return integer?
 local function pane_showing(path)
-  local _, buf = rw.pane()
+  local _, buf = screen.pane()
   return buf and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path) and buf or nil
 end
 
@@ -549,10 +535,10 @@ local function open_review(state, deps)
     world.use_deps(deps)
   end
   require("lookout").setup(w:setup_opts())
-  driver.review(tostring(rw.PR))
+  driver.review(tostring(content.PR))
   await(function()
     local buf = pane_showing("src/auth.lua")
-    return buf and vim.deep_equal(rw.lines("head", "src/auth.lua"), rw.buf_lines(buf))
+    return buf and vim.deep_equal(content.lines("head", "src/auth.lua"), screen.buf_lines(buf))
   end, REVIEW_WAIT_MS, "#142's first file in the pane")
   settled()
   return w
@@ -563,10 +549,10 @@ end
 ---@param w review_world.World
 ---@param origin_too boolean
 local function lose_review_head(w, origin_too)
-  fixtures.lose_locally(w.repo, { rw.REFS.pr(rw.PR), rw.REFS.reviewed(rw.PR) }, w:pr().head)
+  fixtures.lose_locally(w.repo, { rw.REFS.pr(content.PR), rw.REFS.reviewed(content.PR) }, w:pr().head)
   if origin_too then
-    w.repo:origin_git({ "update-ref", "-d", ("refs/pull/%d/head"):format(rw.PR) })
-    w.repo:origin_git({ "update-ref", "-d", "refs/heads/" .. rw.HEAD_REF })
+    w.repo:origin_git({ "update-ref", "-d", ("refs/pull/%d/head"):format(content.PR) })
+    w.repo:origin_git({ "update-ref", "-d", "refs/heads/" .. content.HEAD_REF })
     w.repo:origin_git({ "gc", "--prune=now", "--quiet" })
   end
 end
@@ -575,7 +561,7 @@ end
 ---@param path string
 local function open_file(path)
   world.git_log()
-  rw.focus_file(path)
+  screen.focus_file(path)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<CR>", true, false, true), "mx", false)
 end
 
@@ -608,7 +594,7 @@ end
 ---@param w review_world.World
 ---@return lookout.err.ObjectMissing
 local function head_missing(w)
-  return { kind = "object_missing", sha = w:pr().head, pr = rw.PR }
+  return { kind = "object_missing", sha = w:pr().head, pr = content.PR }
 end
 
 ---The messages shown so far are one line per given error, in order, each quoting why its refetch failed.
@@ -626,7 +612,7 @@ for _, s in ipairs({ { state = "OPEN", what = "an open PR" }, { state = "MERGED"
       local buf = await(function()
         return pane_showing("src/user.lua")
       end, REVIEW_WAIT_MS, "src/user.lua in the pane")
-      eq(rw.lines("head", "src/user.lua"), rw.buf_lines(buf))
+      eq(content.lines("head", "src/user.lua"), screen.buf_lines(buf))
       eq(1, #world.git_calls("fetch"), "git fetches")
       eq({}, driver.messages())
     end)
@@ -655,7 +641,7 @@ describe("row: orchestrator/review.lua :Review worktree (Checkouts:create as the
   end
 
   local function mode_line()
-    return rw.panel() and rw.panel_lines()[2] or ""
+    return screen.panel() and screen.panel_lines()[2] or ""
   end
 
   case("origin serves the lost head: one git fetch, the checkout is added at the head and the tab reopens in it", function()
@@ -699,7 +685,7 @@ describe("row: shell/object_buf.lua (shows only what Review read)", function()
       return pane_showing("src/user.lua")
     end, REVIEW_WAIT_MS, "src/user.lua in the pane")
     eq(object_name(head, "src/user.lua"), vim.api.nvim_buf_get_name(buf), "lookout's own object buffer")
-    eq(rw.lines("head", "src/user.lua"), rw.buf_lines(buf))
+    eq(content.lines("head", "src/user.lua"), screen.buf_lines(buf))
     eq({ true, false }, { vim.b[buf].lookout_safe, vim.bo[buf].modifiable }, "b:lookout_safe, read-only")
 
     lose_review_head(w, true)
@@ -713,13 +699,7 @@ end)
 describe("row: shell/fugitive.lua (with fugitive loaded, its object buffer shows only what Review read)", function()
   local FUGITIVE = { "vim-fugitive" }
 
-  ---The parts of a fugitive object buffer's name, or nil: `fugitive://<common dir>//<commit>/<path>`.
-  ---@param buf integer
-  ---@return { dir: string, commit: string, path: string }?
-  local function fugitive_object(buf)
-    local dir, commit, path = vim.api.nvim_buf_get_name(buf):match("^fugitive://(.-)//(%x+)/(.+)$")
-    return dir and { dir = vim.uv.fs_realpath(dir) or dir, commit = commit, path = path } or nil
-  end
+  local fugitive_object = require("support.fugitive").object_of
 
   ---The buffers, alive or unloaded, that are fugitive's object of `path` at `sha`.
   ---@return integer[]
@@ -750,7 +730,7 @@ describe("row: shell/fugitive.lua (with fugitive loaded, its object buffer shows
       return pane_showing("src/user.lua")
     end, REVIEW_WAIT_MS, "src/user.lua in the pane")
     eq({ dir = w.git_dir, commit = head, path = "src/user.lua" }, fugitive_object(buf), "fugitive's object of the head")
-    eq(rw.lines("head", "src/user.lua"), rw.buf_lines(buf))
+    eq(content.lines("head", "src/user.lua"), screen.buf_lines(buf))
     eq({ true, false }, { vim.b[buf].lookout_safe, vim.bo[buf].modifiable }, "b:lookout_safe, read-only")
     settled()
     local fetches = world.git_calls("fetch")
@@ -792,14 +772,14 @@ end)
 ---The composer float c opened: the current window, a lookout float holding an editable buffer.
 ---@return boolean
 local function composer_open()
-  return rw.in_float() and require("acceptance.support.comments_world").editing() ~= nil
+  return screen.in_float() and require("acceptance.support.comments_world").editing() ~= nil
 end
 
 ---The submit view s opened: a lookout float of the current tab with an `Event: ` line.
 ---@return boolean
 local function submit_view_open()
-  return vim.iter(rw.floats()):any(function(f)
-    return f.safe and rw.find(f.lines, "^Event: ") ~= nil
+  return vim.iter(screen.floats()):any(function(f)
+    return f.safe and screen.find(f.lines, "^Event: ") ~= nil
   end)
 end
 
@@ -807,14 +787,14 @@ end
 ---@param line integer
 local function comment_at(line)
   world.git_log()
-  rw.focus(assert(rw.pane(), "no file pane"), line)
+  screen.focus(assert(screen.pane(), "no file pane"), line)
   driver.press("c")
 end
 
 ---s on the panel's first line, with a fresh git shim log.
 local function submit_key()
   world.git_log()
-  rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+  screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
   driver.press("s")
 end
 
@@ -828,7 +808,7 @@ end
 ---@param needle string
 ---@return boolean
 local function panel_holds(needle)
-  return rw.panel() ~= nil and vim.iter(rw.panel_lines()):any(function(l)
+  return screen.panel() ~= nil and vim.iter(screen.panel_lines()):any(function(l)
     return l:find(needle, 1, true) ~= nil
   end)
 end
@@ -886,23 +866,6 @@ end)
 describe("row: orchestrator/placements.lua (the item drift of a draft written at a head since force-pushed away)", function()
   local cw = require("acceptance.support.comments_world")
 
-  ---The panel's section `name`: its header and its indented lines.
-  local function section(name)
-    local lines = rw.panel_lines()
-    local first = rw.section(lines, name)
-    if first == nil then
-      return {}
-    end
-    local block = { lines[first] }
-    for i = first + 1, #lines do
-      if not vim.startswith(lines[i], "  ") then
-        break
-      end
-      block[#block + 1] = lines[i]
-    end
-    return block
-  end
-
   ---The fetches the shim logged naming `sha`.
   local function fetches_of(sha)
     return vim.tbl_filter(function(c)
@@ -918,12 +881,12 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
   ---@return review_world.World, string
   local function rewritten(keep)
     local w = open_review("OPEN")
-    rw.focus(assert(rw.pane(), "no file pane"), 40)
+    screen.focus(assert(screen.pane(), "no file pane"), 40)
     driver.press("c")
     await(composer_open, REVIEW_WAIT_MS, "the composer")
     driver.press("<Esc>ggcGfollow me<Esc>")
     vim.api.nvim_cmd({ cmd = "write" }, {})
-    if rw.in_float() then
+    if screen.in_float() then
       vim.api.nvim_cmd({ cmd = "close" }, {})
     end
     await(function()
@@ -935,13 +898,13 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     if keep then
       w.repo:origin_git({ "update-ref", "refs/keep/old", old })
     end
-    local lines = rw.lines("head", "src/auth.lua")
+    local lines = content.lines("head", "src/auth.lua")
     table.insert(lines, 1, "-- rewritten")
     pr.head, pr.commits = pr.base, {}
     w:push({ ["src/auth.lua"] = lines }, "Rewrite auth") -- one commit on the base: a force push
     w.repo:origin_git({ "gc", "--prune=now", "--quiet" })
     w:serve()
-    fixtures.lose_locally(w.repo, { rw.REFS.pr(rw.PR), rw.REFS.reviewed(rw.PR) }, old)
+    fixtures.lose_locally(w.repo, { rw.REFS.pr(content.PR), rw.REFS.reviewed(content.PR) }, old)
     return w, old
   end
 
@@ -956,7 +919,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
   ---@param sha string
   ---@return string
   local function outdated_line(sha)
-    local missing = require("lookout.core.result").reason({ kind = "object_missing", sha = sha, pr = rw.PR })
+    local missing = require("lookout.core.result").reason({ kind = "object_missing", sha = sha, pr = content.PR })
     return ("lookout: 1 draft on src/auth.lua written at %s is outdated, as how that file changed since could not be read (%s); R reads it again"):format(rw.short(sha), missing)
   end
 
@@ -971,7 +934,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
   ---R in the panel, with a fresh git shim log: the tab loads the pushed head and places the draft again.
   local function reload()
     world.git_log()
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     driver.press("R")
   end
 
@@ -980,8 +943,8 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     local stored = scan.read(cw.review_file(w))
     reload()
     await(function()
-      return vim.deep_equal({ "Pending  1 draft", "  src/auth.lua:41 ↷  follow me" }, section("Pending"))
-    end, REVIEW_WAIT_MS, "the draft on its moved line: " .. vim.inspect(section("Pending")))
+      return vim.deep_equal({ "Pending  1 draft", "  src/auth.lua:41 ↷  follow me" }, screen.panel_block("Pending"))
+    end, REVIEW_WAIT_MS, "the draft on its moved line: " .. vim.inspect(screen.panel_block("Pending")))
     settled()
     eq(1, #fetches_of(old), "git fetches of the old head")
     eq({}, driver.messages())
@@ -997,7 +960,7 @@ describe("row: orchestrator/placements.lua (the item drift of a draft written at
     settled()
     read_once(old)
     eq({ outdated_line(old) }, vim.tbl_map(results.uncaused, driver.messages()))
-    eq("  src/auth.lua:40  follow me", section("Outdated")[2], "the draft is outdated: " .. vim.inspect(section("Outdated")))
+    eq("  src/auth.lua:40  follow me", screen.panel_block("Outdated")[2], "the draft is outdated: " .. vim.inspect(screen.panel_block("Outdated")))
 
     -- R on the same head forgets the unreadable item drift, so it is read again.
     reload()
@@ -1085,7 +1048,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
                   {
                     number = 120,
                     title = "Add auth module",
-                    url = rw.URL .. "/pull/120",
+                    url = content.URL .. "/pull/120",
                     state = "MERGED",
                     merged = true,
                     mergedAt = "2025-12-11T23:00:00Z",
@@ -1105,13 +1068,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
     },
   }
 
-  ---The current tab's window whose buffer is fugitive's blame (filetype fugitiveblame), or nil.
-  ---@return integer?
-  local function blame_window()
-    return vim.iter(vim.api.nvim_tabpage_list_wins(0)):find(function(win)
-      return vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "fugitiveblame"
-    end)
-  end
+  local blame_window = require("support.fugitive").blame_window
 
   for _, row in ipairs({
     { id = "AS-075", where = "fugitive's blame buffer (fugitive just read the commit)", fugitive = true },
@@ -1119,7 +1076,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
   }) do
     case(row.id .. ": <leader>rb on a line of " .. row.where .. ": no git fetch, the line's PR shows", function()
       local w = rw.new()
-      w:serve({ responses = { [rw.OPS.commit_prs] = COMMIT_PRS } })
+      w:serve({ responses = { [github.OPS.commit_prs] = COMMIT_PRS } })
       w:enter()
       if row.fugitive then
         world.use_deps({ "vim-fugitive" })
@@ -1131,7 +1088,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
         vim.api.nvim_cmd({ cmd = "Git", args = { "blame" } }, {})
         win = await(blame_window, REVIEW_WAIT_MS, "fugitive's blame window")
       end
-      rw.focus(win, 40)
+      screen.focus(win, 40)
       await(function()
         local m = vim.fn.maparg("<leader>rb", "n", false, true)
         return type(m.desc) == "string" and vim.startswith(m.desc:lower(), "lookout")
@@ -1147,7 +1104,7 @@ describe("row: blame-to-PR through setup, in fugitive's blame buffer and without
       world.git_log()
       driver.press("<leader>rb")
       local float = await(function()
-        return rw.float_with("#120")
+        return screen.float_with("#120")
       end, REVIEW_WAIT_MS, "PR #120 in the peek float")
       truthy(table.concat(float.lines, "\n"):find("Add auth module", 1, true), "the PR's title:\n" .. table.concat(float.lines, "\n"))
       settled()

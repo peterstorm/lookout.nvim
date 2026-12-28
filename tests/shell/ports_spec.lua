@@ -132,13 +132,7 @@ local function declared(class)
   return fields
 end
 
----@param t table
----@return string[]
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local sorted_keys = require("support.sorted").keys
 
 local with_git_answering = require("support.fake_git").with_git_answering
 
@@ -149,16 +143,9 @@ local function raises(needle, fn)
   truthy(tostring(e):find(needle, 1, true), ("error %q does not name %q"):format(tostring(e), needle))
 end
 
-local function viewer_answer(login)
-  return { stdout = { data = { viewer = { login = login } } }, repeats = true }
-end
+local viewer_answer = gh.viewer
 
----The logged stand-in gh calls of one key.
-local function calls_of(key)
-  return vim.tbl_filter(function(c)
-    return c.key == key
-  end, gh.calls())
-end
+local calls_of = gh.calls_of
 
 ---A plan of one inline draft on the fixture PR's head, as Comments builds it (core/submit).
 ---@param p table  SessionPorts with gh bound

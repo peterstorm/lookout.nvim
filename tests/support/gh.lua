@@ -10,7 +10,7 @@
 --   stdout        string, or a table encoded as JSON
 --   stdout_file   a file whose bytes are stdout (relative paths resolve from the repository root)
 --   stdout_state  "<list>" (stdout = that server-state list as JSON) or { list = "<list>", template = <t> }
---                 (stdout = the template with "$list" bound to the list, as JSON)
+--                 (stdout = the template with "$list" bound to the list and "$count" to its length, as JSON)
 --   stderr        string;  exit  integer (default 0);  delay_ms  sleep before answering (default 0)
 --   append        { to = "<list>", value = <t> } or a list of them: add the value, built from the call,
 --                 to server state before the delay and exit, so a killed or failing call still lands
@@ -292,7 +292,7 @@ function M.respond(scenario, state, req, env)
   if response.stdout_state ~= nil then
     local spec = type(response.stdout_state) == "string" and { list = response.stdout_state } or response.stdout_state
     local list = next_state.lists[spec.list] or {}
-    local body = spec.template == nil and list or M.expand(spec.template, vim.tbl_extend("force", ctx, { list = list }))
+    local body = spec.template == nil and list or M.expand(spec.template, vim.tbl_extend("force", ctx, { list = list, count = #list }))
     answer.stdout = vim.json.encode(body) .. "\n"
   elseif response.stdout_file ~= nil then
     answer.stdout_file = response.stdout_file
@@ -398,6 +398,30 @@ end
 ---@return any[]
 function M.list(name)
   return M.server_state().lists[name] or {}
+end
+
+---The logged calls of one key (operationName, REST path or `auth status`/`repo view`), in order.
+---@param key string
+---@return table[]
+function M.calls_of(key)
+  return vim.tbl_filter(function(c)
+    return c.key == key
+  end, M.calls())
+end
+
+---The answer naming the signed-in user, given every time it is asked for (LookoutViewer).
+---@param login string
+---@return table
+function M.viewer(login)
+  return { stdout = { data = { viewer = { login = login } } }, repeats = true }
+end
+
+---Points the stand-in at `op` failing with GitHub's HTTP 502 on every call.
+---@param op string
+function M.always_502(op)
+  M.scenario({
+    responses = { [op] = { stderr = "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", exit = 1, repeats = true } },
+  })
 end
 
 return M

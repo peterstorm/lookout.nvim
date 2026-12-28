@@ -31,4 +31,12 @@ function M.raised(fn)
   return tostring(e)
 end
 
+---Asserts `fn` raises an error whose message holds `needle`.
+---@param fn fun()
+---@param needle string
+function M.raises(fn, needle)
+  local message = M.raised(fn)
+  truthy(message:find(needle, 1, true), ("expected an error containing %q, got %q"):format(needle, message))
+end
+
 return M

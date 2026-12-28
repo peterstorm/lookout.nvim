@@ -67,7 +67,6 @@ local results = require("support.results")
 local scan = require("support.source_scan")
 local world = require("support.world")
 
-local ROOT = world.ROOT
 local OWNER = "lua/lookout/shell/store.lua"
 local REVIEW_STATE = "lua/lookout/orchestrator/review_state.lua"
 local HISTORY = "lua/lookout/orchestrator/history.lua"
@@ -86,145 +85,52 @@ local PAUSE_MS = 25
 ---retries, and well short of the 2 s after which it gives up.
 local HOLD_MS = 400
 
----A second Neovim writing through shell/store, one write each: with `what` "review" (the default) it
----saves `n` drafts (`<prefix>1` … `<prefix>n`) into #7's review file; with "cache" it puts `n` commits'
----PRs (SHAs `<prefix>` then zeros then the index in hex, 40 lowercase hex digits; prefix one hex digit)
----into the commit-prs cache. First it holds the `lock` file until the file `release` exists. It prints
----"held" once it holds the lock and "done" after its last write; a failed write exits 1 naming the
----error. Just before it lets go it makes the file `<release>.done`: what it prints can arrive after the
----lock is free, so its output cannot show that a write waited.
-local SAVER = "local PAUSE_MS = " .. PAUSE_MS .. "\n" .. [[
-local root, common, prefix, n, release, lock, what = arg[1], arg[2], arg[3], tonumber(arg[4]), arg[5], arg[6], arg[7] or "review"
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
-local review_doc = require("lookout.core.review_doc")
-local KEY = { kind = "pr", n = 7 }
-local PRS = { { number = 120, title = "Add login form", author = { kind = "user", login = "carol" }, base_ref = "main", state = { kind = "merged", at = 1765418400 } } }
-local seq = 0
-local store = require("lookout.shell.store").new({
-  common_dir = common,
-  repo = { host = "github.com", owner = "lookout", name = "demo" },
-  writer = "/second/worktree",
-  rev_id = function()
-    seq = seq + 1
-    return prefix .. "-rev-" .. seq
-  end,
-  now = os.time,
-  on_lost = function() end,
-  on_dropped = function() end,
-})
-local function await(start)
-  local answer
-  start(function(r)
-    answer = r
-  end)
-  assert(vim.wait(10000, function()
-    return answer ~= nil
-  end, 1), "the store never answered")
-  if not answer.ok then
-    io.stderr:write(vim.inspect(answer.error), "\n")
-    os.exit(1)
-  end
-  return answer.value
-end
-do
-  local ffi = require("ffi")
-  pcall(ffi.cdef, "int flock(int fd, int operation);")
-  vim.fn.mkdir(vim.fs.dirname(lock), "p")
-  local fd = assert(vim.uv.fs_open(lock, "a", 420))
-  assert(ffi.C.flock(fd, 2) == 0)
-  io.stdout:write("held\n")
-  io.stdout:flush()
-  local deadline = vim.uv.hrtime() + 10e9
-  while not vim.uv.fs_stat(release) and vim.uv.hrtime() < deadline do
-    vim.uv.sleep(10)
-  end
-  assert(io.open(release .. ".done", "w")):close()
-  ffi.C.flock(fd, 8)
-  vim.uv.fs_close(fd)
-end
-local pause = function()
-  vim.wait(PAUSE_MS, function()
-    return false
-  end, 5)
-end
-if what == "cache" then
-  for i = 1, n do
-    local sha = prefix .. ("%039x"):format(i)
-    await(function(cb)
-      store.commit_prs_put(sha, PRS, cb)
-    end)
-    pause()
-  end
-else
-  local base = await(function(cb)
-    store.load(KEY, cb)
-  end).loaded.doc
-  for i = 1, n do
-    local d = { kind = "file", id = prefix .. i, path = "src/a.lua", side = "RIGHT", commit = string.rep("a", 40), body = prefix }
-    seq = seq + 1
-    local mine = review_doc.apply(base, { { kind = "put_draft", draft = d } }, { now = os.time(), rev_ids = { prefix .. "-edit-" .. seq } })
-    base = await(function(cb)
-      store.save(KEY, base, mine, cb)
-    end).doc
-    pause()
-  end
-end
-io.stdout:write("done\n")
-io.stdout:flush()
-]]
-
-local function common_dir()
-  local dir = world.tmpdir("store-writes")
-  return assert(vim.uv.fs_realpath(dir))
-end
+local common_dir = require("support.files").tmpdir
 
 local function review_file(common)
   return ("%s/lookout/reviews/%s/%s.json"):format(common, repo.repo_key(REPO), repo.key_string(KEY))
 end
 
-local function read_bytes(path)
-  local fd = io.open(path, "rb")
-  if not fd then
-    return nil
-  end
-  local s = fd:read("*a")
-  fd:close()
-  return s
+local read_bytes = require("support.files").read
+
+local write_bytes = require("support.files").write
+
+---A second Neovim writing through shell/store (acceptance/support/store_peer), once it holds `lock`. `release()` tells
+---it to let go and then to run `writes`; `let_go()` is false for as long as it holds the lock; `finish()` waits for its
+---last write.
+---@param common string
+---@param lock string
+---@param writes table[]   store_peer commands, the last answered by "put_all"
+local function start_saver(common, lock, writes)
+  local mark = world.tmpdir("saver") .. "/let-go"
+  local p = require("acceptance.support.store_peer").start({ git_dir = common }, "/second/worktree", { repo = REPO, key = KEY })
+  p:send({ op = "hold", path = lock })
+  p:wait("held")
+  return {
+    release = function()
+      p:send({ op = "release", mark = mark })
+      for _, write in ipairs(writes) do
+        p:send(write)
+      end
+    end,
+    let_go = function()
+      return vim.uv.fs_stat(mark) ~= nil
+    end,
+    finish = function()
+      p:wait("put_all", 1, 30000)
+    end,
+  }
 end
 
-local function write_bytes(path, bytes)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local fd = assert(io.open(path, "wb"))
-  fd:write(bytes)
-  fd:close()
-end
-
----Starts the saver process (SAVER; `what` "review" by default) and answers it, with its growing stdout,
----once it holds `lock`. `release()` tells it to let go; `let_go()` is false for as long as it holds it.
----@param what ("review"|"cache")?
-local function start_saver(common, prefix, n, lock, what)
-  local dir = world.tmpdir("saver")
-  local script, release = dir .. "/saver.lua", dir .. "/release"
-  write_bytes(script, SAVER)
-  local p = { out = "", err = "" }
-  function p.release()
-    write_bytes(release, "")
+---The second writer's saves: drafts `there1` … `there<n>` of #7, one save each.
+---@param n integer
+---@return table[]
+local function draft_saves(n)
+  local drafts = {}
+  for i = 1, n do
+    drafts[i] = { kind = "file", id = "there" .. i, path = "src/a.lua", side = "RIGHT", commit = SHA, body = "there" }
   end
-  function p.let_go()
-    return vim.uv.fs_stat(release .. ".done") ~= nil
-  end
-  p.proc = vim.system({ vim.v.progpath, "--headless", "-l", script, ROOT, common, prefix, tostring(n), release, lock, what or "review" }, {
-    stdout = function(_, data)
-      p.out = p.out .. (data or "")
-    end,
-    stderr = function(_, data)
-      p.err = p.err .. (data or "")
-    end,
-  })
-  await(function()
-    return p.out:find("held", 1, true)
-  end, 5000, "the second writer holding the lock")
-  return p
+  return { { op = "load" }, { op = "put_each", drafts = drafts, pause_ms = PAUSE_MS } }
 end
 
 local function session(common, dropped)
@@ -320,7 +226,7 @@ describe("persisted writes: owner", function()
 
     -- locked: the second writer holds the lock for HOLD_MS before saving; this session's save waits for it
     local N, M = 20, 20
-    local saver = start_saver(common, "there", N, file .. ".lock")
+    local saver = start_saver(common, file .. ".lock", draft_saves(N))
     vim.defer_fn(saver.release, HOLD_MS)
     local snapshots, parse_failures = 0, {}
     for i = 1, M do
@@ -338,8 +244,7 @@ describe("persisted writes: owner", function()
         return false
       end, 5)
     end
-    local exit = saver.proc:wait(30000)
-    eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's saves; stderr: " .. saver.err)
+    saver.finish()
 
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(snapshots))
 
@@ -565,7 +470,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
     local state = review_state(session(common, {}))
 
     local N = 20
-    local saver = start_saver(common, "there", N, file .. ".lock")
+    local saver = start_saver(common, file .. ".lock", draft_saves(N))
     vim.defer_fn(saver.release, HOLD_MS)
     local parse_failures = {}
     for i, op in ipairs(STATE_OPS) do
@@ -578,8 +483,7 @@ describe("persisted writes: sibling orchestrator/review_state.lua", function()
         return false
       end, 5)
     end
-    local exit = saver.proc:wait(30000)
-    eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's saves; stderr: " .. saver.err)
+    saver.finish()
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(#STATE_OPS))
 
     local final = store_value(function(cb)
@@ -608,13 +512,15 @@ end)
 -- item store_parse dropped becomes one line of the Session's log (`store <file> dropped <section> <id>:
 -- <reason>`), read here through health_deps().session_for, as :Lookout log reads it.
 
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local gh = require("support.gh")
 
-local WAIT = world.WAIT_MS
 local AUTH = "src/auth.lua"
-local AUTH_HEAD = rw.lines("head", AUTH)
+local AUTH_HEAD = content.lines("head", AUTH)
 local SUBMIT_OP = "LookoutAddPullRequestReview"
 local MY_REVIEWS_OP = "LookoutMyReviews"
 local SUBMIT_FIXTURE = "graphql/submit/my_reviews.json"
@@ -677,7 +583,7 @@ end
 ---The composer float a key opened (it holds the cursor).
 local function composer()
   await(function()
-    return rw.in_float() and cw.editing() ~= nil
+    return screen.in_float() and cw.editing() ~= nil
   end, nil, "the composer float")
 end
 
@@ -688,22 +594,22 @@ end
 
 ---`c` on a line of the pane's file, `text` typed, :w, the composer closed.
 local function comment_at(line, text)
-  rw.focus(assert(rw.pane(), "no file pane"), line)
+  screen.focus(assert(screen.pane(), "no file pane"), line)
   driver.press("c")
   composer()
   type_text(text)
   vim.api.nvim_cmd({ cmd = "write" }, {})
-  if rw.in_float() then
+  if screen.in_float() then
     vim.api.nvim_cmd({ cmd = "close" }, {})
   end
 end
 
 ---`c` on a line holding a draft or note, which the composer resumes; `:q!` discards it.
 local function discard_at(line, text)
-  rw.focus(assert(rw.pane(), "no file pane"), line)
+  screen.focus(assert(screen.pane(), "no file pane"), line)
   driver.press("c")
   composer()
-  eq({ text }, rw.buf_lines(vim.api.nvim_get_current_buf()), "the composer resumed " .. text)
+  eq({ text }, screen.buf_lines(vim.api.nvim_get_current_buf()), "the composer resumed " .. text)
   vim.api.nvim_cmd({ cmd = "quit", bang = true }, {})
 end
 
@@ -711,16 +617,16 @@ end
 local function open_review(arg)
   vim.api.nvim_cmd({ cmd = "Review", args = { arg } }, {})
   await(function()
-    return rw.panel() ~= nil and rw.section(rw.panel_lines(), "Files") ~= nil
+    return screen.panel() ~= nil and screen.section(screen.panel_lines(), "Files") ~= nil
   end, nil, "the review panel of " .. arg)
 end
 
 ---<CR> on a file's panel line; waits until the pane shows it.
 local function open_file(path)
-  rw.focus_file(path)
+  screen.focus_file(path)
   driver.press("<CR>")
   await(function()
-    local _, buf = rw.pane()
+    local _, buf = screen.pane()
     return buf ~= nil and vim.endswith(vim.api.nvim_buf_get_name(buf), "/" .. path)
   end, nil, "the pane to show " .. path)
 end
@@ -751,10 +657,10 @@ local function submit_editor()
   local editor, summary
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local buf = vim.api.nvim_win_get_buf(win)
-    if rw.is_safe(buf) then
+    if screen.is_safe(buf) then
       if vim.bo[buf].buftype == "acwrite" then
         editor = editor or win
-      elseif rw.find(rw.buf_lines(buf), "^Event: ") then
+      elseif screen.find(screen.buf_lines(buf), "^Event: ") then
         summary = win
       end
     end
@@ -764,7 +670,7 @@ end
 
 ---`s` in the panel, a body typed into the submit view, <C-s>.
 local function submit()
-  rw.focus(assert(rw.panel(), "no review panel in the current tab"), 1)
+  screen.focus(assert(screen.panel(), "no review panel in the current tab"), 1)
   driver.press("s")
   await(submit_editor, nil, "the submit view")
   vim.api.nvim_set_current_win(assert(submit_editor()))
@@ -784,9 +690,9 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
     cw.serve(w, { reply = "locked", review = { responses = submissions() } })
     w:enter()
     require("lookout").setup(w:setup_opts())
-    open_review(tostring(rw.PR))
+    open_review(tostring(content.PR))
     open_file(AUTH)
-    eq(AUTH_HEAD, rw.buf_lines(select(2, rw.pane())), "the pane shows #142's head of " .. AUTH)
+    eq(AUTH_HEAD, screen.buf_lines(select(2, screen.pane())), "the pane shows #142's head of " .. AUTH)
     comment_at(45, "seed draft")
     await(function()
       return #cw.review_files(w) == 1 and cw.draft(w, "seed draft") ~= nil
@@ -825,7 +731,7 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
       {
         what = "a reply GitHub refuses (put_refused)",
         act = function()
-          rw.focus_panel("should this be httpOnly%?$")
+          screen.focus_panel("should this be httpOnly%?$")
           driver.press("<CR>")
           await(function()
             return cw.editing() ~= nil
@@ -856,7 +762,7 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
           vim.api.nvim_set_current_win(reply_win)
           driver.press("q") -- the thread view closes
           await(function()
-            return cw.editing() == nil and not rw.in_float()
+            return cw.editing() == nil and not screen.in_float()
           end, nil, "the thread view closed")
           submit()
         end,
@@ -928,7 +834,7 @@ describe("persisted writes: sibling orchestrator/comments.lua through setup", fu
     cw.serve(w, {})
     w:enter()
     require("lookout").setup(w:setup_opts())
-    open_review(tostring(rw.PR))
+    open_review(tostring(content.PR))
     open_file(AUTH)
     comment_at(45, "seed draft")
     await(function()
@@ -964,13 +870,13 @@ local UTIL = "src/util.lua"
 ---@return review_world.World, string[]
 local function history_world(n)
   local w = rw.new()
-  local lines = rw.lines("base", UTIL)
+  local lines = content.lines("base", UTIL)
   local shas = {}
   for i = 1, n do
     lines[i] = ("local t%d = %d0"):format(i, i)
-    shas[i] = w.repo:commit({ [UTIL] = rw.text(lines) }, "util " .. i)
+    shas[i] = w.repo:commit({ [UTIL] = content.text(lines) }, "util " .. i)
   end
-  w:serve({ responses = { [rw.OPS.commit_prs] = { { stdout = fixture(COMMIT_PRS_FIXTURE), repeats = true } } } })
+  w:serve({ responses = { [github.OPS.commit_prs] = { { stdout = fixture(COMMIT_PRS_FIXTURE), repeats = true } } } })
   w:enter()
   require("lookout").setup(w:setup_opts())
   return w, shas
@@ -991,7 +897,7 @@ end
 ---The blame float naming #120 (in its title), or nil.
 ---@return integer? win
 local function blame_float()
-  for _, f in ipairs(rw.floats()) do
+  for _, f in ipairs(screen.floats()) do
     if f.safe and cw.title(f.win):find("#120", 1, true) then
       return f.win
     end
@@ -1006,7 +912,7 @@ local function close_blame()
   vim.api.nvim_set_current_win(assert(blame_float()))
   driver.press("q")
   await(function()
-    return #rw.floats() == 0
+    return #screen.floats() == 0
   end, nil, "the blame float closed")
 end
 
@@ -1025,11 +931,7 @@ local function blame(w, line)
   close_blame()
 end
 
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local sorted_keys = require("support.sorted").keys
 
 describe("persisted writes: sibling orchestrator/history.lua through setup", function()
   it("sibling: <leader>rb caches a commit's PRs: re-read through store_parse under the lock, merged, written by tmp and rename; a cached commit writes nothing", function()
@@ -1057,10 +959,10 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     eq({}, tmp_files(file), "no .tmp left")
 
     replaced = watch_replaced(file)
-    local lookups = gh.count(rw.OPS.commit_prs)
+    local lookups = gh.count(github.OPS.commit_prs)
     blame(w, 1)
     driver.settle(200)
-    eq(lookups, gh.count(rw.OPS.commit_prs), "a cached commit asks GitHub nothing")
+    eq(lookups, gh.count(github.OPS.commit_prs), "a cached commit asks GitHub nothing")
     eq(false, replaced(), "a cached commit writes nothing")
   end)
 
@@ -1068,13 +970,18 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
     local M, N = 5, 20
     local w, shas = history_world(M)
     local file = cache_file(w)
-    local saver = start_saver(w.git_dir, "b", N, file .. ".lock", "cache")
+    local theirs = {}
+    for i = 1, N do
+      theirs[i] = "b" .. ("%039x"):format(i)
+    end
+    local prs = { { number = 120, title = "Add login form", author = { kind = "user", login = "carol" }, base_ref = "main", state = { kind = "merged", at = 1765418400 } } }
+    local saver = start_saver(w.git_dir, file .. ".lock", { { op = "put_commits", shas = theirs, prs = prs, pause_ms = PAUSE_MS } })
 
     -- the first blame's put meets the held lock: its entry appears only after the second writer let go
     local early = false
     press_blame(w, 1)
     await(function()
-      return gh.count(rw.OPS.commit_prs) >= 1
+      return gh.count(github.OPS.commit_prs) >= 1
     end, nil, "the commit's PR lookup")
     vim.wait(HOLD_MS, function()
       early = early or cache_entries(file)[shas[1]] ~= nil
@@ -1095,14 +1002,10 @@ describe("persisted writes: sibling orchestrator/history.lua through setup", fun
       snapshot_whole(file, parse_failures)
       driver.settle(PAUSE_MS)
     end
-    local exit = saver.proc:wait(30000)
-    eq({ 0, true }, { exit.code, saver.out:find("done", 1, true) ~= nil }, "the second writer's puts; stderr: " .. saver.err)
+    saver.finish()
     eq({}, parse_failures, ("every one of %d snapshots is a whole document"):format(M - 1))
 
-    local expected = vim.list_slice(shas)
-    for i = 1, N do
-      expected[#expected + 1] = "b" .. ("%039x"):format(i)
-    end
+    local expected = vim.list_extend(vim.list_slice(shas), theirs)
     table.sort(expected)
     eq(expected, sorted_keys(cache_entries(file)), "every commit of both writers cached")
     eq({}, tmp_files(file), "no .tmp left")

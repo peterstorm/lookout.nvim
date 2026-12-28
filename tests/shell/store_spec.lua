@@ -22,10 +22,6 @@ local RETURN_MS = budget.nfr001(LOCK_WAIT_MS).return_ms
 local FREE_MS = budget.answer_bound(0, 500, LOCK_WAIT_MS)
 local LOST_D = "lookout: your draft at src/a.lua:40 was replaced by a later save in another session"
 
-local ffi = require("ffi")
-pcall(ffi.cdef, "int flock(int fd, int operation);")
-local LOCK_EX, LOCK_UN = 2, 8
-
 -- A session ---------------------------------------------------------------------------------------------------
 
 ---@class store_spec.Session
@@ -34,12 +30,8 @@ local LOCK_EX, LOCK_UN = 2, 8
 ---@field dropped { path: string, dropped: lookout.Dropped[] }[]
 ---@field clock { now: integer }
 
----A fresh common directory.
-local function common_dir()
-  local dir = vim.fn.tempname()
-  vim.fn.mkdir(dir, "p")
-  return assert(vim.uv.fs_realpath(dir))
-end
+local common_dir = require("support.files").tmpdir
+local flock = require("support.flock")
 
 local revs = 0
 
@@ -174,22 +166,9 @@ local function cache_file(common)
   return ("%s/lookout/commit-prs/%s.json"):format(common, repo.repo_key(REPO))
 end
 
-local function read_bytes(path)
-  local fd = io.open(path, "rb")
-  if not fd then
-    return nil
-  end
-  local s = fd:read("*a")
-  fd:close()
-  return s
-end
+local read_bytes = require("support.files").read
 
-local function write_bytes(path, bytes)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local fd = assert(io.open(path, "wb"))
-  fd:write(bytes)
-  fd:close()
-end
+local write_bytes = require("support.files").write
 
 local function decoded(path)
   return vim.json.decode(assert(read_bytes(path), "no file " .. path), { luanil = { object = true, array = true } })
@@ -197,22 +176,6 @@ end
 
 local function tmp_files(dir)
   return vim.fn.glob(dir .. "/*.tmp", false, true)
-end
-
----Holds flock(LOCK_EX) on `path` (created when missing) through this process's own descriptor; answers
----the release.
-local function hold(path)
-  vim.fn.mkdir(vim.fs.dirname(path), "p")
-  local fd = assert(vim.uv.fs_open(path, "a", 420))
-  assert(ffi.C.flock(fd, LOCK_EX) == 0, "the spec could not take the lock")
-  local released = false
-  return function()
-    if not released then
-      released = true
-      ffi.C.flock(fd, LOCK_UN)
-      vim.uv.fs_close(fd)
-    end
-  end
 end
 
 local function now_ms()
@@ -410,7 +373,7 @@ describe("store lock", function()
     local file = review_file(common)
     local base = save_drafts(s, review_doc.empty(KEY), line_draft("d", 40, "before"))
     local bytes = read_bytes(file)
-    local release = hold(file .. ".lock")
+    local release = flock.hold(file .. ".lock")
     local answers = {}
     local t0 = now_ms()
     s.store.save(KEY, base, put(base, line_draft("d", 40, "while locked")), function(r)
@@ -445,7 +408,7 @@ describe("store lock", function()
       s.store.commit_prs_put(SHA, {}, cb)
     end))
     local bytes, cache_bytes = read_bytes(file), read_bytes(cache)
-    local releases = { hold(file .. ".lock"), hold(cache .. ".lock") }
+    local releases = { flock.hold(file .. ".lock"), flock.hold(cache .. ".lock") }
     local answers, t0 = {}, now_ms()
     local function answer(what, lock)
       return function(r)
@@ -579,13 +542,11 @@ describe("store lock", function()
     local file = review_file(common)
     local box = start_save(s, "d")
     local free = vim.wait(5000, function()
-      local fd = vim.uv.fs_stat(file) and vim.uv.fs_open(file .. ".lock", "a", 420)
-      if not fd then
-        return false
+      local release = vim.uv.fs_stat(file) and flock.try(file .. ".lock")
+      if release then
+        release()
       end
-      local got = ffi.C.flock(fd, LOCK_EX + 4) == 0
-      vim.uv.fs_close(fd)
-      return got
+      return release ~= nil
     end, 5, true) -- fast events only: what runs while Neovim waits in a prompt
     eq({ true, nil }, { free, box.r })
     await(function()
@@ -615,7 +576,7 @@ describe("store lock", function()
     local common = common_dir()
     local s = session(common, "/w/one")
     local file = review_file(common)
-    local release = hold(file .. ".lock")
+    local release = flock.hold(file .. ".lock")
     vim.defer_fn(release, 300)
     local base = review_doc.empty(KEY)
     local t0 = now_ms()
@@ -628,30 +589,15 @@ describe("store lock", function()
     local common = common_dir()
     local s = session(common, "/w/one")
     local lock = review_file(common) .. ".lock"
-    vim.fn.mkdir(vim.fs.dirname(lock), "p")
-    local script = vim.fn.tempname() .. ".lua"
-    write_bytes(
-      script,
-      table.concat({
-        'local ffi = require("ffi")',
-        'ffi.cdef("int flock(int fd, int operation);")',
-        "local fd = assert(vim.uv.fs_open(arg[1], 'a', 420))",
-        "assert(ffi.C.flock(fd, 2) == 0)",
-        'io.stdout:write("held\\n") io.stdout:flush()',
-        "vim.uv.sleep(60000)",
-      }, "\n")
-    )
-    local out = ""
-    local proc = vim.system({ vim.v.progpath, "--headless", "-l", script, lock }, {
-      stdout = function(_, data)
-        out = out .. (data or "")
-      end,
-    })
+    local holder = require("acceptance.support.peer").start()
+    holder:hold(lock)
     await(function()
-      return out:find("held", 1, true)
+      return holder:holding()
     end, 5000, "the holder process locking")
-    proc:kill("sigkill")
-    proc:wait()
+    holder:kill()
+    await(function()
+      return holder.exit
+    end, 5000, "the killed holder to exit")
     local base = review_doc.empty(KEY)
     local t0 = now_ms()
     ok_value(save(s, base, put(base, file_draft("d"))))

@@ -20,11 +20,7 @@ local function deferred()
   return port
 end
 
-local function raises(fn, needle)
-  local good, e = pcall(fn)
-  truthy(not good, "expected an error")
-  truthy(tostring(e):find(needle, 1, true), ("expected an error containing %q, got %q"):format(needle, tostring(e)))
-end
+local raises = require("core.support.contract").raises
 
 ---A handler for flows that must not fail: a defect fails the testcase.
 local function unexpected(msg)

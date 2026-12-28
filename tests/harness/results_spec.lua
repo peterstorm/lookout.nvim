@@ -1,11 +1,7 @@
 -- tests/support/results.lua: building and reading lookout.Result values in specs.
 local results = require("support.results")
 
-local function raised(fn)
-  local ok, e = pcall(fn)
-  truthy(not ok, "expected an error")
-  return tostring(e)
-end
+local raised = require("core.support.contract").raised
 
 describe("support.results", function()
   it("ok and err build a Result", function()

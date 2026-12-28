@@ -26,6 +26,8 @@ local ok, err, sha = results.ok, results.err, results.sha
 local HEAD, OLDER = sha(0xaaa), sha(0xbbb)
 
 local answers = require("orchestrator.support.answers")
+local defects = require("support.defects")
+local surfaced_by, surfaced_once, answered_defect = defects.surfaced_by, defects.surfaced_once, defects.answered_defect
 local answer, call = answers.answer, answers.call
 
 ---A fresh LC-2 state whose index lists `open` (PR numbers).
@@ -53,39 +55,40 @@ local function uncommitted(dir)
   return { kind = "uncommitted", dir = dir }
 end
 
----A LocalGitPort over a table of worktrees (dir -> { head, clean, gone }) and one of refs, answering on the next loop turn
----and recording every call. As git does, it lists a `gone` one (its directory deleted) prunable, cannot tell
----whether it is clean, removes it all the same and adds none where one is listed. `loose[oid]`: a commit no ref holds. `fail[op]` makes that op
----answer an error (a table without `kind`: per directory). With `held` a list, answers wait there instead,
----in order, for the test to give them.
+---A LocalGitPort over a table of worktrees (dir -> { head, clean, gone }) and the refs of memory_git, answering on the
+---next loop turn and recording every call. As git does, it lists a `gone` one (its directory deleted) prunable, cannot
+---tell whether it is clean, removes it all the same and adds none where one is listed. `loose[oid]`: a commit no ref
+---holds. `fail[op]` makes that op answer an error (a table without `kind`: per directory or ref). `lost_race`: what
+---another process moves a ref to just before each update_ref. With `held` a list, answers wait there instead, in
+---order, for the test to give them.
 local function fake_git()
-  local g = { trees = {}, refs = {}, loose = {}, calls = {}, fail = {} }
-
-  local function failure(op, dir)
-    local f = g.fail[op]
-    if type(f) == "table" and f.kind == nil then
-      return f[dir]
-    end
-    return f
-  end
-
-  local function later(cb, r)
-    if g.held then
-      g.held[#g.held + 1] = function()
+  local g
+  local calls = {}
+  g = require("orchestrator.support.memory_git").new({
+    on_call = function(op, ...)
+      calls[#calls + 1] = { op, ... }
+      if op == "update_ref" and g.lost_race then
+        g.refs[...] = g.lost_race
+      end
+    end,
+    deliver = function(cb, r)
+      local function hand_over()
         cb(r)
       end
-      return
-    end
-    vim.schedule(function()
-      cb(r)
-    end)
+      if g.held then
+        g.held[#g.held + 1] = hand_over
+      else
+        vim.schedule(hand_over)
+      end
+    end,
+  })
+  g.trees, g.loose, g.calls = {}, {}, calls
+
+  local function failed(detail)
+    return err({ kind = "worktree_failed", detail = detail })
   end
 
-  function g.worktree_list(cb)
-    g.calls[#g.calls + 1] = { "worktree_list" }
-    if g.fail.worktree_list then
-      return later(cb, err(g.fail.worktree_list))
-    end
+  g.method("worktree_list", 0, function()
     local entries = { { dir = "/home/u/demo", head = OLDER, prunable = false } } -- the user's own checkout
     for dir, t in pairs(g.trees) do
       entries[#entries + 1] = { dir = dir, head = t.head, prunable = t.gone == true }
@@ -93,84 +96,37 @@ local function fake_git()
     table.sort(entries, function(a, b)
       return a.dir < b.dir
     end)
-    later(cb, ok(entries))
-  end
+    return ok(entries)
+  end)
 
-  function g.worktree_add(dir, oid, cb)
-    g.calls[#g.calls + 1] = { "worktree_add", dir, oid }
-    local f = failure("worktree_add", dir)
-    if f then
-      return later(cb, err(f))
-    elseif g.trees[dir] then
-      return later(cb, err({ kind = "worktree_failed", detail = dir .. " is already registered" }))
+  g.method("worktree_add", 2, function(dir, oid)
+    if g.trees[dir] then
+      return failed(dir .. " is already registered")
     end
     g.trees[dir] = { head = oid, clean = true }
-    later(cb, ok(nil))
-  end
+    return ok(nil)
+  end)
 
-  function g.worktree_remove(dir, cb)
-    g.calls[#g.calls + 1] = { "worktree_remove", dir }
-    local f = failure("worktree_remove", dir)
-    if f then
-      return later(cb, err(f))
-    elseif not (g.trees[dir] and (g.trees[dir].clean or g.trees[dir].ignored or g.trees[dir].gone)) then
-      return later(cb, err({ kind = "worktree_failed", detail = dir .. " is dirty or not listed" }))
+  g.method("worktree_remove", 1, function(dir)
+    local tree = g.trees[dir]
+    if not (tree and (tree.clean or tree.ignored or tree.gone)) then
+      return failed(dir .. " is dirty or not listed")
     end
     g.trees[dir] = nil
-    later(cb, ok(nil))
-  end
+    return ok(nil)
+  end)
 
-  function g.worktree_state(dir, cb)
-    g.calls[#g.calls + 1] = { "worktree_state", dir }
-    local f = failure("worktree_state", dir)
-    if f then
-      return later(cb, err(f))
-    elseif g.trees[dir].gone then
-      return later(cb, err({ kind = "local_failed", op = "worktree_state", detail = "cannot change to " .. dir }))
-    end
+  g.method("worktree_state", 1, function(dir)
     local tree = g.trees[dir]
-    later(cb, ok(tree.ignored and "ignored" or tree.clean and "clean" or "changed"))
-  end
+    if tree.gone then
+      return err({ kind = "local_failed", op = "worktree_state", detail = "cannot change to " .. dir })
+    end
+    return ok(tree.ignored and "ignored" or tree.clean and "clean" or "changed")
+  end)
 
-  function g.on_a_ref(oid, cb)
-    g.calls[#g.calls + 1] = { "on_a_ref", oid }
-    if g.fail.on_a_ref then
-      return later(cb, err(g.fail.on_a_ref))
-    end
-    later(cb, ok(not g.loose[oid]))
-  end
-
-  function g.read_ref(ref, cb)
-    g.calls[#g.calls + 1] = { "read_ref", ref }
-    local f = failure("read_ref", ref)
-    if f then
-      return later(cb, err(f))
-    end
-    later(cb, ok(g.refs[ref]))
-  end
-
-  function g.update_ref(ref, new, old, cb)
-    g.calls[#g.calls + 1] = { "update_ref", ref, new }
-    if g.fail.update_ref then
-      return later(cb, err(g.fail.update_ref))
-    end
-    if g.lost_race then
-      return later(cb, ok({ moved = false, now = g.lost_race }))
-    end
-    eq(g.refs[ref], old, "the ref's value as read")
-    g.refs[ref] = new
-    later(cb, ok({ moved = true }))
-  end
-
-  function g.delete_ref(ref, old, cb)
-    g.calls[#g.calls + 1] = { "delete_ref", ref }
-    if g.fail.delete_ref then
-      return later(cb, err(g.fail.delete_ref))
-    end
-    eq(g.refs[ref], old, "the ref's value as read")
-    g.refs[ref] = nil
-    later(cb, ok(nil))
-  end
+  g.method("on_a_ref", 1, function(oid)
+    return ok(not g.loose[oid])
+  end)
 
   return g
 end
@@ -831,40 +787,6 @@ describe("a private checkout whose HEAD holds commits no ref does", function()
   end)
 end)
 
----Runs `fn` and answers every defect it handed to async.surface.
----@param fn fun()
----@return string[]
-local function surfaced_by(fn)
-  local surfaced = {}
-  patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
-    surfaced[#surfaced + 1] = msg
-  end), fn)
-  return surfaced
-end
-
----Fails unless `surfaced` is one error naming `defect`, with a traceback.
----@param surfaced string[]
----@param defect string
----@param what string
-local function surfaced_once(surfaced, defect, what)
-  eq(1, #surfaced, what .. ": surfaced " .. vim.inspect(surfaced))
-  truthy(surfaced[1]:find(defect, 1, true), what .. ": " .. surfaced[1])
-  truthy(surfaced[1]:find("stack traceback", 1, true), what .. ": " .. surfaced[1])
-end
-
----Fails unless `got` is one local_failed{op} whose detail is one line naming `defect`.
----@param got lookout.Result[]
----@param op string
----@param defect string
----@param what string
-local function answered_defect(got, op, defect, what)
-  eq(1, #got, what .. ": answers " .. vim.inspect(got))
-  local e = results.error_of(got[1], what, "local_failed")
-  eq(op, e.op, what)
-  truthy(e.detail:find(defect, 1, true), what .. ": " .. e.detail)
-  eq(nil, e.detail:find("\n", 1, true), what .. ": the detail is the error's first line")
-end
-
 describe("checkouts serialize their work", function()
   it("runs one operation at a time, in call order, so a create never races a cleanup's removal", function()
     local git = fake_git()
@@ -1055,11 +977,7 @@ local function private_trees(w)
   return dirs
 end
 
-local function write_file(p, text)
-  local fd = assert(io.open(p, "wb"))
-  fd:write(text)
-  fd:close()
-end
+local write_file = require("support.files").write
 
 describe("Checkouts over a temp repository", function()
   it("creates a detached checkout, keeps it while open, keeps and lists it dirty once closed, removes it clean", function()

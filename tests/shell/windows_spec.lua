@@ -12,17 +12,14 @@ end
 ---@param body fun()
 ---@return string[]
 local function raising(event, body)
-  local surfaced = {}
   local id = vim.api.nvim_create_autocmd(event, {
     callback = function()
       error("the user's " .. event)
     end,
   })
-  local ok, err = pcall(patch.with_patched, patch.field(require("lookout.async"), "surface", function(msg)
-    surfaced[#surfaced + 1] = msg
-  end), body)
+  local ok, surfaced = pcall(require("support.defects").surfaced_by, body)
   vim.api.nvim_del_autocmd(id)
-  assert(ok, err)
+  assert(ok, surfaced)
   return surfaced
 end
 

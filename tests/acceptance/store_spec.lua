@@ -17,18 +17,22 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local cw = require("acceptance.support.comments_world")
 local peer = require("acceptance.support.peer")
 local rd = require("acceptance.support.review_driver")
 local driver = require("support.driver")
+local files_header = screen.files_header
 
 local WAIT = world.WAIT_MS
 local LOCK_WAIT_MS = 2000 -- AD-4: a held lock is retried for up to 2 s, then local_failed
 local AUTH = "src/auth.lua"
-local HEAD = rw.lines("head", AUTH)
-local REPO = { host = "github.com", owner = "lookout", name = "demo" } -- rw.SLUG, as lookout.GitHubRepo
-local KEY = { kind = "pr", n = rw.PR } -- the ReviewKey of #142
+local HEAD = content.lines("head", AUTH)
+local REPO = { host = "github.com", owner = "lookout", name = "demo" } -- content.SLUG, as lookout.GitHubRepo
+local KEY = { kind = "pr", n = content.PR } -- the ReviewKey of #142
 local OPEN_ENTRY = "should this be httpOnly%?$" -- the panel entry of the open thread (comments_world)
 local OPEN_TEXT = "should this be httpOnly?"
 local NOT_JSON = "this is not a lookout review file {\n"
@@ -73,18 +77,9 @@ end
 
 -- Files on disk ---------------------------------------------------------------------------------------------------
 
-local function read_bytes(path)
-  local fd = assert(io.open(path, "rb"), "cannot read " .. path)
-  local text = fd:read("*a")
-  fd:close()
-  return text
-end
+local read_bytes = require("support.files").read
 
-local function write_bytes(path, text)
-  local fd = assert(io.open(path, "wb"), "cannot write " .. path)
-  fd:write(text)
-  fd:close()
-end
+local write_bytes = require("support.files").write
 
 ---A review file as JSON, nulls and empty objects kept, so writing it back changes only what a case edits
 ---(comments_world's reader of the layout; raises when the file is not one whole JSON object).
@@ -147,7 +142,7 @@ local function restart(w, opts)
   end
   cw.serve(w, opts.serve)
   enter(w, opts.at)
-  require("lookout").setup(w:setup_opts(opts.at and { repos = { [opts.at] = rw.SLUG } } or nil))
+  require("lookout").setup(w:setup_opts(opts.at and { repos = { [opts.at] = content.SLUG } } or nil))
 end
 
 ---A second worktree of the repository (detached at main); answers its real path.
@@ -160,30 +155,8 @@ end
 
 -- The panel ----------------------------------------------------------------------------------------------------
 
-local function files_header()
-  local lines = rw.panel_lines()
-  local row = rw.section(lines, "Files")
-  return row and lines[row]
-end
-
----The lines from a section header to the line before the next unindented line.
-local function section_block(lines, name)
-  local first = rw.section(lines, name)
-  if first == nil then
-    return {}
-  end
-  local block = { lines[first] }
-  for i = first + 1, #lines do
-    if not vim.startswith(lines[i], "  ") then
-      break
-    end
-    block[#block + 1] = lines[i]
-  end
-  return block
-end
-
 local function pending_block(tab)
-  return section_block(rw.panel_lines(tab), "Pending")
+  return screen.panel_block("Pending", tab)
 end
 
 ---The Pending block with its entries sorted: a comparison that holds whatever order they are listed in.
@@ -293,28 +266,28 @@ describe("state that persists", function()
     local w = start()
     open_review("142")
     wait_eq("no file viewed yet", "Files  0/7 viewed", files_header)
-    rw.focus_file(AUTH)
+    screen.focus_file(AUTH)
     press("<Space>")
     wait_eq("src/auth.lua viewed", "Files  1/7 viewed", files_header)
     wait_eq("the reviewed head recorded at #142's head", w:pr().head, function()
-      return ref_in(w.root, rw.REFS.reviewed(rw.PR))
+      return ref_in(w.root, rw.REFS.reviewed(content.PR))
     end)
 
     local wt = second_worktree(w)
     restart(w, { at = wt })
     open_review("142")
     wait_eq("the viewed count in the second worktree", "Files  1/7 viewed", files_header)
-    eq("viewed", assert(rw.file(rw.panel_lines(), AUTH)).status, "src/auth.lua still viewed")
-    eq(w:pr().head, ref_in(wt, rw.REFS.reviewed(rw.PR)), "the second worktree sees the reviewed head")
+    eq("viewed", assert(screen.file(screen.panel_lines(), AUTH)).status, "src/auth.lua still viewed")
+    eq(w:pr().head, ref_in(wt, rw.REFS.reviewed(content.PR)), "the second worktree sees the reviewed head")
   end)
 
   it("FR-100: a reply GitHub refused survives a restart and is back in the thread's reply area in a second worktree", function()
     local w = start({ reply = "locked" })
     open_review("142")
     wait_for("the open thread listed", function()
-      return panel_ready() and rw.find(rw.panel_lines(), OPEN_ENTRY) ~= nil
+      return panel_ready() and screen.find(screen.panel_lines(), OPEN_ENTRY) ~= nil
     end)
-    rw.focus_panel(OPEN_ENTRY)
+    screen.focus_panel(OPEN_ENTRY)
     press("<CR>")
     wait_for("the thread view's reply area", function()
       return cw.editing() ~= nil and cw.conversation(OPEN_TEXT) ~= nil
@@ -330,13 +303,13 @@ describe("state that persists", function()
     restart(w, { at = wt })
     open_review("142")
     wait_for("the open thread listed", function()
-      return rw.find(rw.panel_lines(), OPEN_ENTRY) ~= nil
+      return screen.find(screen.panel_lines(), OPEN_ENTRY) ~= nil
     end)
-    rw.focus_panel(OPEN_ENTRY)
+    screen.focus_panel(OPEN_ENTRY)
     press("<CR>")
     wait_eq("the refused text back in the reply area", { "kept across sessions" }, function()
       local area = cw.editing()
-      return area and cw.conversation(OPEN_TEXT) and rw.buf_lines(area)
+      return area and cw.conversation(OPEN_TEXT) and screen.buf_lines(area)
     end)
   end)
 
@@ -345,9 +318,9 @@ describe("state that persists", function()
     local base = w:pr().base
     review(base)
     wait_for("the commit review's panel", function()
-      return rw.panel() ~= nil and rw.file(rw.panel_lines(), AUTH) ~= nil
+      return screen.panel() ~= nil and screen.file(screen.panel_lines(), AUTH) ~= nil
     end)
-    open_file(AUTH, rw.lines("base", AUTH))
+    open_file(AUTH, content.lines("base", AUTH))
     draft_at(40, "a local note")
     wait_for("the note stored", function()
       return stored_note(w, "a local note") ~= nil
@@ -357,12 +330,12 @@ describe("state that persists", function()
     restart(w, { at = wt })
     review(base)
     wait_for("the commit review's panel", function()
-      return rw.panel() ~= nil and rw.file(rw.panel_lines(), AUTH) ~= nil
+      return screen.panel() ~= nil and screen.file(screen.panel_lines(), AUTH) ~= nil
     end)
     local copied = ""
     wait_for("y to copy the note", function()
       vim.fn.setreg('"', "")
-      rw.focus(assert(rw.panel()), 1)
+      screen.focus(assert(screen.panel()), 1)
       press("y")
       copied = vim.fn.getreg('"')
       return copied:find("a local note", 1, true) ~= nil
@@ -379,10 +352,10 @@ describe("state that persists", function()
       return cw.draft(w, "send me") ~= nil
     end)
 
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("s")
     wait_for("the submit view: its body editor current, its summary listing the draft", function()
-      return rw.in_float() and cw.editing() ~= nil and rw.float_with("send me") ~= nil
+      return screen.in_float() and cw.editing() ~= nil and screen.float_with("send me") ~= nil
     end)
     -- confirm; the stand-in has no answer for the mutation and exits non-zero: a lost connection
     press("<C-s>")
@@ -397,7 +370,7 @@ describe("state that persists", function()
     restart(w, { at = wt })
     open_review("142")
     settle(300)
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("s")
     wait_for("s to ask GitHub for the recorded review first", function()
       return gh.count(SUBMIT_OPS.query) > 0
@@ -473,7 +446,7 @@ describe("writes that are interrupted", function()
       end)
 
       viewed = not viewed
-      rw.focus_file("src/user.lua")
+      screen.focus_file("src/user.lua")
       local t0 = now_ms()
       press("<Space>")
       local landed = when(function()
@@ -557,9 +530,9 @@ describe("writes that are interrupted", function()
     wait_for("the peer releasing the lock", function()
       return p:released()
     end)
-    rw.focus(assert((rw.pane())), 45)
+    screen.focus(assert((screen.pane())), 45)
     press("c")
-    eq({ "while locked" }, rw.buf_lines(select(2, composer())), "the composer resumes the kept text")
+    eq({ "while locked" }, screen.buf_lines(select(2, composer())), "the composer resumes the kept text")
     write()
     close_composer()
     wait_for("the next save to land", function()
@@ -657,7 +630,7 @@ describe("state another writer left", function()
     vim.api.nvim_cmd({ cmd = "Lookout", args = { "log" } }, {})
     wait_for("the log listing the dropped draft", function()
       for _, b in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.api.nvim_buf_is_loaded(b) and rw.is_safe(b) and contains(rw.buf_lines(b), "lookout-bad-draft") then
+        if vim.api.nvim_buf_is_loaded(b) and screen.is_safe(b) and contains(screen.buf_lines(b), "lookout-bad-draft") then
           return true
         end
       end
@@ -719,7 +692,7 @@ describe("two sessions saving one review", function()
     local expected = { "  src/auth.lua:40  mine 0" }
     for round = 1, 5 do
       local mine, theirs = "mine " .. round, "theirs " .. round
-      rw.focus(assert((rw.pane())), 40 + round)
+      screen.focus(assert((screen.pane())), 40 + round)
       press("c")
       composer()
       type_text(mine)
@@ -777,7 +750,7 @@ describe("two sessions saving one review", function()
   local function no_second_line(w, tab)
     focus_gained()
     settle(300)
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("R")
     settle(300)
     open_file(AUTH, HEAD)
@@ -823,7 +796,7 @@ describe("two sessions saving one review", function()
       return contains(pending_block(tab), "  src/auth.lua:40  theirs")
     end)
     wait_eq("one line naming D", { LOST_D }, lost_d)
-    local _, buf = rw.pane(tab)
+    local _, buf = screen.pane(tab)
     truthy(vim.tbl_contains(cw.sign_lines(assert(buf), "LookoutThreadPending"), 40), "D's sign stays on line 40")
     no_second_line(w, tab)
   end)
@@ -831,7 +804,7 @@ describe("two sessions saving one review", function()
   it("FR-100: NFR-023 the peer's later save of my draft wins, and R shows its text and says so once", function()
     local w = start()
     local tab = contested(w)
-    rw.focus_panel("^#142")
+    screen.focus_panel("^#142")
     press("R")
     wait_for("the peer's text in the panel", function()
       return contains(pending_block(tab), "  src/auth.lua:40  theirs")

@@ -15,6 +15,7 @@
 local world = require("support.world")
 local driver = require("support.driver")
 local ow = require("acceptance.support.overlay_world")
+local open = require("acceptance.support.overlay_world").open
 
 local AUTH = ow.AUTH
 local MARKS_142 = { [40] = { "exact:open" }, [41] = { "exact:open" } }
@@ -45,14 +46,6 @@ local function wait_marks(bufnr, marks)
 end
 
 -- The world ----------------------------------------------------------------------------------------------------
-
----@param r lookout.test.Repo
----@param path string
----@return integer
-local function open(r, path)
-  vim.cmd("noautocmd edit " .. vim.fn.fnameescape(r:path(path)))
-  return vim.api.nvim_get_current_buf()
-end
 
 ---@class WiringCase
 ---@field lookout table

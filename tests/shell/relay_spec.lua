@@ -53,9 +53,7 @@ end
 ---Deletes relay's global maps after the testcase: world removes what sourcing relay's plugin/ files
 ---added, but relay's keys come from its setup().
 local function forget_relay_keys()
-  local unregister
-  unregister = after_each_check(function()
-    unregister()
+  require("support.cleanup").after_this_testcase(function()
     for _, mode in ipairs({ "n", "x" }) do
       for _, m in ipairs(vim.api.nvim_get_keymap(mode)) do
         if type(m.desc) == "string" and vim.startswith(m.desc, "relay: ") then
@@ -228,11 +226,7 @@ local function relay_selection_keys(prefix)
   return keys
 end
 
-local function sorted_keys(t)
-  local keys = vim.tbl_keys(t)
-  table.sort(keys)
-  return keys
-end
+local sorted_keys = require("support.sorted").keys
 
 -- Parsing relay's keys ----------------------------------------------------------------------------------
 

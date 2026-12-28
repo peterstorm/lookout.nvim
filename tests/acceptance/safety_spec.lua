@@ -5,17 +5,7 @@
 -- behind the logging shim (tests/support/bin/git), GitHub is the stand-in gh (tests/support/bin/gh), and
 -- vim.notify and os.time are the world's stand-ins. No lookout port is faked.
 --
--- The world (one template, copied per testcase):
---   * work, branch main: README.md, then "add auth" (src/auth.lua, 40 lines) and "tune auth" (a direct
---     push changing line 30), both pushed; tag v1.0. Its remote `origin` is git@github.com:acme/widgets.git
---     and the repository's core.sshCommand (ssh.variant simple) is a script beside it running the real
---     `git upload-pack` on the bare origin (CT-2's convention): remote reads, raw or with insteadOf
---     expanded, show the GitHub URL, and every fetch is served by the local origin.
---   * origin (bare): PR #7 "Harden token refresh" by alice, changing lines 10-12 of src/auth.lua, at
---     refs/pull/7/head (and refs/heads/feature/auth). The working repository lacks that commit until
---     lookout fetches it.
---   * the stand-in gh answers every read and mutation below in GitHub's GraphQL shape; `auth status`
---     and `repo view` get its defaults (logged in, no fork parent) unless a case says otherwise.
+-- The world: PR #7 of acme/widgets, tests/acceptance/support/safety_world.lua.
 --
 -- The surface this contract freezes, beyond the plan's interfaces:
 --   * GraphQL operation names (gh_query and gh_mutation own the documents; the stand-in keys on these),
@@ -47,34 +37,15 @@ local driver = require("support.driver")
 local closed = require("acceptance.support.closed_set")
 local confinement = require("acceptance.support.confinement")
 local nb = require("acceptance.support.nonblocking")
+local safety = require("acceptance.support.safety_world")
+local screen = require("acceptance.support.review_screen")
 
-local PR = 7
-local FILE = "src/auth.lua"
-local SLUG = "acme/widgets"
+local PR, FILE, SLUG, HOST, OPS = safety.PR, safety.FILE, safety.SLUG, safety.HOST, safety.OPS
+local THREAD_ID, THREAD_BODY = safety.THREAD_ID, safety.THREAD_BODY
 local REFS = require("support.refs").of(SLUG)
-local HOST = "github.com"
-local GITHUB_URL = ("git@%s:%s.git"):format(HOST, SLUG)
 local GHE_HOST = "ghe.example.com"
 local GHE_URL = ("git@%s:%s.git"):format(GHE_HOST, SLUG)
-local PR_URL = ("https://%s/%s/pull/%d"):format(HOST, SLUG, PR)
-local TITLE = "Harden token refresh"
-local PR_NODE_ID = "PR_kwDOct10" -- the PR's GraphQL node id: both documents ask for `id`, GitHub always answers it
-local THREAD_ID = "PRRT_ct10_thread"
-local THREAD_BODY = "Prefer a named constant for the refresh window."
 local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the stand-in clock wherever a case fixes the time
-
-local OPS = {
-  index = "LookoutOpenPrs",
-  detail = "LookoutPrDetail",
-  threads = "LookoutReviewThreads",
-  viewer = "LookoutViewer",
-  my_reviews = "LookoutMyReviews",
-  commit_prs = "LookoutCommitPrs",
-  submit = "LookoutAddPullRequestReview",
-  reply = "LookoutAddPullRequestReviewThreadReply",
-  resolve = "LookoutResolveReviewThread",
-  unresolve = "LookoutUnresolveReviewThread",
-}
 
 local TIMEOUTS = { gh_ms = 300, fetch_ms = 400, git_ms = 200, submit_ms = 500 } -- CT-10's short timeouts
 local DELAY_MS = 1000 -- a delayed process in the non-blocking cases
@@ -88,295 +59,26 @@ local QUIET_MS = 500 -- a quiet error has no outcome to wait for: the time it ge
 -- Per-testcase cleanup ----------------------------------------------------------------------------------
 
 local START_DIR = vim.fn.getcwd()
-local cleanups = {} ---@type fun()[]
+local cleanup = require("support.cleanup")
+local on_cleanup, set_env = cleanup.after_this_testcase, cleanup.set_env
 
----Runs `fn` after this testcase, whatever its outcome (after the world's reset and the SC-002 check).
-local function on_cleanup(fn)
-  cleanups[#cleanups + 1] = fn
-end
-
-if _G.after_each_check then
-  _G.after_each_check(function()
-    local fns = cleanups
-    cleanups = {}
-    -- Every cleanup runs, a failing one included, so one bad restore cannot leak the others' state
-    -- into the next testcase; then every failure is raised, failing this testcase by name.
-    local errors = {}
-    for i = #fns, 1, -1 do
-      local ok, e = pcall(fns[i])
-      if not ok then
-        errors[#errors + 1] = tostring(e)
-      end
-    end
-    local ok, e = pcall(vim.api.nvim_set_current_dir, START_DIR)
-    if not ok then
-      errors[#errors + 1] = ("restoring the working directory %s: %s"):format(START_DIR, tostring(e))
-    end
-    if #errors > 0 then
-      error(("%d testcase cleanup(s) failed:\n%s"):format(#errors, table.concat(errors, "\n")), 0)
-    end
-  end)
-end
-
----Sets an environment variable for this testcase only.
-local function set_env(name, value)
-  local old = vim.env[name]
-  vim.env[name] = value
-  on_cleanup(function()
-    vim.env[name] = old
-  end)
-end
+after_each_check(function()
+  vim.api.nvim_set_current_dir(START_DIR)
+end)
 
 -- Loading lookout ---------------------------------------------------------------------------------------
-
----Requires a production module; one that does not exist yet fails the testcase as not implemented.
-local function load_module(name)
-  local ok, mod = pcall(require, name)
-  if ok then
-    return mod
-  end
-  if tostring(mod):find(("module '%s' not found"):format(name), 1, true) then
-    error(("not implemented: %s"):format(name), 0)
-  end
-  error(mod, 0)
-end
 
 ---The production entry point: real ports and wiring, no overrides (AD-15).
 ---@param opts table?
 local function setup(opts)
-  load_module("lookout").setup(opts or {})
+  require("lookout").setup(opts or {})
 end
 
 -- The world ---------------------------------------------------------------------------------------------
 
-local function numbered(n)
-  local out = {}
-  for i = 1, n do
-    out[i] = ("local token_%02d = %d"):format(i, i)
-  end
-  return out
-end
-
-local function text_of(lines)
-  return table.concat(lines, "\n") .. "\n"
-end
-
-local BASE_LINES = numbered(40)
-local TUNED_LINES = vim.list_extend({}, BASE_LINES)
-TUNED_LINES[30] = "local token_30 = 3000 -- tuned on main"
-local PR_LINES = {}
-for i, line in ipairs(TUNED_LINES) do
-  PR_LINES[#PR_LINES + 1] = (i >= 10 and i <= 12) and (line .. " -- hardened by #7") or line
-  if i == 12 then
-    PR_LINES[#PR_LINES + 1] = "local refresh_window_s = 300"
-  end
-end
-
-local function build(r)
-  r:commit({ [FILE] = text_of(BASE_LINES) }, "add auth")
-  r:push("main")
-  r:commit({ [FILE] = text_of(TUNED_LINES) }, "tune auth")
-  r:push("main")
-  r:git({ "tag", "v1.0" })
-  r:pr_head(PR, { files = { [FILE] = text_of(PR_LINES) }, message = TITLE, branch = "feature/auth" })
-  local ssh = r.root .. "/github-ssh"
-  local fd = assert(io.open(ssh, "wb"))
-  fd:write(table.concat({
-    "#!/bin/sh",
-    "# Stand-in ssh for the GitHub remote: serves the bare origin beside this script.",
-    ('exec %s upload-pack "$(dirname "$0")/origin.git"'):format(vim.fn.shellescape(vim.env.LOOKOUT_REAL_GIT)),
-    "",
-  }, "\n"))
-  fd:close()
-  assert(vim.uv.fs_chmod(ssh, tonumber("755", 8)))
-  r:git({ "config", "core.sshCommand", ssh })
-  r:git({ "config", "ssh.variant", "simple" })
-  r:git({ "remote", "set-url", "origin", GITHUB_URL })
-end
-
----@class ct10.World
----@field repo lookout.test.Repo
----@field head string   PR #7's head (in the origin only until lookout fetches it)
----@field base string   main
----@field since string  main's "add auth" commit: the catch-up's start point
----@field common string the git common directory
-
--- Stand-in GitHub answers ---------------------------------------------------------------------------------
-
-local function index_page(w)
-  local node = {
-    id = PR_NODE_ID,
-    number = PR,
-    title = TITLE,
-    url = PR_URL,
-    state = "OPEN",
-    body = "Refresh tokens before they expire.",
-    author = { login = "alice" },
-    isDraft = false,
-    isCrossRepository = false,
-    headRefName = "feature/auth",
-    headRefOid = w.head,
-    baseRefName = "main",
-    baseRefOid = w.base,
-    updatedAt = "2025-12-11T23:00:00Z",
-    viewerDidAuthor = false,
-    reviewRequests = { nodes = {} },
-    files = {
-      totalCount = 1,
-      pageInfo = { hasNextPage = false, endCursor = vim.NIL },
-      nodes = { { path = FILE, additions = 4, deletions = 3, changeType = "MODIFIED" } },
-    },
-  }
-  return {
-    data = {
-      repository = {
-        pullRequests = { totalCount = 1, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = { node } },
-      },
-    },
-  }
-end
-
-local function pr_detail(w)
-  return {
-    data = {
-      repository = {
-        pullRequest = {
-          id = PR_NODE_ID,
-          number = PR,
-          title = TITLE,
-          body = "Refresh tokens before they expire.",
-          url = PR_URL,
-          author = { login = "alice" },
-          state = "OPEN",
-          isDraft = false,
-          isCrossRepository = false,
-          baseRefName = "main",
-          baseRefOid = w.base,
-          headRefName = "feature/auth",
-          headRefOid = w.head,
-          viewerDidAuthor = false,
-          updatedAt = "2025-12-11T23:00:00Z",
-          merged = false,
-          mergedAt = vim.NIL,
-          mergedBy = vim.NIL,
-          closed = false,
-          closedAt = vim.NIL,
-          reviewRequests = { nodes = {} },
-          commits = { nodes = { { commit = { oid = w.head, statusCheckRollup = { state = "SUCCESS" } } } } },
-          timelineItems = { nodes = {} },
-        },
-      },
-    },
-  }
-end
-
-local function review_threads(w)
-  local comment = {
-    id = "PRRC_ct10_1",
-    databaseId = 1001,
-    author = { login = "bob" },
-    body = THREAD_BODY,
-    createdAt = "2025-12-11T22:00:00Z",
-    url = PR_URL .. "#discussion_r1001",
-    outdated = false,
-    replyTo = vim.NIL,
-    commit = { oid = w.head },
-    originalCommit = { oid = w.head },
-  }
-  local thread = {
-    id = THREAD_ID,
-    isResolved = false,
-    isOutdated = false,
-    isCollapsed = false,
-    subjectType = "LINE",
-    resolvedBy = vim.NIL,
-    viewerCanReply = true,
-    viewerCanResolve = true,
-    viewerCanUnresolve = false,
-    path = FILE,
-    diffSide = "RIGHT",
-    startDiffSide = vim.NIL,
-    line = 11,
-    startLine = vim.NIL,
-    originalLine = 11,
-    originalStartLine = vim.NIL,
-    comments = { totalCount = 1, nodes = { comment } },
-  }
-  return {
-    data = {
-      repository = {
-        pullRequest = {
-          reviewThreads = { totalCount = 1, pageInfo = { hasNextPage = false, endCursor = vim.NIL }, nodes = { thread } },
-        },
-      },
-    },
-  }
-end
-
-local function answer(stdout)
-  return { stdout = stdout, repeats = true }
-end
-
----GitHub's error answer to a GraphQL call as gh gives it: the body on stdout, `GraphQL: <message>
----(<path>)` on stderr, exit 1.
-local function graphql_error(type_, message, path)
-  return {
-    stdout = { data = vim.NIL, errors = { { type = type_, path = path, message = message } } },
-    stderr = ("GraphQL: %s%s\n"):format(message, path and (" (" .. table.concat(path, ".") .. ")") or ""),
-    exit = 1,
-    repeats = true,
-  }
-end
-
----Every answer a healthy GitHub gives this world, then `overrides` per key.
-local function responses(w, overrides)
-  local base = {
-    [OPS.index] = answer(index_page(w)),
-    [OPS.detail] = answer(pr_detail(w)),
-    [OPS.threads] = answer(review_threads(w)),
-    [OPS.viewer] = answer({ data = { viewer = { login = "carol" } } }),
-    ["user"] = answer({ login = "carol" }),
-    [OPS.my_reviews] = answer({ data = { repository = { pullRequest = { reviews = { nodes = {} } } } } }),
-    [OPS.commit_prs] = answer({ data = { repository = { object = { associatedPullRequests = { nodes = {} } } } } }),
-    [OPS.submit] = answer({
-      data = { addPullRequestReview = { pullRequestReview = { id = "PRR_ct10_1", state = "COMMENTED", submittedAt = "2026-12-10T15:20:00Z", url = PR_URL .. "#pullrequestreview-1" } } },
-    }),
-    [OPS.reply] = answer({
-      data = {
-        addPullRequestReviewThreadReply = {
-          comment = { id = "PRRC_ct10_2", body = "reply", author = { login = "carol" }, createdAt = "2025-12-12T00:00:00Z", url = PR_URL .. "#discussion_r1002" },
-        },
-      },
-    }),
-    [OPS.resolve] = answer({ data = { resolveReviewThread = { thread = { id = THREAD_ID, isResolved = true } } } }),
-    [OPS.unresolve] = answer({ data = { unresolveReviewThread = { thread = { id = THREAD_ID, isResolved = false } } } }),
-  }
-  return vim.tbl_extend("force", base, overrides or {})
-end
-
----A fresh copy of the world: the stand-in gh answering `overrides` over the healthy answers, a fresh
----shim log, and the editor's working directory in the repository.
----@param overrides table<string, table>?
----@return ct10.World
-local function new_world(overrides)
-  local r = world.template("ct10", build)
-  local w = {
-    repo = r,
-    head = vim.trim(r:origin_git({ "rev-parse", ("refs/pull/%d/head"):format(PR) })),
-    base = r:rev("main"),
-    since = r:rev("main~1"),
-    common = vim.fs.normalize(r.dir .. "/.git"),
-  }
-  gh.scenario({ responses = responses(w, overrides) })
-  world.git_log()
-  vim.api.nvim_set_current_dir(r.dir)
-  return w
-end
-
----Points the stand-in at `overrides` over the healthy answers from now on (a fresh call log).
-local function rescenario(w, overrides)
-  gh.scenario({ responses = responses(w, overrides) })
-end
+local new_world, rescenario, dirty = safety.new, safety.serve, safety.dirty
+local answer, graphql_error, responses = safety.answer, safety.graphql_error, safety.answers
+local pr_detail, review_threads = safety.pr_detail, safety.review_threads
 
 -- Waiting --------------------------------------------------------------------------------------------------
 
@@ -451,14 +153,7 @@ end
 
 -- Finding lookout's windows -------------------------------------------------------------------------------------
 
-local function is_safe(buf)
-  local ok, v = pcall(vim.api.nvim_buf_get_var, buf, "lookout_safe")
-  return ok and v == true
-end
-
-local function buf_lines(buf)
-  return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-end
+local is_safe, buf_lines = screen.is_safe, screen.buf_lines
 
 ---The first window of the current tab page (floats included) whose buffer satisfies `pred`.
 local function find_win(pred)
@@ -492,16 +187,6 @@ local function editor_win()
   return find_win(function(buf)
     return is_safe(buf) and vim.bo[buf].buftype == "acwrite"
   end)
-end
-
-local function float_wins()
-  local out = {}
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    if vim.api.nvim_win_get_config(win).relative ~= "" then
-      out[#out + 1] = win
-    end
-  end
-  return out
 end
 
 ---Puts the cursor on the first line of `win` containing `needle` (all folds open); returns its number.
@@ -621,51 +306,7 @@ local messages = driver.messages
 -- FR-071's closed set (support/closed_set.lua): kind templates, the line matcher, the set check.
 local ANY, KINDS, matches_kind, kind_of, alternatives = closed.ANY, closed.KINDS, closed.matches_kind, closed.kind_of, closed.alternatives
 
----@class ct10.Alias
----@field types string[]     the `lookout.*` type names it lists
----@field literals string[]  the string literals it lists
-
----The CT-10 types file as declared: each `lookout.*` alias's members, and each `lookout.err.*` class's
----`kind` literal. LuaLS cannot check that lookout.QuietKind and lookout.LoudKind re-list the kinds of
----the QuietError and LoudError variants, so the 13-kind guard below reads the declarations themselves.
----@return table<string, ct10.Alias> aliases
----@return table<string, string> kind_of_class
-local function error_declarations()
-  local path = vim.api.nvim_get_runtime_file("lua/lookout/types/errors.lua", false)[1]
-  truthy(path, "lua/lookout/types/errors.lua on the runtimepath")
-  local aliases, kind_of_class = {}, {}
-  local alias, class
-  for line in io.lines(path) do
-    local name, members = line:match("^%-%-%-@alias (lookout%.[%w_%.]+)(.*)$")
-    if name then
-      alias = { types = {}, literals = {} }
-      aliases[name] = alias
-    elseif alias then
-      members = line:match("^%-%-%-|(.*)$")
-      alias = members and alias or nil
-    end
-    if alias then
-      for t in members:gmatch("lookout%.[%w_%.]+") do
-        alias.types[#alias.types + 1] = t
-      end
-      for l in members:gmatch('"([%w_]+)"') do
-        alias.literals[#alias.literals + 1] = l
-      end
-    end
-    class = line:match("^%-%-%-@class (lookout%.err%.%w+)") or class
-    local kind = line:match('^%-%-%-@field kind "([%w_]+)"')
-    if kind and class then
-      kind_of_class[class] = kind
-    end
-  end
-  return aliases, kind_of_class
-end
-
-local function sorted(list)
-  local out = vim.list_extend({}, list)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 local assert_closed_set = closed.assert_closed_set
 
@@ -690,7 +331,7 @@ end
 
 ---The line for an error whose every field the scenario fixes: result.describe(e), exactly once.
 local function expect_exact_line(e, what)
-  local line = load_module("lookout.core.result").describe(e)
+  local line = require("lookout.core.result").describe(e)
   wait_for(("the line %q (%s)"):format(line, what), function()
     return vim.tbl_contains(messages(), line)
   end, nil, messages)
@@ -735,24 +376,6 @@ local baseline, assert_confined = confinement.baseline, confinement.assert_confi
 ---Refs under refs/lookout/ of the world's working repository: name → OID.
 local function lookout_refs(w)
   return confinement.lookout_refs(w.repo)
-end
-
----A working repository in the state users have mid-work: an unstaged edit, a staged new file, an
----untracked file, an ignored file and a stash entry, all of which lookout must leave alone.
-local function dirty(w)
-  local r = w.repo
-  r:write({ ["README.md"] = "# stashed edit\n" })
-  r:git({ "stash", "push", "-q", "-m", "ct10 keep me", "--", "README.md" })
-  local edited = vim.list_extend({}, TUNED_LINES)
-  edited[5] = "local token_05 = 5 -- an unsaved idea"
-  r:write({ [FILE] = text_of(edited), ["notes.txt"] = "staged\n", ["scratch.txt"] = "untracked\n" })
-  r:git({ "add", "--", "notes.txt" })
-  vim.fn.mkdir(w.common .. "/info", "p")
-  local fd = assert(io.open(w.common .. "/info/exclude", "ab"))
-  fd:write("*.log\n")
-  fd:close()
-  r:write({ ["debug.log"] = "ignored\n" })
-  r:snapshot()
 end
 
 -- Non-blocking dispatches (NFR-001) --------------------------------------------------------------------------------
@@ -948,7 +571,7 @@ end)
 describe("CT-10 the closed set", function()
   it("FR-071: SC-008 13 kinds, 3 quiet and 10 loud: lookout.QuietKind and lookout.LoudKind list exactly the kinds of the QuietError and LoudError variants, this file's lines cover all 13, and result.split puts each in its declared half", function()
     setup()
-    local aliases, kind_of_class = error_declarations()
+    local aliases, kind_of_class = closed.declarations()
     local halves = {
       quiet = { variants = "lookout.QuietError", kinds = "lookout.QuietKind", size = 3 },
       loud = { variants = "lookout.LoudError", kinds = "lookout.LoudKind", size = 10 },
@@ -971,7 +594,7 @@ describe("CT-10 the closed set", function()
     eq(13, vim.tbl_count(half_of), "FR-071's kinds")
     eq({ "lookout.LoudError", "lookout.QuietError" }, sorted(aliases["lookout.Error"].types), "lookout.Error is the two halves")
     eq({ "lookout.LoudKind", "lookout.QuietKind" }, sorted(aliases["lookout.ErrorKind"].types), "lookout.ErrorKind is the two halves' kinds")
-    local split = load_module("lookout.core.result").split
+    local split = require("lookout.core.result").split
     local covered = {}
     for _, template in ipairs(KINDS) do
       truthy(half_of[template.kind], ("this file's kind %q is declared in types/errors.lua"):format(template.kind))
@@ -989,9 +612,7 @@ end)
 describe("CT-10 quiet error kinds", function()
   it("FR-071: SC-008 not_git_repo is quiet: BufEnter and FocusGained outside any repository notify nothing, draw nothing and query GitHub never", function()
     local dir = world.tmpdir("ct10-plain")
-    local fd = assert(io.open(dir .. "/notes.txt", "wb"))
-    fd:write("plain text\n")
-    fd:close()
+    require("support.files").write(dir .. "/notes.txt", "plain text\n")
     gh.scenario({ responses = {} })
     world.git_log()
     vim.api.nvim_set_current_dir(dir)
@@ -1072,7 +693,7 @@ describe("CT-10 loud error kinds, one line each", function()
     local line = expect_exact_line({ kind = "rate_limited", reset_at = reset }, "the first :Review refresh")
     local queries = gh.count(OPS.index)
     truthy(queries >= 1, "the first :Review refresh queried the index")
-    local describe = load_module("lookout.core.result").describe
+    local describe = require("lookout.core.result").describe
     truthy(describe({ kind = "rate_limited", reset_at = reset + 3600 }) ~= line, "the rate_limited line names the reset time")
     review("refresh")
     wait_for("the second :Review refresh's rate_limited line", function()
@@ -1163,9 +784,7 @@ describe("CT-10 loud error kinds, one line each", function()
   it("FR-071: SC-008 worktree_failed: :Review worktree when the private checkout cannot be created shows one worktree_failed line and keeps the review open", function()
     local w = new_world()
     vim.fn.mkdir(w.common .. "/lookout", "p")
-    local fd = assert(io.open(w.common .. "/lookout/worktrees", "wb")) -- a file where the checkouts' directory goes
-    fd:write("not a directory\n")
-    fd:close()
+    require("support.files").write(w.common .. "/lookout/worktrees", "not a directory\n") -- a file where the checkouts' directory goes
     local seen = capture_events()
     setup()
     open_review(seen, tostring(PR))
@@ -1203,7 +822,7 @@ describe("CT-10 loud error kinds, one line each", function()
     local w = new_world()
     local threads = review_threads(w)
     local thread = threads.data.repository.pullRequest.reviewThreads.nodes[1]
-    thread.isResolved, thread.viewerCanResolve, thread.viewerCanUnresolve = true, false, true
+    thread.isResolved = true
     rescenario(w, {
       [OPS.threads] = answer(threads),
       [OPS.unresolve] = graphql_error("FORBIDDEN", reason, { "unresolveReviewThread" }),
@@ -1340,9 +959,7 @@ describe("CT-10 GitHub only through the user's gh", function()
         -- is not followed: lookout writes none, so a link here (a test dependency's) is not its file.
         truthy(not vim.startswith(digest, UNREADABLE), ("cannot scan %s/%s for the credential: %s"):format(dir, rel, digest))
         if not vim.startswith(digest, "link ") then
-          local fd = assert(io.open(dir .. "/" .. rel, "rb"))
-          seen_text[#seen_text + 1] = fd:read("*a")
-          fd:close()
+          seen_text[#seen_text + 1] = assert(require("support.files").read(dir .. "/" .. rel))
         end
       end
     end
@@ -1460,14 +1077,14 @@ describe("CT-10 GitHub only through the user's gh", function()
     local buf = edit(w, FILE)
     vim.api.nvim_win_set_cursor(0, { 30, 0 })
     world.slow_git({ blame = DELAY_MS })
-    local floats = #float_wins()
+    local floats = #screen.floats()
     local o = observe(function()
       press("<leader>rb")
     end, git_exit("blame"), "<leader>rb")
     assert_non_blocking(o, "<leader>rb")
     truthy(vim.api.nvim_buf_is_loaded(buf), "the working file stays loaded")
     wait_for("the blame answer's float", function()
-      return #float_wins() > floats
+      return #screen.floats() > floats
     end)
   end)
 end)

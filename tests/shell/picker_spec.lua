@@ -6,7 +6,7 @@
 
 local world = require("support.world")
 
-local TELESCOPE = { "plenary.nvim", "telescope.nvim" }
+local telescope = require("support.telescope")
 
 ---A fresh PickerPort over a recording NotifyFn, and the lines it was handed.
 ---@return lookout.PickerPort port
@@ -40,12 +40,7 @@ local function floats()
   end, view.floats({ tab = "all" }))
 end
 
----A control character other than `\t`: C0, DEL, or a UTF-8 C1 (U+0080..U+009F).
----@param s string
----@return boolean
-local function has_control(s)
-  return display.has_control(s, { tab = true })
-end
+local has_control = display.shows_control
 
 ---A PickerEntry for PR `n` titled `title` (default "pr <n>"), its text the full picker label.
 ---@param n integer
@@ -91,20 +86,7 @@ local function select_texts(sel)
   return vim.tbl_map(sel.opts.format_item, sel.items)
 end
 
----A screen wide enough for telescope's previewer (hidden below 120 columns). After `body`, failed or not,
----every float is closed, Insert mode left and the screen size restored.
----@param body fun()
----@return fun()
-local function wide(body)
-  return function()
-    local columns, lines = vim.o.columns, vim.o.lines
-    vim.o.columns, vim.o.lines = 200, 50
-    view.tidy(body, function()
-      vim.cmd("stopinsert")
-      vim.o.columns, vim.o.lines = columns, lines
-    end)()
-  end
-end
+local wide = telescope.wide
 
 -- Native ---------------------------------------------------------------------------------------------------------
 
@@ -271,33 +253,9 @@ end)
 
 -- Telescope ------------------------------------------------------------------------------------------------------
 
----The open telescope picker, once it lists `count` entries.
----@param count integer
----@return table
-local function wait_telescope(count)
-  local prompt = wait_until("the telescope prompt", function()
-    for _, b in ipairs(vim.api.nvim_list_bufs()) do
-      if vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt" then
-        return b
-      end
-    end
-  end)
-  local tp = require("telescope.actions.state").get_current_picker(prompt)
-  wait_until(count .. " telescope entries", function()
-    return type(tp.manager) == "table" and tp.manager:num_results() == count
-  end)
-  return tp
-end
+local wait_telescope = telescope.wait_picker
 
----@param tp table
----@return string[]
-local function displayed(tp)
-  local out = {}
-  for e in tp.manager:iter() do
-    out[#out + 1] = type(e.display) == "function" and e.display(e) or e.display
-  end
-  return out
-end
+local displayed = telescope.displayed
 
 ---The buffer telescope's preview window shows.
 ---@param tp table
@@ -307,20 +265,9 @@ local function preview_buf(tp)
   return win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) or nil
 end
 
----Keys typed into the prompt in Insert mode: a "x" feed ends Insert mode, so re-enter it with "A".
----@param lhs string
-local function prompt_keys(lhs)
-  vim.api.nvim_feedkeys("", "x", false)
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("A" .. lhs, true, false, true), "mx", false)
-end
+local prompt_keys = telescope.prompt_keys
 
-local function telescope_closed()
-  return wait_until("telescope to close", function()
-    return vim.iter(vim.api.nvim_list_bufs()):all(function(b)
-      return not (vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "TelescopePrompt")
-    end) and #floats() == 0
-  end)
-end
+local telescope_closed = telescope.wait_closed
 
 describe("picker with a telescope that fails to load", function()
   it("reports the load error once at WARN and picks with vim.ui.select each time", wide(function()
@@ -441,7 +388,7 @@ describe("picker with telescope", function()
 
   it("detects telescope at each pick: loaded after the picker, it is used and vim.ui.select is not", wide(function()
     local p = picker()
-    world.use_deps(TELESCOPE)
+    world.use_deps(telescope.DEPS)
     require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
     p.pick(entries(), {}, recorder().on_choice)
     wait_telescope(3)
@@ -452,7 +399,7 @@ describe("picker with telescope", function()
   end))
 
   it("titles the prompt with the header, else lookout, and lists the entries' texts in entry order", wide(function()
-    world.use_deps(TELESCOPE)
+    world.use_deps(telescope.DEPS)
     require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
     local es = entries()
     picker().pick(es, { header = "showing 200 of 340 open PRs" }, recorder().on_choice)
@@ -469,7 +416,7 @@ describe("picker with telescope", function()
   end))
 
   it("previews the selected entry's precomputed lines in a safe buffer that follows the selection", wide(function()
-    world.use_deps(TELESCOPE)
+    world.use_deps(telescope.DEPS)
     require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
     local es = entries()
     picker().pick(es, {}, recorder().on_choice)
@@ -491,7 +438,7 @@ describe("picker with telescope", function()
   end))
 
   it("answers the entry chosen with <CR> once, after closing the picker", wide(function()
-    world.use_deps(TELESCOPE)
+    world.use_deps(telescope.DEPS)
     require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
     local es, r = entries(), recorder()
     picker().pick(es, {}, r.on_choice)
@@ -512,7 +459,7 @@ describe("picker with telescope", function()
   end))
 
   it("answers nil once on a cancelled pick and leaves no telescope window", wide(function()
-    world.use_deps(TELESCOPE)
+    world.use_deps(telescope.DEPS)
     require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
     local r = recorder()
     picker().pick(entries(), {}, r.on_choice)
@@ -527,7 +474,7 @@ describe("picker with telescope", function()
   end))
 
   it("shows entries and the prompt title single-lined, without control characters", wide(function()
-    world.use_deps(TELESCOPE)
+    world.use_deps(telescope.DEPS)
     require("telescope").setup({ defaults = { sorting_strategy = "ascending" } })
     local dirty = entry(7, "evil\27[31m\ntitle\r", { "+ok\27]52;c;x\7", "-x\194\155y" })
     picker().pick({ dirty }, { header = "head\nline\27" }, recorder().on_choice)

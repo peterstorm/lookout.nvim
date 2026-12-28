@@ -27,7 +27,9 @@
 local world = require("support.world")
 local gh = require("support.gh")
 local driver = require("support.driver")
-local rw = require("acceptance.support.review_world")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local cw = require("acceptance.support.comments_world")
 local rd = require("acceptance.support.review_driver")
 local sv = require("acceptance.support.submit_view")
@@ -35,9 +37,9 @@ local submit_peer = require("acceptance.support.submit_peer")
 
 local WAIT = world.WAIT_MS
 local PEER_WAIT = submit_peer.WAIT_MS -- one peer command
-local PR = rw.PR
+local PR = content.PR
 local AUTH = "src/auth.lua"
-local HEAD = rw.lines("head", AUTH)
+local HEAD = content.lines("head", AUTH)
 local OPS = { submit = "LookoutAddPullRequestReview", my_reviews = "LookoutMyReviews" }
 local FIXTURE = "graphql/submit/my_reviews.json"
 local REVIEWS = "reviews" -- the stand-in's server-state list of reviews that reached GitHub
@@ -53,6 +55,8 @@ local SLOW_MS = 1500 -- a slower answer inside it, long enough to edit a draft d
 local BODY = "Overall this reads well."
 -- NFR-001's limits, scaled for a loaded host and capped below DELAY_MS (support/budget.lua says how)
 local LIMITS = require("support.budget").nfr001(DELAY_MS)
+local nb = require("acceptance.support.nonblocking")
+local tick_monitor, timed = nb.tick_monitor, nb.timed
 local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
 
 ---The three drafts most cases start from: 32 and 45 go inline, 10 into the body.
@@ -258,11 +262,7 @@ local function entry(d)
   return ("  %s:%d%s  %s"):format(AUTH, d.line, d.last and ("-" .. d.last) or "", d.body)
 end
 
-local function sorted(list)
-  local out = vim.list_extend({}, list)
-  table.sort(out)
-  return out
-end
+local sorted = require("support.sorted").list
 
 ---Each thread a submit call sends as "<path>:<side>:<line>:<body>", sorted.
 local function threads_of(call)
@@ -300,38 +300,6 @@ local function submit(body)
   confirm(view)
 end
 
-local function wall_ms()
-  local sec, usec = vim.uv.gettimeofday()
-  return sec * 1000 + usec / 1000
-end
-
----A 10 ms repeating timer; `stop()` answers the largest gap between ticks in ms (NFR-001).
-local function tick_monitor()
-  local ticks = {}
-  local timer = assert(vim.uv.new_timer())
-  timer:start(0, 10, function()
-    ticks[#ticks + 1] = vim.uv.hrtime() / 1e6
-  end)
-  return {
-    stop = function()
-      timer:stop()
-      timer:close()
-      local gap = 0
-      for i = 2, #ticks do
-        gap = math.max(gap, ticks[i] - ticks[i - 1])
-      end
-      return gap
-    end,
-  }
-end
-
----Milliseconds one dispatch call took to return.
-local function timed(fn)
-  local t0 = vim.uv.hrtime()
-  fn()
-  return (vim.uv.hrtime() - t0) / 1e6
-end
-
 -- The submit view ----------------------------------------------------------------------------------------------------------
 
 describe("the submit view", function()
@@ -340,7 +308,7 @@ describe("the submit view", function()
     seed_drafts(w)
     local view = open_submit()
     eq(view.editor.win, vim.api.nvim_get_current_win(), "the body editor holds the cursor")
-    eq({ "" }, rw.buf_lines(view.editor.buf), "the body editor starts empty")
+    eq({ "" }, screen.buf_lines(view.editor.buf), "the body editor starts empty")
     eq({ labels = { "Comment", "Approve", "Request changes" }, chosen = "Comment" }, events_of(view))
     wait_eq("the 3 drafts listed", sorted(vim.tbl_map(entry, DRAFTS)), function()
       local inline, body = section(view, "Inline"), section(view, "Into the body")
@@ -396,7 +364,7 @@ local NOT_APPROVABLE = {
   {
     name = "a PR I authored",
     pr = function(pr)
-      pr.author = rw.VIEWER
+      pr.author = content.VIEWER
       pr.viewer_did_author = true
     end,
   },
@@ -425,7 +393,7 @@ describe("events on PRs that cannot be approved", function()
       open_review()
       local view = open_submit()
       eq({ labels = { "Comment" }, chosen = "Comment" }, events_of(view))
-      local text = table.concat(rw.buf_lines(view.summary.buf), "\n")
+      local text = table.concat(screen.buf_lines(view.summary.buf), "\n")
       truthy(not text:find("Approve", 1, true) and not text:find("Request changes", 1, true), "the view offers no other event:\n" .. text)
     end)
   end
@@ -595,7 +563,7 @@ describe("a successful submission", function()
     eq(1, #stored, "one live record while the mutation runs")
     local r = stored[1]
     eq({
-      login = rw.VIEWER,
+      login = content.VIEWER,
       pr = PR,
       commit = w:pr().head,
       event = "COMMENT",
@@ -922,7 +890,7 @@ describe("two sessions over one review", function()
     wait_for("the edit stored", function()
       return cw.draft(w, edited) ~= nil
     end)
-    truthy(wall_ms() < call.at_ms + SLOW_MS, "premise: the edit was stored before GitHub answered")
+    truthy(nb.wall_ms() < call.at_ms + SLOW_MS, "premise: the edit was stored before GitHub answered")
     wait_eq("the edited draft alone pending", { drafts_header(1), entry({ line = 45, body = edited }) }, function()
       return pending(tab)
     end, WAIT + SLOW_MS)
@@ -947,7 +915,7 @@ describe("two sessions over one review", function()
     wait_for("the peer's edit stored", function()
       return cw.draft(w, edited) ~= nil
     end)
-    truthy(wall_ms() < call.at_ms + SLOW_MS, "premise: the peer's edit was stored before GitHub answered")
+    truthy(nb.wall_ms() < call.at_ms + SLOW_MS, "premise: the peer's edit was stored before GitHub answered")
     wait_eq("the peer's edited draft alone pending here", { drafts_header(1), entry({ line = 45, body = edited }) }, function()
       return pending(tab)
     end, WAIT + SLOW_MS)

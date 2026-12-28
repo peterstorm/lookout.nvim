@@ -58,15 +58,20 @@ local world = require("support.world")
 local gh = require("support.gh")
 local health = require("support.health")
 local ow = require("acceptance.support.overlay_world")
+local content = require("acceptance.support.review_content")
+local github = require("acceptance.support.review_github")
+local screen = require("acceptance.support.review_screen")
 local rw = require("acceptance.support.review_world")
 local rd = require("acceptance.support.review_driver")
 local driver = require("support.driver")
+local open, peeked_pr = ow.open, ow.peeked_pr
+local private_worktree = rw.private_worktree
 
 local WAIT = world.WAIT_MS
 local HEALTH_WAIT_MS = 3 * WAIT -- the report runs gh and git processes
 local QUIET_MS = 500 -- a quiet outcome has nothing to wait for: the time it gets to break silence
 local SETTLE_MS = 300 -- after an outcome: long enough for a further change to show up
-local REVIEW_HEAD = rw.lines("head", "src/auth.lua")
+local REVIEW_HEAD = content.lines("head", "src/auth.lua")
 local OVERLAY_MARKS_142 = { [40] = { "exact:open" }, [41] = { "exact:open" } }
 local OVERLAY_MARKS_142_151 = { [40] = { "exact:open" }, [41] = { "exact:open" }, [50] = { "exact:open" } }
 
@@ -186,51 +191,17 @@ local function all_false(t)
   return out
 end
 
-local function sorted_keys(t)
-  local ks = vim.tbl_keys(t)
-  table.sort(ks)
-  return ks
-end
+local sorted_keys = require("support.sorted").keys
 
 -- Per-testcase cleanup ----------------------------------------------------------------------------------------
 
 local START_DIR = vim.fn.getcwd()
-local cleanups = {} ---@type fun()[]  (not `pending`: that is the runner's global)
+local cleanup = require("support.cleanup")
+local on_cleanup, set_env = cleanup.after_this_testcase, cleanup.set_env
 
-local function on_cleanup(fn)
-  cleanups[#cleanups + 1] = fn
-end
-
-if _G.after_each_check then
-  _G.after_each_check(function()
-    local fns = cleanups
-    cleanups = {}
-    -- Every cleanup runs, a failing one included, then every failure is raised naming this testcase.
-    local errors = {}
-    for i = #fns, 1, -1 do
-      local ok, e = pcall(fns[i])
-      if not ok then
-        errors[#errors + 1] = tostring(e)
-      end
-    end
-    local ok, e = pcall(vim.api.nvim_set_current_dir, START_DIR)
-    if not ok then
-      errors[#errors + 1] = ("restoring the working directory %s: %s"):format(START_DIR, tostring(e))
-    end
-    if #errors > 0 then
-      error(("%d testcase cleanup(s) failed:\n%s"):format(#errors, table.concat(errors, "\n")), 0)
-    end
-  end)
-end
-
----Sets an environment variable for this testcase only.
-local function set_env(name, value)
-  local old = vim.env[name]
-  vim.env[name] = value
-  on_cleanup(function()
-    vim.env[name] = old
-  end)
-end
+after_each_check(function()
+  vim.api.nvim_set_current_dir(START_DIR)
+end)
 
 ---PATH without gh for this testcase: only the git shim and bash (the shim's interpreter).
 local function remove_gh()
@@ -465,7 +436,7 @@ local function open_view(what, open, ready)
   return wait_for(what, function()
     local bufs = {}
     for buf in pairs(shown()) do
-      if not before[buf] and rw.is_safe(buf) then
+      if not before[buf] and screen.is_safe(buf) then
         bufs[#bufs + 1] = buf
       end
     end
@@ -525,12 +496,6 @@ local function serve_overlay(prs, total, overrides)
   })
 end
 
----Opens a repository file in the current window without running autocmds: the specs dispatch them.
-local function open(r, path)
-  vim.cmd("noautocmd edit " .. vim.fn.fnameescape(r:path(path)))
-  return vim.api.nvim_get_current_buf()
-end
-
 ---@class ct11.OverlayCase
 ---@field lookout table
 ---@field repo lookout.test.Repo
@@ -585,19 +550,6 @@ local function cursor_line()
   return vim.api.nvim_win_get_cursor(0)[1]
 end
 
----The PR number the peek float shows: the first "#n" of its title, else of its lines.
-local function peeked_pr()
-  local f = ow.floats()[1]
-  if not f then
-    return nil
-  end
-  local n = f.title:match("#(%d+)")
-  for _, line in ipairs(f.lines) do
-    n = n or line:match("#(%d+)")
-  end
-  return tonumber(n)
-end
-
 ---Opens the peek on line 41 (#142 and #170 both change it) with the default peek key.
 local function open_peek(c)
   wait_for("two PRs marked on line 41", function()
@@ -649,25 +601,14 @@ local open_review, open_file = rd.open_review, rd.open_file
 ---Closes the current review tab with `close_lhs` in its panel.
 local function close_review(close_lhs)
   wait_for("the review panel", function()
-    return rw.panel() ~= nil
+    return screen.panel() ~= nil
   end)
   local tab = vim.api.nvim_get_current_tabpage()
-  rw.focus(assert(rw.panel()), 1)
+  screen.focus(assert(screen.panel()), 1)
   press(close_lhs or REVIEW_DEFAULTS.close)
   wait_for("the review tab to close", function()
     return not vim.api.nvim_tabpage_is_valid(tab)
   end)
-end
-
----lookout's private checkout of #142, or nil.
-local function private_worktree(w)
-  local root = w.git_dir .. "/lookout/worktrees/"
-  for _, wt in ipairs(rw.worktrees(w.repo)) do
-    if vim.startswith(wt.path, root) then
-      return wt
-    end
-  end
-  return nil
 end
 
 ---Opens #142's review and reopens it on lookout's private checkout, its file in the pane; returns that checkout.
@@ -677,7 +618,7 @@ local function open_private(w)
   open_review("142")
   review("worktree")
   local wt = wait_for("the review reopened on a private checkout of #142", function()
-    if rw.panel() == nil or not vim.endswith(rw.panel_lines()[2] or "", "checked out · private") then
+    if screen.panel() == nil or not vim.endswith(screen.panel_lines()[2] or "", "checked out · private") then
       return nil
     end
     return private_worktree(w)
@@ -685,8 +626,8 @@ local function open_private(w)
     return rw.worktrees(w.repo)
   end)
   wait_for("the pane to show the checkout's own file", function()
-    local _, buf = rw.pane()
-    return buf ~= nil and vim.startswith(rw.buf_path(buf), vim.uv.fs_realpath(wt.path) .. "/")
+    local _, buf = screen.pane()
+    return buf ~= nil and vim.startswith(screen.buf_path(buf), vim.uv.fs_realpath(wt.path) .. "/")
   end, WAIT * 2)
   return wt
 end
@@ -722,20 +663,20 @@ local function open_thread_view()
   -- The threads first: the panel draws before they are read, and a fold toggled on the empty section
   -- could be undone or redrawn under the press when they arrive.
   wait_for("#142's threads read", function()
-    local lines = rw.panel_lines()
-    local row = rw.section(lines, "Threads")
+    local lines = screen.panel_lines()
+    local row = screen.section(lines, "Threads")
     return row ~= nil and not vim.startswith(lines[row], "Threads  0 open · 0 resolved")
   end, WAIT * 2)
-  if rw.find(rw.panel_lines(), "httpOnly") == nil then
-    local row = assert(rw.section(rw.panel_lines(), "Threads"), "a Threads section")
-    rw.focus(assert(rw.panel()), row)
+  if screen.find(screen.panel_lines(), "httpOnly") == nil then
+    local row = assert(screen.section(screen.panel_lines(), "Threads"), "a Threads section")
+    screen.focus(assert(screen.panel()), row)
     press(REVIEW_DEFAULTS.open)
     wait_for("the Threads section expanded", function()
-      return rw.find(rw.panel_lines(), "httpOnly") ~= nil
+      return screen.find(screen.panel_lines(), "httpOnly") ~= nil
     end)
   end
   return open_view("the thread view", function()
-    rw.focus_panel("httpOnly")
+    screen.focus_panel("httpOnly")
     press(REVIEW_DEFAULTS.open)
   end, function(bufs)
     return vim.iter(bufs):any(is_acwrite)
@@ -744,17 +685,17 @@ end
 
 local function open_help_view()
   return open_view("the g? help", function()
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press(REVIEW_DEFAULTS.help)
   end)
 end
 
 local function open_submit_view()
   return open_view("the submit view", function()
-    rw.focus(assert(rw.panel()), 1)
+    screen.focus(assert(screen.panel()), 1)
     press(REVIEW_DEFAULTS.submit)
   end, function()
-    local f = rw.float_with("Comment")
+    local f = screen.float_with("Comment")
     return f ~= nil and f.safe
   end)
 end
@@ -762,9 +703,9 @@ end
 local function open_composer()
   local win = open_file("src/auth.lua", REVIEW_HEAD, { ms = 2 * WAIT })
   return open_view("the composer", function()
-    rw.focus(win, 45)
+    screen.focus(win, 45)
     press(REVIEW_DEFAULTS.comment)
-  end, rw.in_float)
+  end, screen.in_float)
 end
 
 -- Quiet degradation (AS-017, FR-073) -----------------------------------------------------------------------------------
@@ -1004,9 +945,7 @@ describe("private checkouts of closed PRs", function()
     refresh(seen)
     settle(SETTLE_MS)
     truthy(private_worktree(w) ~= nil, "the dirty checkout is kept: " .. vim.inspect(rw.worktrees(w.repo)))
-    local fd = assert(io.open(wt.path .. "/src/auth.lua", "rb"))
-    local text = fd:read("*a")
-    fd:close()
+    local text = assert(require("support.files").read(wt.path .. "/src/auth.lua"))
     truthy(text:find("-- my unfinished fix", 1, true) ~= nil, "the uncommitted change is still there")
 
     local report = health_report()
@@ -1111,7 +1050,7 @@ describe("review-tab keys", function()
   it("FR-075: every review-tab key is remapped: each action binds only under its new lhs in its buffer kinds, and the remapped open, next_hunk, help and close act", function()
     review_case({ setup = { keys = REVIEW_REMAP } })
     open_review("142")
-    local _, panel_buf = rw.panel()
+    local _, panel_buf = screen.panel()
     panel_buf = assert(panel_buf)
     local win, buf = open_file("src/auth.lua", REVIEW_HEAD, { key = REVIEW_REMAP.open, ms = 2 * WAIT })
 
@@ -1143,12 +1082,12 @@ describe("review-tab keys", function()
       end
     end
 
-    rw.focus(win, 10)
+    screen.focus(win, 10)
     press(REVIEW_REMAP.next_hunk)
     eq(32, cursor_line(), "next_hunk moves to the next hunk")
 
     local help = open_view("the help float", function()
-      rw.focus(assert(rw.panel()), 1)
+      screen.focus(assert(screen.panel()), 1)
       press(REVIEW_REMAP.help)
     end)
     close_windows(help)
@@ -1158,7 +1097,7 @@ describe("review-tab keys", function()
   it("FR-075: every review-tab key set to false leaves the review panel without a lookout key", function()
     review_case({ setup = { keys = all_false(REVIEW_DEFAULTS) } })
     open_review("142")
-    local _, panel_buf = rw.panel()
+    local _, panel_buf = screen.panel()
     panel_buf = assert(panel_buf)
     eq({}, buffer_lookout_maps(panel_buf), "the panel's lookout maps")
     expect_keys("review panel", { panel_buf }, nil, REVIEW_DEFAULTS)
@@ -1186,19 +1125,19 @@ describe("review-tab keys", function()
       eq(nil, lookout_map(buf, lhs), lhs .. " left to Vim")
     end
 
-    rw.focus(win, 32)
+    screen.focus(win, 32)
     press(WORKTREE_REMAP.toggle_layout)
     wait_for("the side-by-side diff", function()
-      return rw.split() ~= nil
+      return screen.split() ~= nil
     end)
-    vim.api.nvim_set_current_win(assert(rw.split()).head)
+    vim.api.nvim_set_current_win(assert(screen.split()).head)
     press(WORKTREE_REMAP.toggle_layout)
     wait_for("the inline pane", function()
-      return rw.split() == nil and rw.pane() ~= nil
+      return screen.split() == nil and screen.pane() ~= nil
     end)
-    rw.focus(assert(rw.pane()), 40)
+    screen.focus(assert(screen.pane()), 40)
     press(WORKTREE_REMAP.comment)
-    wait_for("the composer", rw.in_float)
+    wait_for("the composer", screen.in_float)
   end)
 
   it("FR-075: keys.worktree set to false unmaps the checked-out file keys and c keeps Vim's meaning", function()
@@ -1209,7 +1148,7 @@ describe("review-tab keys", function()
     for _, lhs in ipairs({ "c", "S", "C", "t" }) do
       eq(nil, lookout_map(buf, lhs), lhs .. " left to Vim")
     end
-    rw.focus(win, 32)
+    screen.focus(win, 32)
     press("cwfoo<Esc>")
     eq("foo secure = true", vim.api.nvim_buf_get_lines(buf, 31, 32, false)[1], "cw changes a word")
     press("u")
@@ -1274,7 +1213,7 @@ describe("view keys", function()
     focus_view(bufs)
     press("<Esc>ggcGa draft at 45<Esc>" .. VIEW_REMAP.composer.save)
     wait_for("the draft saved", function()
-      return rw.find(rw.panel_lines(), "^Pending  1 draft") ~= nil
+      return screen.find(screen.panel_lines(), "^Pending  1 draft") ~= nil
     end)
   end)
 

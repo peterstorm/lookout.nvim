@@ -27,21 +27,18 @@ local SCRIPT = debug.getinfo(1, "S").source:sub(2)
 -- The peer process ---------------------------------------------------------------------------------------------
 
 local function run_peer()
-  local ffi = require("ffi")
-  ffi.cdef("int flock(int fd, int operation);")
-  local LOCK_EX, LOCK_UN = 2, 8
+  local flock = dofile(vim.fs.dirname(SCRIPT) .. "/../../support/flock.lua")
 
   local function emit(event)
     io.stdout:write(vim.json.encode(event), "\n")
     io.stdout:flush()
   end
 
-  local held ---@type { fd: integer, path: string }?
+  local held ---@type { release: fun(), path: string }?
 
   local function release()
     if held then
-      ffi.C.flock(held.fd, LOCK_UN)
-      vim.uv.fs_close(held.fd)
+      held.release()
       emit({ event = "released", path = held.path })
       held = nil
     end
@@ -50,17 +47,12 @@ local function run_peer()
   local commands = {
     hold = function(cmd)
       release()
-      local fd, err = vim.uv.fs_open(cmd.path, "a", 420)
-      if not fd then
-        emit({ event = "error", message = ("cannot open %s: %s"):format(cmd.path, err) })
+      local ok, had = pcall(flock.hold, cmd.path)
+      if not ok then
+        emit({ event = "error", message = ("cannot lock %s: %s"):format(cmd.path, had) })
         return
       end
-      if ffi.C.flock(fd, LOCK_EX) ~= 0 then
-        vim.uv.fs_close(fd)
-        emit({ event = "error", message = "flock failed on " .. cmd.path })
-        return
-      end
-      held = { fd = fd, path = cmd.path }
+      held = { release = had, path = cmd.path }
       emit({ event = "held", path = cmd.path })
       if type(cmd.ms) == "number" then
         vim.uv.sleep(cmd.ms)
