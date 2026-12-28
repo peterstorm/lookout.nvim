@@ -23,7 +23,7 @@ end, {
   "git_parse", "gh_mutation", "gh_parse", "time", "store_parse", "store_merge", "relay_item", "threads", "target",
   "history", "review", "drift", "hunks", "placement", "placement_span", "first_ranges", "submit_machine",
   "submit", "compose", "drafts", "notes", "content", "review_span", "private_checkouts", "inline",
-  "overlay_buffer",
+  "overlay_buffer", "review_pages", "checkout_mode", "review_doc",
 })
 
 local PURE_HELPERS = { "support.gen", "support.results", "support.patch", "support.display", "architecture.source" }
@@ -44,9 +44,13 @@ local HELPER_READS = { ["tests/support/display.lua"] = { ["vim.api.nvim_win_get_
 
 ---The core modules an edge spec requires to build its inputs, never to decide a moved rule.
 local EDGE_INPUTS = {
-  ["tests/orchestrator/comments_spec.lua"] = { "store_merge", "submit", "target" },
+  ["tests/wiring/review_wiring_spec.lua"] = { "review_doc" },
+  ["tests/orchestrator/branch_review_spec.lua"] = { "review_doc" },
+  ["tests/orchestrator/placements_spec.lua"] = { "review_doc" },
+  ["tests/shell/store_spec.lua"] = { "review_doc" },
+  ["tests/orchestrator/comments_spec.lua"] = { "review_doc", "store_merge", "submit", "target" },
   ["tests/orchestrator/history_spec.lua"] = { "history" }, -- its fake cache joins lists by the adapter's own rule
-  ["tests/orchestrator/review_state_spec.lua"] = { "store_merge" },
+  ["tests/orchestrator/review_state_spec.lua"] = { "review_doc", "store_merge" },
   ["tests/orchestrator/targets_spec.lua"] = { "target" },
   ["tests/shell/file_pane_spec.lua"] = { "inline" },
   ["tests/shell/gh_spec.lua"] = { "submit" },

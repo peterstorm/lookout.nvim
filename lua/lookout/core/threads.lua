@@ -7,9 +7,14 @@
 -- buffer may be a real file that moved on from the head: the pane draws each sign where its line is there now,
 -- and at_line takes the same map, so K finds a thread where its sign is.
 --
+-- with_reply and with_resolved are the threads after GitHub answered one of mine; after_reply and forget_refused what
+-- the document keeps of a reply's text (FR-051).
+--
 -- For relay (FR-152): shown_threads finds the threads a float shows from its lines, thread_at the one a
 -- selection starts in, and thread_selection what is sent of it.
 
+local result = require("lookout.core.result")
+local review_doc = require("lookout.core.review_doc")
 local text = require("lookout.core.text")
 
 local M = {}
@@ -70,15 +75,72 @@ function M.markdown(t)
   return out
 end
 
----The thread with the reply `c` GitHub posted at its end; as it is when a read of the threads brought it already.
----@param t lookout.Thread
----@param c lookout.ThreadComment
----@return lookout.Thread
-function M.with_reply(t, c)
-  local held = vim.iter(t.comments):any(function(x)
-    return x.id == c.id
+---@param list lookout.Thread[]
+---@param id string
+---@return lookout.Thread?
+function M.find(list, id)
+  return vim.iter(list):find(function(t)
+    return t.id == id
   end)
-  return held and t or vim.tbl_extend("force", t, { comments = vim.list_extend(vim.list_slice(t.comments), { c }) })
+end
+
+---The threads with the one named `id` having the fields `change` answers for it.
+---@param list lookout.Thread[]
+---@param id string
+---@param change fun(t: lookout.Thread): table
+---@return lookout.Thread[]
+local function with(list, id, change)
+  return vim.tbl_map(function(t)
+    return t.id == id and vim.tbl_extend("force", t, change(t)) or t
+  end, list)
+end
+
+---The threads with the reply `c` GitHub posted at the end of the one named `id`; as they are when a read of them
+---brought it already.
+---@param list lookout.Thread[]
+---@param id string
+---@param c lookout.ThreadComment
+---@return lookout.Thread[]
+function M.with_reply(list, id, c)
+  return with(list, id, function(t)
+    local held = vim.iter(t.comments):any(function(x)
+      return x.id == c.id
+    end)
+    return held and {} or { comments = vim.list_extend(vim.list_slice(t.comments), { c }) }
+  end)
+end
+
+---@param list lookout.Thread[]
+---@param id string
+---@param resolved boolean   as GitHub answered
+---@return lookout.Thread[]
+function M.with_resolved(list, id, resolved)
+  return with(list, id, function()
+    return { resolved = resolved }
+  end)
+end
+
+---The edits that drop the text kept of a reply to the thread `id` that did not post; none when none is kept.
+---@param doc lookout.ReviewDoc?   nil: none is loaded
+---@param id string
+---@return lookout.DocChange[]
+function M.forget_refused(doc, id)
+  return doc and review_doc.live_value(doc.refused, id) and { { kind = "delete_refused", id = id } } or {}
+end
+
+---The edits the answer `r` to the reply `text` leaves: the text of one that did not post is kept, with why, and one
+---that did keeps none from earlier, which would be sent twice.
+---@param doc lookout.ReviewDoc?   nil: none is loaded
+---@param id string
+---@param text string
+---@param r lookout.Result<lookout.ThreadComment>
+---@return lookout.DocChange[]
+function M.after_reply(doc, id, text, r)
+  if r.ok then
+    return M.forget_refused(doc, id)
+  end
+  local reason = r.error.kind == "reply_refused" and r.error.reason or result.reason(r.error)
+  return { { kind = "put_refused", refused = { id = id, text = text, reason = reason } } }
 end
 
 ---The thread's lines in path's head file, or nil: another path, a file-level or outdated thread, or a

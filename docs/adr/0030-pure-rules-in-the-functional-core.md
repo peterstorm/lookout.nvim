@@ -45,8 +45,11 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `store_parse` | `parse_saved` | `shell/store.lua` |
 | `store_merge` | `overlay`, `winners`, `SECTIONS` | `shell/store.lua` |
 | `relay_item` | `relay_side`, `unified`, `relay_diff`, `all_added`, `display_path` | `wiring/integrations.lua` |
-| `threads` | `shown_threads`, `thread_at`, `thread_selection` | `wiring/integrations.lua` |
-| `target` | `is_pr`, `side_commits`, `diff_key` | `wiring/integrations.lua`, `orchestrator/review.lua` |
+| `threads` | `shown_threads`, `thread_at`, `thread_selection`; the threads after an answer and the text of a reply the document keeps: `with_reply`, `with_resolved`, `after_reply`, `forget_refused` | `wiring/integrations.lua`; `orchestrator/comments.lua` |
+| `review_doc` | which items are live: `live`, `live_value`, `live_record` | `orchestrator/comments.lua` |
+| `review_pages` (new) | the page `gx` opens: `of_pane`, `of_panel`, `at_tip`, `at_tip_line` | `orchestrator/review.lua` |
+| `checkout_mode` (new) | which checkout an open PR is reviewed in: `private_root`, `private`, `users`, `mode` | `orchestrator/review.lua` |
+| `target` | `is_pr`, `side_commits`, `tip`, `diff_key` | `wiring/integrations.lua`, `orchestrator/review.lua` |
 | `history` | `foreign_blame`, `join_prs` | `wiring/history.lua`, `shell/store.lua` |
 | `review` | `worktree_candidates`, `worktree_file`, `worktree_merge`, `with_view`, `at_head` | `orchestrator/review.lua` |
 | `inline` | `translate`, `line_in`, `base_hunks`, `base_folds` | `shell/file_pane.lua`, `orchestrator/review.lua` |

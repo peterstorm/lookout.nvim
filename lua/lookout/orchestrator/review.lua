@@ -103,6 +103,7 @@
 local async = require("lookout.async")
 local branch_review = require("lookout.orchestrator.branch_review")
 local actor = require("lookout.core.actor")
+local checkout_mode = require("lookout.core.checkout_mode")
 local content = require("lookout.core.content")
 
 local generated = require("lookout.core.generated")
@@ -115,11 +116,11 @@ local placement_span = require("lookout.core.placement_span")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 local review_core = require("lookout.core.review")
+local review_pages = require("lookout.core.review_pages")
 local review_span = require("lookout.core.review_span")
 local target_core = require("lookout.core.target")
 local text = require("lookout.core.text")
 local time = require("lookout.core.time")
-local urls = require("lookout.core.urls")
 
 local M = {}
 
@@ -404,14 +405,6 @@ local function file_row(lines, path)
   return nil
 end
 
----The open PR's private checkout root, when the target is reviewed there.
----@param target lookout.ReviewTarget
----@return string?
-local function private_root(target)
-  local mode = target.kind == "open_pr" and target.mode
-  return mode and mode.kind == "checked_out" and mode.owner == "private" and mode.root or nil
-end
-
 ---The viewer's login as the index tells it: the author of a PR the viewer authored ("" when none is).
 ---@param prs lookout.PrSummary[]
 ---@return string
@@ -438,30 +431,6 @@ local function pick_entry(p, now)
     text = ("#%d %s · %s · %s · +%d −%d"):format(p.number, p.title, actor.name(p.author), time.ago(now, p.updated_at), additions, deletions),
     preview = preview,
   }
-end
-
----The commit a target ends at; a branch review's, whose head side is the working tree, is its HEAD.
----@param target lookout.ReviewTarget
----@return lookout.Sha
-local function tip_of(target)
-  return target_core.side_commits(target).head or target.head.oid
-end
-
----The URL of the review's target itself.
----@param r lookout.GitHubRepo
----@param target lookout.ReviewTarget
----@return string
-local function target_url(r, target)
-  if target.pr then
-    return urls.pr(r, target.pr.number)
-  elseif target.kind == "commit" then
-    return urls.commit(r, target.sha)
-  elseif target.kind == "since_last_look" then
-    return urls.compare(r, target.from, target.to)
-  elseif target.head.kind == "branch" then
-    return urls.compare(r, target.base_branch, target.head.name)
-  end
-  return urls.commit(r, target.head.oid)
 end
 
 ---A PaneFile: the real file under `root` when there is one, else the object at `sha`.
@@ -612,10 +581,32 @@ function M.new(deps, ports)
 
   -- Checkout mode (FR-039, FR-040) ----------------------------------------------------------------------
 
-  ---An open PR's target in the checkout that holds its head: lookout's private one at `private_root` (which
-  ---git must list with a HEAD: what it does not know of has no files to review), else the user's when HEAD
-  ---is on the PR's branch, else the snapshot `target` is. For a PR from another repository the user's
-  ---branch may only have the same name, so it must hold every commit of the PR.
+  ---The commits `at` and the PR's head do not share.
+  ---@param pr lookout.PrCore
+  ---@param at lookout.Sha
+  ---@return lookout.Result  Result<{ local_only: integer, pr_only: integer }>
+  local function commits_apart(pr, at)
+    if at == pr.head_oid then
+      return result.ok({ local_only = 0, pr_only = 0 })
+    end
+    local wanted = need.pr_oids(pr.number, { at })
+    if not wanted.ok then
+      return wanted
+    end
+    local reads = objects:reads(wanted.value)
+    local counts = async.all({
+      function(cb)
+        reads.rev_list_count(pr.head_oid, at, cb)
+      end,
+      function(cb)
+        reads.rev_list_count(at, pr.head_oid, cb)
+      end,
+    })
+    return first_failure(counts) or result.ok({ local_only = counts[1].value, pr_only = counts[2].value })
+  end
+
+  ---An open PR's target in the checkout that holds its head (core/checkout_mode): lookout's private one at
+  ---`private_root`, else the user's, else the snapshot `target` is.
   ---@param target lookout.ReviewTarget
   ---@param private_root string?
   ---@return lookout.Result  Result<lookout.ReviewTarget>
@@ -623,60 +614,31 @@ function M.new(deps, ports)
     if target.kind ~= "open_pr" then
       return result.ok(target)
     end
-    local snapshot = target_core.of_detail({ core = target.pr, state = { kind = "open" } })
-    local root, owner, at
+    local pr = target.pr
+    local checkout ---@type lookout.checkout_mode.Checkout?
     if private_root then
       local list = async.await(ports.git.worktree_list)
-      if not list.ok then
-        return list
+      local listed = list.ok and checkout_mode.private(list.value, private_root) or list
+      if not listed.ok then
+        return listed
       end
-      for _, w in ipairs(list.value) do
-        if w.dir == private_root then
-          at = w.head
-        end
-      end
-      if not at then
-        local detail = ("git lists no commit checked out at %s; :Review worktree makes the checkout again"):format(private_root)
-        return result.err({ kind = "worktree_failed", detail = detail })
-      end
-      root, owner = private_root, "private"
+      checkout = listed.value
     else
       local facts = async.await(ports.git.facts)
       if not facts.ok then
         return facts
       end
-      local head = facts.value.head
-      if not (head.kind == "branch" and head.name == target.pr.head_ref) then
-        return result.ok(snapshot)
-      end
-      root, owner, at = facts.value.toplevel, "user", head.oid
+      checkout = checkout_mode.users(facts.value, pr)
     end
-    local pr_head, local_only, pr_only = target.pr.head_oid, 0, 0
-    if at ~= pr_head then
-      local wanted = need.pr_oids(target.pr.number, { at })
-      if not wanted.ok then
-        return wanted
+    local mode ---@type lookout.PrMode?
+    if checkout then
+      local apart = commits_apart(pr, checkout.at)
+      if not apart.ok then
+        return apart
       end
-      local reads = objects:reads(wanted.value)
-      local counts = async.all({
-        function(cb)
-          reads.rev_list_count(pr_head, at, cb)
-        end,
-        function(cb)
-          reads.rev_list_count(at, pr_head, cb)
-        end,
-      })
-      local failed = first_failure(counts)
-      if failed then
-        return failed
-      end
-      local_only, pr_only = counts[1].value, counts[2].value
+      mode = checkout_mode.mode(pr, checkout, apart.value)
     end
-    if owner == "user" and target.pr.cross_repository and pr_only > 0 then
-      return result.ok(snapshot)
-    end
-    local mode = { kind = "checked_out", owner = owner, root = root, local_only = local_only, pr_only = pr_only }
-    return result.ok(target_core.of_detail({ core = target.pr, state = { kind = "open" } }, mode))
+    return result.ok(target_core.of_detail({ core = pr, state = { kind = "open" } }, mode))
   end
 
   -- Spans and files -----------------------------------------------------------------------------------------
@@ -1218,7 +1180,7 @@ function M.new(deps, ports)
     end
     t.placements:loaded(placement_span.of(span.value, target.pr))
     t.handle.target = target -- with the placements: until now the pane, its signs and its comments were the last one's
-    local got = read_files(span.value, target.kind ~= "commit" and tip_of(target) or nil)
+    local got = read_files(span.value, target.kind ~= "commit" and target_core.tip(target) or nil)
     if overtaken() then
       return
     elseif not got.ok then
@@ -1444,9 +1406,9 @@ function M.new(deps, ports)
   ---@param target lookout.ReviewTarget
   ---@return lookout.Result  Result<lookout.ReviewTarget>
   local function in_checkout_of(t, target)
-    local root = private_root(t.review.target)
+    local root = checkout_mode.private_root(t.review.target)
     local moded = with_checkout(target, root)
-    if root == private_root(t.review.target) then
+    if root == checkout_mode.private_root(t.review.target) then
       return moded
     end
     return in_checkout_of(t, target)
@@ -1551,16 +1513,13 @@ function M.new(deps, ports)
     end,
   }
 
-  ---The page of a working-tree file of a branch review: the file at the branch's last commit, at the line there that
-  ---`line` of `now` is, wherever uncommitted edits moved it. Nil when it cannot be told, which is said: a read that
-  ---failed, or a file that commit does not have.
+  ---The page of a working-tree file of a branch review at the branch's last commit. Nil when it cannot be told,
+  ---which is said: a read that failed, or a file that commit does not have.
   ---@param t lookout.review.Tab
-  ---@param path lookout.RepoPath
-  ---@param now string[]   the file's lines as I have them
-  ---@param line integer
+  ---@param asked { path: lookout.RepoPath, lines: string[], line: integer }
   ---@return string?
-  local function committed_url(t, path, now, line)
-    local r, tip = session:facts().github.repo, tip_of(t.review.target)
+  local function committed_url(t, asked)
+    local r, tip, path = session:facts().github.repo, target_core.tip(t.review.target), asked.path
     local entry = find(t.full_files and t.full_files.files or {}, path)
     local wanted = need.oids({ tip })
     if not wanted.ok then
@@ -1573,88 +1532,48 @@ function M.new(deps, ports)
     if not diff.ok then
       return report(diff.error)
     end
-    local changed = by_path(diff.value)[path]
-    if changed and changed.status == "A" then
+    local there = review_pages.at_tip(r, tip, path, by_path(diff.value)[path])
+    if there.kind == "url" then
+      return there.url
+    elseif there.kind == "in_no_commit" then
       return notify(("lookout: %s is in no commit yet, so GitHub has no page for it"):format(text.single_line(text.sanitize(path))), WARN)
     end
-    local at_tip = changed and changed.old_path or path
-    if changed and changed.binary then
-      return urls.blob(r, tip, at_tip)
-    end
     local lines = async.await(function(cb)
-      reads.show(tip, at_tip, cb)
+      reads.show(tip, there.path, cb)
     end)
     if not lines.ok then
       return report(lines.error)
     end
-    return urls.blob(r, tip, at_tip, inline.line_in(content.of_buffer(now, lines.value), lines.value, line))
+    return review_pages.at_tip_line(r, tip, there.path, lines.value, asked)
   end
 
-  ---The page of the file line under the cursor in the pane: at the commit the pane's file was read at (the view just
-  ---entered may still be reading its own), in a real file at the line of that commit the cursor's is, wherever local
-  ---commits and unsaved edits moved it. In the split's base window, and for a file the head lacks, the base's page.
-  ---@param t lookout.review.Tab
-  ---@param shown lookout.review.Shown
-  ---@param ctx lookout.ReviewKeyCtx
-  ---@param base_line integer?   the base's line, when that is where gx was pressed
-  ---@return string?
-  local function pane_url(t, shown, ctx, base_line)
-    local r, file, span = session:facts().github.repo, shown.file, shown.span
-    if base_line or file.deleted then
-      return urls.blob(r, file.base, file.base_path, base_line)
-    elseif span.kind == "worktree" then
-      local snap = view.snapshot(span.root, shown.head)
-      return committed_url(t, file.path, snap and snap.lines or file.lines, ctx.line)
-    end
-    return urls.blob(r, span.head, file.path, ctx.buf_kind == "worktree" and version_line(shown, ctx.line) or ctx.line)
-  end
-
-  ---The page of a file or hunk line of the panel, at the view's head; the base's for a file the head lacks.
-  ---@param t lookout.review.Tab
-  ---@param path lookout.RepoPath
-  ---@param line integer?
-  ---@return string?
-  local function listed_url(t, path, line)
-    local r, entry, span = session:facts().github.repo, find(t.review.files, path), t.span
-    if not (entry and span) then
-      return nil -- a line of a panel whose files are gone
-    elseif entry.status == "D" then
-      return urls.blob(r, span.base, path)
-    elseif span.kind == "worktree" then
-      return committed_url(t, path, t.full_files and t.full_files.contents[path] or {}, line or 1)
-    end
-    return urls.blob(r, span.head, path, line)
-  end
-
-  ---gx: the page of the pane's or the panel's line.
+  ---gx: the page of the pane's or the panel's line (core/review_pages). The pane's file goes by its own span: the
+  ---view just entered may still be reading its own.
   ---@param t lookout.review.Tab
   ---@param ctx lookout.ReviewKeyCtx
   ---@param base_line integer?   the line pressed on in the split's base window
   local function browse(t, ctx, base_line)
-    local r, target = session:facts().github.repo, t.review.target
-    local shown, url = t.shown, nil
-    if ctx.buf_kind ~= "panel" then
-      url = shown and pane_url(t, shown, ctx, base_line)
-    else
-      local a = ctx.action
-      if a == nil then
-        url = nil
-      elseif a.kind == "commit" then
-        url = urls.commit(r, a.sha)
-      elseif a.kind == "file" then
-        url = listed_url(t, a.path)
-      elseif a.kind == "hunk" then
-        url = listed_url(t, a.path, a.line)
-      elseif a.kind == "thread" then
-        for _, th in ipairs(t.state:threads()) do
-          if th.id == a.id then
-            url = urls.thread(r, th.comments[1].url)
-          end
-        end
-      elseif a.kind ~= "draft" then
-        url = target_url(r, target)
-      end
+    local r, shown = session:facts().github.repo, t.shown
+    local page ---@type lookout.review_pages.Page?
+    if ctx.buf_kind == "panel" then
+      page = review_pages.of_panel(r, {
+        target = t.review.target,
+        files = t.review.files,
+        span = t.span,
+        contents = t.full_files and t.full_files.contents or {},
+        threads = t.state:threads(),
+      }, ctx.action)
+    elseif shown then
+      local span = shown.span
+      local snap = view.snapshot(span.kind == "worktree" and span.root or session:facts().toplevel, shown.head)
+      page = review_pages.of_pane(r, shown.file, span, {
+        kind = ctx.buf_kind,
+        line = ctx.line,
+        base_line = base_line,
+        now = snap and snap.lines,
+      })
     end
+    local url = page and (page.kind == "committed" and committed_url(t, page) or page.url)
     if url then
       open_url(url)
     end

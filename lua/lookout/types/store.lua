@@ -260,6 +260,9 @@
 ---@field revs_of fun(item: lookout.StoredItem?): string[]   what a write over the item replaces knowingly, newest first: its rev, prev_rev and older_revs
 ---@field replacing fun(item: lookout.StoredItem, revs: string[]): lookout.StoredItem   the item as the write that replaced `revs`
 ---@field apply fun(doc: lookout.ReviewDoc, changes: lookout.DocChange[], stamp: lookout.DocStamp): lookout.ReviewDoc
+---@field live fun(section: table<string, lookout.StoredItem>): any[]   its live values, by id
+---@field live_value fun(section: table<string, lookout.StoredItem>, id: string): any?
+---@field live_record fun(doc: lookout.ReviewDoc): lookout.SubmissionRecord?
 ---@field claim fun(doc: lookout.ReviewDoc, c: lookout.SubmissionClaim, stamp: lookout.DocStamp): lookout.ClaimOutcome
 ---@field settle fun(doc: lookout.ReviewDoc, s: lookout.SubmissionSettle, stamp: lookout.DocStamp): lookout.ReviewDoc
 
