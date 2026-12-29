@@ -14,7 +14,7 @@ local BEHIND = { kind = "behind", baseline = { reviewed = C1, commits = 2, rebas
 ---A tab with `ref` read (nil: unread) and its recorder. `t.records` lists the records asked for; one is answered by
 ---`t.answer`, or held while that is nil, for `t.release(r)`.
 local function tab(ref, target)
-  local t = { open = true, records = {}, errors = {}, redraws = 0, answer = ok({ moved = true }), read = ok({ kind = "none" }) }
+  local t = { open = true, records = {}, errors = {}, logged = {}, redraws = 0, answer = ok({ moved = true }), read = ok({ kind = "none" }) }
   t.review = review_core.new(target or pr_target(), {})
   if ref then
     t.review = review_core.with_ref(t.review, ref)
@@ -49,6 +49,9 @@ local function tab(ref, target)
     end,
     report = function(e)
       t.errors[#t.errors + 1] = e
+    end,
+    log = function(line)
+      t.logged[#t.logged + 1] = line
     end,
   })
   return t
@@ -168,5 +171,19 @@ describe("review_record: read", function()
       eq(gone and "unread" or "behind", t.review.reviewed.ref.kind)
       eq({}, t.errors)
     end
+  end)
+end)
+
+describe("review_record: a defect", function()
+  it("in the record of an open tab is logged and surfaces, and unwinds into no one", function()
+    local t = tab(BEHIND)
+    t.review = setmetatable({}, {
+      __index = function()
+        error("the review broke")
+      end,
+    })
+    local surfaced = require("support.defects").surfaced_by(t.recorder.note)
+    require("support.defects").surfaced_once(surfaced, "the review broke")
+    eq(surfaced, t.logged)
   end)
 end)

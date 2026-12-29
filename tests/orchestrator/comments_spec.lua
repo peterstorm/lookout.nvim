@@ -552,6 +552,9 @@ local function open_tab(n, target, opts)
       notify = function(msg)
         n.notified[#n.notified + 1] = msg
       end,
+      log = function(line)
+        n.logged[#n.logged + 1] = line
+      end,
       content_of = function() end,
     })
     tab.placements:loaded(opts.span)
@@ -1640,7 +1643,7 @@ describe("threads", function()
     end)
   end
 
-  it("AS-027: a defect in a flow surfaces once, with its traceback", function()
+  it("AS-027: a defect in a flow is logged and surfaces once, with its traceback", function()
     local s = shared()
     local n = session(s)
     local tab = open_tab(n, pr_target())
@@ -1651,6 +1654,7 @@ describe("threads", function()
       n.c:reply(tab.tab, "PRRT_open", "hello")
     end)
     eq(1, #raised)
+    eq(raised, n.logged)
     truthy(raised[1]:find("gh broke", 1, true) and raised[1]:find("traceback", 1, true), raised[1])
   end)
 end)
@@ -2228,7 +2232,7 @@ describe("submission", function()
     end)
   end
 
-  it("AS-027: a defect in a submission surfaces once and leaves the tab at rest, so the next s reconciles", function()
+  it("AS-027: a defect in a submission is logged and surfaces once and leaves the tab at rest, so the next s reconciles", function()
     local s = shared()
     seed_three(s)
     local n = session(s)
@@ -2241,6 +2245,7 @@ describe("submission", function()
       submit(n, tab)
     end)
     eq(1, #raised)
+    eq(raised, n.logged)
     truthy(raised[1]:find("gh broke", 1, true), raised[1])
     s.gh.submit_review = send
     s.now = NOW + WINDOW

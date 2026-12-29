@@ -952,13 +952,37 @@ describe("review wiring: :Review without a chosen repository", function()
 end)
 
 describe("review wiring: the Session's log", function()
-  case("FR-032: every module that starts an effect flow of a Session is given that Session's log", function()
+  case("FR-032: every module that starts a flow of a Session is given that Session's log", function()
     -- What each module does with it is the matrix's (tests/matrix/stale_work_spec.lua). Each is built for real here,
     -- with the log it was handed kept.
     ---@type table<string, fun(...): fun(line: string)>
     local LOG_OF = {
       ["lookout.orchestrator.hunk_cache"] = function(_, log)
         return log
+      end,
+      ["lookout.orchestrator.object_store"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.checkouts"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.overlay"] = function(_, _, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.comments"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.review"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.placements"] = function(deps)
+        return deps.log
+      end,
+      ["lookout.orchestrator.review_edits"] = function(_, _, log)
+        return log
+      end,
+      ["lookout.orchestrator.review_record"] = function(_, tab)
+        return tab.log
       end,
       ["lookout.orchestrator.reviewed"] = function(_, ports)
         return ports.log

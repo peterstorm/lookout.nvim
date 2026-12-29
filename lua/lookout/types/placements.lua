@@ -67,6 +67,7 @@
 ---@field state lookout.ReviewState                           the document is read from state:loaded() at each call
 ---@field token lookout.Token                                 the tab's: false once it closed, and then nothing is answered or said
 ---@field notify lookout.NotifyFn                             the combined warning (FR-021), at WARN
+---@field log fun(line: string)                               the Session's log: given each defect, with its traceback
 ---@field content_of fun(path: lookout.RepoPath): string[]?   the working-tree content the tab has for a file; nil: none
 
 ---One review tab's placements. Each item drift (side, commit, path) is read at most once per loaded span,

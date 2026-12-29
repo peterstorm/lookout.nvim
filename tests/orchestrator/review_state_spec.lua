@@ -190,7 +190,7 @@ end
 ---A ReviewState over `store`, with a token the test controls, counting rev ids, and a subscriber that
 ---records every fan-out.
 local function tab(store)
-  local t = { store = store, current = true, seen = {}, rev_ids = 0 }
+  local t = { store = store, current = true, seen = {}, logged = {}, rev_ids = 0 }
   t.state = require(MODULE).new(KEY, {
     store = store,
     rev_id = function()
@@ -200,7 +200,9 @@ local function tab(store)
     now = function()
       return NOW
     end,
-    log = function() end,
+    log = function(line)
+      t.logged[#t.logged + 1] = line
+    end,
   }, function()
     return t.current
   end)
@@ -790,6 +792,7 @@ describe("ReviewState: threads and subscribers", function()
       local surfaced, answers = surfaced_and_answers(t, op[1], op[2])
       answered_defect(answers, op[3], "subscriber defect")
       surfaced_once(surfaced, "subscriber defect")
+      eq(surfaced, t.logged, "the operation that fanned out logs it, once")
     end
   end)
 
@@ -855,13 +858,15 @@ describe("ReviewState: threads and subscribers", function()
     eq(draft("d2"), live(store.disk, "drafts", "d2"))
   end)
 
-  it("a caller whose callback raises is answered once, and its error surfaces with the queue still running", function()
+  it("a caller whose callback raises is answered once, and its error is logged and surfaces with the queue still running", function()
     local store = fake_store()
     local t = loaded_tab(store)
     store.hold = true
     local _, answers = surfaced_and_answers(t, "apply", { put_draft("d1") }, true)
     local b = call(t, "apply", { put_draft("d2") })
-    surfaced_once(surfaced_by(store.land), "caller defect")
+    local surfaced = surfaced_by(store.land)
+    surfaced_once(surfaced, "caller defect")
+    eq(surfaced, t.logged)
     eq(1, #answers)
     truthy(answers[1].ok)
     eq(2, #store.of("save"), "the queued apply did not start")

@@ -50,7 +50,7 @@ function M.new(cfg, on_made)
         local waiting = assert(entry.waiting, "lookout: for_dir answered twice")
         entry.waiting = nil
         for _, fn in ipairs(waiting) do
-          async.surfacing(fn, answer)
+          async.reporting(ports.line_log(entry.ports.log), fn, answer)
         end
       end)
       entries[key] = entry

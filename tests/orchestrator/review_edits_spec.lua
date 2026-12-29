@@ -17,7 +17,7 @@ describe("review_edits", function()
         assert(not q.out[snap.path], "two edits of one file at once")
         q.out[snap.path] = cb
       end)
-    end)
+    end, error)
     function q.answer(path)
       local cb = q.out[path]
       q.out[path] = nil
@@ -57,25 +57,20 @@ describe("review_edits", function()
     end)
   end)
 
-  it("an edit that raises lets the next one of its file be taken, and surfaces", function()
-    local surfaced, taken = {}, 0
+  it("an edit that raises lets the next one of its file be taken, and is logged and surfaces", function()
+    local logged, taken = {}, 0
     local edited = review_edits.new(live, function()
       taken = taken + 1
       error("cannot be taken")
+    end, function(line)
+      logged[#logged + 1] = line
     end)
-    require("support.patch").restoring(function() end, function()
-      local real = async.surface
-      async.surface = function(msg)
-        surfaced[#surfaced + 1] = msg
-      end
-      local done, why = pcall(function()
-        edited({ path = "a" })
-        edited({ path = "a" })
-      end)
-      async.surface = real
-      truthy(done, why)
+    local surfaced = require("support.defects").surfaced_by(function()
+      edited({ path = "a" })
+      edited({ path = "a" })
     end)
     eq({ 2, 2 }, { taken, #surfaced })
+    eq(surfaced, logged)
   end)
 
   it("takes no edit of a closed tab", function()
@@ -83,6 +78,6 @@ describe("review_edits", function()
       return false
     end, function()
       error("taken")
-    end)({ path = "a" })
+    end, function() end)({ path = "a" })
   end)
 end)

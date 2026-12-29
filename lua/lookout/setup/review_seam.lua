@@ -12,6 +12,7 @@
 
 local async = require("lookout.async")
 local registration = require("lookout.setup.registration")
+local line_log = require("lookout.shell.ports").line_log
 
 local M = {}
 
@@ -93,7 +94,7 @@ function M.new(during_attach)
       parts_of[session] = parts
       built[#built + 1] = parts
       for _, fn in ipairs(subscribers) do
-        async.surfacing(fn, parts)
+        async.reporting(line_log(ports.log), fn, parts)
       end
       return parts
     end,

@@ -1008,7 +1008,7 @@ describe("Review's view flows", function()
     eq({ {}, {}, {} }, { w.objects.calls, w.view.log, w.notes })
   end)
 
-  it("AS-027: every flow has a handler: a port's raise surfaces once on the next tick with its traceback, and never unwinds into the caller", function()
+  it("AS-027: every flow has a handler: a port's raise is logged and surfaces once on the next tick with its traceback, and never unwinds into the caller", function()
     local function broken()
       error("the port broke")
     end
@@ -1056,6 +1056,7 @@ describe("Review's view flows", function()
       local fine, raised = pcall(scheduled[1])
       eq(false, fine, name)
       truthy(raised:find("the port broke", 1, true) and raised:find("stack traceback", 1, true), name .. ": " .. raised)
+      eq({ raised }, w.logged, name)
     end
   end)
 end)

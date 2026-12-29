@@ -130,11 +130,9 @@ local function store(git, facts, shared)
     background = function(e)
       backgrounds[#backgrounds + 1] = e
     end,
-    log = setmetatable({}, { -- a callable table, as shell/ports.lua's LogPort is
-      __call = function(_, line)
-        logged[#logged + 1] = line
-      end,
-    }),
+    log = function(line)
+      logged[#logged + 1] = line
+    end,
   })
   return objects, backgrounds, logged
 end
@@ -1238,7 +1236,7 @@ describe("a defect", function()
 
   it("raised by the caller on its answer surfaces once and answers nothing more", function()
     for op, flow in pairs(FLOWS) do
-      local objects = store(world())
+      local objects, _, logged = store(world())
       local got = {}
       local surfaced = surfaced_by(function()
         flow.start(objects, function(r)
@@ -1248,6 +1246,7 @@ describe("a defect", function()
       end)
       eq({ ok(flow.value) }, got, op)
       surfaced_once(surfaced, "caller defect")
+      eq(surfaced, logged, op)
     end
   end)
 
@@ -1293,14 +1292,17 @@ describe("a defect", function()
   it("raised by one request of a joined fetch does not keep the others from their answer", function()
     local git = fake_git()
     git.origin[sha(1)] = true
-    local reads = store(git):reads(need().oids({ sha(1) }).value)
+    local objects, _, logged = store(git)
+    local reads = objects:reads(need().oids({ sha(1) }).value)
     reads.show(sha(1), "a.lua", function()
       error("caller defect")
     end)
     local got, cb = answers()
     reads.show(sha(1), "a.lua", cb)
     eq(1, #git.fetches, "both joined one fetch")
-    surfaced_once(surfaced_by(git.land), "caller defect")
+    local surfaced = surfaced_by(git.land)
+    surfaced_once(surfaced, "caller defect")
+    eq(surfaced, logged)
     eq({ ok("show answered") }, got)
   end)
 end)

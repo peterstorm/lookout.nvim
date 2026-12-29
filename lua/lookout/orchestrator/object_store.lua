@@ -318,12 +318,13 @@ local function next_job(waiting)
   return 1
 end
 
----Calls every callback with `r`; a raise in one surfaces and the others are still answered.
+---Calls every callback with `r`; a raise in one is logged and surfaces, and the others are still answered.
+---@param log fun(line: string)
 ---@param cbs lookout.object_store.OnFetched[]
 ---@param r lookout.object_store.Fetched
-local function answer_each(cbs, r)
+local function answer_each(log, cbs, r)
   for _, cb in ipairs(cbs) do
-    async.surfacing(cb, r)
+    async.reporting(log, cb, r)
   end
 end
 
@@ -360,7 +361,7 @@ local function fetch_queue(git, turns, source, log)
       end
       done()
       launch() -- before the answers, so a request an answer makes waits its turn behind queued ones
-      answer_each(job.cbs, fetched)
+      answer_each(log, job.cbs, fetched)
     end, { log = log, defect = shown })
   end
 
@@ -416,12 +417,7 @@ end
 ---@param ports lookout.ObjectStorePorts
 ---@return lookout.ObjectStore
 function M.new(facts, ports)
-  local git, background = ports.git, ports.background
-  ---Wrapped: the LogPort is a callable table, and async.effect takes a function.
-  ---@param line string
-  local function log(line)
-    ports.log(line)
-  end
+  local git, background, log = ports.git, ports.background, ports.log
   local queue = fetch_queue(git, ports.shared.fetches, fetch_source(facts), log)
   local recorded = {} ---@type lookout.RecordedOids
   local retained = ports.shared.retained

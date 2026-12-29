@@ -15,9 +15,11 @@ function M.answer(fn)
     return true
   end, function()
     got = { fn() }
-  end, function(raised)
-    error(raised, 0)
-  end)
+  end, {
+    caught = function(raised)
+      error(raised, 0)
+    end,
+  })
   assert(got, "the flow is still waiting")
   return got[1]
 end

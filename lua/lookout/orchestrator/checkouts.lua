@@ -119,11 +119,7 @@ function M.new(session, ports)
       async.effect("checkouts." .. op, body, function(r)
         done() -- before `cb`: a raise there must not stop the queue
         cb(r)
-      end, {
-        log = function(line)
-          ports.log(line) -- wrapped: the LogPort is a callable table, and effect takes a function
-        end,
-      })
+      end, { log = ports.log })
     end)
   end
 

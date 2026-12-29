@@ -84,6 +84,7 @@ end
 ---One attached review tab.
 ---@class lookout.comments.Tab
 ---@field h lookout.ReviewHandle
+---@field log fun(line: string)                     the Session's log: given each defect in a flow of the tab
 ---@field submission lookout.comments_submission.Submission
 ---@field reads { started: integer, taken: integer } the reads of the threads: how many were started, and which was
 ---                                                 the last whose answer was taken
@@ -95,20 +96,18 @@ end
 ---@field drawing integer                           the latest sign drawing started
 ---@field unsubscribe fun()
 
----Starts a flow of the tab: it ends with the tab, and a defect in it surfaces. `ended` runs when the flow
+---Starts a flow of the tab: it ends with the tab, and a defect in it is logged and surfaces. `ended` runs when the flow
 ---returns or raises, not when it ends with its tab.
 ---@param t lookout.comments.Tab
 ---@param fn fun()
 ---@param ended fun()?
 local function run(t, fn, ended)
-  ended = ended or function() end
   async.view(t.h.current, function()
     fn()
-    ended()
-  end, function(msg)
-    ended()
-    async.surface(msg)
-  end)
+    if ended then
+      ended()
+    end
+  end, { log = t.log, on_defect = ended })
 end
 
 ---Starts a flow for the thread `id` that is the only one of its kind in flight: false, and nothing started,
@@ -494,7 +493,7 @@ function M.new(objects, ports)
   -- Public ----------------------------------------------------------------------------------------------------
 
   function self:attach(h)
-    local t = { h = h, reads = { started = 0, taken = 0 }, answered = 0, unread = 0, replying = {}, toggling = {}, signed = {}, drawing = 0 }
+    local t = { h = h, log = ports.log, reads = { started = 0, taken = 0 }, answered = 0, unread = 0, replying = {}, toggling = {}, signed = {}, drawing = 0 }
     local unsubscribe_state = h.state:subscribe(function(_, why)
       on_change(t, why)
     end)

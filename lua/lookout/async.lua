@@ -4,8 +4,8 @@
 -- `await` suspends it until the port answers, or returns at once when the port answered synchronously;
 -- `all` starts several ports together. A second answer is a bug in that port: it raises in the port and
 -- never resumes the flow. A port must be a function: `await` and `all` raise at the call for anything else,
--- a callable table included. So must a `dispose`. `effect` holds its callback and its log to the same rule, so a
--- LogPort, which is a callable table, goes in wrapped in a function.
+-- a callable table included. So must a `dispose`. `view` and `effect` hold their log to the same rule, and `effect`
+-- its callback, so a LogPort, which is a callable table, goes in as a function (shell/ports.line_log).
 --
 -- What `all` cannot see is a nil at the end of its list: to Lua `{ port, nil }` is `{ port }`, so the flow
 -- would go on with an answer too few. A list is therefore built from functions written in it, or from a port
@@ -14,15 +14,17 @@
 -- A flow starts as one of two kinds:
 --   view    work for a tab or buffer, bound to its lookout.Token. The runtime calls the token as each
 --           awaited answer arrives; once one arrives stale the flow is never resumed. It ends there without a
---           word, after the await's `dispose` and the `on_stale` cleanups ran. Its handler is given its defects.
+--           word, after the await's `dispose` and the `on_stale` cleanups ran. A defect in it is
+--           logged and surfaces, unless its starter takes it (`caught`).
 --   effect  work that must finish: it runs to its end whatever any tab does. It answers its caller once, with
 --           the Result it returns, or with local_failed on a defect, so no way out of it leaves the caller
 --           waiting. Only a port that never answers does.
 --
 -- `Generations` makes the tokens: one current generation per key (a bufnr, a tab).
 --
--- `surface` shows a defect on the next tick; `surfacing` calls a function so, for a list of callbacks where one
--- that raises must not keep the others from running.
+-- `report` logs a defect and shows it on the next tick; `reporting` calls a function so, for a list of callbacks
+-- where one that raises must not keep the others from running. `surface` and `surfacing` are the same without a log:
+-- for what runs outside every Session, and for an error that is the user's own.
 --
 -- `lane` keeps work that must not overlap apart: one turn at a time, in the order asked for.
 
@@ -129,17 +131,48 @@ local function running()
   return co and flows[co]
 end
 
+---What becomes of a view flow's defect: it is logged, `on_defect` runs, and it surfaces.
+---@class lookout.async.Logged
+---@field log fun(line: string)      is given each defect with its traceback
+---@field on_defect fun()?           lets go of what the flow held; it does not run when the flow ends stale
+
+---Or its starter takes it, with its traceback, and sees to it itself.
+---@class lookout.async.Caught
+---@field caught fun(msg: string)
+
+---The handler `opts` asks for. One of the two is required, so that no flow can leave its defects unlogged unsaid.
+---@param opts lookout.async.Logged | lookout.async.Caught
+---@return fun(msg: string)
+local function view_handler(opts)
+  if opts.caught ~= nil then
+    return opts.caught
+  end
+  return function(msg)
+    guarded(M.surface, opts.log, msg)
+    if opts.on_defect then
+      M.reporting(opts.log, opts.on_defect)
+    end
+    M.surface(msg)
+  end
+end
+
 ---Starts a flow for a tab or buffer: it goes on only while `token` answers true, and never starts when it
 ---already answers false. No code in the flow checks the token.
 ---@param token lookout.Token
 ---@param fn fun()
----@param on_error fun(msg: string)  receives a defect with the flow's traceback
-function M.view(token, fn, on_error)
+---@param opts lookout.async.Logged | lookout.async.Caught
+function M.view(token, fn, opts)
   expect("view", token, "function", "token")
   expect("view", fn, "function", "flow")
-  expect("view", on_error, "function", "error handler")
+  expect("view", opts, "table", "options")
+  if opts.caught ~= nil then
+    expect("view", opts.caught, "function", "taker of its defects")
+  else
+    expect("view", opts.log, "function", "log")
+    expect_optional("view", opts.on_defect, "on_defect")
+  end
   if token() then
-    start_flow(fn, on_error, token)
+    start_flow(fn, view_handler(opts), token)
   end
 end
 
@@ -271,8 +304,8 @@ function M.on_stale(fn)
   end
 end
 
----The handler of a flow that answers no caller: re-raises the defect on the next tick (ADR-0002), so it
----surfaces without unwinding through the port that resumed the flow.
+---Re-raises a defect on the next tick (ADR-0002), so it surfaces without unwinding through the port that resumed
+---the flow. It is not logged: `report` does both.
 ---@param msg string
 function M.surface(msg)
   vim.schedule(function()
@@ -285,6 +318,23 @@ end
 ---@param fn fun(...: any)
 function M.surfacing(fn, ...)
   guarded(M.surface, fn, ...)
+end
+
+---Logs a defect and surfaces it. A log that raises keeps neither from being shown.
+---@param log fun(line: string)
+---@param msg string  with its traceback
+function M.report(log, msg)
+  guarded(M.surface, log, msg)
+  M.surface(msg)
+end
+
+---surfacing, with the raise logged too.
+---@param log fun(line: string)
+---@param fn fun(...: any)
+function M.reporting(log, fn, ...)
+  guarded(function(msg)
+    M.report(log, msg)
+  end, fn, ...)
 end
 
 ---@param r unknown
@@ -327,7 +377,7 @@ function M.effect(op, fn, cb, opts)
     guarded(M.surface, log, msg)
     if not answered then
       answered = true
-      guarded(M.surface, function()
+      M.reporting(log, function()
         local e = { kind = "local_failed", op = op, detail = vim.split(msg, "\n", { plain = true })[1] }
         cb(defect and defect(e) or result.err(e))
       end)

@@ -377,7 +377,10 @@ describe("hunk_cache:hunks", function()
   it("a waiter that raises on its answer surfaces once, is not answered again and keeps no other from its answer", function()
     local s = fake_session()
     s.hold = true
-    local cache = require(MODULE).new(s.session, function() end)
+    local logged = {}
+    local cache = require(MODULE).new(s.session, function(line)
+      logged[#logged + 1] = line
+    end)
     local first, second = {}, {}
     cache:hunks(summary(7, sha(70)), PATH, function(r)
       first[#first + 1] = r
@@ -386,7 +389,9 @@ describe("hunk_cache:hunks", function()
     cache:hunks(summary(7, sha(70)), PATH, function(r)
       second[#second + 1] = r
     end)
-    surfaced_once(surfaced_by(s.release), "caller defect", "the raising waiter")
+    local surfaced = surfaced_by(s.release)
+    surfaced_once(surfaced, "caller defect", "the raising waiter")
+    eq(surfaced, logged)
     eq(1, #first, "the raising waiter's answers")
     eq(true, first[1].ok)
     eq(first, second, "the other waiter")

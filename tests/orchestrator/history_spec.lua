@@ -1009,7 +1009,7 @@ describe("history defects", function()
     return w
   end
 
-  it("AS-027: a defect in a blame surfaces on the main loop, not in the port that answered it", function()
+  it("AS-027: a defect in a blame is logged and surfaces on the main loop, not in the port that answered it", function()
     local w = world()
     w.blame["src/user.lua:3"] = ok(porcelain(sha(7), "Add login form"))
     w.ports.default_branch = broken
@@ -1017,6 +1017,7 @@ describe("history defects", function()
     local got = blame(new_history(w), snapshot(), 3)
     local raised = surfaced_by(w.release)
     eq({ 1, 0 }, { #raised, #got })
+    eq(raised, w.logged)
     truthy(raised[1]:find("it broke", 1, true), raised[1])
   end)
 
@@ -1077,6 +1078,7 @@ describe("history defects", function()
       h.catch_up({ branch = "main" }, broken_caller)
     end)
     eq({ 2, 2 }, { #raised, answered })
+    eq(raised, w.logged)
   end)
 end)
 

@@ -869,6 +869,9 @@ describe(":Review dispatch", function()
     eq({ 1, 2 }, got)
     eq(2, #surfaced, vim.inspect(surfaced))
     truthy(has(surfaced[1], "open exploded on 1") and has(surfaced[2], "open exploded on 2"), vim.inspect(surfaced))
+    local _, ports = lookout().health_deps().session_for(r.dir)
+    local noted = vim.inspect(ports.log.notes())
+    truthy(has(noted, "open exploded on 1") and has(noted, "open exploded on 2"), noted)
   end)
 
   it("FR-022: shows one usage line for invalid arguments and calls no handler", function()
@@ -1216,13 +1219,19 @@ describe("deps.reviews", function()
     local r = repo.new()
     lookout().setup({})
     local s, parts
+    local ports
     local surfaced = surfaced_by(function()
-      local ports
       s, ports = deps_of(log).session_for(r.dir)
       parts = deps_of(log).reviews.parts(s, ports)
     end)
     eq({ "session 1", "session 2", "parts 1", "parts 2" }, ran)
     eq(4, #surfaced, vim.inspect(surfaced))
+    local noted = table.concat(vim.tbl_map(function(n)
+      return n.line
+    end, ports.log.notes()), "\n")
+    for _, what in ipairs(ran) do
+      truthy(has(noted, what), what .. " is not in the Session's log: " .. noted)
+    end
     eq(true, parts.session == s, "parts answers all the same")
     wait_off(s)
   end)

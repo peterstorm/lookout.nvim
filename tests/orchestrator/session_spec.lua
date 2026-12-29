@@ -556,7 +556,7 @@ describe("Session.for_dir", function()
     eq(2, #surfaced, vim.inspect(surfaced))
     truthy(surfaced[1]:find("caller defect", 1, true), surfaced[1])
     truthy(surfaced[2]:find("trigger defect", 1, true), surfaced[2])
-    eq({}, w.logged, "the choice itself met no defect")
+    eq(surfaced, w.logged, "the two callbacks' alone: the choice itself met no defect")
   end)
 end)
 
@@ -1015,6 +1015,9 @@ describe("session:refresh", function()
     eq({ err(GH_502) }, got)
     eq({ "failing" }, seen)
     eq(3, #surfaced, vim.inspect(surfaced))
+    for _, raised in ipairs(surfaced) do
+      truthy(vim.list_contains(w.logged, raised), "not logged: " .. raised)
+    end
     for i, defect in ipairs({ "notify defect", "subscriber defect", "waiter defect" }) do
       truthy(surfaced[i]:find(defect, 1, true), surfaced[i])
     end

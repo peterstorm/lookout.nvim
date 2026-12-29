@@ -476,6 +476,26 @@ describe("store lock", function()
     truthy(now_ms() - t0 < FREE_MS, ("the next save waited %.0f ms on a lock nobody should hold"):format(now_ms() - t0))
   end)
 
+  it("a caller that raises on its answer is logged and surfaces, and the next call on the file still runs", function()
+    local s = session(common_dir(), "/w/one")
+    local heard = 0
+    local surfaced = require("support.defects").surfaced_by(function()
+      s.store.load(KEY, function()
+        heard = heard + 1
+        error("caller defect")
+      end)
+      await(function()
+        return heard > 0
+      end, nil, "the raising caller's answer")
+    end)
+    eq(1, heard)
+    require("support.defects").surfaced_once(surfaced, "caller defect")
+    eq(surfaced, s.logged)
+    ok_value(call(function(cb)
+      s.store.load(KEY, cb)
+    end))
+  end)
+
   ---Runs `fn` with a disk whose every flush takes `ms`; restores the real one even when `fn` raises.
   local function on_slow_disk(ms, fn)
     local fsync = vim.uv.fs_fsync

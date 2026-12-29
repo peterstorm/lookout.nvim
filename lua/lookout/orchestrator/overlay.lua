@@ -32,7 +32,7 @@
 --
 -- Each load is a view flow (async.view) on a lookout.Token of its bufnr (async.Generations): entering again,
 -- leaving and each refresh end the earlier load, so only the latest load of an entered buffer draws. A raise
--- in one is a defect: it surfaces on the main loop (async.surface).
+-- in one is a defect: it is logged and surfaces on the main loop (async.view).
 --
 -- The viewer's own PRs are styled from PrSummary.viewer_is_author, which the index carries (gh reads it
 -- for the viewer gh is logged in as); the overlay has no login of its own to compare authors with.
@@ -111,10 +111,12 @@ function M.new(session, hunks, ports)
       else
         load(bufnr) -- it became another file, or none, while its hunks loaded
       end
-    end, function(msg)
-      loading[bufnr] = nil
-      async.surface(msg)
-    end)
+    end, {
+      log = log,
+      on_defect = function()
+        loading[bufnr] = nil
+      end,
+    })
   end
 
   session:on_refreshed(function()

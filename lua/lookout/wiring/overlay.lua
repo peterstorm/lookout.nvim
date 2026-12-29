@@ -47,6 +47,7 @@ local log_view = require("lookout.shell.log_view")
 local overlay_view = require("lookout.shell.overlay_view")
 local peek = require("lookout.shell.peek")
 local picker = require("lookout.shell.picker")
+local ports_mod = require("lookout.shell.ports")
 local process = require("lookout.shell.process")
 local shared = require("lookout.wiring.shared")
 
@@ -141,7 +142,7 @@ function M.attach(deps)
   local cfg = deps.config
   local virt_text = cfg.virt_text -- the one labels state (FR-005), read by every Overlay at each draw
   local contexts = {} ---@type table<lookout.Session, lookout.wiring.Context>
-  local logs = {} ---@type table<lookout.Session, lookout.LogPort>  each Session's log, from its ports
+  local logs = {} ---@type table<lookout.Session, fun(line: string)>  each Session's log, from its ports
   local entered = {} ---@type table<integer, lookout.wiring.Context>  each entered buffer's context
   local peek_view = peek.new({ config = cfg, open_review = deps.open_review })
   local pick = picker.new(deps.notify)
@@ -159,7 +160,7 @@ function M.attach(deps)
       local snapshot = snapshot_in(session)
       local log = assert(logs[session], "wiring/overlay: every Session reached on_session first")
       contexts[session] = {
-        overlay = Overlay.new(session, HunkCache.new(session, shared.line_log(log)), {
+        overlay = Overlay.new(session, HunkCache.new(session, log), {
           view = VIEW,
           snapshot = snapshot,
           config = cfg,
@@ -208,7 +209,7 @@ function M.attach(deps)
   end
 
   deps.on_session(function(session, ports)
-    logs[session] = ports.log
+    logs[session] = ports_mod.line_log(ports.log)
   end)
 
   overlay_view.define_highlights()

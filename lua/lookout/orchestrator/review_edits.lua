@@ -8,8 +8,9 @@ local M = {}
 
 ---@param live lookout.Token
 ---@param take fun(snap: lookout.BufferSnapshot)   awaits; runs in a flow of the tab's
+---@param log fun(line: string)   given each defect, with its traceback
 ---@return fun(snap: lookout.BufferSnapshot) edited   `snap` is of a file of the working tree
-function M.new(live, take)
+function M.new(live, take, log)
   local taking = {} ---@type table<lookout.RepoPath, { next: lookout.BufferSnapshot? }>
 
   return function(snap)
@@ -28,10 +29,12 @@ function M.new(live, take)
         at = running.next
       end
       taking[path] = nil
-    end, function(raised)
-      taking[path] = nil
-      async.surface(raised)
-    end)
+    end, {
+      log = log,
+      on_defect = function()
+        taking[path] = nil
+      end,
+    })
   end
 end
 

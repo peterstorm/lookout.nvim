@@ -225,7 +225,7 @@ Any other argument shows the accepted forms in one line.
     `@@` line that is no hunk header, a line outside any hunk), an object
     that is missing, a PR the overlay could not read, a review that did not
     post and was answered after its tab closed, and each bug lookout hit in
-    a read or a save, with its traceback: include it when you report one.
+    the session's work, with its traceback: include it when you report one.
     Nothing is written to disk and no token, body or source line is
     recorded.
     `q` (`keys.views.log.close`) closes it.

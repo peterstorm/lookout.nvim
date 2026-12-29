@@ -346,7 +346,7 @@
 ---@field git lookout.GitPort
 ---@field shared lookout.RepoShare
 ---@field background lookout.BackgroundFn
----@field log lookout.LogPort
+---@field log fun(line: string)
 
 ---A failure already logged and put before the user (passed to `background`, or a defect surfaced): whoever
 ---is answered it only reacts to it. A plain lookout.Err is still to be shown.
@@ -420,7 +420,7 @@
 ---@field now fun(): integer        epoch seconds, looked up at call time (peek titles, picker ages, the stale status)
 ---@field labels fun(): boolean      whether labels (virt_text) show, looked up at every draw: the one labels state, owned by
 ---                                   the wiring and shared by every Overlay (FR-005); config.virt_text only seeds it
----@field log lookout.LogPort        the Session's log: every failed read of a PR's hunks is written here with its reason
+---@field log fun(line: string)      the Session's log: every failed read of a PR's hunks, with its reason, and each defect, with its traceback
 ---@field background lookout.BackgroundFn  told a failed read that leaves a PR out of the overlay, and every object_missing
 
 ---What an Overlay knows of the open PRs' changes in a buffer: whether finding none means there is none

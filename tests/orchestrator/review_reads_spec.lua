@@ -203,7 +203,7 @@ describe("review_reads.since in a temp repository", function()
       return true
     end, function()
       got = reads_over(objects).since({ number = 142, head_oid = head }, reviewed, { "src/moved.lua", "src/new.lua", "src/util.lua" })
-    end, require("lookout.async").surface)
+    end, { log = function() end })
     await(function()
       return got ~= nil
     end, world.WAIT_MS * 4, "the interdiff")

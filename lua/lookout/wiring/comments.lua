@@ -27,6 +27,7 @@
 local Comments = require("lookout.orchestrator.comments")
 local threads = require("lookout.core.threads")
 local composer = require("lookout.shell.composer")
+local ports_mod = require("lookout.shell.ports")
 local submit_view = require("lookout.shell.submit_view")
 local thread_view = require("lookout.shell.thread_view")
 local shared = require("lookout.wiring.shared")
@@ -76,7 +77,7 @@ function M.attach(deps)
       hover = deps.ui.hover,
       new_id = shared.random_id,
       notify = deps.notify,
-      log = parts.ports.log,
+      log = ports_mod.line_log(parts.ports.log),
       now = deps.now,
       config = cfg,
     })
