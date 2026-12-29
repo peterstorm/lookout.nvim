@@ -76,6 +76,8 @@ describe("world stand-ins", function()
         system = vim.system,
         spawn = vim.uv.spawn,
         new_timer = vim.uv.new_timer,
+        new_work = vim.uv.new_work,
+        fs_fsync = vim.uv.fs_fsync,
         schedule = vim.schedule,
         schedule_wrap = vim.schedule_wrap,
         defer_fn = vim.defer_fn,
@@ -286,6 +288,76 @@ describe("world.restart ends lookout's in-flight work", function()
     eq(false, ok)
     truthy(tostring(err):find("one is still armed", 1, true), tostring(err))
     world.settle(3000, 50)
+  end)
+
+  ---A FIFO something writes to `ms` from now: reading it takes until then. The write is under way before the case goes
+  ---on, since a Neovim whose file call never ends cannot quit.
+  local function slow_file(ms)
+    local path = vim.fn.tempname()
+    eq(0, require("support.system").run({ "mkfifo", path }):wait().code)
+    assert(vim.uv.spawn("sh", { args = { "-c", ("sleep %s; echo x > %s"):format(ms / 1000, vim.fn.shellescape(path)) } }, function() end))
+    return path
+  end
+
+  ---slow_file, open: `r+` waits for no writer, and only a read of it does (libuv 1.48 opens a FIFO without waiting).
+  local function slow_fd(ms)
+    return assert(vim.uv.fs_open(slow_file(ms), "r+", 0))
+  end
+
+  it("settle and settle_processes wait for lookout's file calls off the main loop, and raise when one outlasts them", function()
+    for _, wait in ipairs({ world.settle, function(ms, quiet_ms)
+      world.settle_processes(quiet_ms, ms)
+    end }) do
+      local fd, read = slow_fd(500), nil
+      as_lookout(vim.uv.fs_read, fd, 2, -1, function(_, bytes)
+        read = bytes
+      end)
+      local ok, err = pcall(wait, 100, 50)
+      eq(false, ok)
+      truthy(tostring(err):find("1 file call", 1, true), tostring(err))
+      wait(3000, 50)
+      eq("x\n", read, "the call answered before the wait ended")
+      vim.uv.fs_close(fd)
+    end
+  end)
+
+  it("settle waits for a file lookout reads on a worker thread", function()
+    local path, got = slow_file(300), nil
+    require("lookout.shell.files").read(path, function(r)
+      got = r
+    end)
+    world.settle(3000, 50)
+    eq({ ok = true, value = "x\n" }, got)
+  end)
+
+  it("a file call lookout made without a callback, one that could not start, and a spec's own leave nothing to wait for", function()
+    local fd, read = slow_fd(500), nil
+    truthy(as_lookout(vim.uv.fs_fstat, fd), "answered at once")
+    eq(false, pcall(as_lookout, vim.uv.fs_open, world.TMP, "no such mode", 0, function() end))
+    vim.uv.fs_read(fd, 2, -1, function(_, bytes)
+      read = bytes
+    end)
+    world.settle(200, 10)
+    eq(nil, read, "the spec's own call still waits")
+    truthy(vim.wait(3000, function()
+      return read ~= nil
+    end), "it answered")
+    vim.uv.fs_close(fd)
+  end)
+
+  it("a file call a restart left behind is not waited for by the next testcase", function()
+    local fd, read = slow_fd(500), nil
+    as_lookout(vim.uv.fs_read, fd, 2, -1, function(_, bytes)
+      read = bytes
+    end)
+    world.restart()
+    world.settle(200, 10)
+    eq(nil, read, "it still runs")
+    truthy(vim.wait(3000, function()
+      return read ~= nil
+    end), "it ran to its end all the same")
+    world.settle(200, 10)
+    vim.uv.fs_close(fd)
   end)
 
   it("settle does not wait for a spec's own timer", function()

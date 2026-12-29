@@ -3,6 +3,8 @@
 --   WAIT_MS          the bounded wait of every spec's wait_for (LOOKOUT_WAIT_MS; 1500 by default, CI sets
 --                    5000 for its loaded runners). support.world re-exports it.
 --   nfr001(delay_ms) NFR-001's limits for a case whose slow process answers after `delay_ms`.
+--   timeout_ms(limit_ms, slow_ms)
+--                    the timeout for a case whose other processes of that kind must answer within it.
 --   answer_bound(due_ms, slack_ms, slow_ms)
 --                    the latest a stopped or failed run may answer: due plus scaled slack, below `slow_ms`.
 
@@ -30,6 +32,17 @@ function M.nfr001(delay_ms)
     return_ms = math.floor(math.min(50 * load, delay_ms / 4)),
     gap_ms = math.floor(math.min(100 * load, delay_ms / 2)),
   }
+end
+
+---The timeout to configure for a kind of process in a case that has one of them answer only after
+---`slow_ms`, past the timeout, and needs the others to answer within it: `limit_ms` scaled by load(),
+---as a loaded host takes longer to start each process, and capped at three quarters of `slow_ms`, so
+---the slow process is stopped under any budget.
+---@param limit_ms integer
+---@param slow_ms integer
+---@return integer
+function M.timeout_ms(limit_ms, slow_ms)
+  return math.floor(math.min(limit_ms * M.load(), slow_ms * 3 / 4))
 end
 
 ---The latest a run may answer that is due at `due_ms` (its timeout, plus a kill grace), where a run that

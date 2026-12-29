@@ -10,6 +10,10 @@
 -- own timer callbacks for vim.defer_fn and vim.schedule_wrap later call vim.schedule with no lookout file
 -- on the stack), and vim.uv.new_timer registers the timer in the lifetime for restart() to close.
 --
+-- The file calls lookout makes off the main loop (a vim.uv.fs_ function given a callback, a vim.uv.new_work) are only
+-- counted, for settle and settle_processes to wait for: a save's flush takes as long as the disk does. A restart leaves
+-- them alone, so that a save under way still lets go of its lock.
+--
 -- The stack is asked because lookout reaches these functions as Neovim's globals, looked up at each call: it has no
 -- port the harness could hand it a double through, and the harness calls the same globals.
 
@@ -24,10 +28,11 @@ local LOOKOUT_SOURCE = "@" .. ROOT .. "/lua/lookout/"
 ---@class lookout.test.Lifetime
 ---@field alive boolean               false once a restart ended it: its callbacks do nothing
 ---@field timers uv.uv_timer_t[]
+---@field file_calls integer          its file calls off the main loop that have yet to answer
 
 ---@return lookout.test.Lifetime
 local function new_lifetime()
-  return { alive = true, timers = {} }
+  return { alive = true, timers = {}, file_calls = 0 }
 end
 
 local lifetime = new_lifetime()
@@ -81,12 +86,34 @@ local originals = {
   system = vim.system,
   spawn = vim.uv.spawn,
   new_timer = vim.uv.new_timer,
+  new_work = vim.uv.new_work,
   schedule = vim.schedule,
   schedule_wrap = vim.schedule_wrap,
   defer_fn = vim.defer_fn,
 }
 
+---vim.uv's file functions by name. One given a callback answers through it once, from a worker thread; the watchers
+---(fs_event_*, fs_poll_*) are no such calls.
+local file_functions = {} ---@type table<string, function>
+for name, fn in pairs(vim.uv) do
+  if vim.startswith(name, "fs_") and not name:find("^fs_event") and not name:find("^fs_poll") then
+    file_functions[name] = fn
+  end
+end
+
 local spawns = {} ---@type { path: string, args: string[], exited: boolean }[]
+local file_calls_made = 0 -- since the last reset, answered or not
+
+---Counts a file call of the current lifetime as under way; the function returned, called on its answer, ends that.
+---@return fun()
+local function file_call()
+  local owner = lifetime
+  owner.file_calls = owner.file_calls + 1
+  file_calls_made = file_calls_made + 1
+  return function()
+    owner.file_calls = owner.file_calls - 1
+  end
+end
 
 local stand_ins = {
   system = function(cmd, opts, on_exit)
@@ -128,6 +155,22 @@ local stand_ins = {
     end
     return timer, err, name
   end,
+  new_work = function(work, after)
+    if not started_by_lookout() then
+      return originals.new_work(work, after)
+    end
+    local answered ---@type fun()
+    local handle = originals.new_work(work, function(...)
+      answered()
+      return after(...)
+    end)
+    return {
+      queue = function(_, ...)
+        answered = file_call()
+        return handle:queue(...)
+      end,
+    }
+  end,
   schedule = function(fn)
     if started_by_lookout() then
       fn = while_alive(lifetime, fn)
@@ -148,9 +191,38 @@ local stand_ins = {
   end,
 }
 
----Puts the stand-ins in, no process recorded.
+---The stand-in for the file function `real`.
+---@param real function
+---@return function
+local function counted(real)
+  return function(...)
+    local n = select("#", ...)
+    local cb = n > 0 and select(n, ...)
+    if type(cb) ~= "function" or not started_by_lookout() then
+      return real(...)
+    end
+    local args, answered = { ... }, nil ---@type any[], fun()?
+    args[n] = function(...)
+      answered()
+      return cb(...)
+    end
+    local request, err, name = real(unpack(args, 1, n)) -- raises, or answers no request, when it could not start
+    if request then
+      answered = file_call()
+    end
+    return request, err, name
+  end
+end
+
+local file_stand_ins = vim.tbl_map(counted, file_functions) ---@type table<string, function>
+
+---Puts the stand-ins in, no process or file call recorded.
 function M.install()
-  spawns = {}
+  spawns, file_calls_made = {}, 0
+  for name, stand_in in pairs(file_stand_ins) do
+    vim.uv[name] = stand_in
+  end
+  vim.uv.new_work = stand_ins.new_work
   vim.system = stand_ins.system
   vim.uv.spawn = stand_ins.spawn
   vim.uv.new_timer = stand_ins.new_timer
@@ -161,6 +233,10 @@ end
 
 ---Puts the real functions back.
 function M.restore()
+  for name, real in pairs(file_functions) do
+    vim.uv[name] = real
+  end
+  vim.uv.new_work = originals.new_work
   vim.system = originals.system
   vim.uv.spawn = originals.spawn
   vim.uv.new_timer = originals.new_timer
@@ -181,9 +257,9 @@ function M.spawned(sub)
   end, spawns)
 end
 
----Waits until lookout has run no process for `quiet_ms` (every one it spawned has exited, and none
----started since): its work in flight has landed, as far as processes show it. Raises after `ms`
----(default WAIT_MS), naming the processes still running.
+---Waits until lookout has run no process and no file call off the main loop for `quiet_ms` (every one has ended, and
+---none started since): its work in flight has landed, as far as those show it. Raises after `ms` (default WAIT_MS),
+---naming the processes still running and counting the file calls.
 ---@param quiet_ms integer?   default 100
 ---@param ms integer?
 ---@param held (fun(args: string[]): boolean)?   the argv of a process the test holds, which is not waited for
@@ -194,18 +270,18 @@ function M.settle_processes(quiet_ms, ms, held)
       return not s.exited and not (held and held(s.args))
     end, spawns)
   end
-  local quiet_since, seen = nil, #spawns
+  local quiet_since, seen = nil, #spawns + file_calls_made
   local done = vim.wait(ms or WAIT_MS, function()
-    local now = vim.uv.hrtime() / 1e6
-    if #running() > 0 or #spawns ~= seen then
-      quiet_since, seen = nil, #spawns
+    local now, started = vim.uv.hrtime() / 1e6, #spawns + file_calls_made
+    if #running() > 0 or lifetime.file_calls > 0 or started ~= seen then
+      quiet_since, seen = nil, started
     elseif quiet_since == nil then
       quiet_since = now
     end
     return quiet_since ~= nil and now - quiet_since >= quiet_ms
   end, 10)
   if not done then
-    error("lookout's processes did not settle; still running: " .. vim.inspect(running()), 2)
+    error(("lookout's processes did not settle; still running: %s and %d file call(s)"):format(vim.inspect(running()), lifetime.file_calls), 2)
   end
 end
 
@@ -219,9 +295,9 @@ function M.timer_armed()
   end)
 end
 
----Waits until lookout has nothing left to do: no one-shot timer is armed, no process of it runs, and
----`quiet_ms` of the event loop brought neither. What takes time, on a loaded host more of it, is a process or
----a timer, and each is waited for until it ended; the quiet window has to outlast only the work the event loop
+---Waits until lookout has nothing left to do: no one-shot timer is armed, no process or file call of it runs, and
+---`quiet_ms` of the event loop brought none of them. What takes time, on a loaded host more of it, is a process, a
+---file call or a timer, and each is waited for until it ended; the quiet window has to outlast only the work the event loop
 ---already holds, a few turns of it, so it does not grow with the wait budget. Raises when either outlasts `ms`.
 ---@param ms integer?         default WAIT_MS
 ---@param quiet_ms integer?   default 100

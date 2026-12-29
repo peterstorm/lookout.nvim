@@ -47,12 +47,16 @@ local GHE_HOST = "ghe.example.com"
 local GHE_URL = ("git@%s:%s.git"):format(GHE_HOST, SLUG)
 local T0 = 1765497600 -- 2025-12-12T00:00:00Z: the stand-in clock wherever a case fixes the time
 
-local TIMEOUTS = { gh_ms = 300, fetch_ms = 400, git_ms = 200, submit_ms = 500 } -- CT-10's short timeouts
+local budget = require("support.budget")
 local DELAY_MS = 1000 -- a delayed process in the non-blocking cases
 local LATE_MS = 1500 -- a delayed process past its kind's timeout
+-- CT-10's short timeouts. A case sets only the one it is about: lookout's other calls must be answered, however
+-- loaded the host. Other gh and local git calls run under the first two, so those scale with a loaded host
+-- (support/budget.lua); 300 and 200 ms, which the titles name, hold on an idle one.
+local TIMEOUTS = { gh_ms = budget.timeout_ms(300, LATE_MS), git_ms = budget.timeout_ms(200, DELAY_MS), fetch_ms = 400, submit_ms = 500 }
 -- NFR-001: a dispatch returns within LIMITS.return_ms, and the loop is never blocked for more than LIMITS.gap_ms
 -- (support/loop_monitor.lua) while lookout works (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua)
-local LIMITS = require("support.budget").nfr001(DELAY_MS)
+local LIMITS = budget.nfr001(DELAY_MS)
 local SETTLE_MS = 300 -- after an outcome: long enough for a further line or call to show up
 local QUIET_MS = 500 -- a quiet error has no outcome to wait for: the time it gets to break silence
 
@@ -757,7 +761,7 @@ describe("CT-10 loud error kinds, one line each", function()
     new_world({ [OPS.submit] = { stdout = { data = vim.NIL }, delay_ms = LATE_MS, repeats = true } })
     local seen = capture_events()
     world.set_time(T0)
-    setup({ timeouts = { submit_ms = TIMEOUTS.submit_ms } }) -- the other calls must be answered, however loaded the host
+    setup({ timeouts = { submit_ms = TIMEOUTS.submit_ms } })
     local panel = open_review(seen, tostring(PR))
     submit_review(panel, "Looks right.")
     return panel
@@ -861,7 +865,7 @@ end)
 describe("CT-10 timeouts end to end", function()
   it("FR-071: NFR-022 with gh_ms = 300 and the index answer delayed 1500 ms, :Review refresh shows one fetch_failed line from GitHub naming the timeout", function()
     new_world({ [OPS.index] = { stdout = { data = vim.NIL }, delay_ms = LATE_MS, repeats = true } })
-    setup({ timeouts = TIMEOUTS })
+    setup({ timeouts = { gh_ms = TIMEOUTS.gh_ms } })
     review("refresh")
     local line = expect_one_line({ kind = "fetch_failed", from = "github", op = ANY, detail = ANY }, ":Review refresh past gh_ms")
     truthy(names_timeout(line), "the fetch_failed line names the timeout: " .. line)
@@ -870,7 +874,7 @@ describe("CT-10 timeouts end to end", function()
   it("FR-071: NFR-022 with fetch_ms = 400 and the shim delaying git fetch 1500 ms, :Review 7 shows one fetch_failed line from the remote naming the timeout", function()
     new_world()
     world.slow_git({ fetch = LATE_MS })
-    setup({ timeouts = TIMEOUTS })
+    setup({ timeouts = { fetch_ms = TIMEOUTS.fetch_ms } })
     review(tostring(PR))
     local line = expect_one_line({ kind = "fetch_failed", from = "remote", op = ANY, detail = ANY }, ":Review 7 past fetch_ms")
     truthy(names_timeout(line), "the fetch_failed line names the timeout: " .. line)
@@ -879,7 +883,7 @@ describe("CT-10 timeouts end to end", function()
   it("FR-071: NFR-022 with git_ms = 200 and the shim delaying local git reads 1000 ms, :Review 7 shows a local_failed line naming the timeout and no other kind", function()
     local w = new_world()
     local seen = capture_events()
-    setup({ timeouts = TIMEOUTS })
+    setup({ timeouts = { git_ms = TIMEOUTS.git_ms } })
     review("refresh")
     wait_for("the PR head fetched by an undelayed refresh", function()
       return seen.refreshed > 0 and lookout_refs(w)[REFS.pr(PR)] == w.head

@@ -716,7 +716,7 @@ describe("an unknown outcome", function()
       return vim.tbl_contains(messages(), lost_line())
     end)
 
-    restart(w, T + 31, { timeouts = { submit_ms = 100 } }) -- its own window would end at T + 1 + 30
+    restart(w, T + 31, { timeouts = { submit_ms = 1000 } }) -- its own window would end at T + 1 + 30; its post must be answered within it
     local tab = open_review()
     wait_eq("the drafts pending after the restart", drafts_header(3), function()
       return pending_header(tab)
