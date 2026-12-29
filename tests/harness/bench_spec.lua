@@ -114,7 +114,9 @@ describe("bench.measure", function()
         vim.defer_fn(done, 25)
       end,
     })
-    truthy(r.samples[1] >= 24, ("a 25 ms timer measured %.1f ms"):format(r.samples[1])) -- the loop counts whole ms
+    -- the loop counts whole ms, on Linux from a coarse clock 1 ms behind at most: a timer may be 2 ms early, where
+    -- one counted from before the 40 ms above is over at once
+    truthy(r.samples[1] >= 20, ("a 25 ms timer measured %.1f ms"):format(r.samples[1]))
   end)
 
   it("times from just before the dispatch to the User event, after warm-ups", function()
