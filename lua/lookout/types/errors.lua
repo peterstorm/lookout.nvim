@@ -70,7 +70,7 @@
 ---@class lookout.err.FetchFailed
 ---@field kind "fetch_failed"
 ---@field from "github" | "remote"
----@field op string      what was being done: a GraphQL operationName, "auth_status", "fetch"… Named in the log; the line says it in words (core/result.lua)
+---@field op string      what was being done: a GraphQL operationName, "auth_status", "fetch"… Named in the log; the line says it in words (core/op_words.lua)
 ---@field detail string  why: the timeout, an exit status, a cleaned excerpt of stderr
 ---@field git_login lookout.GitLogin?  set when git could not log in to the remote's host: the line then says how to fix it, in place of `detail`
 
@@ -121,7 +121,8 @@
 ---a `core/gitcmd.lua` refusal (AD-7).
 ---@class lookout.err.LocalFailed
 ---@field kind "local_failed"
----@field op string      the operation: "store.save", "lock", "update_ref", "resolve_rev", "gitcmd.<op>", ...
+---@field op string      the operation: "store.save", "lock", "update_ref", "resolve_rev", "gitcmd.<op>", ...; its line
+---                      says it in the words of core/op_words
 ---@field detail string  why, naming the file, ref or revision involved
 
 -- The closed set ---------------------------------------------------------------------------------------

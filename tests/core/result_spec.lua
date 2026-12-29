@@ -303,10 +303,16 @@ describe("result.describe", function()
     eq(3, vim.tbl_count({ [reply] = true, [resolve] = true, [unresolve] = true }), "one line per action")
   end)
 
-  it("names the local operation and its detail", function()
+  it("says in words which local work failed, and why, never lookout's name for it", function()
     local result = require("lookout.core.result")
     local line = result.describe({ kind = "local_failed", op = "resolve_rev", detail = "unknown revision main~99" })
-    truthy(contains(line, "resolve_rev") and contains(line, "unknown revision main~99"), line)
+    eq("lookout: looking up the revision failed: unknown revision main~99", line)
+    eq("lookout: saving the review failed: disk full", result.describe({ kind = "local_failed", op = "store.save", detail = "disk full" }))
+    eq(
+      "lookout: local operation an_op_without_words failed: why",
+      result.describe({ kind = "local_failed", op = "an_op_without_words", detail = "why" }),
+      "the only trace of an op nobody gave words"
+    )
   end)
 
   it("drops the separator when a detail cleans to nothing", function()

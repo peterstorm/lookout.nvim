@@ -55,16 +55,16 @@ end
 ---A parser from a `problem` function (the reason the value is rejected, nil when it is not) and the
 ---value's typed form, built from the accepted input.
 ---@generic T
----@param name string
+---@param op string  path.<parser>
 ---@param problem fun(v: any): string?
 ---@param build (fun(v: any): T)?  nil: the input itself
 ---@return fun(v: any): lookout.Result<T>
-local function parser(name, problem, build)
+local function parser(op, problem, build)
   return function(v)
     local reason = problem(v)
     if reason then
       local shown = type(v) == "string" and v or vim.inspect(v, { newline = " ", indent = "" })
-      return result.err({ kind = "local_failed", op = "path." .. name, detail = reason .. ": " .. shown })
+      return result.err({ kind = "local_failed", op = op, detail = reason .. ": " .. shown })
     end
     return result.ok(build and build(v) or v)
   end
@@ -74,14 +74,14 @@ local SHA_REASON = "not a full object id (40 or 64 hex characters)"
 
 ---A full object id: 40 (SHA-1) or 64 (SHA-256) hex characters in any case, answered lowercase.
 ---@type fun(v: any): lookout.Result<lookout.Sha>
-M.sha = parser("sha", function(v)
+M.sha = parser("path.sha", function(v)
   return not is_full_hex(v) and SHA_REASON or nil
 end, string.lower)
 
 ---A repository-relative path: not absolute, no "..", "." or empty segment, no NUL or other control
 ---character, no segment starting with "-".
 ---@type fun(v: any): lookout.Result<lookout.RepoPath>
-M.repo_path = parser("repo_path", function(v)
+M.repo_path = parser("path.repo_path", function(v)
   if type(v) ~= "string" or v == "" then
     return "not a repository path"
   elseif has_control(v) then
@@ -106,7 +106,7 @@ end)
 ---character, space or any of ~^:?*[\, no ".." or "@{", no empty segment, no segment starting with "."
 ---or ending with ".lock", no trailing ".".
 ---@type fun(v: any): lookout.Result<lookout.RefName>
-M.ref_name = parser("ref_name", function(v)
+M.ref_name = parser("path.ref_name", function(v)
   if type(v) ~= "string" then
     return "not a ref name"
   elseif not vim.startswith(v, M.REF_ROOT) or #v == #M.REF_ROOT then
@@ -131,7 +131,7 @@ end)
 
 ---A pull request number, from an integer or its decimal text (no sign, no leading zero).
 ---@type fun(v: any): lookout.Result<lookout.PrNumber>
-M.pr_number = parser("pr_number", function(v)
+M.pr_number = parser("path.pr_number", function(v)
   local n = type(v) == "string" and v:find("^[1-9]%d*$") and tonumber(v) or v
   if not is_integer(n) or n < 1 or n > PR_MAX then
     return "not a pull request number"
@@ -142,7 +142,7 @@ end, tonumber)
 ---hex of [A-Za-z0-9._/-] that does not start with "-" and holds no "..". A short one is resolved by
 ---gitcmd.rev_parse before any other use.
 ---@type fun(v: any): lookout.Result<lookout.RevArg>
-M.rev_arg = parser("rev_arg", function(v)
+M.rev_arg = parser("path.rev_arg", function(v)
   if is_full_hex(v) then
     return nil
   elseif type(v) ~= "string" or v == "" then
@@ -165,7 +165,7 @@ end)
 ---(`git remote add` refuses the rest), no "..", no empty segment (so no leading or trailing "/"), no
 ---segment starting with "." or ending with ".lock", so it never reads as an option or a filesystem path.
 ---@type fun(v: any): lookout.Result<lookout.RemoteName>
-M.remote_name = parser("remote_name", function(v)
+M.remote_name = parser("path.remote_name", function(v)
   if type(v) ~= "string" or v == "" then
     return "not a remote name"
   elseif v:sub(1, 1) == "-" then
@@ -186,7 +186,7 @@ end)
 
 ---A 1-based inclusive line range, 1 <= first <= last, copied from the input.
 ---@type fun(v: any): lookout.Result<lookout.LineRange>
-M.line_range = parser("line_range", function(v)
+M.line_range = parser("path.line_range", function(v)
   if type(v) ~= "table" or not is_integer(v.first) or not is_integer(v.last) or v.first < 1 or v.first > v.last then
     return "not a line range (1 <= first <= last)"
   end

@@ -17,6 +17,7 @@
 
 local world = require("support.world")
 local gh = require("support.gh")
+local closed = require("acceptance.support.closed_set")
 local content = require("acceptance.support.review_content")
 local github = require("acceptance.support.review_github")
 local screen = require("acceptance.support.review_screen")
@@ -200,10 +201,10 @@ local function lost_d()
   end)
 end
 
----Every local_failed line (result.describe: "local operation <op> failed…").
+---Every local_failed line.
 local function local_failed()
   return messages_matching(function(m)
-    return m:find("local operation", 1, true) ~= nil
+    return closed.kind_of(m) == "local_failed"
   end)
 end
 

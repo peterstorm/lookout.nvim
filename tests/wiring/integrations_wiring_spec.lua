@@ -553,7 +553,7 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     end)
     settle(150)
     eq({}, deliveries, "nothing sent")
-    truthy(err:find("lookout: local operation diff failed", 1, true), "the read's error line: " .. err)
+    truthy(err:find("lookout: reading the diff failed", 1, true), "the read's error line: " .. err)
     eq(1, #diff_reads(), "precondition: the one read failed")
 
     send_lines(win, 40, 62)

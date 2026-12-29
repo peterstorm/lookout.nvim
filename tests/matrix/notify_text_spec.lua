@@ -300,7 +300,7 @@ describe("row: core/notice.unreadable_items", function()
       { 2, 2, "2 drafts and 2 notes", "are" },
     }) do
       eq(
-        ("lookout: %s on src/a.lua written at 1a2b3c4 %s outdated, as how that file changed since could not be read (local operation show failed: bad object); R reads it again"):format(c[3], c[4]),
+        ("lookout: %s on src/a.lua written at 1a2b3c4 %s outdated, as how that file changed since could not be read (reading the file from git failed: bad object); R reads it again"):format(c[3], c[4]),
         line_of(c[1], c[2])
       )
     end

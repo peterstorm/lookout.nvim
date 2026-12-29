@@ -1039,7 +1039,7 @@ describe("shell/gh failures in words", function()
   ---`line` says what lookout was doing: not by its own name for it, and not by the sentence for an op without words.
   local function in_words(op, line)
     truthy(not line:find(op, 1, true), line)
-    truthy(not vim.startswith(line, "lookout: reading from GitHub failed"), op .. " has no words in core/result: " .. line)
+    truthy(not vim.startswith(line, "lookout: reading from GitHub failed"), op .. " has no words in core/op_words: " .. line)
   end
 
   it("every call of the port says what it was doing when GitHub cannot be reached", function()

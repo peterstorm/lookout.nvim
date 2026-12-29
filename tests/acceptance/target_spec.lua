@@ -162,11 +162,11 @@ local function line_of(e)
   return require("lookout.core.result").describe(e)
 end
 
----True when `msg` is CT-10's line for `e`, whose `op` (when the error has one) and `detail` may be any
----text: the error's own fields fix the rest of the line.
+---True when `msg` is CT-10's line for `e`, whose `detail` may be any text: the error's own fields fix the
+---rest of the line.
 local function is_line_of(msg, e)
-  local line = line_of(vim.tbl_extend("force", e, { op = e.op or "OPMARK", detail = "DETAILMARK" }))
-  local pat = vim.pesc(line):gsub("OPMARK", ".-"):gsub("DETAILMARK", ".-")
+  local line = line_of(vim.tbl_extend("force", e, { detail = "DETAILMARK" }))
+  local pat = vim.pesc(line):gsub("DETAILMARK", ".-")
   return msg:match("^" .. pat .. "$") ~= nil
 end
 
@@ -175,7 +175,7 @@ local function is_github_fetch_failed(msg, op)
   return is_line_of(msg, { kind = "fetch_failed", from = "github", op = op })
 end
 
----True when `msg` is the line of local_failed{ op = op } with any detail (any op when `op` is nil).
+---True when `msg` is the line of local_failed{ op = op } with any detail.
 local function is_local_failed(msg, op)
   return is_line_of(msg, { kind = "local_failed", op = op })
 end
@@ -557,7 +557,7 @@ describe(":Review arguments", function()
     review("0badc0de1")
     local msg = one_message()
     truthy(contains(msg, "0badc0de1"), "the message names the revision: " .. msg)
-    truthy(contains(msg, "resolve_rev"), "the message is resolve_rev's local_failed line: " .. msg)
+    truthy(is_local_failed(msg, "resolve_rev"), "the message is resolve_rev's local_failed line: " .. msg)
     eq(before, screen.layout(), "no tab, no window")
   end)
 
@@ -591,7 +591,7 @@ describe(":Review arguments", function()
       local before = screen.layout()
       review(unpack(form.args))
       local msg = one_message()
-      truthy(is_local_failed(msg), "a local_failed line: " .. msg)
+      truthy(is_local_failed(msg, "catch_up.start"), "a local_failed line: " .. msg)
       truthy(contains(msg, ":Review since"), "it says how to start one: " .. msg)
       eq(0, #world.selects(), "no empty start-point choice")
       eq(before, screen.layout(), "no tab, no window")
@@ -613,7 +613,7 @@ describe(":Review arguments", function()
       eq(before, screen.layout(), "no tab while the start point is asked")
       sel.cancel()
       local msg = one_message()
-      truthy(is_local_failed(msg), "a cancelled choice is one local_failed line: " .. msg)
+      truthy(is_local_failed(msg, "catch_up.start"), "a cancelled choice is one local_failed line: " .. msg)
       eq(before, screen.layout(), "no tab, no window")
       eq({}, last_look_refs(w), "nothing stored")
     end)

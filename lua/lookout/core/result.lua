@@ -1,6 +1,7 @@
 -- Results and the closed error set (AD-7, FR-071): building them, one human line per kind, and the
 -- quiet/loud split (AD-27, FR-073). Types: lua/lookout/types/errors.lua.
 
+local op_words = require("lookout.core.op_words")
 local text = require("lookout.core.text")
 local time = require("lookout.core.time")
 
@@ -73,25 +74,6 @@ local REFUSED = {
   unresolve = "GitHub refused to unresolve the thread",
 }
 
----What lookout was doing with GitHub when a fetch_failed's op failed, in words: an op is lookout's own name,
----for the log. tests/shell/gh_spec.lua holds every call of the port to one of these.
----@type table<string, string>
-local DOING = {
-  LookoutViewer = "reading your GitHub login",
-  LookoutOpenPrs = "reading the open PRs from GitHub",
-  LookoutPrDetail = "reading the PR from GitHub",
-  LookoutReviewThreads = "reading the PR's review threads from GitHub",
-  LookoutMyReviews = "reading your reviews of the PR from GitHub",
-  LookoutCommitPrs = "reading the commit's PRs from GitHub",
-  LookoutAddPullRequestReview = "sending the review to GitHub",
-  LookoutAddPullRequestReviewThreadReply = "sending the reply to GitHub",
-  LookoutResolveReviewThread = "resolving the thread on GitHub",
-  LookoutUnresolveReviewThread = "unresolving the thread on GitHub",
-  auth_status = "reading gh's login",
-  fork_parent = "asking GitHub whether this repository is a fork",
-  rate_limit = "reading GitHub's rate limit",
-}
-
 ---The closed set: one line per kind, without the `lookout: ` prefix. Its keys are the 13 kinds.
 ---@type table<lookout.ErrorKind, fun(e: lookout.Error): string>
 local LINE = {
@@ -116,7 +98,7 @@ local LINE = {
   end,
   fetch_failed = function(e)
     ---@cast e lookout.err.FetchFailed
-    local doing = e.from == "remote" and "fetching from the git remote" or DOING[e.op] or "reading from GitHub"
+    local doing = e.from == "remote" and "fetching from the git remote" or op_words.of(e.op) or "reading from GitHub"
     return with_detail(doing .. " failed", M.fetch_cause(e))
   end,
   pr_not_found = function(e)
@@ -152,7 +134,7 @@ local LINE = {
     return with_detail(assert(REFUSED[e.action], "unknown reply_refused action"), e.reason)
   end,
   local_failed = function(e)
-    return with_detail(("local operation %s failed"):format(clean(e.op)), e.detail)
+    return with_detail((op_words.of(e.op) or ("local operation %s"):format(clean(e.op))) .. " failed", e.detail)
   end,
 }
 

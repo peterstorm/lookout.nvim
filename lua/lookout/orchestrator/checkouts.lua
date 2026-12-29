@@ -111,12 +111,12 @@ function M.new(session, ports)
 
   ---Runs `body` as a flow once every earlier operation answered, and answers what it returns.
   ---@generic T
-  ---@param op "create" | "cleanup_closed" | "release"
+  ---@param op "checkouts.create" | "checkouts.cleanup_closed" | "checkouts.release"
   ---@param body fun(): lookout.Result<T>
   ---@param cb lookout.Callback<T>
   local function serially(op, body, cb)
     ports.turns(function(done)
-      async.effect("checkouts." .. op, body, function(r)
+      async.effect(op, body, function(r)
         done() -- before `cb`: a raise there must not stop the queue
         cb(r)
       end, { log = ports.log })
@@ -333,7 +333,7 @@ function M.new(session, ports)
 
   function checkouts:create(pr, head, cb)
     local n = pr_number(pr)
-    serially("create", function()
+    serially("checkouts.create", function()
       local found = list()
       if not found.ok then
         return found
@@ -377,7 +377,7 @@ function M.new(session, ports)
   end
 
   function checkouts:cleanup_closed(cb)
-    serially("cleanup_closed", function()
+    serially("checkouts.cleanup_closed", function()
       local open = open_heads()
       if not open then
         return result.ok(nil)
@@ -409,7 +409,7 @@ function M.new(session, ports)
 
   function checkouts:release(pr, cb)
     local n = pr_number(pr)
-    serially("release", function()
+    serially("checkouts.release", function()
       local open = open_heads()
       if not open or open[n] or session:objects():pinned(n) then
         return result.ok(nil)

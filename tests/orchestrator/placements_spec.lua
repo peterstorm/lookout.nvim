@@ -200,7 +200,7 @@ describe("Placements reads", function()
     t.p:loaded(COMMITS)
     eq({ { d = "outdated: unreadable" } }, t.ask())
     eq({}, t.objects.calls)
-    local why = ("local operation review.drift failed: a LEFT-side line at %s has no PR base"):format(C)
+    local why = ("finding where the line is now failed: a LEFT-side line at %s has no PR base"):format(C)
     eq({ { warning("1 draft", "is", "a.lua", why), WARN } }, t.said)
   end)
 
@@ -414,7 +414,7 @@ describe("Placements warnings", function()
     end
     t.p:loaded(PR)
     eq({ { d = "outdated: unreadable", b = "outdated: unreadable", n = "outdated: unreadable" } }, t.ask())
-    local why = "local operation show failed: gone"
+    local why = "reading the file from git failed: gone"
     eq({
       { warning("1 draft", "is", "b.lua", why), WARN }, -- as the reads settled: draft b's, then d's
       { warning("1 draft and 1 note", "are", "a.lua", why), WARN },
@@ -447,7 +447,7 @@ describe("Placements warnings", function()
     eq({ {}, {} }, { got, t.said })
     t.answer_one()
     eq({ { l = "outdated: unreadable", r = "outdated: unreadable" } }, got)
-    eq({ { warning("2 drafts", "are", "a.lua", "local operation show failed: left"), WARN } }, t.said)
+    eq({ { warning("2 drafts", "are", "a.lua", "reading the file from git failed: left"), WARN } }, t.said)
   end)
 end)
 
@@ -571,7 +571,7 @@ describe("Placements defects", function()
     local raised = surfaced_by(t.objects.release)
     local outdated = { { d = "outdated: unreadable" } }
     eq({ outdated, outdated }, { before, after })
-    eq({ { warning("1 draft", "is", "a.lua", "local operation show failed: gone"), WARN } }, t.said)
+    eq({ { warning("1 draft", "is", "a.lua", "reading the file from git failed: gone"), WARN } }, t.said)
     eq(1, #raised)
     eq(raised, t.logged)
     truthy(raised[1]:find("the caller broke", 1, true), raised[1])
