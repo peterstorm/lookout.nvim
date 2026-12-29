@@ -363,6 +363,9 @@ local function sample(spec, cap)
       end,
     })
   end
+  -- A timer counts from the loop's cached time (libuv 1.48, Neovim 0.10), which samples that end at once never
+  -- refresh: without this, one that `dispatch` starts fires early by as long as the loop has not run.
+  vim.uv.update_time()
   local t0 = vim.uv.hrtime()
   spec.dispatch(done)
   vim.wait(cap + (spec.subtract_ms or 0), function()

@@ -1,6 +1,7 @@
 -- tests/support/bench.lua: nearest-rank p95, the capped sampler with early stop, the benchmark world.
 local bench = require("support.bench")
 local gh = require("support.gh")
+local patch = require("support.patch")
 local world = require("support.world")
 
 describe("bench.p95", function()
@@ -77,6 +78,44 @@ describe("bench.measure", function()
     end
     return c
   end
+
+  ---bench.measure on a clock that stands still but for the dispatches, sample i's taking `ms_of(i)`: what these cases
+  ---check is the verdict on known samples, which a loaded machine must not change.
+  ---@param spec table  a lookout.bench.Spec without `dispatch`
+  ---@param ms_of fun(i: integer): number
+  ---@return lookout.bench.Result
+  local function measured(spec, ms_of)
+    local ns, i = 0, 0
+    local function dispatch(done)
+      i = i + 1
+      ns = ns + ms_of(i) * 1e6
+      done()
+    end
+    return patch.with_patched(patch.field(vim.uv, "hrtime", function()
+      return ns
+    end), function()
+      return bench.measure(vim.tbl_extend("error", spec, { dispatch = dispatch, warmups = 0 }))
+    end)
+  end
+
+  it("times a timer the dispatch starts from the dispatch, however long the loop has not run", function()
+    local r = bench.measure({
+      load = 1,
+      label = "late loop",
+      budget_ms = 200,
+      warmups = 0,
+      samples = 1,
+      before = function()
+        local t0 = now_ms()
+        while now_ms() - t0 < 40 do -- the loop does not run, so its cached time falls behind
+        end
+      end,
+      dispatch = function(done)
+        vim.defer_fn(done, 25)
+      end,
+    })
+    truthy(r.samples[1] >= 24, ("a 25 ms timer measured %.1f ms"):format(r.samples[1])) -- the loop counts whole ms
+  end)
 
   it("times from just before the dispatch to the User event, after warm-ups", function()
     local dispatched = 0
@@ -156,55 +195,24 @@ describe("bench.measure", function()
   end)
 
   it("fails a breached p95 with the p95 and every sample", function()
-    local i = 0
-    local r = bench.measure({
-      load = 1,
-      label = "slow once",
-      budget_ms = 15,
-      warmups = 0,
-      dispatch = function(done)
-        i = i + 1
-        if i == 20 then
-          vim.defer_fn(done, 25)
-        else
-          done()
-        end
-      end,
-    })
+    local r = measured({ load = 1, label = "slow once", budget_ms = 15 }, function(i)
+      return i == 20 and 25 or 1
+    end)
     eq({ false, false, 1 }, { r.stopped_early, r.breached, r.over }, "one outlier of 20 is absorbed")
     bench.assert_budget(r)
-    i = 0
-    local r2 = bench.measure({
-      load = 1,
-      label = "slow twice at the end",
-      budget_ms = 15,
-      warmups = 0,
-      dispatch = function(done)
-        i = i + 1
-        if i >= 19 then
-          vim.defer_fn(done, 25)
-        else
-          done()
-        end
-      end,
-    })
+    local r2 = measured({ load = 1, label = "slow twice at the end", budget_ms = 15 }, function(i)
+      return i >= 19 and 25 or 1
+    end)
     eq({ false, true, 20 }, { r2.stopped_early, r2.breached, #r2.samples })
     local ok, e = pcall(bench.assert_budget, r2)
     eq(false, ok)
-    truthy(tostring(e):find("^.-slow twice at the end: p95 %d+%.%d ms, budget 15 ms; samples %(ms%): "), e)
+    truthy(tostring(e):find("slow twice at the end: p95 25.0 ms, budget 15 ms; samples (ms): " .. ("1.0, "):rep(18) .. "25.0, 25.0", 1, true), e)
   end)
 
   it("judges against the budget times the host-load factor, and names both when they differ", function()
-    local r = bench.measure({
-      label = "loaded",
-      budget_ms = 10,
-      load = 3,
-      warmups = 0,
-      samples = 5,
-      dispatch = function(done)
-        vim.defer_fn(done, 15) -- over the declared 10 ms, well under the 30 ms a 3x load allows
-      end,
-    })
+    local r = measured({ label = "loaded", budget_ms = 10, load = 3, samples = 5 }, function()
+      return 15 -- over the declared 10 ms, well under the 30 ms a 3x load allows
+    end)
     eq({ 10, 30, false, {} }, { r.budget_ms, r.limit_ms, r.breached, r.capped })
     local r2 = bench.measure({
       label = "too slow even loaded",
