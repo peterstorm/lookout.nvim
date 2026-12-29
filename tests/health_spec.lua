@@ -337,6 +337,15 @@ describe("health.report: the open-PR index (FR-010)", function()
     truthy(advises(e, ":Lookout log"), vim.inspect(e))
   end)
 
+  it("an index that failed as git has no login advises the command that gives it gh's, not the log", function()
+    local login = { host = "ghe.example.com", state = "missing" }
+    local failure = { kind = "fetch_failed", from = "remote", op = "fetch", detail = "git exited 128", git_login = login }
+    local e = expect(report(facts(ready(chosen({ kind = "failing", tried_at = NOW, error = failure })))), { "warn" }, "git has no login for ghe.example.com")
+    truthy(advises(e, "gh auth setup-git --hostname ghe.example.com"), vim.inspect(e))
+    truthy(advises(e, ":Review refresh"), vim.inspect(e))
+    truthy(not advises(e, ":Lookout log"), vim.inspect(e))
+  end)
+
   it("an overlay switched off after the choice is an error naming why", function()
     local state = { kind = "off", reason = { kind = "gh_missing" } }
     local e = expect(report(facts(ready(chosen(state)))), { "error" }, "off")

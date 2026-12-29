@@ -74,7 +74,7 @@
 1 undefined-field lookout/shell/files.lua
 4 undefined-field lookout/shell/fugitive.lua
 37 undefined-field lookout/shell/gh.lua
-15 undefined-field lookout/shell/git.lua
+14 undefined-field lookout/shell/git.lua
 1 undefined-field lookout/shell/git_dirs.lua
 2 undefined-field lookout/shell/paths.lua
 1 undefined-field lookout/shell/ports.lua

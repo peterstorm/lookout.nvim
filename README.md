@@ -152,8 +152,10 @@ On a commit, branch or catch-up the same keys write local notes; `y` copies them
 
 Requires Neovim 0.10 or later (LuaJIT, as every official build), git (2.40 or later for
 `.gitattributes`-based generated-file detection), and the GitHub CLI, logged in
-(`gh auth login`). Optional: [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim)
-for pickers with previews, [vim-fugitive](https://github.com/tpope/vim-fugitive) and
+(`gh auth login`). git must be able to fetch from the GitHub remote without asking: for an
+`https://` remote, `gh auth setup-git` gives it `gh`'s login. Optional:
+[telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) for pickers with previews,
+[vim-fugitive](https://github.com/tpope/vim-fugitive) and
 [relay.nvim](https://github.com/peterstorm/relay.nvim).
 
 ```lua

@@ -27,6 +27,7 @@ local EVERY = {
   { kind = "rate_limited", reset_at = 1797170730 },
   { kind = "fetch_failed", from = "github", op = "pr_index", detail = "HTTP 502" },
   { kind = "fetch_failed", from = "remote", op = "fetch_pr", detail = "could not read from remote repository" },
+  { kind = "fetch_failed", from = "remote", op = "fetch", detail = "git exited 128", git_login = { host = "github.com", state = "missing" } },
   { kind = "pr_not_found", number = 999 },
   { kind = "object_missing", sha = SHA },
   { kind = "object_missing", sha = SHA, pr = 142 },
@@ -92,7 +93,8 @@ local function gen_error(rand, kind)
       return { reset_at = int() }
     end,
     fetch_failed = function()
-      return { from = rand(1, 2) == 1 and "github" or "remote", op = hostile(rand), detail = hostile(rand) }
+      local login = { host = hostile(rand), state = rand(1, 2) == 1 and "missing" or "refused" }
+      return { from = rand(1, 2) == 1 and "github" or "remote", op = hostile(rand), detail = hostile(rand), git_login = opt(login) }
     end,
     pr_not_found = function()
       return { number = rand(1, 99999) }
@@ -210,13 +212,31 @@ describe("result.describe", function()
     end)
   end)
 
-  it("tells a GitHub fetch from a git remote fetch, with op and detail", function()
+  it("says in words what failed with GitHub or the git remote, and why, never lookout's name for it", function()
     local result = require("lookout.core.result")
-    local gh = result.describe({ kind = "fetch_failed", from = "github", op = "pr_index", detail = "HTTP 502" })
-    local remote = result.describe({ kind = "fetch_failed", from = "remote", op = "pr_index", detail = "HTTP 502" })
-    truthy(gh ~= remote, "distinct sources")
-    truthy(contains(gh, "GitHub") and contains(gh, "pr_index") and contains(gh, "HTTP 502"), gh)
-    truthy(contains(remote, "remote") and contains(remote, "pr_index") and contains(remote, "HTTP 502"), remote)
+    local function said(from, op)
+      return result.describe({ kind = "fetch_failed", from = from, op = op, detail = "HTTP 502" })
+    end
+    eq("lookout: reading the open PRs from GitHub failed: HTTP 502", said("github", "LookoutOpenPrs"))
+    eq("lookout: sending the review to GitHub failed: HTTP 502", said("github", "LookoutAddPullRequestReview"))
+    eq("lookout: reading from GitHub failed: HTTP 502", said("github", "an_op_without_words"))
+    eq("lookout: fetching from the git remote failed: HTTP 502", said("remote", "fetch"))
+  end)
+
+  it("says which host git could not log in to, and the command that fixes it, in place of git's words", function()
+    local result = require("lookout.core.result")
+    local function said(state)
+      return result.describe({
+        kind = "fetch_failed",
+        from = "remote",
+        op = "fetch",
+        detail = "git exited 128: fatal: could not read Username",
+        git_login = { host = "ghe.example.com", state = state },
+      })
+    end
+    local fix = "; run gh auth setup-git --hostname ghe.example.com"
+    eq("lookout: fetching from the git remote failed: git has no login for ghe.example.com" .. fix, said("missing"))
+    eq("lookout: fetching from the git remote failed: ghe.example.com refused git's login" .. fix, said("refused"))
   end)
 
   it("names the missing PR", function()

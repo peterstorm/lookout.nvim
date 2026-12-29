@@ -33,7 +33,7 @@ The forces were these. The set must be closed, so that notification text, the on
 
 - **Types** (`lua/lookout/types/errors.lua`, CT-10): one class per kind, each carrying only its own fields:
   - `not_git_repo{cwd}`, `no_github_remote{remotes}`, `gh_missing`
-  - `gh_unauthenticated{host}`, `rate_limited{reset_at}`, `fetch_failed{from, op, detail}`
+  - `gh_unauthenticated{host}`, `rate_limited{reset_at}`, `fetch_failed{from, op, detail, git_login?}`
   - `pr_not_found{number}`, `object_missing{sha, pr?}`, `submit_rejected{per_thread, reason?}`
   - `submit_unknown{pr, retry_after?}`, `worktree_failed{detail}`, `reply_refused{action, reason}`
   - `local_failed{op, detail}`
@@ -41,6 +41,7 @@ The forces were these. The set must be closed, so that notification text, the on
   `QuietError` is the first three kinds. `LoudError` is the other ten. `ErrorKind = QuietKind | LoudKind` is the key of the once-per-kind notice, except that `local_failed` is keyed by its op's family too (below).
 - **The notice key** (`lua/lookout/core/notice.lua`): `notice.key(e)` is `e.kind` for every loud kind but `local_failed`, whose key is `local_failed:<family>`. `notice.family(op)` sorts an op into a closed set of five: `input` (`config`, `repo.override`, `path.<parser>`, `object_need`), `store` (`store.<op>`), `lock`, `guess` (a default branch lookout had to guess), and `other` for every other local operation. `notify.background` decides on that key.
 - **One line per kind** (`lua/lookout/core/result.lua`): the `LINE` table has exactly the 13 keys. `describe(e)` prefixes `lookout: ` and sanitizes and single-lines every interpolated field (ADR-0008). `split(e)` answers `{kind = "quiet" | "loud", error}`. Both raise on a kind outside the set: that is a defect, never a new kind.
+- **What a `fetch_failed` says** (amended 2026-12-29): the line says what lookout was doing ("sending the review to GitHub failed"), from a table over the ops in `core/result.lua`. The op itself is lookout's own name and stays in the log. `tests/shell/gh_spec.lua` fails for a call of the gh port without words. When git could not log in to an `https://` remote, `core/git_parse.lua` reads that from git's message into `git_login{host, state}`; the line and the health check then name `gh auth setup-git --hostname <host>` in place of git's words. It is a field and not a fourteenth kind, because the failure is still a fetch that failed: the overlay, the notice key and the refetch rule treat it as one.
 - **Consumers take the narrow type.**
   - `notify.background` (`lua/lookout/shell/notify.lua`) accepts only a `LoudError` and raises on a quiet one.
   - LC-2's `IndexState` and `IndexEvent` (`lua/lookout/core/index_machine.lua`, ADR-0018) put `off`/`switch_off` on `QuietError` and `fail`/`stale`/`failing` on `LoudError`. The reducer asks `result.split` which half an event's error belongs to.

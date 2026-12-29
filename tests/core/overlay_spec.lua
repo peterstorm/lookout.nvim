@@ -439,7 +439,7 @@ describe("overlay marked_lines: the lines a mapping marks", function()
 end)
 
 describe("overlay status (FR-012)", function()
-  local ERR = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "timeout" }
+  local ERR = { kind = "fetch_failed", from = "github", op = "LookoutOpenPrs", detail = "timeout" }
   local INDEX = { prs = {}, total_open = 0, shown = 0 }
 
   it("counts the touching PRs while the index is fresh", function()
@@ -485,7 +485,7 @@ describe("overlay status (FR-012)", function()
 end)
 
 describe("overlay nothing_found: a look that found no PR", function()
-  local FETCH = { kind = "fetch_failed", from = "github", op = "open_prs", detail = "timeout" }
+  local FETCH = { kind = "fetch_failed", from = "github", op = "LookoutOpenPrs", detail = "timeout" }
   local MISSING = { kind = "local_failed", op = "diff", detail = "git exited 128" }
   local AT = 1000
 
@@ -510,7 +510,7 @@ describe("overlay nothing_found: a look that found no PR", function()
   end)
 
   it("says it is not known, and why, when the open PRs or a PR's changes could not be read", function()
-    eq("lookout: whether an open PR changes line 45 is not known: fetching open_prs from GitHub failed: timeout", said({ kind = "no_index", error = FETCH }))
+    eq("lookout: whether an open PR changes line 45 is not known: reading the open PRs from GitHub failed: timeout", said({ kind = "no_index", error = FETCH }))
     eq(
       "lookout: whether an open PR changes line 45 is not known: the changes of #142 in this file could not be read: local operation diff failed: git exited 128",
       said(read(fresh(), { { pr = 142, error = MISSING } }))
@@ -527,12 +527,12 @@ describe("overlay nothing_found: a look that found no PR", function()
 
   it("names the age of a stale index and the PRs max_prs hides", function()
     eq(
-      "lookout: no open PR changes line 45, as of 9 min ago: fetching open_prs from GitHub failed: timeout",
+      "lookout: no open PR changes line 45, as of 9 min ago: reading the open PRs from GitHub failed: timeout",
       said(read(stale()), AT + 9 * 60 + 59)
     )
     eq("lookout: no open PR changes line 45 (showing 200 of 240 open PRs)", said(read(fresh(200, 240))))
     eq(
-      "lookout: no open PR changes line 45 (showing 200 of 240 open PRs), as of 0 min ago: fetching open_prs from GitHub failed: timeout",
+      "lookout: no open PR changes line 45 (showing 200 of 240 open PRs), as of 0 min ago: reading the open PRs from GitHub failed: timeout",
       said(read(stale(200, 240)))
     )
   end)

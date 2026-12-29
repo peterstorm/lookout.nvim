@@ -950,7 +950,7 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
     end)
     eq(result.describe(noticed), msgs[1])
     eq(3, #msgs, vim.inspect(msgs))
-    each_action_shows(msgs, 2, 3, { "lookout: fetching ", " from GitHub failed", "HTTP 502" })
+    each_action_shows(msgs, 2, 3, { "lookout: reading the commit's PRs from GitHub failed", "HTTP 502" })
     eq(2, gh.count(github.OPS.commit_prs), "each press asked GitHub: a failed lookup is never cached")
   end)
 
@@ -968,7 +968,7 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
     end)
     eq(result.describe(noticed), msgs[1])
     eq(3, #msgs, vim.inspect(msgs))
-    each_action_shows(msgs, 2, 3, { "lookout: fetching ", " from GitHub failed", "HTTP 502" })
+    each_action_shows(msgs, 2, 3, { "lookout: reading the commit's PRs from GitHub failed", "HTTP 502" })
     eq(1, #vim.api.nvim_list_tabpages(), "no catch-up tab opened")
   end)
 

@@ -17,6 +17,8 @@
 --   * a `git fetch` past timeouts.fetch_ms → fetch_failed{from = "remote", op = "fetch"}, any other
 --     command past timeouts.git_ms → local_failed{op}; either detail names the timeout. A timeout is
 --     never a missing object (FR-074);
+--   * a `git fetch` that fails → fetch_failed{from = "remote", op = "fetch"}, with git_login when git had
+--     no login for the remote's host or was refused with it (git_parse.git_login);
 --   * an object read (merge_base, diff, diff_files, show, rev_list_count, is_ancestor, log, blame_line,
 --     check_attr, worktree_add) git refuses → object_missing{sha} when the repository lacks a commit
 --     the call named, decided by asking git for each one (`rev-parse --verify`: its messages are
@@ -258,17 +260,18 @@ function M.new(cwd, timeouts, on_dropped, log)
     return decode(r.value) or missing_or(op, shas, local_failed(op, exit_detail(r.value)))
   end
 
-  ---Runs a command whose only answer is its exit; a failing exit is `failure(detail)`.
+  ---Runs a command whose only answer is its exit; a failing exit is `failure(detail, stderr)`.
   ---@param op string
   ---@param built lookout.Result<lookout.GitCmd>
-  ---@param failure fun(detail: string): lookout.Err
+  ---@param failure fun(detail: string, stderr: string): lookout.Err
   ---@return lookout.Result<nil>
   local function effect(op, built, failure)
     local r = run(op, built)
     if not r.ok then
       return r
     end
-    return r.value.code == 0 and result.ok(nil) or failure(exit_detail(r.value))
+    local out = r.value ---@type lookout.ProcessOutput
+    return out.code == 0 and result.ok(nil) or failure(exit_detail(out), out.stderr)
   end
 
   ---The checkout's toplevel and common directory, real paths; nil when git finds no work tree holding
@@ -379,8 +382,8 @@ function M.new(cwd, timeouts, on_dropped, log)
 
   function port.fetch(remote, specs, cb)
     flow("fetch", function()
-      return effect("fetch", gitcmd.fetch(remote, specs), function(detail)
-        return git_parse.fetch_failed("fetch", detail)
+      return effect("fetch", gitcmd.fetch(remote, specs), function(detail, stderr)
+        return git_parse.fetch_failed("fetch", detail, git_parse.git_login(stderr))
       end)
     end, cb)
   end

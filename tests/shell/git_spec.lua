@@ -24,6 +24,7 @@
 -- repository whose format it does not know. A defect, which no git can cause, is raised in place of a
 -- function the flow calls (support.patch).
 
+local patch = require("support.patch")
 local world = require("support.world")
 local repo = require("support.repo")
 
@@ -186,6 +187,33 @@ local with_env, with_git_answering, with_git_running = fake_git.with_env, fake_g
 
 local REVIEWED = "refs/lookout/reviewed/1"
 
+---Runs `body` with the port of a server on this machine that answers every HTTP request 401, as GitHub does
+---without a login.
+---@param body fun(port: integer)
+local function with_login_server(body)
+  local server = assert(vim.uv.new_tcp())
+  local clients = {}
+  assert(server:bind("127.0.0.1", 0))
+  assert(server:listen(8, function()
+    local client = assert(vim.uv.new_tcp())
+    clients[#clients + 1] = client
+    server:accept(client)
+    local got = ""
+    client:read_start(function(_, data)
+      got = got .. (data or "")
+      if data and got:find("\r\n\r\n", 1, true) then
+        got = ""
+        client:write('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="GitHub"\r\nContent-Length: 0\r\n\r\n')
+      end
+    end)
+  end))
+  local done, raised = xpcall(body, debug.traceback, assert(server:getsockname()).port)
+  for _, handle in ipairs(vim.list_extend({ server }, clients)) do
+    handle:close()
+  end
+  assert(done, raised)
+end
+
 ---update_ref of REVIEWED through `git`: `update(new, old)` answers the raw lookout.Result, for the caller
 ---to read with ok or failed.
 ---@param git lookout.GitPort
@@ -339,6 +367,45 @@ describe("shell/git fetch and refs", function()
     eq("fetch", e.op)
     truthy(e.detail ~= "", "the detail says why")
     eq(nil, ref_of(w.r, "refs/lookout/pr/9"))
+  end)
+
+  it("says when git had no login for the remote's host, or was refused with it", function()
+    local w = new_world()
+    ---The failed fetch from a remote at `url`, git's output being `stderr` when given, else the real git's.
+    local function failed_fetch(url, stderr)
+      w.r:git({ "remote", "set-url", "origin", url })
+      local function fetch()
+        return failed_of(function(cb)
+          port(w.r.dir).fetch("origin", { { oid = w.pr, ref = "refs/lookout/pr/1" } }, cb)
+        end, "fetch_failed", "fetch from " .. url)
+      end
+      if not stderr then
+        return fetch()
+      end
+      local process = require("lookout.shell.process")
+      local e
+      patch.with_patched(patch.field(process, "run", function(_, cb)
+        vim.schedule(function()
+          cb({ ok = true, value = { code = 128, stdout = "", stderr = stderr, timed_out = false } })
+        end)
+      end), function()
+        e = fetch()
+      end)
+      return e
+    end
+    with_login_server(function(tcp_port)
+      local here = ("127.0.0.1:%d"):format(tcp_port)
+      for user, state in pairs({ [""] = "missing", ["bob@"] = "missing", ["bob:wrong@"] = "refused" }) do
+        -- the real git's words, which name this machine's http URL
+        local real = failed_fetch(("http://%s%s/lookout/demo.git"):format(user, here))
+        eq(nil, real.git_login, "not an https remote")
+        -- the same words about GitHub
+        local said = real.detail:gsub("http://", "https://"):gsub(vim.pesc(here), "github.com")
+        local e = failed_fetch("https://github.com/lookout/demo.git", said)
+        eq({ host = "github.com", state = state }, e.git_login, said)
+        truthy(e.detail:find("github.com", 1, true), "git's own words are kept: " .. e.detail)
+      end
+    end)
   end)
 
   it("NFR-022: a fetch past fetch_ms answers fetch_failed from the remote naming the timeout", function()
@@ -1071,7 +1138,6 @@ end)
 
 -- defects ------------------------------------------------------------------------------------------------
 
-local patch = require("support.patch")
 
 local broken = require("shell.support.broken_process")
 

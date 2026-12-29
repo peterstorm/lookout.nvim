@@ -61,12 +61,18 @@
 ---@field kind "rate_limited"
 ---@field reset_at integer  epoch seconds at which the limit resets; the line names this time
 
+---Why git could not log in to the host of an `https://` remote.
+---@class lookout.GitLogin
+---@field host string                  the host it asked, a clean name
+---@field state "missing" | "refused"  git had no login to give; the host refused the one it gave
+
 ---A network read of GitHub or of the git remote failed, its timeout included (NFR-022).
 ---@class lookout.err.FetchFailed
 ---@field kind "fetch_failed"
 ---@field from "github" | "remote"
----@field op string      what was being read (an operation name such as "open_prs" or "fetch_pr")
+---@field op string      what was being done: a GraphQL operationName, "auth_status", "fetch"… Named in the log; the line says it in words (core/result.lua)
 ---@field detail string  why: the timeout, an exit status, a cleaned excerpt of stderr
+---@field git_login lookout.GitLogin?  set when git could not log in to the remote's host: the line then says how to fix it, in place of `detail`
 
 ---GitHub has no pull request with this number in the session's repository.
 ---@class lookout.err.PrNotFound
