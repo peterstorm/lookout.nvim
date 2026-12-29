@@ -386,6 +386,24 @@ describe("read_objects", function()
     eq({}, backgrounds)
   end)
 
+  it("an object that could not be refetched for want of a git login says so, and how to fix it", function()
+    local git = fake_git()
+    local objects = store(git)
+    objects:fetch_pr(7, { head = sha(1) }, function() end)
+    git.land(ok(nil))
+    local got, cb = answers()
+    objects:reads(need().pr(7)).show(sha(1), "a.lua", cb)
+    git.land(err({
+      kind = "fetch_failed",
+      from = "remote",
+      op = "fetch",
+      detail = "git exited 128: fatal: could not read Username",
+      git_login = { host = "github.com", state = "missing" },
+    }))
+    local cause = "git has no login for github.com; run gh auth setup-git --hostname github.com"
+    eq({ err({ kind = "object_missing", sha = sha(1), pr = 7, cause = cause }) }, got)
+  end)
+
   it("a failed refetch logs its fetch error, the cause, before the object_missing line", function()
     local git = fake_git()
     local objects, backgrounds, logged = store(git)

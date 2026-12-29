@@ -1029,6 +1029,55 @@ local CALLS = {
   { method = "set_resolved", op = "LookoutUnresolveReviewThread", call = function(p, cb) p.set_resolved("PRRT_open", false, cb) end },
 }
 
+describe("shell/gh failures in words", function()
+  ---The line a user is shown for what `start` answers with `op` failing.
+  local function line_of(op, start)
+    local e = error_of(answer(start))
+    eq({ "fetch_failed", op }, { e.kind, e.op })
+    return require("lookout.core.result").describe(e)
+  end
+  ---`line` says what lookout was doing: not by its own name for it, and not by the sentence for an op without words.
+  local function in_words(op, line)
+    truthy(not line:find(op, 1, true), line)
+    truthy(not vim.startswith(line, "lookout: reading from GitHub failed"), op .. " has no words in core/result: " .. line)
+  end
+
+  it("every call of the port says what it was doing when GitHub cannot be reached", function()
+    local lost = fixture("gh/errors.json").network
+    local responses = { ["auth status"] = lost, ["repo view"] = lost, LookoutOpenPrs = lost }
+    for _, case in ipairs(CALLS) do
+      responses[case.op] = lost
+    end
+    gh.scenario({ responses = responses })
+    local seen = {}
+    for _, case in ipairs(CALLS) do
+      local line = line_of(case.op, function(cb)
+        case.call(port(), cb)
+      end)
+      in_words(case.op, line)
+      truthy(not seen[line], case.op .. " says what another call says: " .. line)
+      seen[line] = true
+    end
+    responses["auth status"] = nil -- open_prs answers its failure first
+    gh.scenario({ responses = responses })
+    in_words("LookoutOpenPrs", line_of("LookoutOpenPrs", function(cb)
+      port().open_prs(5, cb)
+    end))
+  end)
+
+  it("a submission and the read of a rate limit do too", function()
+    local errors = fixture("gh/errors.json")
+    submit_world(fixture(SUBMIT_FIXTURE).lost)
+    local p = port()
+    local plan = plan_from_detail(p)
+    in_words(SUBMIT_OP, line_of(SUBMIT_OP, function(cb)
+      p.submit_review(plan, cb)
+    end))
+    gh.scenario({ responses = { LookoutViewer = errors.rate_limited_graphql, rate_limit = errors.server_error } })
+    in_words("rate_limit", line_of("rate_limit", port().viewer))
+  end)
+end)
+
 describe("shell/gh defects", function()
   for _, case in ipairs(CALLS) do
     it(("FR-032: a defect in %s is answered local_failed{op = %s} once, then surfaced"):format(case.method, case.op), function()

@@ -50,9 +50,10 @@ end
 
 ---@param op string
 ---@param detail string
+---@param git_login lookout.GitLogin?  when git could not log in
 ---@return lookout.Err
-function M.fetch_failed(op, detail)
-  return result.err({ kind = "fetch_failed", from = "remote", op = op, detail = detail })
+function M.fetch_failed(op, detail, git_login)
+  return result.err({ kind = "fetch_failed", from = "remote", op = op, detail = detail, git_login = git_login })
 end
 
 ---@param sha lookout.Sha
@@ -119,6 +120,31 @@ function M.exit_detail(out)
   local said = clipped(text.single_line(text.sanitize(out.stderr)), DETAIL_CHARS)
   local status = ("git exited %d"):format(out.code)
   return said == "" and status or (status .. ": " .. said)
+end
+
+---What git says when it could not log in to an `https://` remote, each naming its URL. shell/process asks for
+---git's messages untranslated.
+---@type { said: string, state: "missing" | "refused" }[]
+local LOGIN_SAID = {
+  { said = "could not read Username for 'https://([^'/]+)", state = "missing" },
+  { said = "could not read Password for 'https://([^'/]+)", state = "missing" },
+  { said = "Authentication failed for 'https://([^'/]+)", state = "refused" },
+}
+
+---The login git lacked for a fetch that failed, from its stderr; nil when that is not why, or when the URL
+---names no plain host.
+---@param stderr string
+---@return lookout.GitLogin?
+function M.git_login(stderr)
+  for _, s in ipairs(LOGIN_SAID) do
+    local authority = stderr:match(s.said)
+    -- user and password before the last "@"; a port after the host
+    local host = authority and authority:gsub("^.*@", ""):gsub(":%d*$", ""):match("^%w[%w.-]*$")
+    if host then
+      return { host = host:lower(), state = s.state }
+    end
+  end
+  return nil
 end
 
 ---A decoder of a run that exited 0, through `parse` of its stdout; nil for any other exit.

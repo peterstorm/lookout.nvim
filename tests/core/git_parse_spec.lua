@@ -721,6 +721,35 @@ describe("git_parse.exit_detail", function()
   end)
 end)
 
+describe("git_parse.git_login", function()
+  -- shell/git_spec.lua holds these sentences to what the real git prints
+  local function login(sentence, url)
+    return gp().git_login("remote: Invalid username or token.\nfatal: " .. sentence:format(url) .. "\n")
+  end
+  local USERNAME = "could not read Username for '%s': terminal prompts disabled"
+  local PASSWORD = "could not read Password for '%s': terminal prompts disabled"
+  local REFUSED = "Authentication failed for '%s'"
+
+  it("names the host git had no login for, or was refused by", function()
+    eq({ host = "github.com", state = "missing" }, login(USERNAME, "https://github.com"))
+    eq({ host = "github.com", state = "missing" }, login(PASSWORD, "https://bob@github.com"))
+    eq({ host = "github.com", state = "refused" }, login(REFUSED, "https://github.com/lookout/demo.git/"))
+  end)
+
+  it("takes the host alone: no user, password or port, in lower case", function()
+    eq({ host = "ghe.example.com", state = "refused" }, login(REFUSED, "https://bob:p@ss@GHE.example.com:8443/o/r.git/"))
+  end)
+
+  it("is nil for any other failure, another scheme, and a URL naming no plain host", function()
+    eq(nil, gp().git_login(""))
+    eq(nil, gp().git_login("fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com\n"))
+    eq(nil, gp().git_login("git@github.com: Permission denied (publickey).\n"))
+    eq(nil, login(USERNAME, "http://github.com"))
+    eq(nil, login(REFUSED, "https://--upload-pack=x/o/r.git/"))
+    eq(nil, login(REFUSED, "https://a b;c/o/r.git/"))
+  end)
+end)
+
 describe("git_parse.on_success", function()
   it("parses the stdout of a run that exited 0, and answers nothing for any other exit", function()
     local decode = gp().on_success(gp().parse_lines)
@@ -735,6 +764,8 @@ describe("git_parse errors", function()
     eq({ ok = false, error = { kind = "local_failed", op = "show", detail = "why" } }, gp().local_failed("show", "why"))
     eq({ ok = false, error = { kind = "local_failed", op = "log", detail = "unexpected git output: what" } }, gp().unexpected("log", "what"))
     eq({ ok = false, error = { kind = "fetch_failed", from = "remote", op = "fetch", detail = "why" } }, gp().fetch_failed("fetch", "why"))
+    local login = { host = "github.com", state = "missing" }
+    eq({ ok = false, error = { kind = "fetch_failed", from = "remote", op = "fetch", detail = "why", git_login = login } }, gp().fetch_failed("fetch", "why", login))
     eq({ ok = false, error = { kind = "object_missing", sha = SHA } }, gp().object_missing(SHA))
   end)
 

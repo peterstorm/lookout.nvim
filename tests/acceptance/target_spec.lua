@@ -170,8 +170,7 @@ local function is_line_of(msg, e)
   return msg:match("^" .. pat .. "$") ~= nil
 end
 
----True when `msg` is the line of fetch_failed{ from = "github", op = op } with any detail (any op when
----`op` is nil).
+---True when `msg` is the line of fetch_failed{ from = "github", op = op } with any detail.
 local function is_github_fetch_failed(msg, op)
   return is_line_of(msg, { kind = "fetch_failed", from = "github", op = op })
 end
@@ -863,7 +862,7 @@ describe("PR state", function()
     local before = screen.layout()
     review("#142")
     local msg = one_message()
-    truthy(is_github_fetch_failed(msg), "a fetch_failed line from GitHub: " .. msg)
+    truthy(is_github_fetch_failed(msg, OPS.detail), "a fetch_failed line from GitHub: " .. msg)
     truthy(contains(msg, "502"), "the line carries GitHub's answer: " .. msg)
     eq(before, screen.layout(), "no tab, no window")
   end)
@@ -1025,7 +1024,7 @@ describe(":Review pick", function()
     local lines = vim.list_slice(world.notifications(), earlier + 1)
     eq(1, #lines, "one line for the pick: " .. vim.inspect(lines))
     local msg = tostring(lines[1].msg)
-    truthy(is_github_fetch_failed(msg), "a fetch_failed line from GitHub, not the no-open-PRs line: " .. msg)
+    truthy(is_github_fetch_failed(msg, OPS.index), "a fetch_failed line from GitHub, not the no-open-PRs line: " .. msg)
     truthy(contains(msg, "502"), "the line carries GitHub's answer: " .. msg)
     eq(0, #world.selects(), "vim.ui.select not called")
     eq(nil, preview_float(), "no preview float")

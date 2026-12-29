@@ -86,6 +86,8 @@ M.KINDS = {
   { kind = "rate_limited", reset_at = 0 },
   { kind = "fetch_failed", from = "github", op = ANY, detail = ANY },
   { kind = "fetch_failed", from = "remote", op = ANY, detail = ANY },
+  { kind = "fetch_failed", from = "remote", op = ANY, detail = ANY, git_login = { host = ANY, state = "missing" } },
+  { kind = "fetch_failed", from = "remote", op = ANY, detail = ANY, git_login = { host = ANY, state = "refused" } },
   { kind = "pr_not_found", number = 1 },
   { kind = "object_missing", sha = ANY, cause = ANY },
   { kind = "object_missing", sha = ANY, pr = 1, cause = ANY },
@@ -101,6 +103,15 @@ M.KINDS = {
   { kind = "reply_refused", action = "unresolve", reason = ANY },
   { kind = "local_failed", op = ANY, detail = ANY },
 }
+
+-- What a fetch_failed says lookout was doing with GitHub goes by its op.
+for _, op in ipairs({
+  "LookoutViewer", "LookoutOpenPrs", "LookoutPrDetail", "LookoutReviewThreads", "LookoutMyReviews", "LookoutCommitPrs",
+  "LookoutAddPullRequestReview", "LookoutAddPullRequestReviewThreadReply", "LookoutResolveReviewThread", "LookoutUnresolveReviewThread",
+  "auth_status", "fork_parent", "rate_limit",
+}) do
+  M.KINDS[#M.KINDS + 1] = { kind = "fetch_failed", from = "github", op = op, detail = ANY }
+end
 
 ---The kind of the closed set whose line `line` is, or nil.
 ---@param line string

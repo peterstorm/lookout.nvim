@@ -51,6 +51,9 @@ Requirements:
   `.gitattributes`; older versions recognize generated files by lockfile
   name only.
 - The GitHub CLI `gh`, logged in to the repository's host (`gh auth login`).
+- git able to fetch from the GitHub remote without asking: an ssh key for an
+  ssh remote; for an `https://` one a stored login, such as `gh`'s own
+  (`gh auth setup-git`).
 
 Optional: telescope.nvim, vim-fugitive, relay.nvim (|lookout-integrations|).
 
@@ -921,8 +924,12 @@ Every failure is one line naming what failed. The kinds:
         the overlay switches off quietly for that repository
   gh_unauthenticated   run `gh auth login --hostname <host>`
   rate_limited         GitHub's rate limit is spent; says when it resets
-  fetch_failed         reading GitHub or the git remote failed, timeouts
-                       included. For a reply or a resolve whose outcome is
+  fetch_failed         reading GitHub or the git remote, or sending to
+                       GitHub, failed, timeouts included; the line says
+                       what lookout was doing. When git has no login for the
+                       remote's host, or was refused with it: run `gh auth
+                       setup-git --hostname <host>`, then |:Review-refresh|.
+                       For a reply or a resolve whose outcome is
                        unknown, the line says GitHub may have done it:
                        check the thread before sending it again
   pr_not_found         no such PR in this repository

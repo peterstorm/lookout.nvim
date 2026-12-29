@@ -188,6 +188,12 @@ local ADVICE = {
   rate_limited = function()
     return { "wait for the reset: lookout reads the index again on its own" }
   end,
+  fetch_failed = function(e)
+    if not e.git_login then
+      return { SEE_LOG }
+    end
+    return { ("run `%s`: git then uses gh's login"):format(result.git_login_command(e.git_login.host)), "then run `:Review refresh`" }
+  end,
 }
 
 ---@param e lookout.Error

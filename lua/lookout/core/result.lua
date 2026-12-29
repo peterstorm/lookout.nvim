@@ -47,10 +47,49 @@ local function with_detail(head, detail)
   return d == "" and head or (head .. ": " .. d)
 end
 
+local LOGIN = { missing = "git has no login for %s", refused = "%s refused git's login" }
+
+---The command that makes gh's login git's own for `host`.
+---@param host string
+---@return string
+function M.git_login_command(host)
+  return "gh auth setup-git --hostname " .. host
+end
+
+---Why a fetch failed: git's login and how to give it one when that is the cause, else the detail.
+---@param e lookout.err.FetchFailed
+---@return string
+function M.fetch_cause(e)
+  local login = e.git_login
+  if not login then
+    return e.detail
+  end
+  return ("%s; run %s"):format(LOGIN[login.state]:format(login.host), M.git_login_command(login.host))
+end
+
 local REFUSED = {
   reply = "GitHub refused the reply",
   resolve = "GitHub refused to resolve the thread",
   unresolve = "GitHub refused to unresolve the thread",
+}
+
+---What lookout was doing with GitHub when a fetch_failed's op failed, in words: an op is lookout's own name,
+---for the log. tests/shell/gh_spec.lua holds every call of the port to one of these.
+---@type table<string, string>
+local DOING = {
+  LookoutViewer = "reading your GitHub login",
+  LookoutOpenPrs = "reading the open PRs from GitHub",
+  LookoutPrDetail = "reading the PR from GitHub",
+  LookoutReviewThreads = "reading the PR's review threads from GitHub",
+  LookoutMyReviews = "reading your reviews of the PR from GitHub",
+  LookoutCommitPrs = "reading the commit's PRs from GitHub",
+  LookoutAddPullRequestReview = "sending the review to GitHub",
+  LookoutAddPullRequestReviewThreadReply = "sending the reply to GitHub",
+  LookoutResolveReviewThread = "resolving the thread on GitHub",
+  LookoutUnresolveReviewThread = "unresolving the thread on GitHub",
+  auth_status = "reading gh's login",
+  fork_parent = "asking GitHub whether this repository is a fork",
+  rate_limit = "reading GitHub's rate limit",
 }
 
 ---The closed set: one line per kind, without the `lookout: ` prefix. Its keys are the 13 kinds.
@@ -76,8 +115,9 @@ local LINE = {
     return "GitHub's rate limit is spent; it resets at " .. time.format_utc(e.reset_at)
   end,
   fetch_failed = function(e)
-    local source = e.from == "github" and "GitHub" or "the git remote"
-    return with_detail(("fetching %s from %s failed"):format(clean(e.op), source), e.detail)
+    ---@cast e lookout.err.FetchFailed
+    local doing = e.from == "remote" and "fetching from the git remote" or DOING[e.op] or "reading from GitHub"
+    return with_detail(doing .. " failed", M.fetch_cause(e))
   end,
   pr_not_found = function(e)
     return ("PR #%d was not found in this repository"):format(e.number)

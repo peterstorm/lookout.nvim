@@ -204,11 +204,12 @@ local function lost_ref_lock(e)
   return e.detail:find("cannot lock ref", 1, true) ~= nil or e.detail:find("%.lock['\"]?:%s*File exists") ~= nil
 end
 
----Why a refetch failed, for the object_missing it ends in: git's own words, which already are about a fetch.
+---Why a refetch failed, for the object_missing it ends in: a failed fetch's cause alone, as the line already is
+---about a fetch.
 ---@param e lookout.Error
 ---@return string
 local function why_unfetched(e)
-  return e.kind == "fetch_failed" and e.detail or result.reason(e)
+  return e.kind == "fetch_failed" and result.fetch_cause(e) or result.reason(e)
 end
 
 ---Whether PR n's pr and base refs and recorded OIDs stay: it is in the index or held.
