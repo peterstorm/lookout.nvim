@@ -247,12 +247,13 @@ local function unlock(turn)
 end
 
 ---Runs `work` as a flow once the earlier turns on `path` are over, and answers `cb` with its Result. A defect
----in it answers local_failed{op} and surfaces. The lock is free by the time `cb` hears either.
+---in it goes to `log`, answers local_failed{op} and surfaces. The lock is free by the time `cb` hears either.
+---@param log fun(line: string)
 ---@param op string
 ---@param path string
 ---@param work fun(turn: lookout.store.Turn): lookout.Result
 ---@param cb lookout.Callback<any>
-local function take_turn(op, path, work, cb)
+local function take_turn(log, op, path, work, cb)
   lanes[path] = lanes[path] or async.lane()
   unfinished = unfinished + 1
   lanes[path](function(done)
@@ -264,7 +265,7 @@ local function take_turn(op, path, work, cb)
       async.surfacing(cb, r) -- a raise there must not keep the lane
       unfinished = unfinished - 1
       done()
-    end)
+    end, { log = log })
   end)
 end
 
@@ -511,7 +512,7 @@ function M.new(opts)
   ---@param cb lookout.Callback<any>
   local function locked_edit(op, key, edit, cb)
     local _, path = review_path(key)
-    take_turn(op, path, function(turn)
+    take_turn(opts.log, op, path, function(turn)
       local locked = lock(turn)
       if not locked.ok then
         return locked
@@ -546,7 +547,7 @@ function M.new(opts)
 
   function port.load(key, cb)
     local ks, path = review_path(key)
-    take_turn("store.load", path, function(turn)
+    take_turn(opts.log, "store.load", path, function(turn)
       local read = read_doc(key, path)
       if not read.ok then
         return read
@@ -570,7 +571,7 @@ function M.new(opts)
 
   function port.save(key, base, mine, cb)
     local ks, path = review_path(key)
-    take_turn("store.save", path, function(turn)
+    take_turn(opts.log, "store.save", path, function(turn)
       local locked = lock(turn)
       if not locked.ok then
         return locked
@@ -644,7 +645,7 @@ function M.new(opts)
   end
 
   function port.commit_prs_put(sha, prs, cb)
-    take_turn("commit_prs.put", cache_path, function(turn)
+    take_turn(opts.log, "commit_prs.put", cache_path, function(turn)
       local locked = lock(turn)
       if not locked.ok then
         return locked

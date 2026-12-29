@@ -294,37 +294,37 @@ local function is_result(r)
 end
 
 ---@class lookout.async.EffectOpts<T>
----@field log (fun(line: string))?                        is given each defect with its traceback
+---@field log fun(line: string)                           is given each defect with its traceback
 ---@field defect (fun(e: lookout.err.LocalFailed): lookout.Result<T>)?  what a defect answers, when not local_failed{op} as it is
 
 ---Starts a flow that runs to its end whatever happens to the tab or buffer that started it, and answers `cb` once
 ---with the Result `fn` returns. A raise in `fn`, or a return that is no Result, is a defect: it is logged, answered as
----local_failed{op} and surfaced. A raise in `cb` is logged and surfaced too, and answers nothing more.
+---local_failed{op} and surfaced. A raise in `cb` is logged and surfaced too, and answers nothing more. The log is
+---required, so that no flow can leave it out: one with none to write to says so by giving a function that drops the line.
 ---@generic T
 ---@param op string
 ---@param fn fun(): lookout.Result<T>
 ---@param cb fun(r: lookout.Result<T>)
----@param opts lookout.async.EffectOpts<T>?
+---@param opts lookout.async.EffectOpts<T>
 function M.effect(op, fn, cb, opts)
   local log, defect = (opts or {}).log, (opts or {}).defect
   expect("effect", op, "string", "op")
   expect("effect", fn, "function", "flow")
   expect("effect", cb, "function", "callback")
-  expect_optional("effect", log, "log")
+  expect("effect", log, "function", "log")
   expect_optional("effect", defect, "defect")
   local answered = false
   start_flow(function()
     local r = fn()
     if not is_result(r) then
-      error(("async.effect: the flow of %s returned %s, not a Result"):format(op, vim.inspect(r)), 0)
+      -- Its type alone: the message goes to the log, which holds no body or source line.
+      error(("async.effect: the flow of %s returned a value of type %s, not a Result"):format(op, type(r)), 0)
     end
     answered = true
     cb(r)
   end, function(msg)
     -- Guarded: neither a log nor a caller that raises may hide `msg`, nor a log leave the caller unanswered.
-    if log then
-      guarded(M.surface, log, msg)
-    end
+    guarded(M.surface, log, msg)
     if not answered then
       answered = true
       guarded(M.surface, function()

@@ -157,8 +157,9 @@ function M.attach(deps)
   local function context_of(session)
     if not contexts[session] then
       local snapshot = snapshot_in(session)
+      local log = assert(logs[session], "wiring/overlay: every Session reached on_session first")
       contexts[session] = {
-        overlay = Overlay.new(session, HunkCache.new(session), {
+        overlay = Overlay.new(session, HunkCache.new(session, shared.line_log(log)), {
           view = VIEW,
           snapshot = snapshot,
           config = cfg,
@@ -166,7 +167,7 @@ function M.attach(deps)
           labels = function()
             return virt_text
           end,
-          log = assert(logs[session], "wiring/overlay: every Session reached on_session first"),
+          log = log,
           background = deps.background,
         }),
         snapshot = snapshot,

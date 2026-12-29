@@ -332,6 +332,7 @@
 ---@field git lookout.LocalGitPort
 ---@field session lookout.TargetsSessionPort   the default target's inputs
 ---@field catch_up lookout.CatchUpFn   History's, injected (AD-1, Phase 7)
+---@field log fun(line: string)        the Session's log: given each defect, with its traceback
 ---@field config lookout.Config
 
 ---A target, and what keeps its objects: `release` lets go of the pin its resolution took, if it took one.

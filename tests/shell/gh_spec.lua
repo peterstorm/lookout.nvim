@@ -1,6 +1,6 @@
 -- shell/gh: the GhPort adapter (AD-8, AD-13, NFR-022, FR-071), the anti-corruption layer between gh and
 -- lookout, judged over the stand-in gh (tests/support/bin/gh, first on PATH through support.world) and
--- the real event loop. A case of the port builds it with `gh.new({ cwd, repo, on_dropped }, timeouts)`;
+-- the real event loop. A case of the port builds it with `gh.new({ cwd, repo, on_dropped, log }, timeouts)`;
 -- one of version or auth_status_for, which need no repository, calls the module. A case points the
 -- stand-in at a scenario and reads the stand-in's call log: what argv and stdin gh was given, and which
 -- variables each GraphQL call carried.
@@ -38,6 +38,12 @@ local SETTLE_MS = 40 -- after the first answer: long enough for a second one to 
 local CURSOR_1 = "Y3Vyc29yOnYyOpK5MjAyNi0xMi0xMVQyMTowMzo0N1rOAAAAgw==" -- index_page_1's endCursor
 local HEAD = "23889e29b8536efb736f5f379d085dbb9c8cc6ae"
 
+local logged = {} ---@type string[]  what every port here logged since a defect case began
+
+local function log(line)
+  logged[#logged + 1] = line
+end
+
 ---What the latest port reported to on_dropped: { op, dropped } per report, in order.
 ---@type { op: string, dropped: lookout.GhDropped[] }[]
 local drops = {}
@@ -50,7 +56,7 @@ local function port(timeouts)
   local function on_dropped(op, dropped)
     drops[#drops + 1] = { op = op, dropped = dropped }
   end
-  return require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = on_dropped }, timeouts or TIMEOUTS)
+  return require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = on_dropped, log = log }, timeouts or TIMEOUTS)
 end
 
 ---Runs `fn` with gh off PATH and process and gh loaded afresh, restoring both however `fn` ends.
@@ -495,17 +501,19 @@ describe("shell/gh failures", function()
     local new = require("lookout.shell.gh").new
     local function on_dropped() end
     for _, bad in ipairs({
-      { { cwd = "/tmp", repo = REPO }, TIMEOUTS },
-      { { cwd = "/tmp", repo = REPO, on_dropped = "log" }, TIMEOUTS },
-      { { repo = REPO, on_dropped = on_dropped }, TIMEOUTS },
-      { { cwd = "/tmp", repo = { host = "github.com", owner = "lookout" } }, TIMEOUTS },
-      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped }, { gh_ms = 100 } },
-      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped }, { gh_ms = 0, submit_ms = 100 } },
-      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped }, { gh_ms = 100, submit_ms = 1.5 } },
+      { { cwd = "/tmp", repo = REPO, log = log }, TIMEOUTS },
+      { { cwd = "/tmp", repo = REPO, on_dropped = "log", log = log }, TIMEOUTS },
+      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped }, TIMEOUTS },
+      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped, log = setmetatable({}, { __call = log }) }, TIMEOUTS },
+      { { repo = REPO, on_dropped = on_dropped, log = log }, TIMEOUTS },
+      { { cwd = "/tmp", repo = { host = "github.com", owner = "lookout" }, on_dropped = on_dropped, log = log }, TIMEOUTS },
+      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped, log = log }, { gh_ms = 100 } },
+      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped, log = log }, { gh_ms = 0, submit_ms = 100 } },
+      { { cwd = "/tmp", repo = REPO, on_dropped = on_dropped, log = log }, { gh_ms = 100, submit_ms = 1.5 } },
     }) do
       truthy(not pcall(new, bad[1], bad[2]), vim.inspect(bad))
     end
-    truthy(pcall(new, { cwd = "/tmp", repo = REPO, on_dropped = on_dropped }, TIMEOUTS), "a well-formed binding raised")
+    truthy(pcall(new, { cwd = "/tmp", repo = REPO, on_dropped = on_dropped, log = log }, TIMEOUTS), "a well-formed binding raised")
   end)
 end)
 
@@ -977,12 +985,15 @@ local broken = require("shell.support.broken_process")
 local outcome = broken.outcome
 
 ---`start` answered `expected` once, and surfaced `surfaced` "boom" defects (default 1), each with its
----traceback.
+---traceback, as the port's log was given them. `unlogged`: a read of no port, which has no log.
 ---@param start fun(cb: fun(r: lookout.Result))
 ---@param expected lookout.Error
 ---@param surfaced integer?
-local function answers_and_surfaces(start, expected, surfaced)
+---@param unlogged boolean?
+local function answers_and_surfaces(start, expected, surfaced, unlogged)
+  logged = {}
   local seen = outcome(start, "the port")
+  eq(unlogged and {} or seen.surfaced, logged, "logged")
   eq({ { ok = false, error = expected } }, seen.answers)
   eq(surfaced or 1, #seen.surfaced, "surfaced " .. vim.inspect(seen.surfaced))
   for _, msg in ipairs(seen.surfaced) do
@@ -994,8 +1005,9 @@ end
 ---@param start fun(cb: fun(r: lookout.Result))
 ---@param op string
 ---@param surfaced integer?
-local function answers_defect(start, op, surfaced)
-  answers_and_surfaces(start, { kind = "local_failed", op = op, detail = "boom" }, surfaced)
+---@param unlogged boolean?
+local function answers_defect(start, op, surfaced, unlogged)
+  answers_and_surfaces(start, { kind = "local_failed", op = op, detail = "boom" }, surfaced, unlogged)
 end
 
 local with_broken_process = broken.with_broken_process
@@ -1141,7 +1153,7 @@ describe("shell/gh defects", function()
     with_broken_process(function()
       answers_defect(function(cb)
         require("lookout.shell.gh").version(world.tmpdir("no-repo"), TIMEOUTS, cb)
-      end, "version")
+      end, "version", 1, true)
     end)
   end)
 
@@ -1149,7 +1161,7 @@ describe("shell/gh defects", function()
     with_broken_process(function()
       answers_defect(function(cb)
         require("lookout.shell.gh").auth_status_for("github.com", world.tmpdir("no-repo"), TIMEOUTS, cb)
-      end, "auth_status")
+      end, "auth_status", 1, true)
     end)
   end)
 
@@ -1157,7 +1169,7 @@ describe("shell/gh defects", function()
     local page = fixture("gh/threads.json")
     page.data.repository.pullRequest.reviewThreads.nodes[3].path = 42
     gh.scenario({ responses = { LookoutReviewThreads = { stdout = page } } })
-    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = broken.boom }, TIMEOUTS)
+    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = broken.boom, log = log }, TIMEOUTS)
     answers_defect(function(cb)
       p.threads(142, cb)
     end, "LookoutReviewThreads")
@@ -1181,7 +1193,7 @@ describe("shell/gh defects", function()
     local page = fixture("gh/index_page_2.json")
     page.data.repository.pullRequests.nodes[1].number = "x"
     gh.scenario({ responses = { LookoutOpenPrs = { stdout = page, repeats = true } } })
-    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = broken.boom }, TIMEOUTS)
+    local p = require("lookout.shell.gh").new({ cwd = world.tmpdir("gh"), repo = REPO, on_dropped = broken.boom, log = log }, TIMEOUTS)
     answers_defect(function(cb)
       p.open_prs(5, cb)
     end, "LookoutOpenPrs")

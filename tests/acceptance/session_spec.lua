@@ -385,7 +385,7 @@ local function run_flow(L, fn, what, ms)
     return { ok = true, value = fn() }
   end, function(r)
     result, failure, done = r.value, r.error and r.error.detail, true
-  end)
+  end, { log = function() end })
   vim.wait(ms or world.WAIT_MS, function()
     return done
   end, 5)
@@ -427,7 +427,7 @@ local function timed_flow(L, wrong, done, fn)
       wrong[#wrong + 1] = r.error.detail
     end
     done()
-  end)
+  end, { log = function() end })
 end
 
 ---Starts every hunk_cache:hunks call of the 5 touching PRs on src/big.lua in the cache `cache_of()` gives;
@@ -666,7 +666,7 @@ describe("CT-15 object fetching", function()
     assert_missing(r, W.heads[1])
     world.git_log()
 
-    local cache = L.HunkCache.new(session)
+    local cache = L.HunkCache.new(session, function() end)
     local hunks = value_of(answer(function(cb)
       cache:hunks(summary_of(session, 1), FILE, cb)
     end, "hunk_cache:hunks"), "hunk_cache:hunks")
@@ -831,7 +831,7 @@ describe("CT-15 object fetching", function()
     eq({}, world.notifications())
 
     local hunks = value_of(answer(function(cb)
-      L.HunkCache.new(session):hunks(summary_of(session, 3), FILE, cb)
+      L.HunkCache.new(session, function() end):hunks(summary_of(session, 3), FILE, cb)
     end, "hunk_cache:hunks(3)"), "hunk_cache:hunks for PR 3")
     eq(W.base, hunks.merge_base)
     truthy(#hunks.diff.hunks > 0, "PR 3's hunks")
@@ -904,7 +904,7 @@ describe("CT-15 budget share (AD-16)", function()
       label = "hunk_cache:hunks x5, cache miss",
       budget_ms = 250,
       before = function()
-        cache = L.HunkCache.new(session) -- an empty cache: every call misses
+        cache = L.HunkCache.new(session, function() end) -- an empty cache: every call misses
       end,
       dispatch = hunks_dispatch(L, w, session, function()
         return cache
@@ -917,7 +917,7 @@ describe("CT-15 budget share (AD-16)", function()
     local w = bench_world()
     local session = open_session(L, w.repo, BENCH_SLUG)
     refresh(session, 3 * world.WAIT_MS)
-    local cache = L.HunkCache.new(session) -- the warm-ups fill it
+    local cache = L.HunkCache.new(session, function() end) -- the warm-ups fill it
     local wrong = {}
     assert_within({
       label = "hunk_cache:hunks x5, cache hit",

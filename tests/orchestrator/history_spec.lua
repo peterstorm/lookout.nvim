@@ -97,6 +97,7 @@ local function world()
     fail = {},
     choices = {},
     notified = {},
+    logged = {},
     needs = {},
   }
 
@@ -198,6 +199,9 @@ local function world()
     },
     notify = function(msg, level)
       w.notified[#w.notified + 1] = { msg = msg, level = level }
+    end,
+    log = function(line)
+      w.logged[#w.logged + 1] = line
     end,
     now = function()
       return 2000
@@ -1016,7 +1020,7 @@ describe("history defects", function()
     truthy(raised[1]:find("it broke", 1, true), raised[1])
   end)
 
-  it("AS-027: a defect in a catch-up answers its caller local_failed{op = 'catch_up'} once and surfaces", function()
+  it("AS-027: a defect in a catch-up answers its caller local_failed{op = 'catch_up'} once, is logged and surfaces", function()
     local w = catch_up_world()
     w.logs[DIRECT] = ok({ { sha = MERGE, parents = { FROM, PR_COMMIT }, subject = "Merge", author = "Bob", at = 200 } })
     w.ports.start_picker = { choose = broken }
@@ -1027,6 +1031,7 @@ describe("history defects", function()
     eq({ 1, 1 }, { #raised, #got })
     eq({ "local_failed", "catch_up" }, { got[1].error.kind, got[1].error.op })
     truthy(raised[1]:find("it broke", 1, true), raised[1])
+    eq(raised, w.logged)
   end)
 
   it("AS-027: a defect while a catch-up reads one of its commits still answers its caller, once", function()
@@ -1038,6 +1043,7 @@ describe("history defects", function()
     end)
     eq({ 1, 1 }, { #raised, #got })
     eq({ "local_failed", "catch_up" }, { got[1].error.kind, got[1].error.op })
+    eq(raised, w.logged)
   end)
 
   it("NFR-022: a catch-up and its reads of each commit are effect flows: none can end stale, so none takes a cleanup", function()
@@ -1170,7 +1176,7 @@ describe("history in a temp repository", function()
   end
 
   local function real_history(r, w)
-    local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 }, function() end)
+    local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 }, function() end, function() end)
     local objects = require("lookout.orchestrator.object_store").new(FACTS, {
       git = git,
       shared = require("lookout.shell.ports").repo_share(),

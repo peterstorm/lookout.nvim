@@ -193,7 +193,7 @@ local function world()
       return w.open_prs
     end,
   }
-  w.targets = require(MODULE).new(w.objects, { gh = w.gh, git = w.git, session = w.session, catch_up = catch_up, config = {} })
+  w.targets = require(MODULE).new(w.objects, { gh = w.gh, git = w.git, session = w.session, catch_up = catch_up, log = function() end, config = {} })
 
   ---Serves PR n from gh and its head and base from origin.
   function w.pr(n, state)

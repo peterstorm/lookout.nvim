@@ -23,7 +23,7 @@
 --   * `ports.session_ports(config).log.entries()` lists the ring log's entries, oldest first
 --     (core/log's LogEntry: op, argv_summary, ms, timeout_ms, outcome, error_kind?).
 --   * `objects:reads(need).show(rev, path, cb)` uses GitPort's signature, with the callback last.
---   * `HunkCache.new(session):hunks(pr, path, cb)` takes PR #7's lookout.PrSummary from the Session's
+--   * `HunkCache.new(session, log):hunks(pr, path, cb)` takes PR #7's lookout.PrSummary from the Session's
 --     index, as Overlay hands it (CT-15).
 -- Every call answers its callback once with a lookout.Result.
 
@@ -291,7 +291,7 @@ local function hunks(w)
   local pr = summary(w)
   return function(cb)
     local HunkCache = require("lookout.orchestrator.hunk_cache")
-    HunkCache.new(w.session):hunks(pr, FILE, cb)
+    HunkCache.new(w.session, function() end):hunks(pr, FILE, cb)
   end
 end
 

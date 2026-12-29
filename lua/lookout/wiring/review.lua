@@ -183,7 +183,7 @@ function M.attach(deps)
   local function build(session, ports)
     local checkouts = assert(checkouts_of[session], "wiring/review: a Session init's registry never handed on_session")
     local facts, objects = session:facts(), session:objects()
-    local git = ports_mod.local_git(ports.git)
+    local git, log = ports_mod.local_git(ports.git), shared.line_log(ports.log)
     local saved = store.new({
       common_dir = facts.common_dir,
       repo = facts.github.repo,
@@ -193,9 +193,10 @@ function M.attach(deps)
       on_lost = deps.on_lost,
       on_dropped = function(path, dropped)
         for _, d in ipairs(dropped) do
-          ports.log(store_parse.describe_dropped(path, d))
+          log(store_parse.describe_dropped(path, d))
         end
       end,
+      log = log,
     })
     local pane = file_pane.new({ repo_key = repo.repo_key(facts.github.repo), common_dir = facts.common_dir })
     local review ---@type lookout.ReviewOrchestrator
@@ -233,11 +234,12 @@ function M.attach(deps)
         catch_up = function(request, cb)
           deps.reviews.catch_up(session, request, cb)
         end,
+        log = log,
         config = cfg,
       }),
-      reviewed = Reviewed.new(objects, { git = git, repo = facts.github.repo, background = deps.background }),
+      reviewed = Reviewed.new(objects, { git = git, repo = facts.github.repo, background = deps.background, log = log }),
       states = function(key, token)
-        return review_state.new(key, { store = saved, rev_id = shared.random_id, now = deps.now }, token)
+        return review_state.new(key, { store = saved, rev_id = shared.random_id, now = deps.now, log = log }, token)
       end,
       placements = deps.placements,
       checkouts = checkouts,

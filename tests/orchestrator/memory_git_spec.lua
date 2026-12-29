@@ -29,7 +29,7 @@ end
 describe("orchestrator.support.memory_git", function()
   it("property: answers any run of calls as shell/git does, and leaves the same refs", function()
     local r, here, served, nowhere = objects()
-    local real = require("lookout.shell.git").new(r.dir, { fetch_ms = 5000, git_ms = 5000 }, function() end)
+    local real = require("lookout.shell.git").new(r.dir, { fetch_ms = 5000, git_ms = 5000 }, function() end, function() end)
     local reached = {} ---@type table<string, true>  each kind of answer the runs came to
     property(40, function(rand)
       local calls = {}
@@ -80,7 +80,7 @@ describe("orchestrator.support.memory_git", function()
 
   it("deletes a ref already gone, as the adapter does, whatever it was read at", function()
     local r, here = objects()
-    local real = require("lookout.shell.git").new(r.dir, { fetch_ms = 5000, git_ms = 5000 }, function() end)
+    local real = require("lookout.shell.git").new(r.dir, { fetch_ms = 5000, git_ms = 5000 }, function() end, function() end)
     for name, port in pairs({ real = real, fake = memory_git.new() }) do
       eq({ ok = true }, answer(function(cb)
         port.delete_ref(REFS[1], here[1], cb)

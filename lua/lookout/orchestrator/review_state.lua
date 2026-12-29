@@ -16,7 +16,7 @@
 -- checked against the file, which lacks them, so it would lose and read as if another session had changed the
 -- drafts. Failures the store answers (a held lock, a saved-revs file it cannot read or write, a readonly file)
 -- reach the caller's callback as they came; a defect raised while an operation runs (a subscriber's too) answers its caller local_failed
--- once, then surfaces, and the operations queued behind it still run.
+-- once, goes to `ports.log`, then surfaces, and the operations queued behind it still run.
 --
 -- A readonly document (FR-101) is written like any other: the store re-reads the file under its lock and
 -- refuses every write to one it cannot parse or that a later lookout wrote, naming the file and why, and
@@ -144,6 +144,7 @@ function M.new(key, ports, token)
         run_next()
       end
     end, {
+      log = ports.log,
       defect = function(e)
         return refused(head.op, "stopped on a defect: " .. e.detail)
       end,

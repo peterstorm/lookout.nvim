@@ -200,6 +200,7 @@ local function tab(store)
     now = function()
       return NOW
     end,
+    log = function() end,
   }, function()
     return t.current
   end)
@@ -1138,6 +1139,7 @@ describe("ReviewState over shell/store: two writers of one review", function()
       end,
       on_lost = function() end,
       on_dropped = function() end,
+      log = function() end,
     })
     local t = { current = true, seen = {}, rev_ids = 0 }
     t.state = require(MODULE).new(KEY, {
@@ -1149,6 +1151,7 @@ describe("ReviewState over shell/store: two writers of one review", function()
       now = function()
         return NOW
       end,
+      log = function() end,
     }, function()
       return t.current
     end)

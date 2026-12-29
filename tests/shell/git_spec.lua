@@ -1,6 +1,6 @@
 -- shell/git: the GitPort adapter (AD-8, AD-22, NFR-022, FR-074's classification half) over the real git,
 -- behind the logging shim (tests/support/bin/git), in temp repositories whose bare origin carries
--- refs/pull/<n>/head. A case of the port builds it with `git.new(dir, timeouts, on_dropped)`; one of version,
+-- refs/pull/<n>/head. A case of the port builds it with `git.new(dir, timeouts, on_dropped, log)`; one of version,
 -- which needs no repository, calls the module. Every call answers its callback once with a lookout.Result
 -- and runs only argv that core/gitcmd builds.
 --
@@ -81,12 +81,16 @@ local function new_world()
   }
 end
 
+local logged = {} ---@type string[]  what every port here logged since a defect case began
+
 ---@param dir string
 ---@param timeouts { fetch_ms: integer, git_ms: integer }?
 ---@param on_dropped lookout.GitOnDropped?  default: ignored (only the dropped-section case reads it)
 ---@return lookout.GitPort
 local function port(dir, timeouts, on_dropped)
-  return require("lookout.shell.git").new(dir, timeouts or TIMEOUTS, on_dropped or function() end)
+  return require("lookout.shell.git").new(dir, timeouts or TIMEOUTS, on_dropped or function() end, function(line)
+    logged[#logged + 1] = line
+  end)
 end
 
 ---Calls `start(cb)`, waits for its answer and checks it was the only one so far, given outside a fast
@@ -742,10 +746,15 @@ describe("shell/git refusals", function()
     eq(1, #reported, "nothing dropped, nothing reported")
   end)
 
-  it("raises on a git.new without on_dropped, a caller's bug", function()
+  it("raises on a git.new without on_dropped or log, a caller's bug", function()
     local new = require("lookout.shell.git").new
-    truthy(not pcall(new, world.tmpdir("no-repo"), TIMEOUTS), "on_dropped missing")
-    truthy(not pcall(new, world.tmpdir("no-repo"), TIMEOUTS, "not a function"), "on_dropped not callable")
+    local dir = world.tmpdir("no-repo")
+    local function given() end
+    truthy(not pcall(new, dir, TIMEOUTS, nil, given), "on_dropped missing")
+    truthy(not pcall(new, dir, TIMEOUTS, "not a function", given), "on_dropped not callable")
+    truthy(not pcall(new, dir, TIMEOUTS, given), "log missing")
+    truthy(not pcall(new, dir, TIMEOUTS, given, setmetatable({}, { __call = given })), "a callable table as log")
+    truthy(pcall(new, dir, TIMEOUTS, given, given), "a well-formed call raised")
   end)
 
   it("refuses contents that are not lines and a body that is not text as local_failed, without running git", function()
@@ -1068,11 +1077,15 @@ local broken = require("shell.support.broken_process")
 
 local outcome = broken.outcome
 
----`start` answered local_failed{op} with "boom" once, and surfaced that defect once, with its traceback.
+---`start` answered local_failed{op} with "boom" once, and surfaced that defect once, with its traceback, as the
+---port's log was given it. `unlogged`: a read of no port, which has no log.
 ---@param start fun(cb: fun(r: lookout.Result))
 ---@param op string
-local function answers_defect(start, op)
+---@param unlogged boolean?
+local function answers_defect(start, op, unlogged)
+  logged = {}
   local seen = outcome(start, op)
+  eq(unlogged and {} or seen.surfaced, logged, op .. ": logged")
   eq({ { ok = false, error = { kind = "local_failed", op = op, detail = "boom" } } }, seen.answers, op)
   eq(1, #seen.surfaced, op .. ": surfaced " .. vim.inspect(seen.surfaced))
   truthy(seen.surfaced[1]:find("boom", 1, true) and seen.surfaced[1]:find("stack traceback", 1, true), seen.surfaced[1])
@@ -1130,7 +1143,7 @@ describe("shell/git defects", function()
     with_broken_process(function()
       answers_defect(function(cb)
         require("lookout.shell.git").version(world.tmpdir("defect"), TIMEOUTS, cb)
-      end, "version")
+      end, "version", true)
     end)
   end)
 

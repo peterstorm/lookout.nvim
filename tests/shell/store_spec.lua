@@ -28,6 +28,7 @@ local LOST_D = "lookout: your draft at src/a.lua:40 was replaced by a later save
 ---@field store lookout.StorePort
 ---@field lost string[]                                 every line on_lost was given, in order
 ---@field dropped { path: string, dropped: lookout.Dropped[] }[]
+---@field logged string[]                               every defect it logged
 ---@field clock { now: integer }
 
 local common_dir = require("support.files").tmpdir
@@ -38,7 +39,7 @@ local revs = 0
 ---A store session over `common` as `writer`, built by `module` (default: the store module).
 ---@return store_spec.Session
 local function session(common, writer, module)
-  local s = { lost = {}, dropped = {}, clock = { now = 1000000 } }
+  local s = { lost = {}, dropped = {}, logged = {}, clock = { now = 1000000 } }
   s.store = (module or require(MODULE)).new({
     common_dir = common,
     repo = REPO,
@@ -55,6 +56,9 @@ local function session(common, writer, module)
     end,
     on_dropped = function(path, dropped)
       s.dropped[#s.dropped + 1] = { path = path, dropped = dropped }
+    end,
+    log = function(line)
+      s.logged[#s.logged + 1] = line
     end,
   })
   return s
@@ -438,7 +442,7 @@ describe("store lock", function()
     eq(cache_bytes, read_bytes(cache), "nothing written to the cache")
   end)
 
-  it("a claim or settle that raises releases the lock, answers local_failed naming the defect and surfaces it", function()
+  it("a claim or settle that raises releases the lock, answers local_failed naming the defect, and logs and surfaces it", function()
     local common = common_dir()
     local s = session(common, "/w/one")
     local schedule, surfaced = vim.schedule, {}
@@ -460,6 +464,7 @@ describe("store lock", function()
     vim.schedule = schedule
     truthy(ran, answers)
     eq(2, #surfaced, vim.inspect(surfaced))
+    eq(surfaced, s.logged)
     for i, want in ipairs({ { "store.claim", 'unknown SubmissionClaim kind "bogus"' }, { "store.settle", 'unknown SubmissionSettle kind "bogus"' } }) do
       eq({ false, "local_failed", want[1] }, { answers[i].ok, answers[i].error.kind, answers[i].error.op })
       truthy(answers[i].error.detail:find(want[2], 1, true), answers[i].error.detail)

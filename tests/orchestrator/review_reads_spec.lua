@@ -191,7 +191,7 @@ describe("review_reads.since in a temp repository", function()
     local reviewed = r:commit({ ["src/token.lua"] = token, ["src/util.lua"] = "local u = 1\n" }, "reviewed")
     local head = r:commit({ ["src/token.lua"] = false, ["src/moved.lua"] = token, ["src/new.lua"] = "x\n", ["src/util.lua"] = "local u = 2\n" }, "rename, add, edit")
     r:snapshot()
-    local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 }, function() end)
+    local git = require("lookout.shell.git").new(r.dir, { fetch_ms = 10000, git_ms = 10000 }, function() end, function() end)
     local objects = require("lookout.orchestrator.object_store").new(require("orchestrator.support.object_store").facts("/unused"), {
       git = git,
       shared = require("lookout.shell.ports").repo_share(),

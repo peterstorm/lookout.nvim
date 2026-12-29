@@ -90,7 +90,7 @@ end
 describe("hunk_cache:hunks", function()
   it("reads merge-base(HEAD, PR head), the zero-context diff of the path and the file at the merge base through objects:reads(need.pr(n))", function()
     local s = fake_session()
-    local cache = require(MODULE).new(s.session)
+    local cache = require(MODULE).new(s.session, function() end)
     local r = hunks_of(cache, summary(7, sha(70)))
     eq(ok({ merge_base = MERGE_BASE, diff = { path = PATH, status = "M", binary = false, hunks = { hunk() } }, base_lines = BASE_LINES }), r)
     eq({ { kind = "pr", pr = 7 } }, s.needs)
@@ -103,7 +103,7 @@ describe("hunk_cache:hunks", function()
 
   it("answers a second call with the same HEAD, PR head and path from the cache, before it returns, reading nothing", function()
     local s = fake_session()
-    local cache = require(MODULE).new(s.session)
+    local cache = require(MODULE).new(s.session, function() end)
     local first = hunks_of(cache, summary(7, sha(70)))
     local calls = #s.calls
     local got
@@ -116,7 +116,7 @@ describe("hunk_cache:hunks", function()
 
   it("reads again when HEAD or the PR head moved, or for another path", function()
     local s = fake_session()
-    local cache = require(MODULE).new(s.session)
+    local cache = require(MODULE).new(s.session, function() end)
     hunks_of(cache, summary(7, sha(70)))
     hunks_of(cache, summary(7, sha(71)))
     eq(2, s.count("merge_base"), "a moved PR head")
@@ -136,7 +136,7 @@ describe("hunk_cache:hunks", function()
     s.answers.diff = function(_, _, paths)
       return ok({ { path = paths[1], status = "A", binary = false, hunks = { hunk() } } })
     end
-    local r = hunks_of(require(MODULE).new(s.session), summary(7, sha(70)))
+    local r = hunks_of(require(MODULE).new(s.session, function() end), summary(7, sha(70)))
     eq({}, r.value.base_lines)
     eq("A", r.value.diff.status)
     eq(0, s.count("show"))
@@ -147,7 +147,7 @@ describe("hunk_cache:hunks", function()
     s.answers.diff = function(_, _, paths)
       return ok({ { path = paths[1], status = "M", binary = true, hunks = {} } })
     end
-    local r = hunks_of(require(MODULE).new(s.session), summary(7, sha(70)))
+    local r = hunks_of(require(MODULE).new(s.session, function() end), summary(7, sha(70)))
     eq({}, r.value.base_lines)
     eq(0, s.count("show"))
   end)
@@ -158,7 +158,7 @@ describe("hunk_cache:hunks", function()
       return ok({ { path = PATH, old_path = "src/old.lua", status = "R", binary = false, hunks = { hunk() } } })
     end
     local pr = summary(7, sha(70), { { path = PATH, previous_path = "src/old.lua", additions = 1, deletions = 1 } })
-    local r = hunks_of(require(MODULE).new(s.session), pr)
+    local r = hunks_of(require(MODULE).new(s.session, function() end), pr)
     eq(true, r.ok)
     eq({ MERGE_BASE, sha(70), { PATH, "src/old.lua" }, 0 }, s.calls[2].args)
     eq({ MERGE_BASE, "src/old.lua" }, s.calls[3].args)
@@ -179,7 +179,7 @@ describe("hunk_cache:hunks", function()
       local s = fake_session()
       s.answers.diff_files = renaming()
       local pr = summary(7, sha(70), { { path = NEW, renamed = true, additions = 1, deletions = 1 } })
-      local r = hunks_of(require(MODULE).new(s.session), pr, OLD)
+      local r = hunks_of(require(MODULE).new(s.session, function() end), pr, OLD)
       eq(ok({
         merge_base = MERGE_BASE,
         diff = { path = NEW, old_path = OLD, status = "R", binary = false, hunks = { hunk() } },
@@ -197,7 +197,7 @@ describe("hunk_cache:hunks", function()
     it("runs the rename detection once per PR head, for every path asked about", function()
       local s = fake_session()
       s.answers.diff_files = renaming({ { path = "src/two.lua", previous_path = "src/one.lua", status = "R", blob = sha(91) } })
-      local cache = require(MODULE).new(s.session)
+      local cache = require(MODULE).new(s.session, function() end)
       local files = { { path = NEW, renamed = true, additions = 1, deletions = 1 }, { path = "src/two.lua", renamed = true, additions = 0, deletions = 0 } }
       eq(NEW, hunks_of(cache, summary(7, sha(70), files), OLD).value.diff.path)
       eq("src/two.lua", hunks_of(cache, summary(7, sha(70), files), "src/one.lua").value.diff.path)
@@ -215,7 +215,7 @@ describe("hunk_cache:hunks", function()
         })
       end
       local pr = summary(7, sha(70), { { path = NEW, renamed = true, additions = 0, deletions = 0 } })
-      local r = hunks_of(require(MODULE).new(s.session), pr, PATH)
+      local r = hunks_of(require(MODULE).new(s.session, function() end), pr, PATH)
       eq(PATH, r.value.diff.path)
       eq({ MERGE_BASE, sha(70), { PATH }, 0 }, s.calls[3].args)
       eq({ MERGE_BASE, PATH }, s.calls[4].args)
@@ -226,13 +226,13 @@ describe("hunk_cache:hunks", function()
       s.answers.diff_files = renaming()
       local pr = summary(7, sha(70), { { path = "src/other.lua", additions = 1, deletions = 0 } })
       pr.files_truncated = true
-      eq(NEW, hunks_of(require(MODULE).new(s.session), pr, OLD).value.diff.path)
+      eq(NEW, hunks_of(require(MODULE).new(s.session, function() end), pr, OLD).value.diff.path)
       eq(1, s.count("diff_files"))
     end)
 
     it("runs no rename detection for a path the list names under its head path, even beside a renamed file", function()
       local s = fake_session()
-      local cache = require(MODULE).new(s.session)
+      local cache = require(MODULE).new(s.session, function() end)
       local files = { { path = PATH, additions = 1, deletions = 1 }, { path = NEW, renamed = true, additions = 0, deletions = 0 } }
       hunks_of(cache, summary(7, sha(70), files))
       hunks_of(cache, summary(7, sha(70), files), NEW)
@@ -245,7 +245,7 @@ describe("hunk_cache:hunks", function()
       s.answers.diff_files = function()
         return err(failure)
       end
-      local cache = require(MODULE).new(s.session)
+      local cache = require(MODULE).new(s.session, function() end)
       local pr = summary(7, sha(70), { { path = NEW, renamed = true, additions = 1, deletions = 1 } })
       eq(err(failure), hunks_of(cache, pr, OLD))
       eq(0, s.count("diff"), "no diff without knowing the path")
@@ -260,7 +260,7 @@ describe("hunk_cache:hunks", function()
     s.answers.diff = function()
       return ok({})
     end
-    local r = hunks_of(require(MODULE).new(s.session), summary(7, sha(70)))
+    local r = hunks_of(require(MODULE).new(s.session, function() end), summary(7, sha(70)))
     eq(ok({ merge_base = MERGE_BASE, diff = { path = PATH, status = "M", binary = false, hunks = {} }, base_lines = BASE_LINES }), r)
   end)
 
@@ -271,7 +271,7 @@ describe("hunk_cache:hunks", function()
       s.answers[name] = function()
         return err(failure)
       end
-      local cache = require(MODULE).new(s.session)
+      local cache = require(MODULE).new(s.session, function() end)
       eq(err(failure), hunks_of(cache, summary(7, sha(70))), name)
       s.answers[name] = nil
       eq(true, hunks_of(cache, summary(7, sha(70))).ok, name .. " read again")
@@ -285,7 +285,7 @@ describe("hunk_cache:hunks", function()
       s.hold = true
       local failure = { kind = "local_failed", op = name, detail = "timed out after 200 ms" }
       s.answers[name] = err(failure)
-      local cache = require(MODULE).new(s.session)
+      local cache = require(MODULE).new(s.session, function() end)
       local got = {}
       for _ = 1, 3 do
         cache:hunks(summary(7, sha(70)), PATH, function(r)
@@ -306,7 +306,7 @@ describe("hunk_cache:hunks", function()
   it("joins concurrent calls for one key, and PRs sharing a merge base read its base lines once", function()
     local s = fake_session()
     s.hold = true
-    local cache = require(MODULE).new(s.session)
+    local cache = require(MODULE).new(s.session, function() end)
     local got = {}
     local function call(pr)
       cache:hunks(pr, PATH, function(r)
@@ -335,7 +335,7 @@ describe("hunk_cache:hunks", function()
     s.answers.diff = function()
       error("diff exploded")
     end
-    local cache = require(MODULE).new(s.session)
+    local cache = require(MODULE).new(s.session, function() end)
     local first, second = {}, {}
     for _, got in ipairs({ first, second }) do
       cache:hunks(summary(7, sha(70)), PATH, function(r)
@@ -359,7 +359,7 @@ describe("hunk_cache:hunks", function()
       s.answers[name] = function()
         error(name .. " exploded")
       end
-      local cache = require(MODULE).new(s.session)
+      local cache = require(MODULE).new(s.session, function() end)
       local pr = summary(7, sha(70), { { path = "src/other.lua", additions = 1, deletions = 0 } }) -- so diff_files runs
       local got = {}
       surfaced_once(surfaced_by(function()
@@ -377,7 +377,7 @@ describe("hunk_cache:hunks", function()
   it("a waiter that raises on its answer surfaces once, is not answered again and keeps no other from its answer", function()
     local s = fake_session()
     s.hold = true
-    local cache = require(MODULE).new(s.session)
+    local cache = require(MODULE).new(s.session, function() end)
     local first, second = {}, {}
     cache:hunks(summary(7, sha(70)), PATH, function(r)
       first[#first + 1] = r
@@ -398,7 +398,7 @@ describe("hunk_cache:hunks", function()
   it("with HEAD on an unborn branch answers local_failed and reads nothing", function()
     local s = fake_session()
     s.head = { kind = "unborn", name = "main" }
-    local r = hunks_of(require(MODULE).new(s.session), summary(7, sha(70)))
+    local r = hunks_of(require(MODULE).new(s.session, function() end), summary(7, sha(70)))
     eq(false, r.ok)
     eq("local_failed", r.error.kind)
     eq({}, s.calls)

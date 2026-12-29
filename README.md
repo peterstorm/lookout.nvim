@@ -64,7 +64,7 @@ float; its `o` opens the review of that PR or commit.
 | `:Review refresh` | refresh the PR index now |
 | `:Review done` | mark the current catch-up done: your last look moves to the head it reviewed |
 | `:Review close` | close the current review tab (`:tabclose` works too) |
-| `:Lookout log` | the last 200 git and gh runs, with the session's notes |
+| `:Lookout log` | the last 200 git and gh runs, with the session's notes and the traceback of any bug lookout hit in a read or a save |
 
 A review opens in a new last tab. The first file shows on the right, then the panel appears on
 the left:

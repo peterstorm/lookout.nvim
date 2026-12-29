@@ -148,6 +148,7 @@ local function session(common, dropped)
     on_dropped = function(path, items)
       dropped[#dropped + 1] = { path = path, items = items }
     end,
+    log = function() end,
   })
 end
 
@@ -401,6 +402,7 @@ local function review_state(store)
       return "state-rev-" .. seq
     end,
     now = os.time,
+    log = function() end,
   }, function()
     return true
   end)
