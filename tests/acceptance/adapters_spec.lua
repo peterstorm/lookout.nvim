@@ -37,12 +37,19 @@ local SLUG = "lookout/adapters"
 local GITHUB_URL = ("https://github.com/%s.git"):format(SLUG)
 local INDEX_OP = "LookoutOpenPrs"
 
-local DELAY_MS = 1000 -- the stand-in's or the shim's delay in the non-blocking cases
+local budget = require("support.budget")
+local DELAY_MS = 1000 -- the stand-in's or the shim's delay in the non-blocking cases, and past git_ms
+local LATE_MS = 1500 -- their delay past gh_ms and fetch_ms
 -- NFR-001: a call returns within RETURN_MS, and the loop is never blocked for more than GAP_MS
 -- (support/loop_monitor.lua) while it is in flight (both scaled for a loaded host, capped below DELAY_MS: support/budget.lua;
 -- 50 ms and 100 ms on an idle editor, the bounds the testcase titles name)
-local LIMITS = require("support.budget").nfr001(DELAY_MS)
+local LIMITS = budget.nfr001(DELAY_MS)
 local RETURN_MS, GAP_MS = LIMITS.return_ms, LIMITS.gap_ms
+-- NFR-022: the short timeouts, and the time past one a call has to answer in. The Session's facts and the
+-- cases' first steps run other gh and local git calls under gh_ms and git_ms, so these scale with a loaded host,
+-- as the slack does (support/budget.lua); the testcase titles name their values on an idle one.
+local GH_MS, GIT_MS, FETCH_MS = budget.timeout_ms(300, LATE_MS), budget.timeout_ms(200, DELAY_MS), 400
+local SLACK_MS = 400
 local SETTLE_MS = 250 -- after the first answer: long enough for a second one to arrive
 
 -- The world -------------------------------------------------------------------------------------------
@@ -223,6 +230,20 @@ local function assert_timed_out(res, kind, from, what)
   truthy(detail:find("timed? ?out") ~= nil, what .. ": the error does not name the timeout: " .. vim.inspect(res.error))
 end
 
+---The one answer of `call`, whose slow process answers only after `slow_ms`: given on time for a
+---`timeout_ms` timeout, not when that process would have answered.
+---@param call fun(cb: fun(res: any))
+---@param what string
+---@param timeout_ms integer
+---@param slow_ms integer
+local function answer_on_timeout(call, what, timeout_ms, slow_ms)
+  local o = observe(call, slow_ms)
+  local res = only_answer(o, what, slow_ms)
+  local bound = budget.answer_bound(timeout_ms, SLACK_MS, slow_ms)
+  truthy(o.answered_ms <= bound, ("%s answered after %.1f ms (at most %d)"):format(what, o.answered_ms, bound))
+  return res
+end
+
 ---NFR-001: the call returned at once, the loop kept running until it answered, and its callback ran
 ---once, outside a fast event.
 local function assert_non_blocking(o, what, cap_ms)
@@ -325,22 +346,15 @@ local function refresh_fetch_and_read(w)
   settled(show_at_head(w), "objects:reads(need.pr(7)).show")
 end
 
----FR-074 under NFR-022: with the shim delaying `delays` past `git_ms`, `call` answers once with
----local_failed naming the timeout within git_ms + 400 ms, and runs no git fetch: a timeout is not a
----missing object.
----@param w ct16.World
----@param git_ms integer   the configured local git timeout
----@param delays table<string, integer>
+---FR-074 under NFR-022: with the shim delaying `git <sub>` past GIT_MS, `call` answers once, on time,
+---with local_failed naming the timeout, and runs no git fetch: a timeout is not a missing object.
+---@param sub string
 ---@param call fun(cb: fun(res: any))
 ---@param what string
-local function assert_local_timeout_without_refetch(w, git_ms, delays, call, what)
+local function assert_local_timeout_without_refetch(sub, call, what)
   world.git_log()
-  world.slow_git(delays)
-  local cap = git_ms + 500
-  local o = observe(call, cap)
-  local res = only_answer(o, what, cap)
-  assert_timed_out(res, "local_failed", nil, what)
-  truthy(o.answered_ms <= git_ms + 400, ("%s answered after %.1f ms (at most %d)"):format(what, o.answered_ms, git_ms + 400))
+  world.slow_git({ [sub] = DELAY_MS })
+  assert_timed_out(answer_on_timeout(call, what, GIT_MS, DELAY_MS), "local_failed", nil, what)
   vim.wait(SETTLE_MS, function() -- a refetch, if one starts, shows up here
     return #world.git_calls("fetch") > 0
   end, 5)
@@ -363,48 +377,36 @@ describe("CT-16 adapter timeouts", function()
   end)
 
   it("FR-103: NFR-022 with gh_ms = 300 and the index answer delayed 1500 ms, session:refresh(\"manual\") answers once with fetch_failed from github naming the timeout within 700 ms, and LC-2 is failing", function()
-    local gh_ms = 300
-    local w = new_world({ gh_ms = gh_ms }, 1500)
-    local cap = gh_ms + 500
-    local o = observe(refresh(w), cap)
-    local res = only_answer(o, "session:refresh(\"manual\")", cap)
-    assert_timed_out(res, "fetch_failed", "github", "session:refresh(\"manual\")")
-    truthy(o.answered_ms <= 700, ("session:refresh answered after %.1f ms (at most 700)"):format(o.answered_ms))
+    local w = new_world({ gh_ms = GH_MS }, LATE_MS)
+    local what = "session:refresh(\"manual\")"
+    assert_timed_out(answer_on_timeout(refresh(w), what, GH_MS, LATE_MS), "fetch_failed", "github", what)
     local state = w.session:index_state()
     eq("failing", state.kind, "LC-2 state")
     eq("fetch_failed", state.error and state.error.kind, "LC-2 state's error")
   end)
 
   it("FR-103: NFR-022 with fetch_ms = 400 and the shim delaying fetch 1500 ms, objects:fetch_pr answers once with fetch_failed from remote naming the timeout within 800 ms", function()
-    local fetch_ms = 400
-    local w = new_world({ fetch_ms = fetch_ms })
-    world.slow_git({ fetch = 1500 })
-    local cap = fetch_ms + 500
-    local o = observe(fetch_pr(w), cap)
-    local res = only_answer(o, "objects:fetch_pr", cap)
-    assert_timed_out(res, "fetch_failed", "remote", "objects:fetch_pr")
-    truthy(o.answered_ms <= 800, ("objects:fetch_pr answered after %.1f ms (at most 800)"):format(o.answered_ms))
+    local w = new_world({ fetch_ms = FETCH_MS })
+    world.slow_git({ fetch = LATE_MS })
+    assert_timed_out(answer_on_timeout(fetch_pr(w), "objects:fetch_pr", FETCH_MS, LATE_MS), "fetch_failed", "remote", "objects:fetch_pr")
   end)
 
   it("FR-074: NFR-022 with git_ms = 200 and the shim delaying show 1000 ms, objects:reads(need.pr(n)).show answers once with local_failed naming the timeout within 600 ms, and runs no git fetch: a timeout is not a missing object", function()
-    local git_ms = 200
-    local w = new_world({ git_ms = git_ms })
+    local w = new_world({ git_ms = GIT_MS })
     settled(fetch_pr(w), "objects:fetch_pr")
-    assert_local_timeout_without_refetch(w, git_ms, { show = 1000 }, show_at_head(w), "objects:reads(need.pr(7)).show")
+    assert_local_timeout_without_refetch("show", show_at_head(w), "objects:reads(need.pr(7)).show")
   end)
 
   it("FR-074: NFR-022 with git_ms = 200 and the shim delaying diff 1000 ms, hunk_cache:hunks answers once with local_failed naming the timeout within 600 ms, and runs no git fetch: a timeout is not a missing object", function()
-    local git_ms = 200
-    local w = new_world({ git_ms = git_ms })
+    local w = new_world({ git_ms = GIT_MS })
     refreshed(w)
-    assert_local_timeout_without_refetch(w, git_ms, { diff = 1000 }, hunks(w), "hunk_cache:hunks")
+    assert_local_timeout_without_refetch("diff", hunks(w), "hunk_cache:hunks")
   end)
 
   it("FR-074: NFR-022 with git_ms = 200 and the shim delaying merge-base 1000 ms, hunk_cache:hunks answers once with local_failed naming the timeout within 600 ms, and runs no git fetch: a timeout is not a missing object", function()
-    local git_ms = 200
-    local w = new_world({ git_ms = git_ms })
+    local w = new_world({ git_ms = GIT_MS })
     refreshed(w)
-    assert_local_timeout_without_refetch(w, git_ms, { ["merge-base"] = 1000 }, hunks(w), "hunk_cache:hunks")
+    assert_local_timeout_without_refetch("merge-base", hunks(w), "hunk_cache:hunks")
   end)
 end)
 
