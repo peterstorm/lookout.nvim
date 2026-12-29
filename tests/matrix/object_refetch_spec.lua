@@ -296,7 +296,7 @@ describe("parallel-miss", function()
       return ok(async.all({ read, read, read }))
     end, function(r)
       results = r.value
-    end)
+    end, { log = function() end })
     await(function()
       return results
     end, nil, "three reads")
@@ -383,7 +383,7 @@ local function hunks_world()
     w.session:objects():sync_heads({ { pr = 1, head = w.head } }, cb)
   end, "sync_heads")
   truthy(synced.ok, "sync_heads: " .. vim.inspect(synced.error))
-  w.cache = require("lookout.orchestrator.hunk_cache").new(w.session)
+  w.cache = require("lookout.orchestrator.hunk_cache").new(w.session, function() end)
   return w
 end
 
@@ -437,7 +437,7 @@ end)
 local function reviewed_over(w)
   w.r:query({ "update-ref", REFS.reviewed(1), w.base })
   local ports = require("lookout.shell.ports")
-  return require("lookout.orchestrator.reviewed").new(w.session:objects(), { git = ports.local_git(w.ports.git), repo = w.session:facts().github.repo, background = w.ports.background })
+  return require("lookout.orchestrator.reviewed").new(w.session:objects(), { git = ports.local_git(w.ports.git), repo = w.session:facts().github.repo, background = w.ports.background, log = function() end })
 end
 
 ---reviewed:read of PR #1 at its loaded head, answered, with its git fetches.
@@ -1168,6 +1168,7 @@ local DIRECT = {
         store = { commit_prs_get = later(nil), commit_prs_put = later(nil) },
         start_picker = { choose = function() end },
         notify = function() end,
+        log = function() end,
         now = os.time,
         default_branch = function()
           return "main"
@@ -1208,6 +1209,7 @@ local DIRECT = {
         catch_up = function()
           error("a branch review asks no catch-up")
         end,
+        log = function() end,
         config = config_of(w),
       }):resolve({ kind = "default" }, cb)
     end,

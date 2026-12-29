@@ -640,6 +640,7 @@ describe("review wiring: FocusGained", function()
       now = os.time,
       on_lost = function() end,
       on_dropped = function() end,
+      log = function() end,
     })
     local key = { kind = "pr", n = content.PR }
     local loaded, saved
@@ -947,5 +948,55 @@ describe("review wiring: :Review without a chosen repository", function()
     eq(1, #messages(), vim.inspect(messages()))
     truthy(messages()[1]:lower():find("git", 1, true), messages()[1])
     eq(before, screen.layout(), "no tab")
+  end)
+end)
+
+describe("review wiring: the Session's log", function()
+  case("FR-032: every module that starts an effect flow of a Session is given that Session's log", function()
+    -- What each module does with it is the matrix's (tests/matrix/stale_work_spec.lua). Each is built for real here,
+    -- with the log it was handed kept.
+    ---@type table<string, fun(...): fun(line: string)>
+    local LOG_OF = {
+      ["lookout.orchestrator.hunk_cache"] = function(_, log)
+        return log
+      end,
+      ["lookout.orchestrator.reviewed"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.targets"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.history"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.orchestrator.review_state"] = function(_, ports)
+        return ports.log
+      end,
+      ["lookout.shell.store"] = function(opts)
+        return opts.log
+      end,
+    }
+    local logs = {} ---@type table<string, fun(line: string)>
+    for name, log_of in pairs(LOG_OF) do -- lookout is unloaded after the testcase, and these with it
+      local module = require(name)
+      local new = module.new
+      module.new = function(...)
+        logs[name] = log_of(...)
+        return new(...)
+      end
+    end
+    local w = start()
+    vim.cmd.edit(vim.fn.fnameescape(w:path("src/user.lua"))) -- the overlay's HunkCache
+    open_review(tostring(content.PR))
+    local _, ports = require("lookout").health_deps().session_for(w.repo.dir)
+    for name in vim.spairs(LOG_OF) do
+      assert(logs[name], name .. " was not built")("a defect in " .. name)
+    end
+    local noted = vim.tbl_map(function(n)
+      return n.line
+    end, assert(ports).log.notes())
+    for name in vim.spairs(LOG_OF) do
+      truthy(vim.list_contains(noted, "a defect in " .. name), name .. ": not in the Session's log: " .. vim.inspect(noted))
+    end
   end)
 end)

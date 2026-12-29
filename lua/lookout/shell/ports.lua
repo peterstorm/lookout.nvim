@@ -23,7 +23,8 @@
 --   * `log` is the LogPort: called with a line, it keeps it as a clean, timed note in a bounded ring of
 --     its own (log.CAPACITY), beside the process ring `entries()` reads (AD-12). Every record gh_parse
 --     drops, and every `diff --git` section core/hunks drops from git's diff, reaches it as one note
---     naming the op and the record or section, never a body (AD-8).
+--     naming the op and the record or section, never a body (AD-8), and every defect in a call of git or gh as one
+--     with its traceback.
 
 local async = require("lookout.async")
 local gh = require("lookout.shell.gh")
@@ -191,6 +192,12 @@ function M.session_ports(config, share)
   local repo = binding("bind_repo", repo_key) --[[@as lookout.ports.Binding<lookout.GitHubRepo, lookout.GhPort>]]
   local logged = log_port()
 
+  ---The LogPort as async.effect takes one: a function, not a callable table.
+  ---@param line string
+  local function log_line(line)
+    logged(line)
+  end
+
   ---@param op string
   ---@param dropped lookout.GhDropped[]
   local function on_dropped(op, dropped)
@@ -216,7 +223,7 @@ function M.session_ports(config, share)
   ---@param r lookout.GitHubRepo
   ---@return lookout.GhPort
   local function gh_over(cwd, r)
-    return conforming(GH_METHODS, gh.new({ cwd = cwd, repo = r, on_dropped = on_dropped }, config.timeouts), "shell/ports: gh")
+    return conforming(GH_METHODS, gh.new({ cwd = cwd, repo = r, on_dropped = on_dropped, log = log_line }, config.timeouts), "shell/ports: gh")
   end
 
   return {
@@ -232,7 +239,7 @@ function M.session_ports(config, share)
     config = config,
     bind_dir = function(d)
       dir.bind(d, function(key)
-        return conforming(GIT_METHODS, git.new(key, config.timeouts, on_git_dropped), "shell/ports: git")
+        return conforming(GIT_METHODS, git.new(key, config.timeouts, on_git_dropped, log_line), "shell/ports: git")
       end)
     end,
     gh_for = function(r)

@@ -225,7 +225,7 @@ describe("stale work", function()
       end)
       resumed = resumed + 1
       return r
-    end, function() end)
+    end, function() end, { log = function() end })
     await(function()
       return second ~= nil
     end, nil, "both answers")
@@ -429,7 +429,7 @@ describe("sibling: orchestrator/overlay.lua (per bufnr)", function()
       end
     end
     local toplevel = session:facts().toplevel
-    w.overlay = require("lookout.orchestrator.overlay").new(session, require("lookout.orchestrator.hunk_cache").new(session), {
+    w.overlay = require("lookout.orchestrator.overlay").new(session, require("lookout.orchestrator.hunk_cache").new(session, function() end), {
       view = { draw = record("draw"), clear = record("clear") },
       snapshot = function(bufnr)
         return require("lookout.shell.buffers").snapshot(toplevel, bufnr)
@@ -921,6 +921,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
           now = os.time,
           on_lost = function() end,
           on_dropped = function() end,
+          log = function() end,
         })
         local loaded
         store.load(KEY, function(r)
@@ -1342,6 +1343,7 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
       now = os.time,
       on_lost = function() end,
       on_dropped = function() end,
+      log = function() end,
     })
     local state = require("lookout.orchestrator.review_state").new(STATE_KEY, {
       store = store,
@@ -1350,6 +1352,7 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
         return "tab-" .. seq
       end,
       now = os.time,
+      log = function() end,
     }, gens:bump(key))
     local fanned = {}
     state:subscribe(function(_, why)
@@ -1431,6 +1434,16 @@ describe("effect flow", function()
 
   local function nothing() end
 
+  local logged = {} ---@type string[]  the defects the row running now logged
+
+  ---The log every flow here is given. A Session writes other lines to it too: only a defect has a traceback.
+  ---@param line string
+  local function log(line)
+    if line:find("stack traceback", 1, true) then
+      logged[#logged + 1] = line
+    end
+  end
+
   ---A port method: answers its callback, its last argument, with `r` at once.
   ---@param r lookout.Result
   local function answering(r)
@@ -1452,7 +1465,11 @@ describe("effect flow", function()
       now = os.time,
       notify = nothing,
       background = nothing,
-      log = setmetatable({}, { __call = nothing }), -- a callable table, as the LogPort is
+      log = setmetatable({}, { -- a callable table, as the LogPort is
+        __call = function(_, line)
+          log(line)
+        end,
+      }),
       config = config,
       bind_dir = nothing,
       bind_repo = nothing,
@@ -1461,7 +1478,7 @@ describe("effect flow", function()
 
   ---The ObjectStore over `git`.
   local function objects_over(git)
-    return require("lookout.orchestrator.object_store").new(FACTS, { git = git, shared = require("lookout.shell.ports").repo_share(), background = nothing, log = nothing })
+    return require("lookout.orchestrator.object_store").new(FACTS, { git = git, shared = require("lookout.shell.ports").repo_share(), background = nothing, log = log })
   end
 
   ---An ObjectStore answering `reads` and holding no pin.
@@ -1499,7 +1516,7 @@ describe("effect flow", function()
       diff = answering(ok({})),
       show = answering(ok({ "a" })),
     }, overrides)
-    require("lookout.orchestrator.hunk_cache").new(session_with(objects_with(reads))):hunks({ number = 7, head_oid = HEAD, files = {} }, "a.lua", cb)
+    require("lookout.orchestrator.hunk_cache").new(session_with(objects_with(reads)), log):hunks({ number = 7, head_oid = HEAD, files = {} }, "a.lua", cb)
   end
 
   local HUNKS = { merge_base = BASE, diff = { path = "a.lua", status = "M", binary = false, hunks = {} }, base_lines = { "a" } }
@@ -1516,7 +1533,7 @@ describe("effect flow", function()
       turns = require("lookout.async").lane(),
       notify = nothing,
       background = nothing,
-      log = nothing,
+      log = log,
       unsaved_under = require("lookout.shell.buffers").unsaved_under,
       config = {},
     })
@@ -1535,6 +1552,7 @@ describe("effect flow", function()
       git = { facts = answering(ok(GIT_FACTS)) },
       session = {},
       catch_up = ports.catch_up,
+      log = log,
       config = {},
     })
   end
@@ -1542,7 +1560,7 @@ describe("effect flow", function()
   ---Reviewed over `git`, its object reads answering a PR two commits past OLDER.
   local function reviewed(git, reads)
     local objects = objects_with(vim.tbl_extend("force", { rev_list_count = answering(ok(2)), is_ancestor = answering(ok(true)) }, reads or {}))
-    return require("lookout.orchestrator.reviewed").new(objects, { git = git, repo = FACTS.github.repo, background = nothing })
+    return require("lookout.orchestrator.reviewed").new(objects, { git = git, repo = FACTS.github.repo, background = nothing, log = log })
   end
 
   ---Runs `call` with every process lookout starts handed to `port`.
@@ -1559,7 +1577,7 @@ describe("effect flow", function()
     local function rev_id()
       return "tab-1"
     end
-    local state = require("lookout.orchestrator.review_state").new(REVIEW_KEY, { store = store, rev_id = rev_id, now = os.time }, function()
+    local state = require("lookout.orchestrator.review_state").new(REVIEW_KEY, { store = store, rev_id = rev_id, now = os.time, log = log }, function()
       return true
     end)
     state:load(nothing)
@@ -1779,20 +1797,20 @@ describe("effect flow", function()
       value = HEAD,
       start = function(port, cb)
         over_process(port, function()
-          require("lookout.shell.git").new("/repo", TIMEOUTS, nothing).resolve_rev("main", cb)
+          require("lookout.shell.git").new("/repo", TIMEOUTS, nothing, log).resolve_rev("main", cb)
         end)
       end,
     },
     {
       flow = "shell/gh.lua",
       port = "process.run",
-      op = "version",
-      answers = { stdout = "gh version 2.63.0 (2024-11-27)\n", stderr = "", code = 0, timed_out = false },
-      value = "2.63.0",
-      seen = tostring,
+      op = "LookoutViewer",
+      answers = { stdout = '{"data":{"viewer":{"login":"octocat"}}}', stderr = "", code = 0, timed_out = false },
+      value = "octocat",
       start = function(port, cb)
         over_process(port, function()
-          require("lookout.shell.gh").version("/repo", TIMEOUTS, cb)
+          local binding = { cwd = "/repo", repo = FACTS.github.repo, on_dropped = nothing, log = log }
+          require("lookout.shell.gh").new(binding, { gh_ms = 1000, submit_ms = 1000 }).viewer(cb)
         end)
       end,
     },
@@ -1851,6 +1869,7 @@ describe("effect flow", function()
   ---@return stale_work.Outcome
   local function outcome(row, port, on_answer)
     local seen = { answers = {}, surfaced = {}, order = {} }
+    logged = {}
     patch.with_patched(patch.field(require("lookout.async"), "surface", function(msg)
       vim.schedule(function() -- on the next tick, as the real one raises it
         seen.surfaced[#seen.surfaced + 1] = msg
@@ -1889,11 +1908,12 @@ describe("effect flow", function()
   end
 
   for _, row in ipairs(ROWS) do
-    it(("INV-13: %s: a defect in %s answers local_failed{%s} once, then surfaces once"):format(row.flow, row.port, row.op), function()
+    it(("INV-13: %s: a defect in %s is logged, answers local_failed{%s} once, then surfaces once"):format(row.flow, row.port, row.op), function()
       local seen = outcome(row, function()
         error("port defect")
       end)
       surfaced_after_the_answer(seen, "port defect")
+      eq(seen.surfaced, logged, "the log is given the defect once, with its traceback")
       local e = results.error_of(seen.answers[1], row.flow, "local_failed")
       eq(row.op, e.op)
       truthy(e.detail:find("port defect", 1, true), e.detail)
@@ -1902,6 +1922,7 @@ describe("effect flow", function()
     it(("INV-13: %s, control: %s answers, and so does the flow, its result once"):format(row.flow, row.port), function()
       local seen = outcome(row, answering(ok(row.answers)))
       eq({ "answer" }, seen.order, vim.inspect(seen))
+      eq({}, logged)
       local value = results.value_of(seen.answers[1], row.flow)
       eq(row.value, row.seen and row.seen(value) or value)
     end)

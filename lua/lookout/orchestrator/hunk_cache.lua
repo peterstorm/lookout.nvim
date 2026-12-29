@@ -21,8 +21,8 @@
 --
 -- Each computation of a kept answer is an effect flow: no tab starts it, it draws nothing, and staleness is
 -- the awaiting view flow's (tests/matrix/stale_work_spec.lua). A defect in one answers every caller that
--- joined it local_failed{op = "hunks"} and surfaces (async.effect); nothing stays in flight, so the next
--- call reads again. A caller that raises on its answer surfaces too, and keeps no other from its answer.
+-- joined it local_failed{op = "hunks"}, goes to `log` and surfaces (async.effect); nothing stays in flight, so
+-- the next call reads again. A caller that raises on its answer surfaces too, and keeps no other from its answer.
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -88,8 +88,9 @@ end
 ---Answers by key, each computed once at a time: a call for a key in flight joins it, an ok answer is
 ---kept and answered at once after, a failure is answered and forgotten.
 ---@generic T
+---@param log fun(line: string)
 ---@return lookout.hunk_cache.Memo<T>
-local function memo()
+local function memo(log)
   local kept = {} ---@type table<string, lookout.Ok<lookout.hunk_cache.Value>>
   local waiting = {} ---@type table<string, lookout.Callback<lookout.hunk_cache.Value>[]>
   return function(key, compute, cb)
@@ -109,7 +110,7 @@ local function memo()
       for _, waiter in ipairs(cbs) do
         async.surfacing(waiter, r)
       end
-    end)
+    end, { log = log })
   end
 end
 
@@ -121,8 +122,9 @@ end
 ---@field lines lookout.hunk_cache.Memo<string[]>
 
 ---@param session lookout.Session
+---@param log fun(line: string)  the Session's log: given each defect, with its traceback
 ---@return lookout.HunkCache
-function M.new(session)
+function M.new(session, log)
   local head ---@type lookout.Sha?  the HEAD `memos` belongs to
   local memos ---@type lookout.hunk_cache.Memos
 
@@ -131,7 +133,7 @@ function M.new(session)
   ---@return lookout.hunk_cache.Memos
   local function at_head(oid)
     if oid ~= head then
-      head, memos = oid, { hunks = memo(), renames = memo(), lines = memo() }
+      head, memos = oid, { hunks = memo(log), renames = memo(log), lines = memo(log) }
     end
     return memos
   end

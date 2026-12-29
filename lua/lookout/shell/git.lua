@@ -1,6 +1,6 @@
 -- shell/git: the GitPort adapter (AD-8, AD-22, NFR-022), the anti-corruption layer between git and
 -- lookout. The only file that passes exe = "git" to shell/process.lua, and it runs only argv that
--- core/gitcmd builds. `new(cwd, timeouts, on_dropped)` binds a port to one directory; every method
+-- core/gitcmd builds. `new(cwd, timeouts, on_dropped, log)` binds a port to one directory; every method
 -- answers its callback exactly once with a lookout.Result, and raises only when that callback is not a
 -- function. A `diff --git` section core/hunks cannot read (one naming no path) is left out of diff's
 -- answer and reported to on_dropped with the op that read it: its section number, header line and reason,
@@ -166,7 +166,7 @@ function M.version(cwd, timeouts, cb)
     local built = gitcmd.version()
     local r = ended(timeouts, "version", built, async.await(start(cwd, timeouts, "version", built)))
     return r.ok and git_parse.version(r.value, vim.version.parse) or r
-  end, cb)
+  end, cb, { log = function() end }) -- the health check's: no Session, so no log; its report names the defect
 end
 
 ---Where a port reports what core/hunks.parse read but could not show: called only with a non-empty
@@ -176,17 +176,28 @@ end
 ---@alias lookout.GitOnDropped fun(op: string, dropped: lookout.hunks.Dropped[])
 
 ---The GitPort over the repository holding `cwd`, each command armed with its kind's timeout
----(lookout.Timeouts carries both), reporting what a diff read dropped to `on_dropped`. A malformed
----argument is the caller's bug, raised here.
+---(lookout.Timeouts carries both), reporting what a diff read dropped to `on_dropped` and a defect in a method,
+---with its traceback, to `log`. A malformed argument is the caller's bug, raised here.
 ---@param cwd string
 ---@param timeouts lookout.GitTimeouts
 ---@param on_dropped lookout.GitOnDropped
+---@param log fun(line: string)
 ---@return lookout.GitPort
-function M.new(cwd, timeouts, on_dropped)
+function M.new(cwd, timeouts, on_dropped, log)
   check_cwd("git.new", cwd)
   check_ms("git.new", timeouts, "fetch_ms")
   check_ms("git.new", timeouts, "git_ms")
   assert(vim.is_callable(on_dropped), "git.new: on_dropped must be a function")
+  assert(type(log) == "function", "git.new: log must be a function")
+
+  ---Runs `fn` as the flow of the port's method `op`, answering `cb` with what it returns.
+  ---@generic T
+  ---@param op string
+  ---@param fn fun(): lookout.Result<T>
+  ---@param cb lookout.Callback<T>
+  local function flow(op, fn, cb)
+    async.effect(op, fn, cb, { log = log })
+  end
 
   ---`start` in this port's directory, armed with its timeouts.
   ---@param op string
@@ -318,7 +329,7 @@ function M.new(cwd, timeouts, on_dropped)
 
   ---@param cb lookout.Callback<lookout.GitFacts>
   function port.facts(cb)
-    async.effect("facts", function()
+    flow("facts", function()
       local stat = vim.uv.fs_stat(cwd)
       if not (stat and stat.type == "directory") then
         return result.err({ kind = "not_git_repo", cwd = cwd })
@@ -367,7 +378,7 @@ function M.new(cwd, timeouts, on_dropped)
   end
 
   function port.fetch(remote, specs, cb)
-    async.effect("fetch", function()
+    flow("fetch", function()
       return effect("fetch", gitcmd.fetch(remote, specs), function(detail)
         return git_parse.fetch_failed("fetch", detail)
       end)
@@ -376,7 +387,7 @@ function M.new(cwd, timeouts, on_dropped)
 
   ---Deletes `ref` if it is at `old`; a ref already gone is deleted.
   function port.delete_ref(ref, old, cb)
-    async.effect("delete_ref", function()
+    flow("delete_ref", function()
       local r = run("delete_ref", gitcmd.delete_ref(ref, old))
       if not r.ok then
         return r
@@ -392,7 +403,7 @@ function M.new(cwd, timeouts, on_dropped)
   end
 
   function port.update_ref(ref, new, old, cb)
-    async.effect("update_ref", function()
+    flow("update_ref", function()
       local r = run("update_ref", gitcmd.update_ref(ref, new, old))
       if not r.ok then
         return r
@@ -410,14 +421,14 @@ function M.new(cwd, timeouts, on_dropped)
   end
 
   function port.read_ref(ref, cb)
-    async.effect("read_ref", function()
+    flow("read_ref", function()
       return ref_value("read_ref", ref)
     end, cb)
   end
 
   ---Resolves a revision as `:Review` takes one (AD-8): a full id, other hex, or a ref name.
   function port.resolve_rev(rev, cb)
-    async.effect("resolve_rev", function()
+    flow("resolve_rev", function()
       local parsed = path.rev_arg(rev)
       if not parsed.ok then
         return local_failed("resolve_rev", parsed.error.detail)
@@ -429,13 +440,13 @@ function M.new(cwd, timeouts, on_dropped)
   end
 
   function port.list_refs(prefix, cb)
-    async.effect("list_refs", function()
+    flow("list_refs", function()
       return refs("list_refs", prefix)
     end, cb)
   end
 
   function port.merge_base(a, b, cb)
-    async.effect("merge_base", function()
+    flow("merge_base", function()
       return read("merge_base", { a, b }, gitcmd.merge_base(a, b), on_success(function(stdout)
         return git_parse.sha_line("merge_base", stdout)
       end))
@@ -443,7 +454,7 @@ function M.new(cwd, timeouts, on_dropped)
   end
 
   function port.diff(base, head, paths, context, cb)
-    async.effect("diff", function()
+    flow("diff", function()
       return read("diff", { base, head }, gitcmd.diff(base, head, paths, context), on_success(function(stdout)
         local files, dropped = hunks.parse(stdout)
         if #dropped > 0 then
@@ -455,31 +466,31 @@ function M.new(cwd, timeouts, on_dropped)
   end
 
   function port.diff_files(base, head, cb)
-    async.effect("diff_files", function()
+    flow("diff_files", function()
       return read("diff_files", { base, head }, gitcmd.diff_files(base, head), on_success(git_parse.raw_changes(head == nil)))
     end, cb)
   end
 
   function port.show(rev, file, cb)
-    async.effect("show", function()
+    flow("show", function()
       return read("show", { rev }, gitcmd.show(rev, file), on_success(git_parse.parse_lines))
     end, cb)
   end
 
   function port.rev_list_count(a, b, cb)
-    async.effect("rev_list_count", function()
+    flow("rev_list_count", function()
       return read("rev_list_count", { a, b }, gitcmd.rev_list_count(a, b), on_success(git_parse.parse_count))
     end, cb)
   end
 
   function port.is_ancestor(a, b, cb)
-    async.effect("is_ancestor", function()
+    flow("is_ancestor", function()
       return read("is_ancestor", { a, b }, gitcmd.is_ancestor(a, b), git_parse.ancestry)
     end, cb)
   end
 
   function port.log(range, opts, cb)
-    async.effect("log", function()
+    flow("log", function()
       local shas = type(range) == "string" and vim.split(range, "..", { plain = true }) or {}
       return read("log", shas, gitcmd.log(range, opts), on_success(git_parse.parse_log))
     end, cb)
@@ -488,7 +499,7 @@ function M.new(cwd, timeouts, on_dropped)
   ---Porcelain blame of one line at `rev`, or of the working tree with `with_contents` (the buffer's
   ---lines) in place of the file.
   function port.blame_line(rev, file, line, with_contents, cb)
-    async.effect("blame_line", function()
+    flow("blame_line", function()
       if with_contents ~= nil and not is_lines(with_contents) then
         return local_failed("blame_line", "with_contents: not a list of lines: " .. vim.inspect(with_contents))
       end
@@ -501,7 +512,7 @@ function M.new(cwd, timeouts, on_dropped)
   ---No paths, no marks. git reads the attributes of a commit it lacks as unspecified, without failing,
   ---so the commit is asked for first, and a probe that fails answers its failure: no read without it.
   function port.check_attr(source, paths, cb)
-    async.effect("check_attr", function()
+    flow("check_attr", function()
       if type(paths) == "table" and next(paths) == nil then
         return result.ok({})
       end
@@ -520,7 +531,7 @@ function M.new(cwd, timeouts, on_dropped)
   end
 
   function port.worktree_add(dir, oid, cb)
-    async.effect("worktree_add", function()
+    flow("worktree_add", function()
       local common = common_dir("worktree_add")
       if not common.ok then
         return common
@@ -537,7 +548,7 @@ function M.new(cwd, timeouts, on_dropped)
 
   ---Removes a clean private checkout; git refuses a dirty one (worktree_failed).
   function port.worktree_remove(dir, cb)
-    async.effect("worktree_remove", function()
+    flow("worktree_remove", function()
       local common = common_dir("worktree_remove")
       if not common.ok then
         return common
@@ -550,7 +561,7 @@ function M.new(cwd, timeouts, on_dropped)
 
   ---Every worktree of the repository, its directory a real path.
   function port.worktree_list(cb)
-    async.effect("worktree_list", function()
+    flow("worktree_list", function()
       return read("worktree_list", {}, gitcmd.worktree_list(), on_success(function(stdout)
         local entries = git_parse.parse_worktrees(stdout)
         if entries.ok then
@@ -566,7 +577,7 @@ function M.new(cwd, timeouts, on_dropped)
   ---Whether the private checkout at `dir` holds anything git would not have again: a change, an untracked file,
   ---an ignored one.
   function port.worktree_state(dir, cb)
-    async.effect("worktree_state", function()
+    flow("worktree_state", function()
       local common = common_dir("worktree_state")
       if not common.ok then
         return common
@@ -578,7 +589,7 @@ function M.new(cwd, timeouts, on_dropped)
   ---Whether a branch, a tag, a remote-tracking or a lookout ref holds the commit, so that it outlives a
   ---worktree standing on it.
   function port.on_a_ref(oid, cb)
-    async.effect("on_a_ref", function()
+    flow("on_a_ref", function()
       return read("on_a_ref", { oid }, gitcmd.off_refs(oid), on_success(function(stdout)
         return result.ok(stdout == "")
       end))
@@ -587,7 +598,7 @@ function M.new(cwd, timeouts, on_dropped)
 
   ---The blob id of `body`; writes no object.
   function port.hash_object(body, cb)
-    async.effect("hash_object", function()
+    flow("hash_object", function()
       if type(body) ~= "string" then
         return local_failed("hash_object", "not text: " .. vim.inspect(body))
       end

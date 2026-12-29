@@ -28,7 +28,7 @@
 --
 -- A resolution is an effect flow: no tab starts it, it draws nothing, and staleness is that of Review's view
 -- flow awaiting it (tests/matrix/stale_work_spec.lua). A defect in one lets go of what it pinned, answers
--- local_failed{op = "targets.resolve"} and surfaces (async.effect).
+-- local_failed{op = "targets.resolve"}, goes to `ports.log` and surfaces (async.effect).
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -251,7 +251,7 @@ function M.new(objects, ports)
       end
       release()
       cb(r)
-    end)
+    end, { log = ports.log })
   end
 
   return targets

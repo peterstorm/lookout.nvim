@@ -29,8 +29,8 @@
 -- branch overtook it, so it and its reads of each commit are effect flows (async.effect). `last_look` and
 -- `done` await nothing and always answer.
 --
--- A defect surfaces on the main loop. One in a catch-up first answers its caller local_failed{ catch_up }, as
--- Targets awaits that answer; a blame's caller waits for nothing, so it is told nothing more.
+-- A defect surfaces on the main loop. One in a catch-up goes to `ports.log` and first answers its caller
+-- local_failed{ catch_up }, as Targets awaits that answer; a blame's caller waits for nothing, so it is told nothing more.
 --
 -- The default branch (blame's PR choice) is asked of `ports.default_branch` at each blame, the lockfile
 -- names (a catch-up's FileEntry.generated) read from `ports.config` at each catch-up: both stay current.
@@ -61,14 +61,6 @@ local READ_AT_ONCE = 8
 ---@return lookout.Err
 local function failed(op, detail)
   return result.err({ kind = "local_failed", op = op, detail = detail })
-end
-
----Runs `flow` to its end and answers `cb` with what it returns, or with local_failed{ catch_up } when it raises.
----@generic T
----@param flow fun(): lookout.Result<T>
----@param cb lookout.Callback<T>
-local function run_catch_up(flow, cb)
-  async.effect("catch_up", flow, cb)
 end
 
 -- Pure: a catch-up's file entries ------------------------------------------------------------------
@@ -138,6 +130,14 @@ function M.new(objects, ports)
   local git, gh, store = ports.git, ports.gh, ports.store
   local gens = async.Generations.new()
   local history = {}
+
+  ---Runs `flow` to its end and answers `cb` with what it returns, or with local_failed{ catch_up } when it raises.
+  ---@generic T
+  ---@param flow fun(): lookout.Result<T>
+  ---@param cb lookout.Callback<T>
+  local function run_catch_up(flow, cb)
+    async.effect("catch_up", flow, cb, { log = ports.log })
+  end
 
   ---The ObjectStore's reads for objects that need `shas` (AD-22).
   ---@param shas lookout.Sha[]

@@ -435,6 +435,7 @@ local function world()
           revs = revs + 1
           return "rev-" .. revs
         end,
+        log = function() end,
         now = function()
           return NOW
         end,

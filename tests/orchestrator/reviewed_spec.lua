@@ -63,6 +63,7 @@ local function reviewed_over(git, objects)
   local r = require(MODULE).new(objects, {
     git = git,
     repo = REPO,
+    log = function() end,
     background = function(e)
       notices[#notices + 1] = e
     end,
@@ -255,6 +256,7 @@ describe("a defect in Reviewed", function()
     local reviewed = require(MODULE).new(objects_behind(), {
       git = git,
       repo = REPO,
+      log = function() end,
       background = function()
         error("background exploded")
       end,
@@ -295,7 +297,7 @@ local function temp_world()
   local c2 = r:commit({ ["a.lua"] = "2\n" }, "c2")
   local c3 = r:commit({ ["a.lua"] = "3\n" }, "c3")
   local side = r:commit_on(r:rev("main~3"), { ["a.lua"] = "side\n" }, "side", { where = "work" })
-  local git = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
+  local git = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end, function() end)
   local facts = {
     github = { reason = "origin", repo = { host = "github.com", owner = "o", name = "r" }, fetch = { kind = "remote", remote = "origin" } },
   }
@@ -304,7 +306,7 @@ local function temp_world()
     notices[#notices + 1] = e
   end
   local objects = require("lookout.orchestrator.object_store").new(facts, { git = git, shared = require("lookout.shell.ports").repo_share(), background = background, log = function() end })
-  local reviewed = require(MODULE).new(objects, { git = git, repo = REPO, background = background })
+  local reviewed = require(MODULE).new(objects, { git = git, repo = REPO, background = background, log = function() end })
   return { r = r, c1 = c1, c2 = c2, c3 = c3, side = side, reviewed = reviewed, notices = notices }
 end
 

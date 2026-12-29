@@ -369,6 +369,7 @@
 ---@field git lookout.LocalGitPort
 ---@field repo lookout.GitHubRepo    whose PRs the refs are of
 ---@field background lookout.BackgroundFn
+---@field log fun(line: string)      the Session's log: given each defect, with its traceback
 
 ---reviewed:record's answer: the ref moved to the head, or another writer moved it first (`now` is where
 ---it is, nil when it is gone).

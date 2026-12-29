@@ -5,7 +5,7 @@
 -- core/gh_parse; core/gh_run classifies a failed run and reads gh auth status; core/gh_mutation
 -- classifies how a mutation's run ended, what GitHub refused or posted and what a reply or resolve answers.
 -- This file runs gh, arms each run's timeout and answers what those pure rules decide.
--- `new({ cwd, repo, on_dropped }, timeouts)` binds a port to one GitHub repository; every method answers its
+-- `new({ cwd, repo, on_dropped, log }, timeouts)` binds a port to one GitHub repository; every method answers its
 -- callback exactly once with a lookout.Result, after it has returned (NFR-001); only a defect raised before
 -- gh runs is answered at once.
 --
@@ -35,6 +35,7 @@
 --     posted: check the thread before sending it again"), as the closed set has no unknown-outcome kind for
 --     them. core/gh_mutation.thread_outcome decides it;
 --   * any other defect in the call itself → local_failed{op}, then surfaced on the next tick (FR-032).
+-- Every defect goes to the binding's log too, with its traceback. The health check's two reads have none.
 -- auth_status answers fetch_failed{op = "auth_status"} when gh's report names no account it can read.
 -- open_prs takes the viewer's login (for review_requested) from that same `gh auth status` read, run
 -- beside the first index page, so a refresh runs no GraphQL query but the index's; an auth failure is
@@ -61,6 +62,7 @@ local M = {}
 ---@field cwd string
 ---@field repo lookout.GitHubRepo
 ---@field on_dropped fun(op: string, dropped: lookout.GhDropped[])  called only with a non-empty list
+---@field log fun(line: string)  given each defect in a call, with its traceback
 
 ---@class lookout.GhTimeouts
 ---@field gh_ms integer      a read, a reply, a resolve
@@ -107,16 +109,8 @@ end
 
 -- Shell ------------------------------------------------------------------------------------------------
 
----`fn` as a port call, for async.all.
----@generic T
----@param op string
----@param fn fun(): lookout.Result<T>
----@return fun(cb: lookout.Callback<T>)
-local function started(op, fn)
-  return function(cb)
-    async.effect(op, fn, cb)
-  end
-end
+---The log of the health check's reads: no Session, so none to write to. Its report names the defect.
+local function unlogged() end
 
 ---Raises unless `cwd` names a directory and `timeouts[key]` is a positive integer for each of `keys`:
 ---a malformed argument is the caller's bug.
@@ -140,6 +134,7 @@ local function check(binding, timeouts)
     assert(is_name(at(binding, "repo", key)), "gh.new: binding.repo." .. key .. " must be a non-empty string")
   end
   assert(vim.is_callable(binding.on_dropped), "gh.new: binding.on_dropped must be a function")
+  assert(type(binding.log) == "function", "gh.new: binding.log must be a function")
   check_run("gh.new", binding.cwd, timeouts, { "gh_ms", "submit_ms" })
 end
 
@@ -259,7 +254,7 @@ function M.version(cwd, timeouts, cb)
     local named = out.stdout:match("^gh version (%d+%.%d+%.%d+)%f[^%d]")
     local version = named and vim.version.parse(named, { strict = true })
     return version and result.ok(version) or local_failed("unexpected gh output: " .. clean(vim.inspect(out.stdout)))
-  end, cb)
+  end, cb, { log = unlogged })
 end
 
 ---What `gh auth status` reports for `host`, as a GhPort's auth_status reads it, run in `cwd` (no
@@ -272,7 +267,7 @@ end
 function M.auth_status_for(host, cwd, timeouts, cb)
   assert(is_name(host), "gh.auth_status_for: host must be a non-empty string")
   check_run("gh.auth_status_for", cwd, timeouts, { "gh_ms" })
-  async.effect(OP.auth_status, reader(cwd, host, timeouts.gh_ms).auth_status, cb)
+  async.effect(OP.auth_status, reader(cwd, host, timeouts.gh_ms).auth_status, cb, { log = unlogged })
 end
 
 ---The GhPort over `binding.repo`, run in `binding.cwd`, each call armed with its kind's timeout
@@ -285,6 +280,26 @@ function M.new(binding, timeouts)
   local repo, host = binding.repo, binding.repo.host
   local reads = reader(binding.cwd, host, timeouts.gh_ms)
   local completed, failed, read, auth_status = reads.completed, reads.failed, reads.read, reads.auth_status
+
+  ---Runs `fn` as the flow of the port's call `op`, answering `cb` with what it returns.
+  ---@generic T
+  ---@param op string
+  ---@param fn fun(): lookout.Result<T>
+  ---@param cb lookout.Callback<T>
+  local function flow(op, fn, cb)
+    async.effect(op, fn, cb, { log = binding.log })
+  end
+
+  ---`fn` as a port call, for async.all.
+  ---@generic T
+  ---@param op string
+  ---@param fn fun(): lookout.Result<T>
+  ---@return fun(cb: lookout.Callback<T>)
+  local function started(op, fn)
+    return function(cb)
+      flow(op, fn, cb)
+    end
+  end
 
   ---A gh_parse answer without its dropped records, which go to on_dropped under `op`.
   ---@param op string
@@ -335,7 +350,7 @@ function M.new(binding, timeouts)
 
   ---Inside a flow: a reply or resolve mutation, armed with gh_ms, answered as gh_mutation.thread_outcome
   ---decides. Once gh ran GitHub may have done it, so output process could not keep and a defect while the
-  ---answer is read (surfaced) are unknown outcomes too. Reading a rate limit's reset time is outside that
+  ---answer is read (logged and surfaced) are unknown outcomes too. Reading a rate limit's reset time is outside that
   ---guard: GitHub is then known not to have done it.
   ---@param m lookout.gh.ThreadMutation
   ---@param req lookout.GhRequest
@@ -350,7 +365,9 @@ function M.new(binding, timeouts)
       return gm.thread_outcome(m, r.value, { host = host, timeout_ms = timeouts.gh_ms })
     end, function(raised)
       local defect = tostring(raised)
-      async.surface(debug.traceback(defect, 2))
+      local trace = debug.traceback(defect, 2)
+      async.surfacing(binding.log, trace)
+      async.surface(trace)
       return vim.split(defect, "\n", { plain = true })[1]
     end)
     if not good then
@@ -367,17 +384,17 @@ function M.new(binding, timeouts)
   local port = {}
 
   function port.viewer(cb)
-    async.effect(OP.viewer, function()
+    flow(OP.viewer, function()
       return query(OP.viewer, gh_query.viewer(host), gh_parse.viewer)
     end, cb)
   end
 
   function port.auth_status(cb)
-    async.effect(OP.auth_status, auth_status, cb)
+    flow(OP.auth_status, auth_status, cb)
   end
 
   function port.fork_parent(cb)
-    async.effect(OP.fork_parent, function()
+    flow(OP.fork_parent, function()
       local slug = ("%s/%s/%s"):format(host, repo.owner, repo.name)
       local r = read(OP.fork_parent, { "repo", "view", slug, "--json", "parent" })
       return r.ok and gh_parse.fork_parent(r.value.stdout) or r
@@ -386,7 +403,7 @@ function M.new(binding, timeouts)
 
   function port.open_prs(max_prs, cb)
     assert(is_integer(max_prs) and max_prs >= 1, "gh.open_prs: max_prs must be a positive integer")
-    async.effect(OP.open_prs, function()
+    flow(OP.open_prs, function()
       local function stdout_of(after)
         return function()
           return query(OP.open_prs, gh_query.open_prs(repo, after), result.ok)
@@ -413,7 +430,7 @@ function M.new(binding, timeouts)
   end
 
   function port.pr(number, cb)
-    async.effect(OP.pr, function()
+    flow(OP.pr, function()
       return parsed(OP.pr, query(OP.pr, gh_query.pr_detail(repo, number), function(stdout)
         return gh_parse.pr_detail(stdout, number)
       end, number))
@@ -421,7 +438,7 @@ function M.new(binding, timeouts)
   end
 
   function port.threads(number, cb)
-    async.effect(OP.threads, function()
+    flow(OP.threads, function()
       local function page(after)
         return parsed(OP.threads, query(OP.threads, gh_query.threads(repo, number, after), gh_parse.threads_page, number))
       end
@@ -441,7 +458,7 @@ function M.new(binding, timeouts)
   end
 
   function port.my_reviews(number, login, cb)
-    async.effect(OP.my_reviews, function()
+    flow(OP.my_reviews, function()
       return parsed(OP.my_reviews, query(OP.my_reviews, gh_query.my_reviews(repo, number, login), function(stdout)
         return gh_parse.my_reviews(stdout, login)
       end, number))
@@ -449,7 +466,7 @@ function M.new(binding, timeouts)
   end
 
   function port.commit_prs(sha, cb)
-    async.effect(OP.commit_prs, function()
+    flow(OP.commit_prs, function()
       return parsed(OP.commit_prs, query(OP.commit_prs, gh_query.commit_prs(repo, sha), gh_parse.commit_prs))
     end, cb)
   end
@@ -457,7 +474,7 @@ function M.new(binding, timeouts)
   function port.reply(thread_id, body, cb)
     local gm = mutations()
     local m, req = gm.THREAD.reply, gm.reply(host, thread_id, body)
-    async.effect(m.op, function()
+    flow(m.op, function()
       return thread_mutation(m, req)
     end, cb)
   end
@@ -466,7 +483,7 @@ function M.new(binding, timeouts)
     local gm = mutations()
     local req = gm.set_resolved(host, thread_id, resolved) -- raises unless `resolved` is a boolean
     local m = resolved and gm.THREAD.resolve or gm.THREAD.unresolve
-    async.effect(m.op, function()
+    flow(m.op, function()
       return thread_mutation(m, req)
     end, cb)
   end
@@ -474,7 +491,7 @@ function M.new(binding, timeouts)
   function port.submit_review(plan, cb)
     local gm = mutations()
     local req = gm.submit_review(host, plan)
-    async.effect(OP.submit, function()
+    flow(OP.submit, function()
       local r = run(binding.cwd, OP.submit, req.argv, req.stdin, timeouts.submit_ms)
       if not r.ok then
         return r

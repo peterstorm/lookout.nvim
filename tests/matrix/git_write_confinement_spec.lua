@@ -325,7 +325,7 @@ describe("sibling: shell/git.lua", function()
     local absent = ("%040x"):format(0xdead)
     local common = common_of(r)
     local dir = common .. "/lookout/worktrees/matrix-git"
-    local port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
+    local port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end, function() end)
     local j = judge(r)
 
     ---Each call: what it is, how to start it, and what it answers (a check of the value, or `refused`:
@@ -538,7 +538,7 @@ local function store_world()
   r:push("main")
   local w = { r = r, base = r:rev("HEAD"), noticed = {} }
   w.heads = { r:pr_head(1, { files = { ["a.lua"] = "one\n" } }), r:pr_head(2, { files = { ["a.lua"] = "two\n" } }) }
-  w.port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end)
+  w.port = require("lookout.shell.git").new(r.dir, TIMEOUTS, function() end, function() end)
   w.facts = value_of(fixtures.answer_of(w.port.facts, "facts"), "facts")
   w.facts.github = { reason = "origin", repo = STORE_REPO, fetch = { kind = "remote", remote = "origin" } }
   w.facts.default_branch = "main"
@@ -665,7 +665,7 @@ describe("sibling: orchestrator/reviewed.lua", function()
   it("record writes only the PR's reviewed ref, by compare-and-swap update-ref; read writes nothing", function()
     local w = store_world()
     local h1 = w.heads[1]
-    local reviewed = require("lookout.orchestrator.reviewed").new(w.objects, local_ports(w))
+    local reviewed = require("lookout.orchestrator.reviewed").new(w.objects, vim.tbl_extend("force", local_ports(w), { log = function() end }))
     value_of(w.j.step("objects:fetch_pr(1)", function(cb)
       w.objects:fetch_pr(1, { head = h1, base = w.base }, cb)
     end), "fetch_pr")

@@ -533,6 +533,7 @@ local function open_tab(n, target, opts)
       s.revs = s.revs + 1
       return "r" .. s.revs
     end,
+    log = function() end,
     now = function()
       return s.now
     end,

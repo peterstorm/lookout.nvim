@@ -87,7 +87,7 @@ local function effect(fn, on_error)
   async.effect("test", function()
     fn()
     return ok(nil)
-  end, function() end)
+  end, function() end, { log = function() end })
 end
 
 ---Each way to start a flow that never goes stale here: what both kinds share is tested through both.
@@ -753,7 +753,7 @@ describe("async.effect", function()
       return async.await(port.start)
     end, function(r)
       answers[#answers + 1] = r
-    end)
+    end, { log = unexpected })
     eq({}, answers)
     port.answer(ok("late"))
     eq({ ok("late") }, answers)
@@ -769,13 +769,15 @@ describe("async.effect", function()
     eq(seen.surfaced, seen.log)
   end)
 
-  it("a flow that returns no Result has a defect: its caller is answered all the same", function()
-    for _, case in ipairs({ { "nil", nil }, { "true", true }, { "{}", {} }, { '"read"', "read" } }) do
+  it("a flow that returns no Result has a defect, told by its type and never its content: its caller is answered all the same", function()
+    for _, case in ipairs({ { "nil", nil }, { "boolean", true }, { "table", { "a comment's body" } }, { "string", "a comment's body" } }) do
       local seen = answered_by(function()
         return case[2]
       end)
-      eq({ local_failed("async.effect: the flow of objects.read returned " .. case[1] .. ", not a Result") }, seen.answers)
+      eq({ local_failed("async.effect: the flow of objects.read returned a value of type " .. case[1] .. ", not a Result") }, seen.answers)
       eq(1, #seen.surfaced)
+      eq(seen.surfaced, seen.log)
+      eq(nil, seen.log[1]:find("a comment's body", 1, true), seen.log[1])
     end
   end)
 
@@ -844,6 +846,7 @@ describe("async.effect", function()
       return ok(nil)
     end
     local function cb() end
+    local function log() end
     local here = debug.getinfo(1, "S").short_src .. ":"
     for _, case in ipairs({
       { "a string as its op, got nil", nil, fn, cb },
@@ -851,9 +854,11 @@ describe("async.effect", function()
       { "a function as its flow, got string", "facts", "fn", cb },
       { "a function as its callback, got nil", "facts", fn, nil },
       { "a function as its callback, got table", "facts", fn, CALLABLE },
+      { "a function as its log, got nil", "facts", fn, cb },
+      { "a function as its log, got nil", "facts", fn, cb, {} },
       { "a function as its log, got table", "facts", fn, cb, { log = CALLABLE } },
       { "a function as its log, got boolean", "facts", fn, cb, { log = false } },
-      { "a function as its defect, got string", "facts", fn, cb, { defect = "shown" } },
+      { "a function as its defect, got string", "facts", fn, cb, { log = log, defect = "shown" } },
     }) do
       local good, e = pcall(function()
         async.effect(case[2], case[3], case[4], case[5])
@@ -863,19 +868,6 @@ describe("async.effect", function()
       truthy(tostring(e):find(here, 1, true), "raised at the call site, got " .. tostring(e))
     end
     eq(false, ran)
-  end)
-
-  it("works without a log", function()
-    with_ticks(function(queue)
-      local got
-      require("lookout.async").effect("facts", function()
-        error("broke", 0)
-      end, function(r)
-        got = r
-      end)
-      eq({ kind = "local_failed", op = "facts", detail = "broke" }, got.error)
-      eq(1, #queue)
-    end)
   end)
 end)
 

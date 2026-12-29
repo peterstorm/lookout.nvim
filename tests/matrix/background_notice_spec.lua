@@ -513,7 +513,10 @@ describe("row: orchestrator/reviewed.lua", function()
   it("a failed record, raised twice, shows one line", function()
     fresh_lookout()
     local session, ports = open_session()
-    local reviewed = require("lookout.orchestrator.reviewed").new(session:objects(), vim.tbl_extend("error", local_ports(ports), { repo = session:facts().github.repo }))
+    local reviewed = require("lookout.orchestrator.reviewed").new(session:objects(), vim.tbl_extend("error", local_ports(ports), {
+      repo = session:facts().github.repo,
+      log = function() end,
+    }))
     local first
     local msgs = shown(function()
       for n = 1, 2 do

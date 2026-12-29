@@ -88,6 +88,7 @@ local function run_store_peer()
         emit({ event = "lost", lines = lines })
       end,
       on_dropped = function() end,
+      log = function() end,
     })
     emit({ event = "opened" })
   end
