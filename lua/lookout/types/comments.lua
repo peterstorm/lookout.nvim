@@ -11,7 +11,7 @@
 -- lookout.ReviewHandle (types/review.lua, CT-5); lookout.DocChange (types/store.lua, CT-8);
 -- lookout.Placements (types/placements.lua, reached through the ReviewHandle);
 -- lookout.SubmitPlan, lookout.ReviewSummary, lookout.PermittedEvent, lookout.SubmitView
--- (types/submit.lua, CT-7); lookout.Config (core/config.lua); lookout.LogPort (shell/ports.lua).
+-- (types/submit.lua, CT-7); lookout.Config (core/config.lua).
 --
 -- What CT-6's acceptance tests observe (tests/acceptance/comments_spec.lua) is declared in the sections
 -- "On screen" and "The GitHub boundary" below; the rest is the cross-module surface consumers import.
@@ -392,7 +392,7 @@
 ---@field hover fun()              the LSP hover K falls back to (vim.lsp.buf.hover, looked up at call time)
 ---@field new_id fun(): string     a fresh random id for a draft, a local note or a submission record (a refused reply takes its thread's id)
 ---@field notify lookout.NotifyFn
----@field log lookout.LogPort      the Session's log: the cause of a submission whose outcome is unknown
+---@field log fun(line: string)    the Session's log: the cause of a submission whose outcome is unknown, and each defect, with its traceback
 ---@field now fun(): integer
 ---@field config lookout.Config
 

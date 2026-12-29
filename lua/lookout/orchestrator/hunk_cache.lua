@@ -22,7 +22,7 @@
 -- Each computation of a kept answer is an effect flow: no tab starts it, it draws nothing, and staleness is
 -- the awaiting view flow's (tests/matrix/stale_work_spec.lua). A defect in one answers every caller that
 -- joined it local_failed{op = "hunks"}, goes to `log` and surfaces (async.effect); nothing stays in flight, so
--- the next call reads again. A caller that raises on its answer surfaces too, and keeps no other from its answer.
+-- the next call reads again. A caller that raises on its answer is logged and surfaces too, and keeps no other from its answer.
 
 local async = require("lookout.async")
 local need = require("lookout.core.object_need")
@@ -108,7 +108,7 @@ local function memo(log)
         kept[key] = r
       end
       for _, waiter in ipairs(cbs) do
-        async.surfacing(waiter, r)
+        async.reporting(log, waiter, r)
       end
     end, { log = log })
   end

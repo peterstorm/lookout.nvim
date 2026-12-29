@@ -29,7 +29,7 @@
 -- branch overtook it, so it and its reads of each commit are effect flows (async.effect). `last_look` and
 -- `done` await nothing and always answer.
 --
--- A defect surfaces on the main loop. One in a catch-up goes to `ports.log` and first answers its caller
+-- A defect goes to `ports.log` and surfaces on the main loop. One in a catch-up first answers its caller
 -- local_failed{ catch_up }, as Targets awaits that answer; a blame's caller waits for nothing, so it is told nothing more.
 --
 -- The default branch (blame's PR choice) is asked of `ports.default_branch` at each blame, the lockfile
@@ -438,14 +438,14 @@ function M.new(objects, ports)
     local token = gens:bump(snapshot.bufnr)
     async.view(token, function()
       cb(blame_of(snapshot, line))
-    end, async.surface)
+    end, { log = ports.log })
   end
 
   function history:blame_commit(bufnr, rev, cb)
     local token = gens:bump(bufnr)
     async.view(token, function()
       cb(blame_commit_of(rev))
-    end, async.surface)
+    end, { log = ports.log })
   end
 
   ---Discards the blame of `bufnr` still running (BufLeave).

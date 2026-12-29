@@ -26,6 +26,7 @@ local M = {}
 ---@field take fun(review: lookout.Review)       the review with its reviewed head read or recorded
 ---@field redraw fun()                           the panel, whose ↻ line a late read may add
 ---@field report fun(e: lookout.Error)
+---@field log fun(line: string)                  given each defect, with its traceback
 
 ---@class lookout.review_record.Recorder
 ---@field read fun(gone: fun(): boolean)
@@ -101,7 +102,7 @@ function M.new(reviewed, tab)
 
   function recorder.note()
     if tab.open() then
-      return async.view(tab.live, recorder.record, async.surface)
+      return async.view(tab.live, recorder.record, { log = tab.log })
     end
     local pr = due()
     if pr and not unread() then

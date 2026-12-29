@@ -34,6 +34,14 @@ local RUNTIME = "lua/lookout/async.lua"
 local STATE = "lua/lookout/orchestrator/review_state.lua"
 local EDITS = "lua/lookout/orchestrator/review_edits.lua"
 
+---Where an error may surface without reaching a Session's log: the handlers of editor events and of setup, which run
+---outside every Session, and the user's own autocommands.
+local UNLOGGED = {
+  "lua/lookout/init.lua",
+  "lua/lookout/shell/windows.lua",
+  "lua/lookout/wiring/review.lua",
+}
+
 local VIEW_MODULES = {
   "lua/lookout/orchestrator/review.lua",
   "lua/lookout/orchestrator/review_record.lua",
@@ -593,7 +601,7 @@ local KINDED_STARTS = {
   problems = unkinded_starts,
   fixtures = {
     { name = "the two kinds", found = {}, src = [[
-async.view(token, fn, async.surface) -- async.run(fn)
+async.view(token, fn, { log = log }) -- async.run(fn)
 async.effect("op", fn, cb)
 log("async.run(fn)")
 ]] },
@@ -614,7 +622,7 @@ local HANDLED_STARTS = {
   fixtures = {
     { name = "no coroutine made", found = {}, src = [[
 local co = coroutine.running()
-async.view(token, fn, async.surface) -- coroutine.wrap(fn)
+async.view(token, fn, { log = log }) -- coroutine.wrap(fn)
 ]] },
     { name = "coroutines made by hand", src = [[
 coroutine.resume(coroutine.create(fn))
@@ -633,7 +641,7 @@ local NO_HAND_CHECKS = {
 local function flow(t)
   if not t.live() then return end
   local r = async.await(start)
-  async.view(t.live, fn, async.surface)
+  async.view(t.live, fn, { log = log })
   on_key(function() return t.live() end)
 end
 ]] },
@@ -701,16 +709,47 @@ local VIEWS_ON_TOKEN = {
   problems = tokenless_views,
   fixtures = {
     { name = "a token, passed uncalled", found = {}, src = [[
-async.view(token, fn, async.surface)
-async.view(deps.token, fn, async.surface)
-async.view(t.h.current, fn, async.surface)
+async.view(token, fn, { log = log })
+async.view(deps.token, fn, { log = log })
+async.view(t.h.current, fn, { log = log })
 ]] },
     { name = "a token called, a function, a string, a table", src = [[
-async.view(token(), fn, async.surface)
-async.view(function() return true end, fn, async.surface)
-async.view("token", fn, async.surface)
-async.view{ token, fn, async.surface }
+async.view(token(), fn, { log = log })
+async.view(function() return true end, fn, { log = log })
+async.view("token", fn, { log = log })
+async.view{ token, fn, log }
 ]], found = { "1: " .. TOKENLESS, "2: " .. TOKENLESS, "3: " .. TOKENLESS, "4: " .. TOKENLESS } },
+  },
+}
+
+---Every way past the log: async.surface, async.surfacing, and a view flow that takes its defect itself.
+---@param m flow_kinds.Module
+---@return string[]
+local function unlogged_defects(m)
+  local problems = {}
+  for k, tok in ipairs(m.tokens) do
+    local member = is(m.tokens[k - 1], "op", ".") and (is(tok, "name", "surface") or is(tok, "name", "surfacing"))
+    if member or (is(tok, "name", "caught") and is(m.tokens[k + 1], "op", "=")) then
+      problems[#problems + 1] = found(m, k, tok.value)
+    end
+  end
+  return problems
+end
+
+---@type flow_kinds.Rule
+local LOGGED_DEFECTS = {
+  problems = unlogged_defects,
+  fixtures = {
+    { name = "logged", found = {}, src = [=[
+async.view(token, fn, { log = log }) -- async.surface
+async.report(log, msg)
+async.reporting(log, fn)
+]=] },
+    { name = "past the log", src = [=[
+async.surface(msg)
+local surfacing = async.surfacing
+async.view(token, fn, { caught = fn })
+]=], found = { "1: surface", "2: surfacing", "3: caught" } },
   },
 }
 
@@ -758,7 +797,7 @@ describe("flow kinds", function()
   for _, rel in ipairs(VIEW_MODULES) do
     local module = vim.fs.basename(rel)
 
-    it(("AS-027: %s starts every flow through async.view(token, fn, handler)"):format(module), function()
+    it(("AS-027: %s starts every flow through async.view(token, fn, { log })"):format(module), function()
       proven(KINDED_STARTS)
       local m = flow_module(rel)
       none(and_uncalled(KINDED_STARTS.problems(m), m, "view"), "every flow starts through async.view, none through async.run")
@@ -808,6 +847,18 @@ describe("flow kinds", function()
     local m = awaiting_module(STATE)
     local problems = vim.list_extend(NO_HAND_CHECKS.problems(m), VIEWS_ON_TOKEN.problems(m))
     none(and_uncalled(problems, m, "view"), "the runtime drops the fan-out of a closed tab")
+  end)
+
+  it("no defect surfaces past the log but outside every Session, and ReviewState's fan-out alone takes its own", function()
+    proven(LOGGED_DEFECTS)
+    local past, taken = {}, {}
+    for _, rel in ipairs(scan.shipped_lua()) do
+      for _, problem in ipairs(rel ~= RUNTIME and unlogged_defects(parse(rel, scan.read(rel))) or {}) do
+        (vim.endswith(problem, "caught") and taken or past)[rel] = true
+      end
+    end
+    eq(UNLOGGED, require("support.sorted").keys(past))
+    eq({ STATE }, require("support.sorted").keys(taken))
   end)
 
   it("AS-027: no file but lua/lookout/async.lua calls async.run or coroutine.create, so no flow starts without a handler", function()

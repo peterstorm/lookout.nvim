@@ -50,18 +50,3 @@ describe("wiring/shared.global_keys", function()
     vim.keymap.del("n", "<F24>")
   end)
 end)
-
-describe("wiring/shared.line_log", function()
-  it("is a plain function handing each line to the LogPort", function()
-    local lines = {}
-    local log = shared.line_log(setmetatable({}, {
-      __call = function(_, line)
-        lines[#lines + 1] = line
-      end,
-    }))
-    eq("function", type(log))
-    log("one")
-    log("two")
-    eq({ "one", "two" }, lines)
-  end)
-end)

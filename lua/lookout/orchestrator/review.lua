@@ -221,7 +221,7 @@ end
 ---@param ports lookout.ReviewPorts
 ---@return lookout.ReviewOrchestrator
 function M.new(deps, ports)
-  local view, keys, notify = ports.view, ports.keys, ports.notify
+  local view, keys, notify, log = ports.view, ports.keys, ports.notify, ports.log
   local objects, targets, session, checkouts = deps.objects, deps.targets, deps.session, deps.checkouts
   local gens = async.Generations.new()
   local tabs = {} ---@type table<integer, lookout.review.Tab>
@@ -837,7 +837,7 @@ function M.new(deps, ports)
     }
     t.edited = review_edits.new(live, function(snap)
       branch_changed(t, snap)
-    end)
+    end, log)
     t.recorder = review_record.new(deps.reviewed, {
       live = live,
       open = function()
@@ -853,12 +853,14 @@ function M.new(deps, ports)
         render_panel(t)
       end,
       report = report,
+      log = log,
     })
     t.placements = deps.placements({
       objects = objects,
       state = state,
       token = live,
       notify = notify,
+      log = log,
       content_of = content_of(t),
     })
     t.handle = {
@@ -893,7 +895,7 @@ function M.new(deps, ports)
           place(t)
         end
         render_panel(t)
-      end, async.surface)
+      end, { log = log })
     end)
     return t
   end
@@ -960,7 +962,7 @@ function M.new(deps, ports)
     local live = gens:bump(key)
     async.view(live, function()
       open(key, live, request, at)
-    end, async.surface)
+    end, { log = log })
   end
 
   function self:close(tab)
@@ -1030,7 +1032,7 @@ function M.new(deps, ports)
         taken = adopt(t, ask, moded.value)
         ask = t.loads:taken() -- an R asked later was taken meanwhile: the checkout is for what it brought
       end
-    end, async.surface)
+    end, { log = log })
   end
 
   function self:status(tab)
@@ -1067,7 +1069,7 @@ function M.new(deps, ports)
     if action == "browse" or (action == "open" and pressed and pressed.kind == "target") then
       return async.view(t.live, function()
         links.page(pressed_in(t), ctx, base_line)
-      end, async.surface)
+      end, { log = log })
     end
     local d = review_core.decide(t.review, doc_of(t), action, {
       line = ctx.line,
@@ -1097,7 +1099,7 @@ function M.new(deps, ports)
           return
         end
       end
-    end, async.surface)
+    end, { log = log })
   end
 
   function self:note_review_work(tab)
@@ -1138,7 +1140,7 @@ function M.new(deps, ports)
     t.placements:forget_unreadable()
     async.view(t.live, function()
       reload(t)
-    end, async.surface)
+    end, { log = log })
   end
 
   ---The tab's target kind, nil for a tab that reviews nothing (ReviewKeysDeps.target_kind).

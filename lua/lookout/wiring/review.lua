@@ -123,7 +123,7 @@ function M.attach(deps)
       turns = ports.shared.checkouts,
       notify = deps.notify,
       background = deps.background,
-      log = ports.log,
+      log = ports_mod.line_log(ports.log),
       unsaved_under = buffers.unsaved_under,
       config = cfg,
     })
@@ -183,7 +183,7 @@ function M.attach(deps)
   local function build(session, ports)
     local checkouts = assert(checkouts_of[session], "wiring/review: a Session init's registry never handed on_session")
     local facts, objects = session:facts(), session:objects()
-    local git, log = ports_mod.local_git(ports.git), shared.line_log(ports.log)
+    local git, log = ports_mod.local_git(ports.git), ports_mod.line_log(ports.log)
     local saved = store.new({
       common_dir = facts.common_dir,
       repo = facts.github.repo,
@@ -252,6 +252,7 @@ function M.attach(deps)
       open_url = deps.ui.open,
       read_file = files.read,
       notify = deps.notify,
+      log = log,
       now = deps.now,
       config = cfg,
     })

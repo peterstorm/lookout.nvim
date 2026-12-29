@@ -118,7 +118,7 @@ function M.new(deps)
     async.view(deps.token, function()
       local r = read(plan)
       take({ kind = "answer", generation = started_in, key = plan.key, result = r, doc = doc() })
-    end, async.surface)
+    end, { log = deps.log })
   end
 
   ---Steps the machine with `e` and performs the step's effects; nothing once the tab closed.
@@ -144,11 +144,7 @@ function M.new(deps)
       elseif generation() == at.generation then
         local asker = caller --[[@as lookout.placements.Asker]]
         local placed = machine.placed(at, doc(), first, deps.content_of)
-        xpcall(function()
-          asker.answer(placed)
-        end, function(raised)
-          async.surface(debug.traceback(tostring(raised), 2))
-        end)
+        async.reporting(deps.log, asker.answer, placed)
       else
         take({ kind = "ask", doc = doc(), caller = caller })
       end

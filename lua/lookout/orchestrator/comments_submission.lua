@@ -33,7 +33,7 @@ local ERROR, WARN, INFO = vim.log.levels.ERROR, vim.log.levels.WARN, vim.log.lev
 ---@field placeable_of fun(pr: lookout.PrCore): lookout.Result<lookout.submit.Placeable>   comments_reads'
 ---@field notify lookout.NotifyFn
 ---@field report fun(e: lookout.Error)
----@field log lookout.LogPort
+---@field log fun(line: string)
 ---@field now fun(): integer
 ---@field new_id fun(): string
 ---@field submit_ms integer

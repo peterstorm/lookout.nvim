@@ -341,7 +341,7 @@ end
 ---(a lockfile: generated); two commits C1, C2.
 local function world()
   local g = gate()
-  local w = { g = g, notes = {}, urls = {}, picks = {}, keys_asked = {}, states = {}, refreshes = {}, disk = {} }
+  local w = { g = g, notes = {}, logged = {}, urls = {}, picks = {}, keys_asked = {}, states = {}, refreshes = {}, disk = {} }
   w.objects = fake_objects(g)
   w.targets = fake_targets(w.objects)
   w.targets.answers.default = ok(pr_target())
@@ -482,6 +482,9 @@ local function world()
     end,
     notify = function(msg, level)
       w.notes[#w.notes + 1] = { msg = msg, level = level }
+    end,
+    log = function(line)
+      w.logged[#w.logged + 1] = line
     end,
     now = function()
       return NOW

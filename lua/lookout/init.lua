@@ -60,6 +60,7 @@ local buffers = require("lookout.shell.buffers")
 local event_order = require("lookout.core.event_order")
 local notify = require("lookout.shell.notify")
 local placements = require("lookout.orchestrator.placements")
+local ports = require("lookout.shell.ports")
 local registration = require("lookout.setup.registration")
 local result = require("lookout.core.result")
 local review_seam = require("lookout.setup.review_seam")
@@ -171,7 +172,7 @@ local function build(cfg)
   local entry_for = sessions.new(cfg, function(entry)
     made[#made + 1] = entry
     for _, fn in ipairs(session_handlers) do
-      async.surfacing(fn, entry.session, entry.ports)
+      async.reporting(ports.line_log(entry.ports.log), fn, entry.session, entry.ports)
     end
   end)
   local fills = {} ---@type table<lookout.Trigger, lookout.SlotFill>

@@ -1225,7 +1225,7 @@ local DIRECT = {
         return true
       end, function()
         cb(reads.since({ number = 1, head_oid = w.base }, w.head, { FILE }))
-      end, require("lookout.async").surface)
+      end, { log = function() end })
     end,
     pr = 1,
     answers = function(_, v)

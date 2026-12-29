@@ -104,9 +104,10 @@ end
 -- A tab ------------------------------------------------------------------------------------------------------
 
 ---A tab's Placements over a fake ObjectStore: `doc` is its document, `open` its token's answer, `content`
----the working-tree content it has, `said` what it was told to notify. `opts` are the fake's.
+---the working-tree content it has, `said` what it was told to notify, `logged` each defect
+---it logged. `opts` are the fake's.
 local function tab(doc, opts)
-  local t = { doc = doc, open = true, content = {}, said = {} }
+  local t = { doc = doc, open = true, content = {}, said = {}, logged = {} }
   t.objects = fake_objects.new(vim.tbl_extend("keep", opts or {}, { answers = { show = show, merge_base = ok(FORK), diff_files = ok({}) } }))
   t.p = placements.new({
     objects = t.objects,
@@ -120,6 +121,9 @@ local function tab(doc, opts)
     end,
     notify = function(msg, level)
       t.said[#t.said + 1] = { msg, level }
+    end,
+    log = function(line)
+      t.logged[#t.logged + 1] = line
     end,
     content_of = function(path)
       return t.content[path]
@@ -527,13 +531,14 @@ describe("Placements defects", function()
     return t
   end
 
-  it("a port answering twice at once raises through the flow's handler, onto the main loop", function()
+  it("a port answering twice at once raises through the flow's handler: logged, and onto the main loop", function()
     local t = answered_by(function(cb, r)
       cb(r)
       cb(r)
     end)
     local raised = surfaced_by(t.ask)
     eq(1, #raised)
+    eq(raised, t.logged)
     truthy(raised[1]:find("answered twice", 1, true), raised[1])
   end)
 
@@ -554,7 +559,7 @@ describe("Placements defects", function()
     eq({ { d = 6 } }, got)
   end)
 
-  it("a caller raising as it is answered: the others are answered, the warning said, and the raise surfaces with its traceback", function()
+  it("a caller raising as it is answered: the others are answered, the warning said, and the raise is logged and surfaces with its traceback", function()
     local t = tab(doc_of({ draft("d", "RIGHT", C) }), { hold = true, answers = { show = failure("gone") } })
     t.p:loaded(PR)
     local before = t.ask()
@@ -568,6 +573,7 @@ describe("Placements defects", function()
     eq({ outdated, outdated }, { before, after })
     eq({ { warning("1 draft", "is", "a.lua", "local operation show failed: gone"), WARN } }, t.said)
     eq(1, #raised)
+    eq(raised, t.logged)
     truthy(raised[1]:find("the caller broke", 1, true), raised[1])
     truthy(raised[1]:find("stack traceback", 1, true), raised[1])
     truthy(raised[1]:find("placements_spec.lua:%d+: in function"), "the caller's own frame: " .. raised[1])
@@ -587,6 +593,7 @@ describe("Placements defects", function()
     end)
     eq({ { f = "file" } }, got)
     eq(2, #raised)
+    eq(raised, t.logged)
   end)
 
   ---pcall(fn) with the machine calling every event illegal.

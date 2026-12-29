@@ -262,7 +262,7 @@ local function take_turn(log, op, path, work, cb)
       return work(turn)
     end, function(r)
       unlock(turn)
-      async.surfacing(cb, r) -- a raise there must not keep the lane
+      async.reporting(log, cb, r) -- a raise there must not keep the lane
       unfinished = unfinished - 1
       done()
     end, { log = log })

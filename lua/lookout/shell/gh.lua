@@ -365,9 +365,7 @@ function M.new(binding, timeouts)
       return gm.thread_outcome(m, r.value, { host = host, timeout_ms = timeouts.gh_ms })
     end, function(raised)
       local defect = tostring(raised)
-      local trace = debug.traceback(defect, 2)
-      async.surfacing(binding.log, trace)
-      async.surface(trace)
+      async.report(binding.log, debug.traceback(defect, 2))
       return vim.split(defect, "\n", { plain = true })[1]
     end)
     if not good then

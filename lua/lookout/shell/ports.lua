@@ -178,6 +178,15 @@ local function log_port()
   })
 end
 
+---A LogPort as the plain function every module but the log view takes: the LogPort is a callable table.
+---@param log lookout.LogPort
+---@return fun(line: string)
+function M.line_log(log)
+  return function(line)
+    log(line)
+  end
+end
+
 ---@return lookout.RepoShare
 function M.repo_share()
   return { retained = { prs = {}, oids = {} }, fetches = async.lane(), checkouts = async.lane() }
@@ -191,12 +200,7 @@ function M.session_ports(config, share)
   local dir = binding("bind_dir", dir_key) --[[@as lookout.ports.Binding<string, lookout.GitPort>]]
   local repo = binding("bind_repo", repo_key) --[[@as lookout.ports.Binding<lookout.GitHubRepo, lookout.GhPort>]]
   local logged = log_port()
-
-  ---The LogPort as async.effect takes one: a function, not a callable table.
-  ---@param line string
-  local function log_line(line)
-    logged(line)
-  end
+  local log_line = M.line_log(logged)
 
   ---@param op string
   ---@param dropped lookout.GhDropped[]

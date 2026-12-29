@@ -44,8 +44,6 @@ local object_store = require("lookout.orchestrator.object_store")
 local repo = require("lookout.core.repo")
 local result = require("lookout.core.result")
 
-local surfacing = async.surfacing
-
 local M = {}
 
 ---The guess when no remote-tracking HEAD names the default branch (a remote added with `git remote add`).
@@ -148,6 +146,17 @@ function M.for_dir(cwd, ports, cb)
   ports.bind_dir(cwd)
   local read_facts = assert(ports.git.facts, "session: ports.git has no facts reader") -- async.all sees no nil at its list's end
   local config = ports.config
+
+  ---@param line string
+  local function log(line)
+    ports.log(line) -- wrapped: the LogPort is a callable table, and what takes this takes a function
+  end
+
+  ---Calls `fn` for a subscriber or a caller; a raise in it is logged and surfaces, and the others still run.
+  ---@param fn fun()
+  local function reporting(fn)
+    async.reporting(log, fn)
+  end
   local state = { kind = "empty" } ---@type lookout.IndexState
   local choice = { kind = "pending" } ---@type lookout.session.Choice
   local guess_said = false
@@ -174,7 +183,7 @@ function M.for_dir(cwd, ports, cb)
     if result.split(e).kind == "quiet" then
       return
     end
-    surfacing(function()
+    reporting(function()
       if manual then
         ports.notify(result.describe(e), vim.log.levels.ERROR)
       else
@@ -227,7 +236,7 @@ function M.for_dir(cwd, ports, cb)
     choice = {
       kind = "chosen",
       facts = facts,
-      objects = object_store.new(facts, { git = ports.git, shared = ports.shared, background = ports.background, log = ports.log }),
+      objects = object_store.new(facts, { git = ports.git, shared = ports.shared, background = ports.background, log = log }),
     }
     return result.ok(nil)
   end
@@ -290,16 +299,14 @@ function M.for_dir(cwd, ports, cb)
         done(ended)
       end)
     end, {
-      log = function(line)
-        ports.log(line) -- wrapped: the LogPort is a callable table, and effect takes a function
-      end,
+      log = log,
     })
   end
 
   ---Calls every refreshed subscriber with the state, over a copy (one may unsubscribe while called).
   local function refreshed()
     for _, sub in ipairs(vim.list_slice(listeners)) do
-      surfacing(function()
+      reporting(function()
         sub.fn(state)
       end)
     end
@@ -342,7 +349,7 @@ function M.for_dir(cwd, ports, cb)
         local answer = ended.ok and ended or result.err(ended.error) -- waiters get no `shown` mark
         refreshed()
         for _, waiter in ipairs(f.cbs) do
-          surfacing(function()
+          reporting(function()
             waiter(answer)
           end)
         end
@@ -401,11 +408,11 @@ function M.for_dir(cwd, ports, cb)
     if not answer.ok then
       show(answer.error, false)
     end
-    surfacing(function()
+    reporting(function()
       cb(answer)
     end)
     for _, d in ipairs(deferred) do
-      surfacing(function()
+      reporting(function()
         session:refresh(d.reason, d.cb)
       end)
     end

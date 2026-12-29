@@ -351,6 +351,7 @@ describe("row: core/notice.unreadable_items", function()
         return true
       end,
       notify = require("support.fresh").module(MODULE).line,
+      log = function() end,
       content_of = function() end,
     })
     placements:loaded({ kind = "commits", base = ("a"):rep(40), head = ("b"):rep(40) })

@@ -171,7 +171,7 @@
 ---@field store lookout.HistoryStorePort
 ---@field start_picker lookout.StartPicker
 ---@field notify lookout.NotifyFn
----@field log fun(line: string)         the Session's log: given each defect in a catch-up, with its traceback
+---@field log fun(line: string)         the Session's log: given each defect, with its traceback
 ---@field now fun(): integer
 ---@field default_branch fun(): string   Session:facts().default_branch, for blame's PR choice (choose_pr)
 ---@field config lookout.Config          generated.lockfiles marks a catch-up's generated files

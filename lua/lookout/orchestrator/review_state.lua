@@ -108,9 +108,11 @@ function M.new(key, ports, token)
       if #defects > 0 then
         error(table.concat(defects, "\n"), 0)
       end
-    end, function(msg)
-      defect = msg
-    end)
+    end, {
+      caught = function(msg)
+        defect = msg
+      end,
+    })
     if defect then
       error(defect, 0)
     end
@@ -138,7 +140,7 @@ function M.new(key, ports, token)
   local function run_next()
     local head = queue[1] ---@type lookout.review_state.Pending
     async.effect(head.op, head.body, function(r)
-      async.surfacing(head.cb, r) -- a raise there must not stop the queue
+      async.reporting(ports.log, head.cb, r) -- a raise there must not stop the queue
       table.remove(queue, 1)
       if queue[1] then
         run_next()

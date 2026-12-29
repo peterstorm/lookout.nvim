@@ -139,7 +139,7 @@ describe("stale work", function()
         end, delay)
       end)
       drawn[#drawn + 1] = r.value
-    end, async.surface)
+    end, { log = function() end })
   end
 
   it("owner: work for a buffer left mid-await is dropped before drawing", function()
@@ -202,7 +202,7 @@ describe("stale work", function()
         end, 10)
       end)
       resumed[#resumed + 1] = r
-    end, async.surface)
+    end, { log = function() end })
     eq({}, resumed, "the flow waits for its port")
     await(function()
       return #resumed > 0
@@ -1927,11 +1927,12 @@ describe("effect flow", function()
       eq(row.value, row.seen and row.seen(value) or value)
     end)
 
-    it(("INV-13: %s: a caller that raises on its answer is told nothing more, and its defect surfaces once"):format(row.flow), function()
+    it(("INV-13: %s: a caller that raises on its answer is told nothing more, and its defect is logged and surfaces once"):format(row.flow), function()
       local seen = outcome(row, answering(ok(row.answers)), function()
         error("caller defect")
       end)
       surfaced_after_the_answer(seen, "caller defect")
+      eq(seen.surfaced, logged)
       truthy(seen.answers[1].ok, vim.inspect(seen.answers[1]))
     end)
   end

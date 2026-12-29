@@ -90,10 +90,15 @@ local function effect(fn, on_error)
   end, function() end, { log = function() end })
 end
 
+---A view flow whose defects `on_error` takes.
+local function view(token, fn, on_error)
+  require("lookout.async").view(token, fn, { caught = on_error })
+end
+
 ---Each way to start a flow that never goes stale here: what both kinds share is tested through both.
 local KINDS = {
   view = function(fn, on_error)
-    require("lookout.async").view(function()
+    view(function()
       return true
     end, fn, on_error)
   end,
@@ -104,7 +109,7 @@ describe("async", function()
   it("AS-029: FR-030: exports two ways to start a flow, view and effect, and no run", function()
     local exports = vim.tbl_keys(require("lookout.async"))
     table.sort(exports)
-    eq({ "Generations", "all", "await", "effect", "lane", "on_stale", "surface", "surfacing", "view" }, exports)
+    eq({ "Generations", "all", "await", "effect", "lane", "on_stale", "report", "reporting", "surface", "surfacing", "view" }, exports)
   end)
 end)
 
@@ -303,33 +308,90 @@ describe("async.view", function()
   it("raises at the start when its token is not a function", function()
     local async = require("lookout.async")
     raises(function()
-      async.view(nil, function() end, unexpected)
+      async.view(nil, function() end, { log = unexpected })
     end, "async.view expects a function as its token")
   end)
 
-  it("AS-027: raises at the start without an error handler or a flow, and runs nothing", function()
+  it("AS-027: raises at the start without a flow, or without a log or a taker of its defects, and runs nothing", function()
     local async = require("lookout.async")
     local ran = false
     local function live()
       return true
     end
-    for _, handler in ipairs({ false, "handler", {} }) do
+    for _, case in ipairs({
+      { "a table as its options, got nil", nil },
+      { "a table as its options, got function", async.surface },
+      { "a function as its log, got nil", {} },
+      { "a function as its log, got table", { log = CALLABLE } },
+      { "a function as its on_defect, got string", { log = unexpected, on_defect = "ended" } },
+      { "a function as its taker of its defects, got string", { caught = "handler" } },
+    }) do
       raises(function()
         async.view(live, function()
           ran = true
-        end, handler or nil)
-      end, "async.view expects a function as its error handler")
+        end, case[2])
+      end, "async.view expects " .. case[1])
     end
     raises(function()
-      async.view(live, "not a function", unexpected)
+      async.view(live, "not a function", { log = unexpected })
     end, "async.view expects a function as its flow")
     eq(false, ran)
+  end)
+
+  ---Runs `fn` as a live view flow that logs: what happened, in order, and each message by where it went.
+  local function logged_view(fn, on_defect)
+    local async = require("lookout.async")
+    local seen = { trail = {}, log = {} }
+    seen.surface = require("support.defects").surfaced_by(function()
+      async.view(function()
+        return true
+      end, fn, {
+        log = function(line)
+          seen.trail[#seen.trail + 1] = "logged"
+          seen.log[#seen.log + 1] = line
+        end,
+        on_defect = on_defect and function()
+          seen.trail[#seen.trail + 1] = "on_defect"
+          on_defect()
+        end,
+      })
+    end)
+    return seen
+  end
+
+  it("a defect is logged with its traceback, `on_defect` runs, and it surfaces once", function()
+    for _, on_defect in ipairs({ function() end, false }) do
+      local seen = logged_view(function()
+        error("the flow broke")
+      end, on_defect or nil)
+      eq(on_defect and { "logged", "on_defect" } or { "logged" }, seen.trail)
+      eq(1, #seen.surface)
+      eq(seen.surface, seen.log)
+      truthy(seen.log[1]:find("the flow broke", 1, true) and seen.log[1]:find("stack traceback", 1, true), seen.log[1])
+    end
+  end)
+
+  it("a flow without a defect logs nothing and does not call `on_defect`", function()
+    eq({ trail = {}, log = {}, surface = {} }, logged_view(function() end, unexpected))
+  end)
+
+  it("an `on_defect` that raises is logged and surfaces too, and hides nothing", function()
+    local seen = logged_view(function()
+      error("the flow broke")
+    end, function()
+      error("letting go broke")
+    end)
+    eq(2, #seen.log)
+    truthy(seen.log[1]:find("the flow broke", 1, true) and seen.log[2]:find("letting go broke", 1, true), vim.inspect(seen.log))
+    table.sort(seen.log)
+    table.sort(seen.surface)
+    eq(seen.log, seen.surface)
   end)
 
   it("runs nothing when its token is already stale", function()
     local async = require("lookout.async")
     local ran = false
-    async.view(function()
+    view(function()
       return false
     end, function()
       ran = true
@@ -340,7 +402,7 @@ describe("async.view", function()
   it("AS-023: ends silently at the await whose answer arrives after the token went stale", function()
     local async = require("lookout.async")
     local s, a, b, trail = switch(), deferred(), deferred(), {}
-    async.view(s.token, function()
+    view(s.token, function()
       trail[#trail + 1] = "start"
       async.await(a.start)
       trail[#trail + 1] = "a"
@@ -356,7 +418,7 @@ describe("async.view", function()
   it("AS-023: ends at a synchronous answer too, and no pcall in the flow outlives the end", function()
     local async = require("lookout.async")
     local s, resumed = switch(), false
-    async.view(s.token, function()
+    view(s.token, function()
       pcall(function()
         async.await(function(cb)
           s.live = false
@@ -379,7 +441,7 @@ describe("async.view", function()
       end,
     }) do
       local s, resumed = switch(), false
-      async.view(s.token, function()
+      view(s.token, function()
         wait(function(cb)
           cb(ok(1))
           s.live = false
@@ -393,7 +455,7 @@ describe("async.view", function()
   it("AS-023: a stale answer of an all ends the flow, once every port has answered", function()
     local async = require("lookout.async")
     local s, a, b, resumed, disposed = switch(), deferred(), deferred(), false, {}
-    async.view(s.token, function()
+    view(s.token, function()
       async.all({ a.start, b.start }, function(answers)
         disposed[#disposed + 1] = answers
       end)
@@ -410,7 +472,7 @@ describe("async.view", function()
   it("AS-023: an all whose synchronous answer is stale ends only once its deferred port has answered", function()
     local async = require("lookout.async")
     local s, late, resumed, disposed = switch(), deferred(), false, {}
-    async.view(s.token, function()
+    view(s.token, function()
       async.all({
         late.start,
         function(cb)
@@ -435,7 +497,7 @@ describe("async.view", function()
       cb(ok("now"))
     end
     local seen = {}
-    async.view(s.token, function()
+    view(s.token, function()
       seen.start = s.calls
       async.await(a.start)
       seen.await = s.calls
@@ -457,7 +519,7 @@ describe("async.view", function()
   it("a second answer after the stale end still raises in the port", function()
     local async = require("lookout.async")
     local s, port, disposed = switch(), deferred(), 0
-    async.view(s.token, function()
+    view(s.token, function()
       async.await(port.start, function()
         disposed = disposed + 1
       end)
@@ -491,7 +553,7 @@ describe("async.view", function()
         local r = { trail = {}, open = {} }
         real[f], model[f] = r, { step = 1, left = spec.widths[1], stale = false, trail = {} }
         owner[spec.key] = f -- a later flow's bump makes the key's earlier flow stale
-        async.view(gens:bump(spec.key), function()
+        view(gens:bump(spec.key), function()
           async.on_stale(function()
             r.trail[#r.trail + 1] = "cleanup"
           end)
@@ -543,7 +605,7 @@ describe("async: cleanup of a stale view flow", function()
           trail[#trail + 1] = answer and { what, answer } or what
         end
       end
-      async.view(s.token, function()
+      view(s.token, function()
         async.on_stale(note("first"))
         async.on_stale(note("second"))
         async.await(function(cb)
@@ -566,7 +628,7 @@ describe("async: cleanup of a stale view flow", function()
   it("runs only the dispose of the await the flow ended at", function()
     local async = require("lookout.async")
     local s, a, b, disposed = switch(), deferred(), deferred(), {}
-    async.view(s.token, function()
+    view(s.token, function()
       async.await(a.start, function()
         disposed[#disposed + 1] = "a"
       end)
@@ -586,7 +648,7 @@ describe("async: cleanup of a stale view flow", function()
     local function cleanup()
       ran = true
     end
-    async.view(s.token, function()
+    view(s.token, function()
       async.on_stale(cleanup)
       async.await(port.start, cleanup)
     end, unexpected)
@@ -599,7 +661,7 @@ describe("async: cleanup of a stale view flow", function()
     local async = require("lookout.async")
     local msgs, on_error = recorder()
     local s, port, ran = switch(), deferred(), false
-    async.view(s.token, function()
+    view(s.token, function()
       async.on_stale(function()
         ran = true
       end)
@@ -615,7 +677,7 @@ describe("async: cleanup of a stale view flow", function()
   it("an unregistered cleanup does not run; unregistering again changes nothing", function()
     local async = require("lookout.async")
     local s, port, trail = switch(), deferred(), {}
-    async.view(s.token, function()
+    view(s.token, function()
       local unregister = {}
       for i = 1, 3 do
         unregister[i] = async.on_stale(function()
@@ -634,7 +696,7 @@ describe("async: cleanup of a stale view flow", function()
   it("a cleanup may unregister another while they run", function()
     local async = require("lookout.async")
     local s, port, trail = switch(), deferred(), {}
-    async.view(s.token, function()
+    view(s.token, function()
       local first = async.on_stale(function()
         trail[#trail + 1] = "first"
       end)
@@ -656,7 +718,7 @@ describe("async: cleanup of a stale view flow", function()
     local async = require("lookout.async")
     local msgs, on_error = recorder()
     local s, port, ran = switch(), deferred(), false
-    async.view(s.token, function()
+    view(s.token, function()
       async.on_stale(function()
         ran = true
       end)
@@ -684,7 +746,7 @@ describe("async: cleanup of a stale view flow", function()
     effect(function()
       async.on_stale(function() end)
     end, on_error)
-    async.view(function()
+    view(function()
       return true
     end, function()
       async.on_stale("cleanup")
@@ -699,7 +761,7 @@ describe("async.effect", function()
     local async = require("lookout.async")
     local gens = async.Generations.new()
     local port, stored, disposed = deferred(), false, false
-    async.view(gens:bump("tab"), function()
+    view(gens:bump("tab"), function()
       effect(function()
         async.await(port.start, function()
           disposed = true
@@ -879,6 +941,44 @@ describe("async.surface", function()
       eq(1, #queue)
       eq({ false, "boom\nstack traceback: ..." }, { pcall(queue[1]) })
     end)
+  end)
+end)
+
+describe("async.report and async.reporting", function()
+  local surfaced_by = require("support.defects").surfaced_by
+
+  it("report logs the message and surfaces it; a log that raises surfaces beside it", function()
+    local async = require("lookout.async")
+    local logged, log = recorder()
+    eq({ "boom" }, surfaced_by(function()
+      async.report(log, "boom")
+    end))
+    eq({ "boom" }, logged)
+    local surfaced = surfaced_by(function()
+      async.report(function()
+        error("the log broke")
+      end, "boom")
+    end)
+    eq(2, #surfaced)
+    truthy(surfaced[1]:find("the log broke", 1, true), surfaced[1])
+    eq("boom", surfaced[2])
+  end)
+
+  it("reporting hands on its arguments; a raise is logged and surfaces with its traceback, and what follows runs", function()
+    local async = require("lookout.async")
+    local logged, log = recorder()
+    local got, after
+    local surfaced = surfaced_by(function()
+      async.reporting(log, function(...)
+        got = { ... }
+      end, 1, "two")
+      async.reporting(log, error, "boom", 0)
+      after = true
+    end)
+    eq({ { 1, "two" }, true }, { got, after })
+    eq(1, #surfaced)
+    eq(surfaced, logged)
+    truthy(logged[1]:find("boom", 1, true) and logged[1]:find("stack traceback", 1, true), logged[1])
   end)
 end)
 

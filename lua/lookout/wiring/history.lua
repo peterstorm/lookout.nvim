@@ -91,7 +91,7 @@ function M.attach(deps)
       store = parts.store,
       start_picker = start_picker.new(deps.notify),
       notify = deps.notify,
-      log = shared.line_log(ports.log),
+      log = ports_mod.line_log(ports.log),
       now = deps.now,
       default_branch = function()
         return session:facts().default_branch

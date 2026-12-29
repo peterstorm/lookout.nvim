@@ -411,6 +411,16 @@ describe("shell/ports session_ports", function()
     end
   end)
 
+  it("line_log makes a plain function of a LogPort", function()
+    local p = ports().session_ports(config())
+    local log = ports().line_log(p.log)
+    eq("function", type(log))
+    log("one")
+    eq({ "one" }, vim.tbl_map(function(n)
+      return n.line
+    end, p.log.notes()))
+  end)
+
   it("each SessionPorts keeps its own notes", function()
     local a, b = ports().session_ports(config()), ports().session_ports(config())
     a.log("only in a")
