@@ -1,0 +1,124 @@
+{
+  "maxFunctionLines": 50,
+  "excludeFromMaxLines": [
+    ".test.ts"
+  ],
+  "declined": [
+    {
+      "key": "pureModules",
+      "reason": "the functional core is lua/lookout/core, which this linter does not read: tests/core/purity_spec.lua holds it pure in every suite run (ADR-0009)"
+    }
+  ],
+  "requireGovernance": [
+    "scripts/"
+  ],
+  "boundaries": [
+    {
+      "module": "scripts/",
+      "description": "The Bun scripts Loom and CI run. They need no install: they import each other, node builtins and Bun's test runner, never a package. The layers of lua/lookout are held by tests/architecture/dependency_spec.lua, because this linter does not read Lua.",
+      "allow": [
+        "./",
+        "scripts/",
+        "node:",
+        "bun:test"
+      ],
+      "deny": []
+    }
+  ],
+  "docReferences": {
+    "govern": [
+      {
+        "path": "docs/adr/",
+        "reason": "a decision names the modules, functions and types that carry it out"
+      },
+      {
+        "path": "README.md",
+        "reason": "the entry document names the commands, settings and files a reader starts from"
+      },
+      {
+        "path": "CONTEXT.md",
+        "reason": "the ubiquitous language names the code that realizes each term"
+      },
+      {
+        "path": "scripts/",
+        "reason": "the scripts' comments name the Lua runner and the files they hand it"
+      }
+    ],
+    "plans": [
+      {
+        "path": ".claude/plans/",
+        "reason": "a plan cites its spec's ids and ADRs; it names files not built yet, so only those are resolved"
+      },
+      {
+        "path": "docs/plans/",
+        "reason": "the design as settled before any code: it names its own proposals, and the ADRs record what was built"
+      }
+    ],
+    "sourceRoots": [
+      "lua/lookout",
+      "lua",
+      "tests"
+    ],
+    "externalNames": [
+      {
+        "names": [
+          "runtimepath",
+          "jobstart",
+          "termopen",
+          "nvim_feedkeys"
+        ],
+        "reason": "Neovim's own options and functions, which only the specs use or refuse"
+      },
+      {
+        "names": [
+          "io.popen",
+          "os.execute"
+        ],
+        "reason": "Lua's standard library: the ways to start a process that tests/architecture/owners_spec.lua refuses"
+      },
+      {
+        "names": [
+          "uploadpack.allowAnySHA1InWant"
+        ],
+        "reason": "a git setting of the test origin"
+      },
+      {
+        "names": [
+          "addPullRequestReviewThread"
+        ],
+        "reason": "a GitHub GraphQL mutation lookout chose not to call"
+      },
+      {
+        "names": [
+          "RELAY_SEED",
+          "relay.defaults.questions"
+        ],
+        "reason": "relay.nvim's own names"
+      },
+      {
+        "names": [
+          "plenary.nvim"
+        ],
+        "reason": "a test dependency, pinned in tests/deps.lock"
+      },
+      {
+        "names": [
+          "unsupported-language",
+          "advisory",
+          "parseTraditionalJunit"
+        ],
+        "reason": "names in Loom's engine, which builds this project"
+      }
+    ]
+  },
+  "docReferenceBaseline": [
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-053",
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-053",
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-055",
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-055",
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-064",
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-064",
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-074",
+    ".claude/plans/2026-12-19-deepen-placement-async.md::FR-074"
+  ]
+}

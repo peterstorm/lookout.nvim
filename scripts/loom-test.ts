@@ -4,26 +4,23 @@
  *
  *   bun scripts/loom-test.ts --junit <path> (--all | [files...])
  *
- * Keeps only the handed `_spec.lua` files under `tests/` (never `tests/deps/` or `tests/support/`),
+ * Keeps only the handed `_spec.lua` files under `tests/` (never `tests/deps/*` or `tests/support/`),
  * paths resolved from the repository root; when none remain it writes a zero-test report
  * (`EMPTY_REPORT`) and exits 0, never falling back to the whole suite. Otherwise it runs
  * `nvim --headless -l tests/run.lua --junit <abs path> <files...>` (or `--all`) from the root,
  * inherits stdio and exits with nvim's code. Usage errors exit 2.
  *
- * Loom's Change Gate runs it in a fresh worktree, which has no `tests/deps` (Git ignores it). Before a run
+ * Loom's Change Gate runs it in a fresh worktree, which has no `tests/deps/*` (Git ignores it). Before a run
  * without that directory it fetches the pinned plugins (`scripts/fetch-test-deps.sh`); when that fails the
  * run goes on, and each spec that needs a plugin says which is missing.
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { constants } from "node:os";
 import { dirname, relative, resolve, sep } from "node:path";
+import { runChild } from "./child";
+import { err, ok, type Result } from "./result";
 
 // --- Pure core ---
-
-export type Result<T, E> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E };
-const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
-const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 
 export type Selection = Readonly<{ kind: "all" }> | Readonly<{ kind: "files"; handed: readonly string[] }>;
 export type Invocation = Readonly<{ junit: string; selection: Selection }>;
@@ -164,18 +161,12 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (!existsSync(resolve(ROOT, "tests/deps"))) {
     const fetched = Bun.spawnSync([resolve(ROOT, "scripts/fetch-test-deps.sh")], { cwd: ROOT, stdio: ["ignore", 2, 2] });
-    if (!fetched.success) process.stderr.write("loom-test: could not fetch tests/deps; running without the missing plugins\n");
+    if (!fetched.success) {
+      const ended = fetched.signalCode ? `killed by ${fetched.signalCode}` : `exit ${fetched.exitCode}`;
+      process.stderr.write(`loom-test: could not fetch tests/deps (${ended}); running without the missing plugins\n`);
+    }
   }
-  const child = Bun.spawn(["nvim", ...plan.args], { cwd: ROOT, stdio: ["inherit", "inherit", "inherit"] });
-  const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
-  process.on("SIGTERM", forward("SIGTERM"));
-  process.on("SIGINT", forward("SIGINT"));
-  const code = await child.exited;
-  if (child.signalCode !== null) {
-    const number = constants.signals[child.signalCode as keyof typeof constants.signals];
-    return 128 + (number ?? 0);
-  }
-  return code;
+  return runChild(["nvim", ...plan.args], { cwd: ROOT, env: process.env });
 }
 
 if (import.meta.main) {

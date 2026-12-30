@@ -19,9 +19,9 @@ These rules interact. A `stale` index can also be rate-gated. `off` must ignore 
    - Pros: Every rule is a pure function of `(state, event)` or `(state, reason, now, ttl_s)`, so it can be property-tested. The table can be checked row for row against LC-2's declared transitions. Each state variant carries only its own fields, so `failing` cannot hold an index and `off` cannot hold a loud error (ADR-0027). Callers branch on a returned value and never re-derive the rules.
    - Cons: More ceremony than a few flags. An illegal step has to be reported somehow, and the Session must treat a refused step as a defect.
 
-2. **Freshness flags on the Session** (`last_ok_at`, `last_error`, `off`, `tried_at` as mutable fields)
+2. **Freshness flags on the Session** (last_ok_at, last_error, `off`, `tried_at` as mutable fields)
    - Pros: Least code to write at first, with no separate module.
-   - Cons: It is a descriptive model. Nothing stops `off = true` from sitting beside a fresh index, or a quiet error from being stored as `last_error`. Gate, TTL and off checks get spread over `refresh` and its consumers, and none of them can be tested without a Session and its ports.
+   - Cons: It is a descriptive model. Nothing stops `off = true` from sitting beside a fresh index, or a quiet error from being stored as last_error. Gate, TTL and off checks get spread over `refresh` and its consumers, and none of them can be tested without a Session and its ports.
 
 3. **A boolean `may_refresh(state, now)`**
    - Pros: Smallest interface for the trigger decision.

@@ -34,8 +34,8 @@ The user asked for strict rules plus a security-expert pass at design time. This
 **Every trust boundary has one owner module, and untrusted text crosses it once and leaves as a typed value or a `local_failed` error (ADR-0007).**
 
 - **Processes** (`lua/lookout/shell/process.lua`). This is the only caller of `vim.system`. It accepts `git` and `gh` only, by argv. Each is resolved to its absolute path with `exepath`. Every run has the timeout for its kind (NFR-022) and a 64 MiB cap on stdout and stderr together; a run that passes the cap gets SIGTERM, then SIGKILL after 200 ms, and answers `local_failed`. The environment is `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GH_PROMPT_DISABLED=1`, `GH_PAGER=cat`, `NO_COLOR=1`. A run with no stdin is given an empty one, not the editor's.
-- **Typed values** (`lua/lookout/core/path.lua`). This holds the parsers for `Sha` (40 or 64 hex), `RepoPath`, `RefName` (under `refs/lookout/`, by git's ref-name rules), `PrNumber` (1 to 2^31-1), `RemoteName` and `RevArg`. `RepoPath` rejects absolute paths, empty, `.` and `..` segments, C0 and C1 control characters, and a segment that starts with `-`. No accepted value starts with `-`.
-- **git argv** (`lua/lookout/core/gitcmd.lua`, pure). This is the closed set of git ops lookout runs. Every argv starts with `--literal-pathspecs --no-optional-locks`. `--` goes before paths, or the path is folded into `<sha>:<path>`. A short `RevArg` is resolved by `rev-parse --verify --quiet --end-of-options <rev>^{commit}` before any other use. Writes are limited to refs under `refs/lookout/` and worktrees under `<common>/lookout/worktrees/`. A PR's base and head are fetched by OID into `refs/lookout/…`, so no GitHub branch name reaches argv. `classify(argv)` maps an argv back to the op that builds it.
+- **Typed values** (`lua/lookout/core/path.lua`). This holds the parsers for `Sha` (40 or 64 hex), `RepoPath`, `RefName` (under `refs/lookout/*`, by git's ref-name rules), `PrNumber` (1 to 2^31-1), `RemoteName` and `RevArg`. `RepoPath` rejects absolute paths, empty, `.` and `..` segments, C0 and C1 control characters, and a segment that starts with `-`. No accepted value starts with `-`.
+- **git argv** (`lua/lookout/core/gitcmd.lua`, pure). This is the closed set of git ops lookout runs. Every argv starts with `--literal-pathspecs --no-optional-locks`. `--` goes before paths, or the path is folded into `<sha>:<path>`. A short `RevArg` is resolved by `rev-parse --verify --quiet --end-of-options <rev>^{commit}` before any other use. Writes are limited to refs under `refs/lookout/*` and worktrees under `<common>/lookout/worktrees/`. A PR's base and head are fetched by OID into `refs/lookout/…`, so no GitHub branch name reaches argv. `classify(argv)` maps an argv back to the op that builds it.
 - **GraphQL** (`lua/lookout/core/gh_query.lua` `graphql`, reused by `core/gh_mutation.lua`). Every call is `gh api graphql --hostname <host> --input -`. Its stdin is one `vim.json.encode` body holding `{query, variables, operationName}`. Documents are constants, and every input travels in `variables`.
 - **`:Review` arguments** (`lua/lookout/core/target.lua`). A URL is parsed to host, owner, repo and number, and it must match the session's repository.
 - **Store paths.** Path components come only from `core/repo.lua`: `key_string(ReviewKey)` and `repo_key`, over `[A-Za-z0-9._-]`. Keys derived from a branch add 8 hex of the name's SHA-256, from the pure `core/sha256.lua` (INV-1 rules out `vim.fn.sha256`). `key_string` raises on a forged key.
@@ -51,7 +51,7 @@ The user asked for strict rules plus a security-expert pass at design time. This
 **Positive:**
 - The rules are checked where they are owned:
   - `tests/core/path_spec.lua` covers the parsers.
-  - `tests/core/gitcmd_spec.lua` and `tests/matrix/git_write_confinement_spec.lua` run every sibling's argv through a real git and check that it writes only under `refs/lookout/` and the private worktrees.
+  - `tests/core/gitcmd_spec.lua` and `tests/matrix/git_write_confinement_spec.lua` run every sibling's argv through a real git and check that it writes only under `refs/lookout/*` and the private worktrees.
   - `tests/core/gh_query_spec.lua` sends `@/etc/hostname`, `true`, `123` and `null`, checks they arrive byte-equal, and fails if any lookout file holds a `-F`/`-f` literal.
   - `tests/matrix/safe_display_spec.lua` and `tests/matrix/notify_text_spec.lua` cover every view and notifier.
   - `tests/shell/process_spec.lua` covers the environment, the cap, timeouts and the stdin-free log.
@@ -71,5 +71,5 @@ The user asked for strict rules plus a security-expert pass at design time. This
   - The control-character rule also covers UTF-8 C1 characters.
   - A missing executable is not cached, so installing `gh` later is picked up.
   - A capped run is killed through SIGTERM and then SIGKILL.
-  - The store's `saved/` directory adds a component of 16 hex from the SHA-256 of the writer's identity.
+  - The store's `saved/*` directory adds a component of 16 hex from the SHA-256 of the writer's identity.
   - A fetch forces (`+`) only `refs/lookout/pr/*` and `refs/lookout/base/*`, and `refs/lookout/commit/<oid>` must be named by its own OID (FR-071).

@@ -11,7 +11,7 @@ Size was the symptom. The cost was in what each file mixed:
 - **Review** held the tabs, and also read git for five kinds of view, chose a checkout, recorded the reviewed head in two functions that agreed by convention, queued edits, opened links and ran the picker. Each needed a whole tab in its tests.
 - **Comments** held drafts, threads and notes, and also drove the submission (LC-1). Its state was two fields of the tab that any function in the file could write.
 - **`init.lua`** found git directories on disk, kept the Session registry and held the seam between the wiring modules. That seam failed at a key press when a provider was missing.
-- **`orchestrator/interdiff.lua`** was the opposite case: a module, a port and a type over one diff with a guard for an empty list.
+- **orchestrator/interdiff.lua** was the opposite case: a module, a port and a type over one diff with a guard for an empty list.
 
 ## Options Considered
 

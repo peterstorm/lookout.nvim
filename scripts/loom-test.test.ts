@@ -233,7 +233,7 @@ describe("main against a stub nvim", () => {
     const checkout = join(dir, "checkout");
     mkdirSync(join(checkout, "scripts"), { recursive: true });
     mkdirSync(join(checkout, "tests"));
-    copyFileSync(SCRIPT, join(checkout, "scripts/loom-test.ts"));
+    for (const name of ["loom-test.ts", "child.ts", "result.ts"]) copyFileSync(resolve(import.meta.dir, name), join(checkout, "scripts", name));
     writeFileSync(join(checkout, "tests/a_spec.lua"), "");
     const fetcher = join(checkout, "scripts/fetch-test-deps.sh");
     const run = async (body: string) => {
@@ -248,7 +248,7 @@ describe("main against a stub nvim", () => {
 
     const failed = await run("exit 1");
     expect(failed.fetches).toBe(1);
-    expect(failed.stderr).toContain("could not fetch tests/deps");
+    expect(failed.stderr).toContain("could not fetch tests/deps (exit 1)");
     expect((await run("mkdir -p tests/deps")).fetches).toBe(2);
     expect((await run("exit 1")).fetches).toBe(2);
   });
