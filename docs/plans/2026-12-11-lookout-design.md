@@ -47,7 +47,7 @@ overlay is new ground. Taken from the others:
 | Merged code | All three: since last look, blame → PR on a line, and a review of one merged PR or commit. |
 | PR data | One GraphQL call for open PRs and their files; one `git fetch` of changed PR heads into `refs/lookout/pr/N`; everything else is local git. |
 | fugitive | Soft integration: git-object buffers use `fugitive://` names when fugitive is loaded (so `:Gdiffsplit`, `:GBrowse` work in them), and `<leader>rb` works in `:G blame` buffers. lookout reads objects itself and works without fugitive. |
-| relay | Soft dependency. relay's own design said "the review plugin depends on it"; lookout instead treats it as optional, because the review half is useful without an agent. relay needs no change: lookout builds ordinary `relay.Item`s. |
+| relay | Soft dependency. relay's own design said "the review plugin depends on it"; lookout instead treats it as optional, because the review half is useful without an agent. relay asks lookout what a review buffer sends (ADR-0036). |
 
 ## Ubiquitous language
 
@@ -90,7 +90,7 @@ lua/lookout/
 │   ├── review.lua           immutable review state: viewed, drafts, threads, folds; pure transitions
 │   ├── submit.lua           drafts → GraphQL review input; split into inline threads vs body
 │   ├── gh_parse.lua         gh JSON → PR index, threads, blame → PR (parse, don't validate)
-│   └── relay_item.lua       review context + selection → relay.Item list
+│   └── relay_item.lua       review context + selection → one relay.Item
 ├── shell/                   I/O
 │   ├── git.lua              async vim.system: fetch, merge-base, diff, show, blame, worktree
 │   ├── gh.lua               async gh api graphql / REST; rate-limit aware
@@ -99,7 +99,7 @@ lua/lookout/
 │   ├── tab.lua              the review tab: panel buffer, right pane, window layout, folds
 │   ├── thread_view.lua      thread buffer, comment composer float, submit float
 │   ├── fugitive.lua         optional: buffer names, blame-buffer hook
-│   └── relay.lua            optional: wraps require("relay").send
+│   └── relay.lua            optional: answers relay's question what a buffer sends
 ├── app.lua                  orchestrator: refresh single-flight, TTL, cache by head SHA, every
 │                            effect through a Ports table, tested with fakes
 ├── health.lua               :checkhealth lookout
@@ -294,14 +294,14 @@ Tab-wide keys:
 
 ## relay integration
 
-Only when `require("relay")` loads. The relay keys behave as usual everywhere; in a review tab
-or a peek float, lookout supplies the items:
+Only when `require("relay")` loads. relay behaves as usual everywhere; in a review tab or a peek
+float it asks lookout for the item, which carries this context line as its note:
+`PR #142 "refactor auth" by alice · base a1b2c3d · head d4e5f6a · see: git diff a1b2c3d...d4e5f6a -- src/auth.ts`.
 
 - A checked-out file (or `SinceLastLook`, `Branch` on the working tree): a `ref` item
-  (`src/auth.ts:40-62`) plus a leading `text` item with the context:
-  `PR #142 "refactor auth" by alice · base a1b2c3d · head d4e5f6a · see: git diff a1b2c3d...d4e5f6a -- src/auth.ts`.
+  (`src/auth.ts:40-62`).
 - An object buffer (not on disk): a `text` item with origin `#142:src/auth.ts:40-62 (head d4e5f6a)`
-  and the hunk as a fenced `diff`, plus the same context line.
+  and the hunk as a fenced `diff`.
 - A GitHub thread: quoted with attribution, `Written by @alice on GitHub, not by me:`.
 
 relay renders, delivers and shows the reply; lookout adds no keys of its own for this.

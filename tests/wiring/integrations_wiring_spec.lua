@@ -2,19 +2,19 @@
 -- CT-5 review world (tests/acceptance/support/review_world.lua: main, PR #142 "Refactor auth" by alice;
 -- src/auth.lua with 62 lines at the head, head line 47 added, base lines 30-31 changed to head line 32).
 -- CT-12 decides the integrations themselves; these cases decide the wiring's own choices:
---   * relay's own keys are shadowed in the buffer the cursor is in while that buffer is a review tab's
+--   * a send is lookout's while the current window shows a review tab's
 --     file (head or base side) or a float showing the tab's GitHub threads (the peek and the thread view),
 --     and only then: a real file that leaves its review is relay's own again;
---   * the selection's item and the context line are what core/relay_item builds from the tab's target
---     and the pane's path and side: a ref for a saved real file (its lines as text once edited), the origin
+--   * the item and its context line are what core/relay_item builds from the tab's target
+--     and the pane's path and side: a ref for a saved real file (its text once edited), the origin
 --     and the overlapping hunks of the target's diff for a read-only file (each side its own origin, a
 --     PR's base side its merge base), the attributed comments of the thread a float shows;
 --   * nothing reaches GitHub and nothing is written for an agent; without relay nothing changes.
 --
 --   * a read-only selection's diff is the target's one -U0 read, kept for the next presses on the same
 --     span and read again when the span moves (R after a push) or the read failed; a branch's base side
---     is read at each press; a failed or late read sends nothing and raises its error line;
---   * a narrowed view's file, showing another commit than the target's head, gets no shadow.
+--     is read at each press; a failed or late read sends nothing and says why;
+--   * a narrowed view's file, showing another commit than the target's head, is relay's own.
 --
 -- The pure rules the wiring calls are decided by their own specs, from plain tables: the pane side's
 -- relay side, the hunks overlapping a range and the root commit's diff (tests/core/relay_item_spec.lua),
@@ -43,8 +43,6 @@ local lines_of, line_index, expect_line, block_after, pr_line = agent.lines_of, 
 
 local FILE = "src/auth.lua"
 local HEAD = content.lines("head", FILE)
-local MAP_MODES = { "n", "x" }
-local SHADOW = "lookout: relay: "
 
 -- Triggers ------------------------------------------------------------------------------------------------
 
@@ -95,20 +93,6 @@ local function open_file(path, lines)
   return rd.open_file(path, assert(lines, "the lines the pane must show"), { focus = focus_row })
 end
 
----"<mode> <lhs>" of every buffer-local map of `buf` whose desc marks a shadow of relay's keys.
-local function shadows(buf)
-  local out = {}
-  for _, mode in ipairs(MAP_MODES) do
-    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, mode)) do
-      if type(m.desc) == "string" and vim.startswith(m.desc, SHADOW) then
-        out[#out + 1] = mode .. " " .. m.lhs
-      end
-    end
-  end
-  table.sort(out)
-  return out
-end
-
 ---One GitHub thread on head line 40 of src/auth.lua, with these comments ({ author, body, id }).
 local function thread_answer(comments)
   local list = {}
@@ -152,11 +136,16 @@ local function git_config(w, lines)
   end
 end
 
----Presses `keys` expecting the press to send nothing: the error line it raised (vim.v.errmsg).
+---Presses `keys` expecting the press to send nothing: what was notified last.
 local function press_failing(keys)
-  vim.v.errmsg = ""
   press(keys)
-  return vim.v.errmsg
+  local said = world.notifications()
+  return said[#said].msg
+end
+
+---A press's items when relay sends the lines as its own: the lines of a real file, no review context.
+local function plain_ref(path, first, last)
+  return { { kind = "ref", path = path, range = { first = first, last = last } } }
 end
 
 ---The split layout, base window left, from a real file of the pane (whose toggle key is <leader>rt:
@@ -199,10 +188,30 @@ describe("wiring/integrations: real files", function()
 
     send_lines(win, 40, 62)
     local d = delivered(deliveries)
-    eq({ "ref", "text" }, kinds(d), "the ref, then the context")
-    eq({ kind = "ref", path = FILE, range = { first = 40, last = 62 } }, d.items[1], "relay's ref to the lines")
-    expect_line(d, pr_line(w:pr(), FILE), "the PR's context line")
+    eq({ { kind = "ref", path = w:path(FILE), range = { first = 40, last = 62 }, note = pr_line(w:pr(), FILE) } }, d.items, "one ref, the PR's context line its note")
+    eq(FILE .. ":40-62\n" .. pr_line(w:pr(), FILE) .. "\n", d.text, "the message")
     eq("draft", d.delivery, "relay's draft key drafts")
+  end)
+
+  it("AS-070: a selection cutting through its lines, or a send asking for the text, sends the text under the file's name", function()
+    local w = rw.new()
+    w:checkout()
+    w:serve()
+    w:enter()
+    local deliveries = use_relay()
+    require("lookout").setup(w:setup_opts())
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    vim.api.nvim_set_current_win(win)
+    press("zR40G0wviw<leader>as")
+    local d = take(deliveries)
+    local at = expect_line(d, FILE .. ":40", "the file and line, not marked unsaved")
+    eq({ HEAD[40]:match("%s(%S+)") }, assert(block_after(lines_of(d.text), at)).lines, "the word selected")
+    vim.cmd("40,41RelaySend!") -- the folds are open: Vim widens a command's range over a closed one
+    d = take(deliveries)
+    at = expect_line(d, FILE .. ":40-41", "the file and lines")
+    eq({ HEAD[40], HEAD[41] }, assert(block_after(lines_of(d.text), at)).lines, "the lines themselves")
+    expect_line(d, pr_line(w:pr(), FILE), "the PR's context line")
   end)
 
   it("AS-070: from a directory below the checkout's root a file is named by its absolute path, as relay names it", function()
@@ -217,12 +226,30 @@ describe("wiring/integrations: real files", function()
     vim.api.nvim_set_current_win(win)
     vim.api.nvim_cmd({ cmd = "lcd", args = { w:path("src") } }, {})
     press("zR40GV42G<leader>as")
-    eq({ kind = "ref", path = "auth.lua", range = { first = 40, last = 42 } }, take(deliveries).items[1], "relative to the window's own directory")
+    expect_line(take(deliveries), "auth.lua:40-42", "relative to the window's own directory")
 
     vim.fn.mkdir(w:path("docs"), "p")
     vim.api.nvim_cmd({ cmd = "lcd", args = { w:path("docs") } }, {})
     press("zR40GV42G<leader>as")
-    eq({ kind = "ref", path = w:path(FILE), range = { first = 40, last = 42 } }, take(deliveries).items[1], "outside it")
+    expect_line(take(deliveries), w:path(FILE) .. ":40-42", "outside it")
+  end)
+
+  it("AS-070: a file that is a symlink is named by the file it leads to, as relay names one", function()
+    local w = rw.new()
+    w:checkout()
+    w:serve()
+    w:enter()
+    local deliveries = use_relay()
+    require("lookout").setup(w:setup_opts())
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    local target = w:path("src/target.lua")
+    assert(vim.uv.fs_rename(w:path(FILE), target))
+    assert(vim.uv.fs_symlink(target, w:path(FILE)))
+    send_lines(win, 40, 41)
+    local d = delivered(deliveries)
+    assert(vim.uv.fs_rename(target, w:path(FILE))) -- put back: SC-002 checks what lookout changed
+    expect_line(d, "src/target.lua:40-41", "the file that holds the lines")
   end)
 
   it("AS-070: a real file deleted on disk under its unmodified buffer goes as text: no file holds the lines", function()
@@ -237,12 +264,13 @@ describe("wiring/integrations: real files", function()
     local aside = w:path(FILE) .. ".aside"
     assert(vim.uv.fs_rename(w:path(FILE), aside))
     send_lines(win, 40, 41)
-    local sent = delivered(deliveries).items[1]
+    local sent = delivered(deliveries)
     assert(vim.uv.fs_rename(aside, w:path(FILE))) -- the user's delete undone: SC-002 checks what lookout changed
-    eq({ kind = "text", origin = FILE .. ":40-41 (unsaved)", lang = "lua", text = HEAD[40] .. "\n" .. HEAD[41] }, sent)
+    local at = expect_line(sent, FILE .. " (unsaved):40-41", "the file, its lines not on disk")
+    eq({ HEAD[40], HEAD[41] }, assert(block_after(lines_of(sent.text), at)).lines)
   end)
 
-  it("AS-070: a real file that leaves its review is relay's own again: no shadow, relay's plain ref", function()
+  it("AS-070: a real file that leaves its review is relay's own again: relay's plain ref", function()
     local w = rw.new()
     w:checkout()
     w:serve()
@@ -252,7 +280,6 @@ describe("wiring/integrations: real files", function()
     open_review(FILE, "142")
     local win, buf = open_file(FILE, HEAD)
     vim.api.nvim_set_current_win(win)
-    truthy(#shadows(buf) > 0, "precondition: the review's file shadows relay's keys")
 
     review("close")
     wait_for("the review tab to close", function()
@@ -260,11 +287,8 @@ describe("wiring/integrations: real files", function()
     end)
     vim.api.nvim_cmd({ cmd = "edit", args = { w:path(FILE) } }, {})
     eq(buf, vim.api.nvim_get_current_buf(), "precondition: the same buffer, outside any review")
-    eq({}, shadows(buf), "no shadow left in a buffer outside its review")
-
     press("zR40GV42G<leader>as")
-    local d = delivered(deliveries)
-    eq({ { kind = "ref", path = FILE, range = { first = 40, last = 42 } } }, d.items, "relay's own ref, no review context")
+    eq(plain_ref(w:path(FILE), 40, 42), delivered(deliveries).items, "relay's own ref, no review context")
   end)
 
   it("AS-070: a real file also open in another tab is PR-aware in the review tab and relay's own in the other, across tab switches", function()
@@ -278,58 +302,20 @@ describe("wiring/integrations: real files", function()
     local win, buf = open_file(FILE, HEAD)
     vim.api.nvim_set_current_win(win)
     local review_tab = vim.api.nvim_get_current_tabpage()
-    truthy(#shadows(buf) > 0, "precondition: the review's file shadows relay's keys")
 
     vim.api.nvim_cmd({ cmd = "tabnew" }, {})
     local other_tab = vim.api.nvim_get_current_tabpage()
     vim.api.nvim_cmd({ cmd = "buffer", args = { tostring(buf) } }, {})
-    eq({}, shadows(buf), "precondition: outside the review the same buffer is relay's own")
-
     vim.api.nvim_set_current_tabpage(review_tab)
     eq(win, vim.api.nvim_get_current_win(), "precondition: back in the review's pane, the same buffer")
-    truthy(#shadows(buf) > 0, "the review's file shadows relay's keys again once its tab is back")
     press("zR40GV42G<leader>as")
-    local d = delivered(deliveries)
-    eq({ "ref", "text" }, kinds(d), "in the review tab: the ref, then the PR's context")
-    expect_line(d, pr_line(w:pr(), FILE), "the PR's context line")
+    expect_line(take(deliveries), pr_line(w:pr(), FILE), "in the review tab: the PR's context line")
 
     vim.api.nvim_set_current_tabpage(other_tab)
     eq(buf, vim.api.nvim_get_current_buf(), "precondition: the other tab shows the same buffer")
-    eq({}, shadows(buf), "the other tab's file is relay's own again")
-    deliveries[1] = nil
     press("zR40GV42G<leader>as")
-    d = delivered(deliveries)
-    eq({ { kind = "ref", path = FILE, range = { first = 40, last = 42 } } }, d.items, "relay's own ref, no review context")
+    eq(plain_ref(w:path(FILE), 40, 42), delivered(deliveries).items, "in the other: relay's own ref, no review context")
     vim.api.nvim_cmd({ cmd = "tabclose" }, {})
-  end)
-
-  it("AS-070: a shadow left behind when its review closed under :noautocmd sends nothing and says the buffer left its review", function()
-    local w = rw.new()
-    w:checkout()
-    w:serve()
-    w:enter()
-    local deliveries = use_relay()
-    require("lookout").setup(w:setup_opts())
-    open_review(FILE, "142")
-    local win, buf = open_file(FILE, HEAD)
-    vim.api.nvim_set_current_win(win)
-    truthy(#shadows(buf) > 0, "precondition: the review's file shadows relay's keys")
-
-    -- the review closes and the file is entered with the events that would take the shadows off ignored
-    patch.with_patched(patch.field(vim.o, "eventignore", "BufEnter,WinEnter"), function()
-      review("close")
-      wait_for("the review tab to close", function()
-        return screen.panel() == nil
-      end)
-      vim.api.nvim_cmd({ cmd = "edit", args = { w:path(FILE) } }, {})
-    end)
-    eq(buf, vim.api.nvim_get_current_buf(), "precondition: the same buffer, outside any review")
-    truthy(#shadows(buf) > 0, "precondition: the shadows outlived their review")
-
-    local err = press_failing("zR40GV42G<leader>as")
-    settle(150)
-    eq({}, deliveries, "nothing sent")
-    truthy(err:find("lookout: this buffer left its review: nothing was sent", 1, true), "the press's error line: " .. err)
   end)
 end)
 
@@ -348,7 +334,7 @@ describe("wiring/integrations: read-only files", function()
     send_lines(win, 40, 62)
     local d = delivered(deliveries)
     local pr = w:pr()
-    eq({ "text", "text" }, kinds(d), "read-only content is text, never a ref")
+    eq({ "text" }, kinds(d), "read-only content is text, never a ref")
     local lines = lines_of(d.text)
     local at = expect_line(d, ("#142:%s:40-62 (head %s)"):format(FILE, pr.head), "the origin")
     local block = assert(block_after(lines, at), "a fenced block after the origin:\n" .. d.text)
@@ -388,13 +374,10 @@ describe("wiring/integrations: read-only files", function()
     local pair = wait_for("the split layout", function()
       return screen.split()
     end)
-    vim.api.nvim_set_current_win(pair.base)
-    truthy(#shadows(vim.api.nvim_win_get_buf(pair.base)) > 0, "the PR's base pane shadows relay's keys")
-
     send_lines(pair.base, 29, 31)
     local d = delivered(deliveries)
     local pr = w:pr()
-    eq({ "text", "text" }, kinds(d), "the base side is text, never a ref")
+    eq({ "text" }, kinds(d), "the base side is text, never a ref")
     local lines = lines_of(d.text)
     local at = expect_line(d, ("#142:%s:29-31 (base %s)"):format(FILE, pr.base), "the base side's origin")
     local block = assert(block_after(lines, at), "a fenced block after the origin:\n" .. d.text)
@@ -430,7 +413,7 @@ describe("wiring/integrations: read-only files", function()
 end)
 
 describe("wiring/integrations: a narrowed view", function()
-  it("FR-152: a file narrowed to a commit other than the head gets no shadow; widened back it is PR-aware again", function()
+  it("FR-152: a file narrowed to a commit other than the head is relay's own; widened back it is PR-aware again", function()
     local w = rw.new()
     w:serve()
     w:enter()
@@ -443,18 +426,18 @@ describe("wiring/integrations: a narrowed view", function()
     wait_for("the view narrowed to the first commit", function()
       return vim.deep_equal({ FILE }, screen.paths(screen.panel_lines()))
     end)
-    local narrowed_win, narrowed = open_file(FILE, content.lines("c1", FILE))
-    vim.api.nvim_set_current_win(narrowed_win)
-    eq({}, shadows(narrowed), "the commit's file is not the target's head: relay's keys stay relay's own")
+    local narrowed_win = open_file(FILE, content.lines("c1", FILE))
+    send_lines(narrowed_win, 40, 42)
+    local plain = take(deliveries)
+    eq(nil, plain.items[1].note, "the commit's file is not the target's head: relay's own item, no context line")
+    eq(nil, plain.text:find("#142", 1, true), plain.text)
 
     screen.focus(assert(screen.panel()), 1)
     press("<BS>")
     wait_for("the view widened back", function()
       return vim.list_contains(screen.paths(screen.panel_lines()), "src/token.lua")
     end)
-    local win, buf = open_file(FILE, HEAD)
-    vim.api.nvim_set_current_win(win)
-    truthy(#shadows(buf) > 0, "the head's file shadows relay's keys again")
+    local win = open_file(FILE, HEAD)
     send_lines(win, 40, 62)
     local d = take(deliveries)
     expect_line(d, ("#142:%s:40-62 (head %s)"):format(FILE, w:pr().head), "the head's origin")
@@ -536,7 +519,7 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     eq(new_head, reads[1].argv[#reads[1].argv - 1], "the read runs to the new head")
   end)
 
-  it("FR-152: a failed diff read sends nothing and raises its error line; the next press reads again and sends", function()
+  it("FR-152: a failed diff read sends nothing and says why; the next press reads again and sends", function()
     local w = rw.new()
     w:serve()
     w:enter()
@@ -553,7 +536,7 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
     end)
     settle(150)
     eq({}, deliveries, "nothing sent")
-    truthy(err:find("lookout: reading the diff failed", 1, true), "the read's error line: " .. err)
+    truthy(err:find("nothing sent, lookout: reading the diff failed", 1, true), "the read's error: " .. err)
     eq(1, #diff_reads(), "precondition: the one read failed")
 
     send_lines(win, 40, 62)
@@ -579,7 +562,7 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
       return press_failing("zR40GV62G<leader>as")
     end)
     eq({}, deliveries, "nothing sent")
-    truthy(err:find("lookout: the review's diff gave no answer within 4000 ms: nothing was sent", 1, true), "the wait's error line: " .. err)
+    truthy(err:find("nothing sent, lookout: the review's diff gave no answer within 4000 ms", 1, true), "the wait's error: " .. err)
     wait_for("the late read to finish", function()
       return #diff_reads(true) == 1
     end, 4000)
@@ -611,7 +594,7 @@ describe("wiring/integrations: the diff a read-only selection reads", function()
       return press_failing("zR40GV62G<leader>as")
     end)
     eq({}, deliveries, "nothing sent")
-    truthy(err:find("lookout: the wait for the review's diff was interrupted: nothing was sent", 1, true), "the press's error line: " .. err)
+    truthy(err:find("nothing sent, lookout: the wait for the review's diff was interrupted", 1, true), "the press's error: " .. err)
     wait_for("the read to finish", function()
       return #diff_reads(true) == 1
     end, 4000)
@@ -707,7 +690,7 @@ describe("wiring/integrations: GitHub threads", function()
     vim.api.nvim_set_current_win(peek)
     press("<leader>as")
     local d = delivered(deliveries)
-    eq({ "text", "text" }, kinds(d), "a thread is text, never a ref")
+    eq({ "text" }, kinds(d), "a thread is text, never a ref")
     local lines = lines_of(d.text)
     expect_line(d, ("#142:%s:40 (GitHub thread)"):format(FILE), "the thread's origin")
     local alice = expect_line(d, "Written by @alice on GitHub, not by me:", "alice's attribution")
@@ -781,6 +764,38 @@ describe("wiring/integrations: GitHub threads", function()
     expect_line(d, "thanks, done", "the reply")
   end)
 
+  it("AS-072: a thread read again while its peek stays open is sent as the peek shows it", function()
+    local w = rw.new()
+    w:serve({ responses = { [github.OPS.threads] = thread_answer(COMMENTS) } })
+    w:enter()
+    local deliveries = use_relay()
+    require("lookout").setup(w:setup_opts())
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    local later = thread_answer(vim.list_extend(vim.deepcopy(COMMENTS), { { id = 9901, author = "dave", body = "One more thing." } }))
+    later[1].delay_ms = 600
+    w:serve({ responses = { [github.OPS.threads] = later } })
+    screen.focus(assert(screen.panel()), 1)
+    press("R")
+    wait_for("the threads asked for again", function()
+      return #gh.calls_of(github.OPS.threads) > 0
+    end)
+    local peek = peek_thread(win, 40, "Agreed, and Secure too.")
+    vim.api.nvim_set_current_win(peek)
+    local shown = screen.buf_lines(vim.api.nvim_win_get_buf(peek))
+    settle(1000)
+    eq(peek, vim.api.nvim_get_current_win(), "premise: the peek is still open and entered")
+    eq(shown, screen.buf_lines(vim.api.nvim_win_get_buf(peek)), "premise: the peek is as it was drawn")
+
+    press("<leader>as")
+    local d = delivered(deliveries)
+    expect_line(d, ("#142:%s:40 (GitHub thread)"):format(FILE), "the thread's origin")
+    expect_line(d, "Written by @bob on GitHub, not by me:", "the last comment shown")
+    eq(nil, d.text:find("One more thing.", 1, true), "no comment the peek does not show")
+    vim.api.nvim_set_current_win(win)
+    peek_thread(win, 40, "One more thing.") -- the review does hold the threads read again
+  end)
+
   it("AS-072: a thread whose comment bodies hold control characters is found in its peek and reaches the agent with none", function()
     local hostile = {
       { id = 3101, author = "carol", body = "Looks \27[31mfine\27[0m\r\nto me\7" },
@@ -796,10 +811,9 @@ describe("wiring/integrations: GitHub threads", function()
     local peek = peek_thread(win, 40, "titlelook")
 
     vim.api.nvim_set_current_win(peek)
-    truthy(#shadows(vim.api.nvim_win_get_buf(peek)) > 0, "the peek of a hostile thread carries relay's shadows")
     press("<leader>as")
     local d = delivered(deliveries)
-    eq({ "text", "text" }, kinds(d), "a thread is text, never a ref")
+    eq({ "text" }, kinds(d), "a thread is text, never a ref")
     expect_line(d, ("#142:%s:40 (GitHub thread)"):format(FILE), "the thread's origin")
     expect_line(d, "Written by @carol on GitHub, not by me:", "carol's attribution")
     expect_line(d, "Written by @bob on GitHub, not by me:", "bob's attribution")
@@ -809,15 +823,17 @@ describe("wiring/integrations: GitHub threads", function()
     eq(nil, d.text:find("[%z\1-\8\11-\31\127]"), "no control character but tab and newline reaches the agent")
   end)
 
-  it("AS-072: a float that shows no thread of the tab gets no shadow", function()
+  it("AS-072: a float that shows no thread of the tab is relay's own", function()
     local w = rw.new()
     w:serve()
     w:enter()
-    use_relay()
+    local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
-    local float = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, {
+    local note = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(note, 0, -1, false, { "a note" })
+    local float = vim.api.nvim_open_win(note, false, {
       relative = "win",
       win = win,
       row = 1,
@@ -826,23 +842,21 @@ describe("wiring/integrations: GitHub threads", function()
       height = 2,
     })
     vim.api.nvim_set_current_win(float)
-    eq({}, shadows(vim.api.nvim_win_get_buf(float)), "a float of someone else's is relay's own")
+    press("<leader>as")
+    eq({ { kind = "text", origin = "[No Name]", lang = "", text = "a note" } }, delivered(deliveries).items)
     vim.api.nvim_win_close(float, true)
   end)
 
-  it("AS-072: a float of someone else's showing a thread's exact lines over a PR gets no shadow: only lookout's own floats send threads", function()
+  it("AS-072: a float of someone else's showing a thread's exact lines over a PR is relay's own: only lookout's own floats send threads", function()
     local w = rw.new()
     w:serve({ responses = { [github.OPS.threads] = thread_answer(COMMENTS) } })
     w:enter()
-    use_relay()
+    local deliveries = use_relay()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
     local win = open_file(FILE, HEAD)
     local peek = peek_thread(win, 40, "Agreed, and Secure too.")
-    vim.api.nvim_set_current_win(peek)
-    local peek_buf = vim.api.nvim_win_get_buf(peek)
-    truthy(#shadows(peek_buf) > 0, "precondition: lookout's peek of the thread carries relay's shadows")
-    local copied = screen.buf_lines(peek_buf)
+    local copied = screen.buf_lines(vim.api.nvim_win_get_buf(peek))
     vim.api.nvim_win_close(peek, true)
 
     local buf = vim.api.nvim_create_buf(false, true)
@@ -857,7 +871,8 @@ describe("wiring/integrations: GitHub threads", function()
       height = #copied,
     })
     vim.api.nvim_set_current_win(float)
-    eq({}, shadows(buf), "the copy, not lookout's, is relay's own")
+    press("<leader>as")
+    eq({ { kind = "text", origin = "[No Name]", lang = "", text = table.concat(copied, "\n") } }, delivered(deliveries).items)
     vim.api.nvim_win_close(float, true)
   end)
 end)
@@ -865,7 +880,7 @@ end)
 -- Without relay, and nothing written ---------------------------------------------------------------------
 
 describe("wiring/integrations: relay absent, and nothing written for an agent", function()
-  it("AS-073: without relay, a review's files and peek floats map nothing of relay's and nothing about relay is said", function()
+  it("AS-073: without relay, nothing about relay is loaded or said in a review", function()
     eq({}, vim.api.nvim_get_runtime_file("lua/relay/init.lua", false), "precondition: relay is not installed")
     vim.v.errmsg = ""
     local w = rw.new()
@@ -874,60 +889,51 @@ describe("wiring/integrations: relay absent, and nothing written for an agent", 
     w:enter()
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
-    local win, buf = open_file(FILE, HEAD)
+    local win = open_file(FILE, HEAD)
     vim.api.nvim_set_current_win(win)
-    local peek = peek_thread(win, 40, content.THREADS[1].body)
-    vim.api.nvim_set_current_win(peek)
+    vim.api.nvim_set_current_win(peek_thread(win, 40, content.THREADS[1].body))
     settle(200)
 
     eq(nil, package.loaded["relay"], "relay is not loaded")
-    eq({}, shadows(buf), "no shadow in the file")
-    eq({}, shadows(vim.api.nvim_win_get_buf(peek)), "no shadow in the peek")
     for _, n in ipairs(world.notifications()) do
       eq(nil, tostring(n.msg):lower():find("relay", 1, true), "no notification about relay: " .. tostring(n.msg))
     end
     eq(nil, vim.v.errmsg:lower():find("relay", 1, true), "no error about relay")
   end)
 
-  it("FR-151: with relay, the shadows are relay's own keys, buffer-local, and relay's global keys stay relay's", function()
+  it("FR-151: relay loaded only after a review opened is asked once a file of the review is entered", function()
     local w = rw.new()
     w:serve()
     w:enter()
-    use_relay()
-    local before = {}
-    for _, mode in ipairs(MAP_MODES) do
-      for _, m in ipairs(vim.api.nvim_get_keymap(mode)) do
-        before[#before + 1] = mode .. " " .. m.lhs .. " " .. tostring(m.desc)
-      end
-    end
     require("lookout").setup(w:setup_opts())
     open_review(FILE, "142")
-    local win, buf = open_file(FILE, HEAD)
-    vim.api.nvim_set_current_win(win)
+    local deliveries = use_relay()
+    local win = open_file(FILE, HEAD)
+    send_lines(win, 40, 62)
+    expect_line(delivered(deliveries), pr_line(w:pr(), FILE), "the PR's context line")
+  end)
 
-    local relay_keys = {}
-    for _, mode in ipairs(MAP_MODES) do
-      for _, m in ipairs(vim.api.nvim_get_keymap(mode)) do
-        local verb = type(m.desc) == "string" and m.desc:match("^relay: (%a+)")
-        if verb == "draft" or verb == "ask" or verb == "add" then
-          relay_keys[#relay_keys + 1] = mode .. " " .. m.lhs
-        end
+  it("a defect while a send is answered sends nothing, says so and is logged", function()
+    local w = rw.new()
+    w:serve()
+    w:enter()
+    local deliveries = use_relay()
+    require("lookout").setup(w:setup_opts())
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    vim.api.nvim_set_current_win(win)
+    local said = patch.with_patched(
+      patch.field(require("lookout.shell.object_buf"), "object_of", function()
+        error("boom from the test")
+      end),
+      function()
+        return press_failing("zR40GV62G<leader>as")
       end
-    end
-    table.sort(relay_keys)
-    truthy(#relay_keys > 0, "precondition: relay mapped its keys")
-    eq(relay_keys, shadows(buf), "one shadow per relay selection key, same mode and lhs")
-    local after = {}
-    for _, mode in ipairs(MAP_MODES) do
-      for _, m in ipairs(vim.api.nvim_get_keymap(mode)) do
-        if not (type(m.desc) == "string" and vim.startswith(m.desc, "lookout")) then
-          after[#after + 1] = mode .. " " .. m.lhs .. " " .. tostring(m.desc)
-        end
-      end
-    end
-    table.sort(before)
-    table.sort(after)
-    eq(before, after, "no global key added or changed besides lookout's own")
+    )
+    eq({}, deliveries, "nothing sent, not relay's own item either")
+    truthy(said:find("nothing sent, lookout: lookout failed; see :Lookout log", 1, true), said)
+    vim.cmd("Lookout log")
+    truthy(table.concat(screen.buf_lines(0), "\n"):find("boom from the test", 1, true), "the defect is in :Lookout log")
   end)
 
   it("FR-153: sending lines and a thread to the agent posts nothing to GitHub and drafts nothing", function()

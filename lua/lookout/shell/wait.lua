@@ -1,5 +1,5 @@
--- shell/wait: a bounded wait on the event loop, for the few callers that must answer synchronously (relay's
--- keys, :checkhealth). wait(ms, done) runs the loop until done() is true and says how the wait ended, so a
+-- shell/wait: a bounded wait on the event loop, for the few callers that must answer synchronously (a send
+-- through relay, :checkhealth). wait(ms, done) runs the loop until done() is true and says how the wait ended, so a
 -- wait the user broke off with Ctrl-C is never told as one that ran out of time.
 
 ---How a wait ended: `done` answered true, `ms` passed first, or the user pressed Ctrl-C.

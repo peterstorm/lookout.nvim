@@ -751,17 +751,20 @@ key in neither place. |lookout-blame| itself needs no fugitive.
 
                                                               *lookout-relay*
 relay.nvim ~
-In a review tab's files and thread floats, relay's own draft, ask and
-basket keys (whatever you mapped them to) send PR-aware items; lookout adds
-no key of its own and relay is not changed. A Visual selection sends its
-lines; Normal mode the whole buffer.
+Whatever you send or add to the basket with relay from a review tab's files
+and thread floats, by its keys, its commands or its Lua functions, carries
+the review; lookout adds no key of its own. relay asks lookout what the
+buffer sends (`:help relay.set_source()`), so relay.nvim must be recent enough
+to ask: with an older one lookout warns once, and review files are sent
+without their review. |lookout-health| says which you have.
 - A real file sends a reference (`src/auth.ts:40-62`) to the file under
-  review, named as relay names files: relative to Neovim's directory when
-  under it, absolute otherwise. A PR's file in lookout's private checkout is
-  that checkout's, never your own checkout's file of the same name.
+  review: relative to the agent's directory when under it, absolute
+  otherwise. A PR's file in lookout's private checkout is that checkout's,
+  never your own checkout's file of the same name.
 - A real file with unsaved changes, or no longer on disk, sends the selected
-  lines as text under `src/auth.ts:40-62 (unsaved)`: a reference would name
-  other lines.
+  text under `src/auth.ts (unsaved):40-62`: a reference would name other
+  lines. A selection that cuts through its lines, and relay's capital keys
+  and `!`, send the text too.
 - A read-only file, either side, sends text with its origin,
   `#142:src/auth.ts:40-62 (head <sha>)` (or `(base <sha>)`) for a PR, else
   `<short sha>:<path>:<range>`, then a fenced `diff` block. The commit is
@@ -773,12 +776,12 @@ lines; Normal mode the whole buffer.
   the first send in a review and kept for the next ones (a branch's base side,
   diffed against the working tree, is read at each send). The send waits
   for it at most `timeouts.git_ms` plus `timeouts.fetch_ms`; a failed or
-  late read is one error line and nothing is sent.
+  late read is one error line and nothing is sent, never the bare lines.
 - A thread, from the `K` peek or the thread view, is quoted with
   attribution, opener and replies: each comment introduced as
   `Written by @<author> on GitHub, not by me:`. In a float showing
   several threads, the selection's first line picks the thread.
-Every send ends with a context line naming the target. A PR's:
+Under its location, every item has a context line naming the target. A PR's:
   `PR #142 "refactor auth" by alice · base <short> · head <short> · see:
   git diff <base>...<head> -- src/auth.ts`
 A catch-up's names every merged PR that changed the file (or `direct
@@ -789,14 +792,7 @@ base, `head: working tree, unsaved edits included` and
 `git show <short>`.
 Titles are single-lined and control characters removed. Sending posts,
 writes and drafts nothing on GitHub. In a view narrowed to one commit, and
-in any buffer outside a review tab, relay's keys are relay's own.
-
-                                                       *lookout-relay-limits*
-Accepted limits:
-- The ask list is relay's default questions, not your own: relay exposes
-  no live configuration to read them from.
-- A basket item from a real file is text, not a reference: relay's basket
-  takes snapshots, so lookout gives it one holding the lines as text.
+in any buffer outside a review tab, relay sends what it always does.
 
 ==============================================================================
 13. WHERE STATE LIVES                                         *lookout-state*
@@ -899,12 +895,8 @@ any file you open.
 - the integrations (|lookout-integrations|). Each is optional: one not
   installed is an info line, one installed that fails to load is a
   warning (lookout works without it).
-  - relay.nvim: active, not active, or failed to load. When active, the
-    relay keys that send review context in review files and thread
-    floats, each with its action (`\as draft, \aa ask`), and that lookout
-    never posts or drafts what an agent writes; or, when relay's setup has
-    its keymaps off, that none of its selection keys is mapped
-    (|lookout-relay|).
+  - relay.nvim: active, not active, too old to be asked what a review file
+    sends (a warning: update it), or failed to load (|lookout-relay|).
   - vim-fugitive: active or not active. When active, read-only review
     files are its object buffers, so :Gdiffsplit and :GBrowse work in
     them, and in its blame buffers the blame key (`keys.blame_pr`) shows

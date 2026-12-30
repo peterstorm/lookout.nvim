@@ -46,7 +46,7 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `time` | `parse_utc_lenient`, for a posted review's `submittedAt`; `ago` | through `gh_mutation`; `orchestrator/{overlay,review}.lua` and `core/panel.lua` |
 | `store_parse` | `parse_saved` | `shell/store.lua` |
 | `store_merge` | `overlay`, `winners`, `SECTIONS` | `shell/store.lua` |
-| `relay_item` | `relay_side`, `unified`, `relay_diff`, `all_added`, `display_path` | `wiring/integrations.lua` |
+| `relay_item` | `relay_side`, `unified`, `relay_diff`, `all_added` | `wiring/integrations.lua` |
 | `threads` | `shown_threads`, `thread_at`, `thread_selection`; the threads after an answer and the text of a reply the document keeps: `with_reply`, `with_resolved`, `after_reply`, `forget_refused`; what a thread's floats say: `heading`, `reply_title`, `peek`, `reply_area` | `wiring/integrations.lua`; `orchestrator/comments.lua`; `shell/thread_view.lua` |
 | `review_doc` | which items are live: `live`, `live_value`, `live_record` | `orchestrator/comments.lua` |
 | `review_loaded` (new) | what a review tab has read of its target, and what each step makes of it (ADR-0034) | `orchestrator/review.lua` |

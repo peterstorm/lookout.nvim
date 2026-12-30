@@ -1,5 +1,6 @@
 -- relay.nvim with its transport replaced by a capturing agent, and what the message it received says: for the specs
--- of what lookout hands relay (tests/acceptance/integrations_spec.lua, tests/wiring/integrations_wiring_spec.lua).
+-- of what lookout answers relay (tests/acceptance/integrations_spec.lua, tests/wiring/integrations_wiring_spec.lua,
+-- tests/shell/relay_spec.lua).
 --
 --   local agent = require("acceptance.support.relay_agent")
 --   local deliveries = agent.use_relay()
@@ -22,9 +23,11 @@ local M = {}
 ---@field text string        the message relay rendered for the agent
 
 ---Loads relay.nvim from its pinned checkout, its session discovery answering one Claude pane in the cwd and its tmux
----adapter recording each delivery, and runs relay's own setup with its default keys. Returns the deliveries, in order.
+---adapter recording each delivery, and runs relay's own setup with its default keys and `opts`. Returns the deliveries,
+---in order.
+---@param opts table?
 ---@return relay_agent.Delivery[]
-function M.use_relay()
+function M.use_relay(opts)
   world.use_deps({ "relay.nvim" })
   local deliveries = {}
   package.loaded["relay.shell.probe"] = {
@@ -54,7 +57,7 @@ function M.use_relay()
       cb({ ok = true })
     end,
   }
-  require("relay").setup({ replies = { enabled = false }, ui = { picker = "native" } })
+  require("relay").setup(vim.tbl_extend("force", { replies = { enabled = false }, ui = { picker = "native" } }, opts or {}))
   return deliveries
 end
 
@@ -102,11 +105,15 @@ function M.expect_line(d, expected, what)
   return at
 end
 
----The fenced block opening on the line after row `at`: its fence, info string and inner lines.
+---The fenced block under row `at`, an item's origin or an attribution: its fence, info string and inner lines. The
+---item's context line, when it is there, stands between.
 ---@param lines string[]
 ---@param at integer
 ---@return { fence: string, info: string, lines: string[] }?
 function M.block_after(lines, at)
+  if (lines[at + 1] or ""):find(" · see: git ", 1, true) then
+    at = at + 1
+  end
   local fence, info = (lines[at + 1] or ""):match("^(```+)(.*)$")
   if fence == nil then
     return nil
