@@ -178,10 +178,8 @@ chosen, its open-PR index (and how many PRs `max_prs` leaves out), private check
 removing them would lose work, Neovim, git and LuaJIT `ffi`, the last failed run of each kind and operation, and the
 optional integrations:
 
-- **relay.nvim**: active, not active, or failed to load (a warning). When active, the relay keys
-  that send review context in review files and thread floats, each with its action
-  (`\as draft, \aa ask`), and that lookout never posts or drafts what an agent writes; or, when
-  relay's keymaps are off, that none of its selection keys is mapped.
+- **relay.nvim**: active, not active, too old to be asked what a review file sends (a warning:
+  update it), or failed to load (a warning).
 - **vim-fugitive**: active or not; when active, `:Gdiffsplit` / `:GBrowse` in read-only review
   files and blame-to-PR in its blame buffers through `keys.blame_pr`.
 - **telescope.nvim**: active, not active (pickers fall back to `vim.ui.select`), or failed to
@@ -264,17 +262,16 @@ vim.api.nvim_create_autocmd("User", {
   the PR that brought the line's commit, else the commit; a line naming no commit and a blame
   of another repository than the current directory's (a submodule's included) are each refused
   with one error line.
-- **relay.nvim**: relay's own keys, in a review tab's files and thread floats, send PR-aware
-  items, each followed by a line naming the PR (or commit, branch, catch-up), its base, its
-  head and the `git diff` (a commit's `git show`) that shows the change. A real file sends a
-  reference to the file under review (relative to Neovim's directory, absolute outside it, as
-  relay names files), or its lines as text while it has unsaved changes. A read-only file sends
+- **relay.nvim**: whatever you send with relay from a review tab's files and thread floats, by its
+  keys, its commands or its basket, carries a line naming the PR (or commit, branch, catch-up), its
+  base, its head and the `git diff` (a commit's `git show`) that shows the change. A real file sends a
+  reference to the file under review (relative to the agent's directory, absolute outside it), or
+  its text when it has unsaved changes or you ask for the text. A read-only file sends
   its lines' origin, naming the commit you see (a PR's base side: the merge base), and a fenced
   diff: the hunks of the review's diff that overlap the selection, else the selected lines as unchanged context, and
   for a root commit the whole file as one added hunk. GitHub comments are quoted with their author. lookout adds no
-  key of its own. Two accepted limits: the ask list is relay's default questions, not your
-  own (relay exposes no live configuration), and a basket item from a real file goes as
-  text, not a reference.
+  key of its own. This needs a relay.nvim with `relay.set_source()`; with an older one lookout warns
+  once, and review files are sent without their review.
 
 ## Where state lives
 

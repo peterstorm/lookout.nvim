@@ -19,11 +19,12 @@
 --
 -- The surface this contract freezes, beyond lua/lookout/types/relay.lua (whose line and origin formats
 -- the expectations below spell out, compared exactly):
---   * the agent receives the selection of a saved real file as relay's ref item, naming the file under
---     review as relay names files (relative under Neovim's cwd, absolute elsewhere), an unsaved one's lines
---     as text (`<path>:<range> (unsaved)`), and the context line as a line of the message; read-only content as a message line holding the origin, the fenced `diff`
---     hunk on the lines after it, and the context line; a thread as a message line holding its origin,
---     each comment's attribution line followed by the comment fenced, and the context line;
+--   * a send gives relay one item. The agent receives the selection of a saved real file as relay's ref, naming the
+--     file under review as relay names files (relative under the agent's directory, absolute elsewhere), an unsaved
+--     one's lines as text (`<path> (unsaved):<range>`), the context line under it; read-only content as a message line
+--     holding the origin, the context line, then the fenced `diff` hunk; a thread as a message line holding its origin,
+--     the context line, then each comment's attribution line followed by the comment fenced;
+--   * relay's commands and its basket give the agent the same as its keys;
 --   * text from GitHub or git (titles, subjects, author names, logins, comment bodies) reaches the agent
 --     without a control character but tab and newline; one-line text single-lined, bodies keeping
 --     their line breaks;
@@ -68,14 +69,13 @@ local review, press, wait_for, settle = rd.review, rd.press, rd.wait_for, rd.set
 
 -- relay with a capturing transport ------------------------------------------------------------------------
 
----Raises unless the payload holds relay's ref item for path:first-last.
+---Raises unless the one item sent is relay's ref to lines first-last, which the message names `path`.
 local function expect_ref(d, path, first, last)
-  for _, item in ipairs(d.items) do
-    if item.kind == "ref" and item.path == path and vim.deep_equal(item.range, { first = first, last = last }) then
-      return
-    end
-  end
-  error(("no ref %s:%d-%d among the items sent:\n%s"):format(path, first, last, vim.inspect(d.items)), 2)
+  eq({ "ref" }, vim.tbl_map(function(item)
+    return item.kind
+  end, d.items), "one item, a ref")
+  eq({ first = first, last = last }, d.items[1].range, "its lines")
+  expect_line(d, ("%s:%d-%d"):format(path, first, last), "the reference as the agent reads it")
 end
 
 ---Raises unless the message holds `author`'s attribution line followed by exactly `body`, fenced.
@@ -343,7 +343,6 @@ describe("relay: real files send a ref and the target's context line", function(
     local d = delivered(deliveries)
     local under_cwd = reviewed:sub(#w.root + 2)
     expect_ref(d, under_cwd, 40, 62)
-    expect_line(d, under_cwd .. ":40-62", "the reference as relay rendered it")
     expect_line(d, pr_line(w:pr(), FILE), "the PR's context line, by the repository path")
     deliveries[1] = nil
 
@@ -352,7 +351,6 @@ describe("relay: real files send a ref and the target's context line", function(
     send_lines(win, 40, 62)
     d = delivered(deliveries)
     expect_ref(d, reviewed, 40, 62)
-    expect_line(d, reviewed .. ":40-62", "the absolute reference as relay rendered it")
   end)
 
   it("FR-152: a PR title holding a newline and an escape sequence reaches the agent single-lined and sanitized", function()
@@ -371,6 +369,34 @@ describe("relay: real files send a ref and the target's context line", function(
     expect_ref(d, FILE, 40, 62)
     expect_line(d, pr_line(w:pr(), FILE, "Refactor auth [31mnow[0m"), "the context line with the title single-lined")
     eq(nil, d.text:find("[%z\1-\8\11-\31\127]"), "no control character but tab and newline reaches the agent")
+  end)
+
+  it("AS-070: relay's commands, its basket and the user's own questions work on a review file as anywhere", function()
+    local w = rw.new()
+    w:checkout()
+    w:serve()
+    w:enter()
+    local deliveries = use_relay({ questions = { "Is this safe?" } })
+    setup(w)
+    open_review(FILE, "142")
+    local win = open_file(FILE, HEAD)
+    vim.api.nvim_set_current_win(win)
+    local line = pr_line(w:pr(), FILE)
+
+    press("zR") -- Vim widens a command's range over a closed fold
+    vim.api.nvim_cmd({ cmd = "RelayAdd", range = { 40, 41 } }, {})
+    press("50GV52G<leader>ab")
+    vim.api.nvim_cmd({ cmd = "RelayFlush", args = { "Compare" } }, {})
+    eq(("Compare\n\n1. %s:40-41\n%s\n\n2. %s:50-52\n%s"):format(FILE, line, FILE, line), delivered(deliveries).text, "two references, each with its context")
+    deliveries[1] = nil
+
+    press("zR40GV41G<leader>aa")
+    local ask = wait_for("the question picker", function()
+      return world.selects()[1]
+    end)
+    eq("Is this safe?", ask.items[1], "the user's own question")
+    ask.choose(1)
+    eq(("Is this safe?\n\n%s:40-41\n%s"):format(FILE, line), delivered(deliveries).text)
   end)
 
   it("AS-070: a catch-up file reaches the agent as a ref and a context line naming both merged PRs, the range and its git diff", function()
@@ -448,7 +474,7 @@ describe("relay: real files send a ref and the target's context line", function(
 
     send_lines(win, 40, 62)
     local d = delivered(deliveries)
-    local at = expect_line(d, FILE .. ":40-62 (unsaved)", "the origin")
+    local at = expect_line(d, FILE .. " (unsaved):40-62", "the origin")
     local block = assert(block_after(lines_of(d.text), at), "a fenced block after the origin:\n" .. d.text)
     eq("lua", block.info, "fenced in the file's language")
     eq(vim.list_slice(topic, 39, 61), block.lines, "the lines as the buffer holds them")
@@ -662,7 +688,7 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     eq(panel_before, screen.panel_lines(), "no draft, reply or note appeared in the panel")
   end)
 
-  it("FR-151: lookout adds no key of its own: with relay, review buffers and peek floats gain only buffer-local shadows of relay's own keys, and relay is left unchanged", function()
+  it("FR-151: lookout adds no key of its own: with relay, review buffers and peek floats have the keys they have without it, and relay's keys and functions are its own", function()
     local w = rw.new()
     w:with_threads()
 
@@ -693,17 +719,7 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     setup(w)
     local with_relay = review_buffers()
 
-    local relay_keys = global_maps(is_relay)
-    local own = {}
-    for kind, maps in pairs(with_relay) do
-      for key in pairs(maps) do
-        if not without[kind][key] and relay_keys[key] == nil then
-          own[#own + 1] = kind .. ": " .. key
-        end
-      end
-    end
-    table.sort(own)
-    eq({}, own, "buffer-local keys lookout added with relay that are not relay's own")
+    eq(without, with_relay, "the same buffer-local keys with relay as without it")
     eq(globals_without, key_set(global_maps(is_not_relay)), "no global key added besides relay's own")
     eq(relay_before, relay_surface(), "relay's functions and keys are relay's own, unchanged")
   end)

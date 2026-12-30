@@ -1,8 +1,7 @@
 -- health: `:checkhealth lookout` (FR-155; FR-076, FR-010, FR-106, AD-12). Names each problem and how to
 -- fix it: setup, the GitHub CLI and its account, the GitHub repository in use, its open-PR index (the PRs
 -- max_prs hides, through core/target's sentence) and the private checkouts lookout keeps because
--- removing them would lose work, Neovim, git and LuaJIT ffi, the optional integrations (relay.nvim with the
--- relay keys that send review context, vim-fugitive, telescope.nvim), and the last failed run of each
+-- removing them would lose work, Neovim, git and LuaJIT ffi, the optional integrations (relay.nvim, vim-fugitive, telescope.nvim), and the last failed run of each
 -- kind in the ring log, a non-zero exit under its operation, so that one's never hides another's.
 --
 --   report(facts) -> Section[]   pure: the whole report as data, from what the shell gathered
@@ -48,17 +47,6 @@ local M = {}
 ---| { kind: "not_run" }
 ---| { kind: "load_failed", detail: string }        -- require("lookout") raised
 
----One of relay's selection keys, which lookout shadows in review files and thread floats (FR-151): its
----lhs as keytrans shows it and the action shell/relay gives it.
----@class lookout.health.RelayKey
----@field lhs string
----@field action lookout.RelayAction
-
----@alias lookout.health.Relay
----| { kind: "active", keys: lookout.health.RelayKey[] }   -- keys: relay's global maps, Normal then Visual mode
----| { kind: "absent" }                             -- not installed
----| { kind: "broken", detail: string }             -- installed, but require("relay") raised
-
 ---An optional plugin lookout uses when it loads (telescope.nvim for the pickers).
 ---@alias lookout.health.Plugin
 ---| { kind: "active" }
@@ -73,7 +61,7 @@ local M = {}
 ---@field gh lookout.Result                    Result<vim.Version>: `gh --version`'s X.Y.Z (shell/gh)
 ---@field auth lookout.Result                  Result<lookout.GhAuth>
 ---@field git lookout.Result                   Result<vim.Version>: `git --version`'s X.Y.Z (shell/git)
----@field relay lookout.health.Relay
+---@field relay lookout.RelayState
 ---@field fugitive boolean
 ---@field telescope lookout.health.Plugin
 ---@field log lookout.LogEntry[]               the ring log, oldest first
@@ -414,37 +402,19 @@ local function ffi_entry(available)
   })
 end
 
----relay's selection keys as the detail line names them, each lhs once: "\as draft, \aa ask".
----@param keys lookout.health.RelayKey[]
----@return string
-local function key_list(keys)
-  local named, seen = {}, {}
-  for _, k in ipairs(keys) do
-    if not seen[k.lhs] then
-      seen[k.lhs] = true
-      named[#named + 1] = ("%s %s"):format(clean(k.lhs), clean(k.action))
-    end
-  end
-  return table.concat(named, ", ")
-end
-
----relay's state, then (when active) which of its keys send review context (FR-151, FR-153).
----@param relay lookout.health.Relay
----@return lookout.health.Entry[]
-local function relay_entries(relay)
-  if relay.kind == "active" then
-    local keys = #relay.keys > 0
-        and info(("relay.nvim: in review files and thread floats its keys send review context: %s; lookout never posts or drafts what an agent writes"):format(key_list(relay.keys)))
-      or info("relay.nvim: none of relay's selection keys is mapped (its setup's keymaps are off), so review selections reach it only through relay's own commands")
-    return { ok("relay.nvim: active, review selections can be sent to relay"), keys }
+---@param relay lookout.RelayState
+---@return lookout.health.Entry
+local function relay_entry(relay)
+  if relay.kind == "ready" then
+    return ok("relay.nvim: active, what it sends from review files and thread floats carries the review; lookout never posts or drafts what an agent writes")
   elseif relay.kind == "absent" then
-    return { info("relay.nvim: not active (optional: install relay.nvim to send review selections to it)") }
+    return info("relay.nvim: not active (optional: install relay.nvim to send review selections to an agent)")
+  elseif relay.kind == "outdated" then
+    return warn("relay.nvim: not active, it is too old to send review files with their review", { "update relay.nvim" })
   end
-  return {
-    warn('relay.nvim: not active, require("relay") failed: ' .. clean(relay.detail), {
-      "fix relay.nvim's installation; lookout works without it",
-    }),
-  }
+  return warn('relay.nvim: not active, require("relay") failed: ' .. clean(relay.error), {
+    "fix relay.nvim's installation; lookout works without it",
+  })
 end
 
 ---@param active boolean
@@ -536,7 +506,7 @@ function M.report(facts)
     { title = "lookout: Neovim, git and LuaJIT", entries = { neovim_entry(facts.neovim), git_entry(facts.git), ffi_entry(facts.ffi) } },
     {
       title = "lookout: integrations",
-      entries = vim.list_extend(relay_entries(facts.relay), { fugitive_entry(facts.fugitive), telescope_entry(facts.telescope) }),
+      entries = { relay_entry(facts.relay), fugitive_entry(facts.fugitive), telescope_entry(facts.telescope) },
     },
     { title = "lookout: recent failures", entries = failure_entries(facts.log, facts.now) },
   })
@@ -625,8 +595,7 @@ local function answers(reads, ms)
   return got
 end
 
----An optional plugin's state, detected by shell/optional_plugin exactly as shell/relay and shell/picker
----detect it: loaded is active, absent is absent, broken carries its load error.
+---An optional plugin's state, detected by shell/optional_plugin exactly as shell/picker detects it: loaded is active, absent is absent, broken carries its load error.
 ---@param module string
 ---@return lookout.health.Plugin
 local function plugin_state(module)
@@ -637,26 +606,6 @@ local function plugin_state(module)
     return { kind = "absent" }
   end
   return { kind = "broken", detail = loaded.error }
-end
-
----relay.nvim's state and, when active, its selection keys as shell/relay finds them in the global maps.
----@return lookout.health.Relay
-local function relay_state()
-  local state = plugin_state("relay")
-  if state.kind ~= "active" then
-    return state
-  end
-  local relay = require("lookout.shell.relay")
-  local keys = {}
-  for _, mode in ipairs({ "n", "x" }) do
-    for _, m in ipairs(vim.api.nvim_get_keymap(mode)) do
-      local action = relay.action_of(m.desc)
-      if action then
-        keys[#keys + 1] = { lhs = vim.fn.keytrans(m.lhsraw), action = action }
-      end
-    end
-  end
-  return { kind = "active", keys = keys }
 end
 
 ---Everything the report needs, read from the running editor for the current directory.
@@ -692,7 +641,7 @@ local function gather()
     gh = read.gh,
     auth = read.auth,
     git = read.git,
-    relay = relay_state(),
+    relay = require("lookout.shell.relay").state(),
     fugitive = require("lookout.shell.fugitive").active(),
     telescope = plugin_state("telescope"),
     log = require("lookout.shell.process").entries(), -- after the reads: they are in it

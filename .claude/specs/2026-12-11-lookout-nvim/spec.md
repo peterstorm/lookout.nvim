@@ -237,7 +237,7 @@ questions, through relay.nvim, when relay is installed.
 **Why this priority:** Fifth delivery step. relay is optional, and the review is useful without an agent.
 
 **Acceptance Scenarios:**
-- AS-070: Given relay is installed and I am in a checked-out review file (or a catch-up or branch review on real files), When I send a selection of lines 40-62 with relay's keys, Then the agent receives a reference to lines 40-62 of the file I am in (named relative to Neovim's directory when under it, else by its absolute path; its lines as text when it has unsaved edits) plus a context line naming the PR number, title, author, base commit and head commit, and how to see that diff
+- AS-070: Given relay is installed and I am in a checked-out review file (or a catch-up or branch review on real files), When I send a selection of lines 40-62 with relay's keys, its commands or its basket, Then the agent receives a reference to lines 40-62 of the file I am in (named relative to the agent's directory when under it, else by its absolute path; its lines as text when it has unsaved edits) plus a context line naming the PR number, title, author, base commit and head commit, and how to see that diff
 - AS-071: Given relay is installed and I am in a read-only PR file, When I send a selection, Then the agent receives text whose origin is `#142:src/auth.ts:40-62 (head <sha>)`, the hunk as a diff, and the same context line
 - AS-072: Given I send a GitHub thread, When the agent receives it, Then every quoted comment is introduced as `Written by @<author> on GitHub, not by me:`
 - AS-073: Given relay is not installed, When I use lookout, Then every other feature works and no error about relay appears
@@ -354,7 +354,7 @@ questions, through relay.nvim, when relay is installed.
 ### Integration Requirements
 
 - FR-150: System MUST reach GitHub and GitHub Enterprise only through the user's existing, authenticated GitHub CLI, and MUST NOT ask for or store credentials of its own
-- FR-151: When relay.nvim is present, relay's own keys in review buffers and peek floats MUST send PR-aware references (FR-152). lookout MUST NOT add keys of its own for this and MUST NOT require changes to relay
+- FR-151: When relay.nvim is present, relay's own keys, commands and basket in review buffers and peek floats MUST send PR-aware references (FR-152). lookout MUST NOT add keys of its own for this
 - FR-152: A PR-aware reference MUST carry the PR number, title, author, base and head commits and a way to view that diff. Read-only content MUST be sent as text with an origin `#<n>:<path>:<range> (head <sha>)` and the hunk. GitHub-authored text MUST be attributed as `Written by @<author> on GitHub, not by me:`
 - FR-153: System MUST NOT write, post or draft comments on behalf of an agent
 - FR-154: When fugitive is loaded, read-only git-content buffers MUST work with fugitive's diff-split and browse commands, and blame-to-PR MUST work in fugitive's blame buffers. Without fugitive every feature MUST still work
@@ -418,7 +418,7 @@ Explicitly NOT part of this feature:
 - OOS-002: Any integration with Loom
 - OOS-003: Forges other than GitHub (GitLab, Bitbucket, Gitea and others). GitHub Enterprise is in scope through the same CLI
 - OOS-004: Creating, merging, closing or editing PRs (title, description, labels, reviewers, assignees). This is absent from the settled design
-- OOS-005: Changes to relay.nvim. lookout builds ordinary relay items
+- OOS-005: (withdrawn 2026-12-30) Changes to relay.nvim. relay.nvim now asks lookout what a review file sends (ADR-0036)
 - OOS-006: Switching, checking out, stashing or resetting in the user's own checkout. Real-file review of a PR not checked out happens only in lookout's private checkouts
 - OOS-007: Character-level precision in the overlay. The overlay is line-level; word-level highlighting exists only in the review tab
 - OOS-008: Showing the PR you are currently on in the overlay
@@ -525,3 +525,4 @@ Known risks and mitigation thoughts (not solutions):
 | 2026-12-11 | Resolved all 11 clarification markers with the user (see `clarifications/log.md`); US16 moved to P1; closed-PR target and a 12th error kind added | clarify-agent |
 | 2026-12-11 | FR-071 and SC-008 amended to 13 error kinds: "local operation failed" added for failed local writes, reference moves, lock waits and local git commands, which no other kind covered. Decided by the user at the plan-alignment checkpoint ("Amend spec to 13 kinds") | architecture-agent |
 | 2026-12-17 | Status set from Draft to Implemented: every clarification is resolved and v1 is built on PR #1 | review-and-fix (PR #1 round 2) |
+| 2026-12-30 | FR-151 no longer forbids changes to relay.nvim, and covers its commands and basket; OOS-005 withdrawn; AS-070 names files for the agent's directory. Decided by the user ("drop that rule"); ADR-0036 | user |

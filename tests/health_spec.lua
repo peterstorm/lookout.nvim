@@ -417,7 +417,7 @@ describe("health.report: integrations", function()
   end)
 
   it("reports both as active and OK when loaded", function()
-    local r = report(facts({ relay = { kind = "active", keys = {} }, fugitive = true }))
+    local r = report(facts({ relay = { kind = "ready", relay = {} }, fugitive = true }))
     for _, name in ipairs({ "relay.nvim", "vim-fugitive" }) do
       local rest, e = integration(r, name)
       truthy(vim.startswith(rest, "active"), rest)
@@ -425,33 +425,16 @@ describe("health.report: integrations", function()
     end
   end)
 
-  it("FR-151: relay.nvim active names relay's own keys that send review context, each lhs once, and that no agent's text becomes a comment", function()
-    local keys = {
-      { lhs = "\\as", action = "draft" },
-      { lhs = "\\as", action = "draft" }, -- the same key in Visual mode
-      { lhs = "\\aa", action = "ask" },
-      { lhs = "\\ab", action = "add" },
-    }
-    local r = report(facts({ relay = { kind = "active", keys = keys } }))
-    local detail = expect(r, { "info" }, "\\as draft, \\aa ask, \\ab add")
-    truthy(vim.startswith(detail.text, "relay.nvim: "), detail.text)
-    truthy(has(detail.text, "review files and thread floats"), detail.text)
-    truthy(has(detail.text, "never posts or drafts"), "FR-153 said: " .. detail.text)
-    eq(1, select(2, detail.text:gsub("\\as", "")), "each key once: " .. detail.text)
-    eq({}, problems(r), "no problem")
+  it("FR-151, FR-153: relay.nvim active says its sends carry the review and that no agent's text becomes a comment", function()
+    local _, e = integration(report(facts({ relay = { kind = "ready", relay = {} } })), "relay.nvim")
+    eq("ok", e.level)
+    truthy(has(e.text, "review files and thread floats") and has(e.text, "never posts or drafts"), e.text)
   end)
 
-  it("FR-151: relay.nvim active with none of its selection keys mapped is information naming the missing keys, no problem", function()
-    local r = report(facts({ relay = { kind = "active", keys = {} } }))
-    expect(r, { "info" }, "none of relay's selection keys is mapped")
-    eq({}, problems(r), "no problem")
-  end)
-
-  it("relay's key text from the editor is cleaned to one line", function()
-    local r = report(facts({ relay = { kind = "active", keys = { { lhs = "\\a\27[31m\n", action = "draft" } } } }))
-    for _, e in ipairs(r) do
-      truthy(not e.text:find("[%c]"), vim.inspect(e))
-    end
+  it("a relay.nvim too old to be asked is not active, a warning saying to update it", function()
+    local rest, e = integration(report(facts({ relay = { kind = "outdated" } })), "relay.nvim")
+    truthy(vim.startswith(rest, "not active"), rest)
+    eq({ "warn", { "update relay.nvim" } }, { e.level, e.advice })
   end)
 
   it("reports telescope.nvim active as OK, not active as information naming vim.ui.select, and failing to load as a warning", function()
@@ -481,7 +464,7 @@ describe("health.report: integrations", function()
   end)
 
   it("relay.nvim failing to load is not active, a warning naming the failure", function()
-    local rest, e = integration(report(facts({ relay = { kind = "broken", detail = "relay/init.lua:3: oops" } })), "relay.nvim")
+    local rest, e = integration(report(facts({ relay = { kind = "broken", error = "relay/init.lua:3: oops" } })), "relay.nvim")
     truthy(vim.startswith(rest, "not active"), rest)
     eq("warn", e.level)
     truthy(has(e.text, "oops"), e.text)
@@ -591,7 +574,7 @@ describe("health.report: properties", function()
           { kind = "unreadable", detail = text(rand) },
           { kind = "pending", waited_ms = rand(0, 20000) },
         })[rand(4)],
-        relay = { kind = "broken", detail = text(rand) },
+        relay = { kind = "broken", error = text(rand) },
       }
     end, function(c)
       local r = report(facts({ gh = c.gh, auth = c.auth, git = c.git, neovim = c.neovim, relay = c.relay, setup = { kind = "ready", repository = c.repository } }))
@@ -819,35 +802,11 @@ describe(":checkhealth lookout", function()
     expect_line(lines, "OK", "git 2.47.1")
   end)
 
-  it("FR-151: with relay.nvim set up, names relay's own selection keys from the running editor", function()
+  it("FR-151: with relay.nvim installed, reports it active", function()
     gh.scenario({ responses = { [""] = GH_VERSION } })
     world.use_deps({ "relay.nvim" })
-    require("relay").setup({ replies = { enabled = false } })
     stand_in_empty_session()
-    local lines = checkhealth()
-    expect_line(lines, "OK", "relay.nvim: active")
-    local leader = vim.fn.keytrans(vim.g.mapleader or "\\")
-    expect_line(lines, "", ("%sas draft"):format(leader))
-    expect_line(lines, "", ("%sab add"):format(leader))
-    eq(nil, line_with(lines, "", ("%sat"):format(leader)), "relay's keys that send no selection (its target picker) are not named")
-  end)
-
-  it("FR-151: names relay's keys with Ctrl, Alt or a function key as they are pressed", function()
-    gh.scenario({ responses = { [""] = GH_VERSION } })
-    world.use_deps({ "relay.nvim" })
-    require("relay").setup({ replies = { enabled = false } })
-    stand_in_empty_session()
-    local draft = vim.iter(vim.api.nvim_get_keymap("n")):find(function(m)
-      return require("lookout.shell.relay").action_of(m.desc) == "draft"
-    end)
-    for _, lhs in ipairs({ "<C-X>a", "<M-r>", "<F5>" }) do
-      vim.keymap.set("n", lhs, "<Nop>", { desc = draft.desc })
-    end
-    local lines = checkhealth()
-    for _, lhs in ipairs({ "<C-X>a", "<M-r>", "<F5>" }) do
-      vim.keymap.del("n", lhs)
-      expect_line(lines, "", lhs .. " draft")
-    end
+    expect_line(checkhealth(), "OK", "relay.nvim: active")
   end)
 
   it("reports telescope.nvim as active once it loads, and as not active without it", function()

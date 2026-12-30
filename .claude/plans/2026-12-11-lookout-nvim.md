@@ -150,6 +150,8 @@ Interview answers: conform to relay, extending where needed; correctness and no 
 
 ### AD-10: relay bridge without changing relay
 
+**Superseded 2026-12-30** by `docs/adr/0036-relay-asks-lookout-what-a-review-file-sends.md`: relay asks lookout for the item, no key is shadowed, and the two accepted limits are gone.
+
 **Choice:** `shell/relay.lua` loads only when `require("relay")` succeeds. It finds relay's own bindings (global mappings whose `desc` starts with `relay: `) and shadows those same lhs buffer-locally in review buffers and peek floats; lookout adds no key (FR-151). Per mode: draft → `relay.send(items, {delivery = "draft"})`; ask → a question from `require("relay").defaults.questions` or typed, then `relay.send(items, {delivery = "submit", question = q})`; basket add → `relay.add(snapshot)` with a synthesized `relay.Snapshot` holding one text item (origin, context line, fenced hunk).
 
 `core/relay_item.lua` builds items purely: a `ref` plus a context `text` for real files; for object buffers a `text` with origin `#<n>:<path>:<range> (head <sha>)` (PR) or `<short sha>:<path>:<range>` (commit) and a fenced `diff`; attributed quotes for threads.

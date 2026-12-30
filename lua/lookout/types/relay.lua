@@ -1,14 +1,14 @@
 ---@meta lookout.types.relay
--- CT-12 contract types: what lookout hands relay.nvim when relay's own keys are pressed in a review
--- buffer or a peek float (AD-10, FR-151, FR-152, NFR-012). Declarations only. Frozen after its Wave
+-- CT-12 contract types: what lookout answers relay.nvim for a send from a review buffer or a peek float
+-- (ADR-0036, FR-151, FR-152, NFR-012). Declarations only. Frozen after its Wave
 -- Gate; only an operator Contract Revision changes this file. No file requires this module, and
 -- implementation files never redeclare these names.
 --
 -- Names used here and declared by their own contracts: lookout.ReviewTarget, lookout.Actor
 -- (types/target.lua, CT-4); lookout.Sha, lookout.RepoPath (types/overlay.lua, CT-2); lookout.LineRange
--- (types/mapping.lua, CT-1); lookout.ThreadAnchor (types/comments.lua, CT-6). relay.Item and
--- relay.Range are relay.nvim's own types (lua/relay/core/item.lua), used as relay declares them:
--- lookout requires no change to relay (FR-151).
+-- (types/mapping.lua, CT-1); lookout.ThreadAnchor (types/comments.lua, CT-6). What crosses to and from
+-- relay.nvim is declared here as lookout reads and builds it: RelaySnapshot is of its relay.Snapshot, RelayRef and
+-- RelayText are of its relay.Item (lua/relay/core/item.lua).
 --
 -- Text rules. core/relay_item.lua is the only builder of what reaches an agent (AD-8), and every
 -- string it builds follows them:
@@ -23,7 +23,7 @@
 --     (GitHub's name for a deleted account) in an attribution.
 --   * The parts of a context line are joined by " · " (space, U+00B7, space).
 
--- Context: who and what a selection belongs to (AD-10) ------------------------------------------------
+-- Context: who and what a selection belongs to ------------------------------------------------
 --
 -- A context is built for one path of one review target and owns that path: the `-- <path>` of its line
 -- and the PRs a catch-up names are both of `path`, so a context cannot be rendered for another file.
@@ -87,7 +87,7 @@
 ---| lookout.RelayBranchContext
 ---| lookout.RelayCommitContext
 
--- Selections: what relay's key was pressed on -------------------------------------------------------
+-- Selections: what relay sends from ------------------------------------------------------------------
 --
 -- A selection's repository path is its context's. What it adds is what only the pane knows: where a real
 -- file is on disk, and the commit a read-only buffer shows.
@@ -95,18 +95,22 @@
 ---Which side of the target's diff a read-only buffer shows.
 ---@alias lookout.RelaySide "head" | "base"
 
----Whole lines of a real file under the review's root (a checked-out PR, lookout's private checkout of
----one, a catch-up or a branch review). `lines` are the selected lines as the buffer holds them, unsaved
----edits included: they go as text when the file is not `saved`, and into relay's basket (AD-10's accepted
----limit).
+---What of a real file is sent.
+---  on_disk: its lines `range`, which the agent reads itself: whole lines, the buffer unmodified, the file there
+---  inline:  `text` as selected, because the file does not hold it (`unsaved`: edited, or gone from the disk),
+---           because the selection cuts through its lines, or because the text itself was asked for
+---@alias lookout.RelayFileContent
+---| { kind: "on_disk" }
+---| { kind: "inline", text: string, unsaved: boolean }
+
+---A selection in a real file under the review's root (a checked-out PR, lookout's private checkout of one, a
+---catch-up or a branch review).
 ---@class lookout.RelayFileSelection
 ---@field kind "file"
----@field path string             the file under review as the agent reads it (relay_item.display_path of its
----                               real path): relative to Neovim's cwd when under it, absolute otherwise
----@field saved boolean           the file on disk holds these lines: the buffer is unmodified and the file there
+---@field path string             the file under review, absolute, its symlinks resolved: relay names it for the agent
 ---@field filetype string         the buffer's
 ---@field range lookout.LineRange
----@field lines string[]          #lines == range.last - range.first + 1
+---@field content lookout.RelayFileContent
 
 ---What a read-only selection's diff block holds: never empty.
 ---  hunks:     the unified-diff lines of the target's hunks that overlap the range, each hunk with its
@@ -156,32 +160,28 @@
 ---| { context: lookout.RelayBranchContext, selection: lookout.RelayFileSelection | lookout.RelayBaseObjectSelection }
 ---| { context: lookout.RelayCommitContext, selection: lookout.RelayObjectSelection }
 
--- Items: what relay sends ----------------------------------------------------------------------------------
+-- The item: what relay sends ----------------------------------------------------------------------------------
 
----relay.Item's ref variant: the agent reads `path` itself, from its own cwd.
----@alias lookout.RelayRef { kind: "ref", path: string, range: relay.Range }
+---relay.Item's ref variant: the agent reads the file itself. `path` is absolute; relay names it for the
+---agent's directory.
+---@alias lookout.RelayRef { kind: "ref", path: string, range: lookout.LineRange, note: string? }
 
----relay.Item's text variant with no `range`: the origin already names the lines. relay renders it as
----the origin on a line of its own, then `text` fenced with `lang`.
----@alias lookout.RelayText { kind: "text", origin: string, lang: string, text: string }
+---relay.Item's text variant. relay renders it as its origin and `range` on a line of their own, the note on the
+---next, then `text` fenced with `lang`. A string origin already names its lines, so it has no `range`.
+---@alias lookout.RelayText
+---| { kind: "text", origin: string, lang: string, text: string, note: string? }
+---| { kind: "text", origin: { path: string, unsaved: boolean }, range: lookout.LineRange, lang: string, text: string, note: string? }
 
----What one key press sends: never empty, by shape. Always the selection's item, then the context item
----`{ kind = "text", origin = "review context", lang = "", text = context_line(context) }`. The
----selection's item, per selection kind:
----  file    saved: `{ kind = "ref", path = selection.path, range = selection.range }`; not saved:
----          `{ kind = "text", origin = "<selection.path>:<range> (unsaved)", lang = filetype, text }`, `text`
----          the selected lines, each `sanitize`d, since the file on disk holds others
----  object  `{ kind = "text", origin, lang = "diff", text }`: `text` is the RelayDiff's lines joined by
----          "\n"; `origin` for a PR context is `#<n>:<path>:<range> (<side> <commit>)` (AS-071's head form
----          `#142:src/auth.ts:40-62 (head <sha>)`), for every other context `<commit short>:<path>:<range>`
----  thread  `{ kind = "text", origin, lang = "markdown", text }`: `text` is `quote_github` of the opener
----          then of each reply, joined by a blank line, so no GitHub-authored text goes unattributed
----          (NFR-012); `origin` is `#<n>:<path>:<range> (GitHub thread)` on lines, `#<n>:<path> (GitHub
----          thread on the file)` for a file-level thread, `#<n>:<path>:<original range> (GitHub thread,
----          outdated)` for an outdated one
----@alias lookout.RelayItems
----| [lookout.RelayRef, lookout.RelayText]
----| [lookout.RelayText, lookout.RelayText]
+---What one send gives relay.
+---@alias lookout.RelayItem lookout.RelayRef | lookout.RelayText
+
+---What relay gives a source: the fields of its relay.Snapshot that lookout reads.
+---@class lookout.RelaySnapshot
+---@field buf integer
+---@field range lookout.LineRange?   nil: the whole buffer
+---@field text string                the text selected, exact
+---@field partial boolean            the selection cuts through its lines
+---@field force_text boolean         the text itself was asked for
 
 -- Pure module signature ---------------------------------------------------------------------------------
 
@@ -191,12 +191,19 @@
 ---fenced with core/text.lua's `fence_for(body)` (longer than every backtick run in it, so the body
 ---cannot close its fence), each body line sanitized and its line breaks kept.
 ---
----`text_item(send)` is `items(send)[1]`, but for a saved real file, whose lines it gives as text under the
----origin `<path>:<range>`: relay's basket takes no ref.
+---`item(send)` is the one item a send gives, `context_line(context)` its note, per selection kind:
+---  file    on_disk: `{ kind = "ref", path, range }`; inline: `{ kind = "text", origin = { path, unsaved },
+---          range, lang = filetype, text }`, each line of `text` `sanitize`d
+---  object  `{ kind = "text", origin, lang = "diff", text }`: `text` is the RelayDiff's lines joined by
+---          "\n"; `origin` for a PR context is `#<n>:<path>:<range> (<side> <commit>)` (AS-071's head form
+---          `#142:src/auth.ts:40-62 (head <sha>)`), for every other context `<commit short>:<path>:<range>`
+---  thread  `{ kind = "text", origin, lang = "markdown", text }`: `text` is `quote_github` of the opener
+---          then of each reply, joined by a blank line, so no GitHub-authored text goes unattributed
+---          (NFR-012); `origin` is `#<n>:<path>:<range> (GitHub thread)` on lines, `#<n>:<path> (GitHub
+---          thread on the file)` for a file-level thread, `#<n>:<path>:<original range> (GitHub thread,
+---          outdated)` for an outdated one
 ---@class lookout.RelayItemModule
 ---@field context fun(target: lookout.ReviewTarget, path: lookout.RepoPath): lookout.RelayContext   -- total over ReviewTarget
 ---@field context_line fun(ctx: lookout.RelayContext): string                                        -- one line, per the variant's format above
----@field items fun(send: lookout.RelaySend): lookout.RelayItems
----@field text_item fun(send: lookout.RelaySend): lookout.RelayText
+---@field item fun(send: lookout.RelaySend): lookout.RelayItem
 ---@field quote_github fun(author: lookout.Actor, body: string): string
----@field display_path fun(path: string, cwd: string): string   -- relative when under cwd, else as it is; as relay's own display_path

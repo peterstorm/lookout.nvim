@@ -1,7 +1,7 @@
 # ADR-0010: relay bridge without changing relay
 
 ## Status
-Accepted (2026-12-14)
+Accepted (2026-12-14). Superseded 2026-12-30 by [ADR-0036](0036-relay-asks-lookout-what-a-review-file-sends.md): relay asks lookout, and no key is shadowed. The one builder, the origins, the attribution and the one-way rule below stand.
 
 ## Context
 relay.nvim sends editor selections to a coding agent. In a review the selection belongs to a PR, catch-up, branch or commit, and the agent needs that context: which PR, base and head, and how to see the diff (FR-152). A read-only buffer is not a file on disk, so relay's own "ref to `path:range`" points the agent at the wrong content. GitHub comments quoted to an agent must be attributed (NFR-012), because the agent must not read text from other people as the user's own.

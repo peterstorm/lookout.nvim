@@ -1,10 +1,8 @@
 -- The only builder of text sent to an agent (AD-8, AD-10). Pure: a review target and a selection in,
--- relay.nvim items out, every string cleaned by core/text.lua per types/relay.lua's text rules (CT-12).
+-- one relay.nvim item out, every string cleaned by core/text.lua per types/relay.lua's text rules (CT-12).
 --   context(target, path)  -> RelayContext: total over ReviewTarget
 --   context_line(ctx)      -> one line per context kind
---   items(send)            -> the selection's item, then the context item
---   text_item(send)        -> the selection's item as text, for a receiver that takes no reference
---   display_path(path, cwd) -> a file as the agent reads it: relative under its cwd, absolute elsewhere
+--   item(send)             -> the selection as relay's item, the context line its note
 --   quote_github(author, body) -> "Written by @<login> on GitHub, not by me:" and the body, fenced
 --   relay_side(side)       -> the relay side a pane side shows: LEFT the base, RIGHT the head
 --   relay_diff(hunks, side, range, selected) -> a read-only selection's diff block (RelayDiff)
@@ -264,17 +262,7 @@ function M.all_added(lines)
   return { { old_start = 0, old_count = 0, new_start = 1, new_count = #lines, old_lines = {}, new_lines = lines } }
 end
 
--- items ----------------------------------------------------------------------------------------------
-
----An absolute path as the agent should read it from `cwd`: relative when it is under it, else as it is
----(relay's own rule for the files it names, so both name a file alike).
----@param path string   absolute
----@param cwd string    absolute, no trailing slash
----@return string
-function M.display_path(path, cwd)
-  local prefix = cwd == "/" and "/" or cwd .. "/"
-  return vim.startswith(path, prefix) and path:sub(#prefix + 1) or path
-end
+-- item -----------------------------------------------------------------------------------------------
 
 ---Raises for a selection RelaySend's shape rules out: a programming error, never user input.
 ---@param ctx lookout.RelayContext
@@ -301,7 +289,7 @@ local function object_item(ctx, sel)
   end
   local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, text.range(sel.range), sel.side, sel.commit)
     or ("%s:%s:%s"):format(short(sel.commit), ctx.path, text.range(sel.range))
-  return { kind = "text", origin = origin, lang = "diff", text = clean_lines(sel.diff.lines) }
+  return { kind = "text", origin = text.sanitize(origin), lang = "diff", text = clean_lines(sel.diff.lines) }
 end
 
 ---@type table<string, fun(n: integer, path: lookout.RepoPath, anchor: lookout.ThreadAnchor): string>
@@ -330,7 +318,7 @@ local function thread_item(ctx, sel)
   end
   return {
     kind = "text",
-    origin = THREAD_ORIGIN[sel.anchor.kind](ctx.pr.number, ctx.path, sel.anchor),
+    origin = text.sanitize(THREAD_ORIGIN[sel.anchor.kind](ctx.pr.number, ctx.path, sel.anchor)),
     lang = "markdown",
     text = table.concat(quotes, "\n\n"),
   }
@@ -338,31 +326,32 @@ end
 
 ---@param ctx lookout.RelayContext
 ---@param sel lookout.RelayFileSelection
----@return lookout.RelayText
-local function file_text(ctx, sel)
+---@return lookout.RelayItem
+local function file_item(ctx, sel)
   if ctx.kind == "commit" then
     refuse(ctx, "real file")
   end
-  local origin = ("%s:%s%s"):format(one_line(sel.path), text.range(sel.range), sel.saved and "" or " (unsaved)")
-  return { kind = "text", origin = origin, lang = sel.filetype, text = clean_lines(sel.lines) }
-end
-
-local TEXT_ITEM = { file = file_text, object = object_item, thread = thread_item }
-
----@param send lookout.RelaySend
----@return lookout.RelayText
-function M.text_item(send)
-  return TEXT_ITEM[send.selection.kind](send.context, send.selection)
-end
-
----@param send lookout.RelaySend
----@return lookout.RelayItems
-function M.items(send)
-  local sel, item = send.selection, M.text_item(send)
-  if sel.kind == "file" and sel.saved then
-    item = { kind = "ref", path = sel.path, range = { first = sel.range.first, last = sel.range.last } }
+  local range, content = { first = sel.range.first, last = sel.range.last }, sel.content
+  if content.kind == "on_disk" then
+    return { kind = "ref", path = sel.path, range = range }
   end
-  return { item, { kind = "text", origin = "review context", lang = "", text = M.context_line(send.context) } }
+  return {
+    kind = "text",
+    origin = { path = sel.path, unsaved = content.unsaved },
+    range = range,
+    lang = sel.filetype,
+    text = clean_lines(vim.split(content.text, "\n", { plain = true })),
+  }
+end
+
+local ITEM = { file = file_item, object = object_item, thread = thread_item }
+
+---@param send lookout.RelaySend
+---@return lookout.RelayItem
+function M.item(send)
+  local item = ITEM[send.selection.kind](send.context, send.selection)
+  item.note = text.sanitize(M.context_line(send.context)) -- a path may hold a line break: git allows it
+  return item
 end
 
 return M
