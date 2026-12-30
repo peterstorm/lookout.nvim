@@ -61,18 +61,18 @@ function M.new(objects, ports)
 
   ---Runs `body` as an effect flow and answers `cb` with what it returns.
   ---@generic T
-  ---@param op "read" | "record"
+  ---@param op "reviewed.read" | "reviewed.record"
   ---@param body fun(): lookout.Result<T>
   ---@param cb lookout.Callback<T>
   local function flow(op, body, cb)
-    async.effect("reviewed." .. op, body, cb, { log = ports.log })
+    async.effect(op, body, cb, { log = ports.log })
   end
 
   local reviewed = {}
 
   function reviewed:read(pr, head, cb)
     local ref = reviewed_ref(refs, pr)
-    flow("read", function()
+    flow("reviewed.read", function()
       local current = async.await(function(answer)
         git.read_ref(ref, answer)
       end)
@@ -104,7 +104,7 @@ function M.new(objects, ports)
 
   function reviewed:record(pr, head, old, cb)
     local ref = reviewed_ref(refs, pr)
-    flow("record", function()
+    flow("reviewed.record", function()
       local moved = async.await(function(answer)
         git.update_ref(ref, head, old, answer)
       end)

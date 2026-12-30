@@ -113,6 +113,11 @@ for _, op in ipairs({
   M.KINDS[#M.KINDS + 1] = { kind = "fetch_failed", from = "github", op = op, detail = ANY }
 end
 
+-- What a local_failed says lookout was doing goes by its op too.
+for op in pairs(require("lookout.core.op_words").WORDS) do
+  M.KINDS[#M.KINDS + 1] = { kind = "local_failed", op = op, detail = ANY }
+end
+
 ---The kind of the closed set whose line `line` is, or nil.
 ---@param line string
 ---@return string?

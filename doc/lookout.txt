@@ -943,8 +943,9 @@ Every failure is one line naming what failed. The kinds:
                        |lookout-log|
   worktree_failed      the private checkout could not be made
   reply_refused        GitHub refused a reply or a resolve
-  local_failed         a local operation failed: a save, a ref move, a
-                       lock wait over 2 seconds, a git command, or a
+  local_failed         something local failed, and the line says what
+                       ("saving the review failed: ..."): a save, a ref
+                       move, a lock wait over 2 seconds, a git command, or a
                        saved-revs file read only in part (an edit another
                        session replaced while this one was closed may then
                        go unreported, see |lookout-state|); or the default

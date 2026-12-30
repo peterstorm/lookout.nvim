@@ -184,7 +184,7 @@ describe("notice.unreadable_items", function()
   it("is FR-021's whole line", function()
     eq(
       "lookout: 2 drafts and 1 note on src/a.lua written at 0123456 are outdated, as how that file changed since "
-        .. "could not be read (local operation show failed: bad object); R reads it again",
+        .. "could not be read (reading the file from git failed: bad object); R reads it again",
       line(2, 1)
     )
   end)
@@ -210,7 +210,7 @@ describe("notice.unreadable_items", function()
     local clean = "evil 2nd [31mredx nel ls gap"
     eq(
       ("lookout: 1 note on %s written at 0123456 is outdated, as how that file changed since could not be read "):format(clean)
-        .. ("(local operation show failed: %s); R reads it again"):format(clean),
+        .. ("(reading the file from git failed: %s); R reads it again"):format(clean),
       line(0, 1, { path = hostile, error = { kind = "local_failed", op = "show", detail = hostile } })
     )
   end)

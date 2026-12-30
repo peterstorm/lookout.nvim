@@ -1150,7 +1150,7 @@ describe("composing", function()
     local tab = open_tab(n, pr_target())
     n.c:compose(tab.tab, { kind = "comment", path = PATH, side = "LEFT", range = { first = 2, last = 2 } }, { win = pane(OLD_LINES), line = 2 })
     eq({ 0, 1 }, { #n.composers, #n.notified })
-    truthy(n.notified[1]:find("diff_files", 1, true), n.notified[1])
+    truthy(n.notified[1]:find("listing the changed files failed", 1, true), n.notified[1])
   end)
 
   it("AS-068: a comment in a branch review is a local note on the working tree, its code from the buffer", function()

@@ -858,7 +858,7 @@ describe("CT-10 loud error kinds, one line each", function()
     local panel = open_review(seen, tostring(PR))
     cursor_to(panel, FILE)
     press("<Space>")
-    expect_one_line({ kind = "local_failed", op = ANY, detail = ANY }, "<Space> with a read-only state directory")
+    expect_one_line({ kind = "local_failed", op = "lock", detail = ANY }, "<Space> with a read-only state directory")
   end)
 end)
 
@@ -895,9 +895,10 @@ describe("CT-10 timeouts end to end", function()
     world.slow_git(slow)
     local before = #messages()
     review(tostring(PR))
-    local template = { kind = "local_failed", op = ANY, detail = ANY }
     local line = wait_for(("a local_failed line; notifications so far: %s"):format(vim.inspect(messages())), function()
-      return lines_of(template)[1]
+      return vim.iter(messages()):find(function(m)
+        return kind_of(m) == "local_failed"
+      end)
     end)
     truthy(names_timeout(line), "the local_failed line names the timeout: " .. line)
     settle(SETTLE_MS)

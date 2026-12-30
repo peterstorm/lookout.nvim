@@ -512,7 +512,7 @@ describe("overlay nothing_found: a look that found no PR", function()
   it("says it is not known, and why, when the open PRs or a PR's changes could not be read", function()
     eq("lookout: whether an open PR changes line 45 is not known: reading the open PRs from GitHub failed: timeout", said({ kind = "no_index", error = FETCH }))
     eq(
-      "lookout: whether an open PR changes line 45 is not known: the changes of #142 in this file could not be read: local operation diff failed: git exited 128",
+      "lookout: whether an open PR changes line 45 is not known: the changes of #142 in this file could not be read: reading the diff failed: git exited 128",
       said(read(fresh(), { { pr = 142, error = MISSING } }))
     )
     truthy(said(read(fresh(), { { pr = 142, error = MISSING }, { pr = 150, error = FETCH } })):find("the changes of #142 and #150 in", 1, true))

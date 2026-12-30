@@ -998,7 +998,7 @@ describe("row: wiring/history and orchestrator/history (through setup)", functio
     os.remove(lock)
     eq(result.describe(noticed), msgs[1])
     eq(3, #msgs, vim.inspect(msgs))
-    each_action_shows(msgs, 2, 3, { "lookout: local operation update_ref failed" })
+    each_action_shows(msgs, 2, 3, { "lookout: updating a git ref failed" })
     eq("", vim.trim(w.repo:query({ "for-each-ref", "refs/lookout/last-look/" })), "the last-look point did not move")
   end)
 end)
