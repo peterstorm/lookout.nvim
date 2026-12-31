@@ -233,7 +233,7 @@ end
 ---A Neovim restart: only disk state and the stand-in gh's server state cross. The clock is `at` after it.
 local function restart(w, at, extra)
   local env = { vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE }
-  world.restart()
+  world.quit()
   world.reset()
   vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE = env[1], env[2], env[3]
   world.set_time(at)

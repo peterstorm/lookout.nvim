@@ -710,7 +710,7 @@ describe("relay: lookout adds nothing to relay and writes nothing for an agent",
     local globals_without = key_set(global_maps(is_not_relay))
 
     -- A restart, then the same with relay.
-    world.restart()
+    world.quit()
     world.reset()
     w:serve()
     w:enter()

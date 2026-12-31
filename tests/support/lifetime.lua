@@ -12,7 +12,8 @@
 --
 -- The file calls lookout makes off the main loop (a vim.uv.fs_ function given a callback, a vim.uv.new_work) are only
 -- counted, for settle and settle_processes to wait for: a save's flush takes as long as the disk does. A restart leaves
--- them alone, so that a save under way still lets go of its lock.
+-- them alone, so that a save under way still lets go of its lock. Their answers run in the lifetime that made the call,
+-- so what one starts after a restart (the save's own answer, scheduled) is dropped with that lifetime's other callbacks.
 --
 -- The stack is asked because lookout reaches these functions as Neovim's globals, looked up at each call: it has no
 -- port the harness could hand it a double through, and the harness calls the same globals.
@@ -104,14 +105,22 @@ end
 local spawns = {} ---@type { path: string, args: string[], exited: boolean }[]
 local file_calls_made = 0 -- since the last reset, answered or not
 
----Counts a file call of the current lifetime as under way; the function returned, called on its answer, ends that.
----@return fun()
+---Counts a file call of the current lifetime as under way; the function returned ends that, and runs its answer in
+---that lifetime.
+---@return fun(answer: function, ...: any)
 local function file_call()
   local owner = lifetime
   owner.file_calls = owner.file_calls + 1
   file_calls_made = file_calls_made + 1
-  return function()
+  return function(answer, ...)
     owner.file_calls = owner.file_calls - 1
+    local current = lifetime
+    lifetime = owner
+    local ok, e = pcall(answer, ...)
+    lifetime = current
+    if not ok then
+      error(e, 0)
+    end
   end
 end
 
@@ -159,10 +168,9 @@ local stand_ins = {
     if not started_by_lookout() then
       return originals.new_work(work, after)
     end
-    local answered ---@type fun()
+    local answered ---@type fun(answer: function, ...: any)
     local handle = originals.new_work(work, function(...)
-      answered()
-      return after(...)
+      answered(after, ...)
     end)
     return {
       queue = function(_, ...)
@@ -201,10 +209,9 @@ local function counted(real)
     if type(cb) ~= "function" or not started_by_lookout() then
       return real(...)
     end
-    local args, answered = { ... }, nil ---@type any[], fun()?
+    local args, answered = { ... }, nil ---@type any[], fun(answer: function, ...: any)?
     args[n] = function(...)
-      answered()
-      return cb(...)
+      answered(cb, ...)
     end
     local request, err, name = real(unpack(args, 1, n)) -- raises, or answers no request, when it could not start
     if request then

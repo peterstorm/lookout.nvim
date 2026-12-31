@@ -164,7 +164,7 @@ describe("review panel", function()
     local w = start({ threads = true })
     for i = 1, #GOLDEN do
       if i > 1 then
-        world.restart()
+        world.quit()
         world.reset()
         w:serve()
         w:enter()

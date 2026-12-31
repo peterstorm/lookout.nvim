@@ -345,6 +345,19 @@ describe("world.restart ends lookout's in-flight work", function()
     vim.uv.fs_close(fd)
   end)
 
+  it("quit runs what lookout does on Neovim's exit, then restarts it", function()
+    local left = 0
+    vim.api.nvim_create_autocmd("VimLeavePre", {
+      group = vim.api.nvim_create_augroup("lookout_world_spec_quit", {}),
+      callback = function()
+        left = left + 1
+      end,
+    })
+    world.quit()
+    eq(1, left)
+    eq(false, (pcall(vim.api.nvim_get_autocmds, { group = "lookout_world_spec_quit" })), "restarted: its group is gone")
+  end)
+
   it("a file call a restart left behind is not waited for by the next testcase", function()
     local fd, read = slow_fd(500), nil
     as_lookout(vim.uv.fs_read, fd, 2, -1, function(_, bytes)
@@ -357,6 +370,30 @@ describe("world.restart ends lookout's in-flight work", function()
       return read ~= nil
     end), "it ran to its end all the same")
     world.settle(200, 10)
+    vim.uv.fs_close(fd)
+  end)
+
+  it("a file call a restart left behind runs on, and what lookout starts from its answer ends with its own testcase", function()
+    local fd, read, scheduled = slow_fd(300), nil, false
+    as_lookout(vim.uv.fs_read, fd, 2, -1, function(_, bytes)
+      as_lookout(vim.schedule, function()
+        scheduled = true
+      end)
+      read = bytes
+    end)
+    world.restart()
+    truthy(vim.wait(3000, function()
+      return read ~= nil
+    end), "it ran to its end")
+    vim.wait(50)
+    eq(false, scheduled, "work of the old lifetime ran in the next one")
+    local own = false
+    as_lookout(vim.schedule, function()
+      own = true
+    end)
+    truthy(vim.wait(3000, function()
+      return own
+    end), "the next lifetime's own work runs")
     vim.uv.fs_close(fd)
   end)
 
