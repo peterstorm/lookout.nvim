@@ -15,6 +15,7 @@
 local config = require("lookout.core.config")
 local safe_buf = require("lookout.shell.safe_buf")
 local text = require("lookout.core.text")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -44,13 +45,6 @@ local serial = 0
 ---@return string[]
 local function text_of(bufnr)
   return vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-end
-
----@param win integer?
-local function close(win)
-  if win and vim.api.nvim_win_is_valid(win) then
-    vim.api.nvim_win_close(win, true)
-  end
 end
 
 ---@param bufnr integer
@@ -136,7 +130,7 @@ local function below(model, at)
     width = math.max(20, math.min(vim.api.nvim_win_get_width(at.win) - 2, 100)),
     height = math.max(1, math.min(rows, vim.o.lines - vim.o.cmdheight - 4)),
     border = "rounded",
-    title = text.single_line(text.sanitize(model.title)),
+    title = text.clean(model.title),
     title_pos = "left",
     style = "minimal",
   }
@@ -170,7 +164,7 @@ function M.new(cfg)
   ---@param events lookout.ComposerEvents
   ---@return lookout.TextArea
   local function open(model, at, events)
-    close(open_win)
+    windows.close(open_win)
     local area = M.text_area({
       name = "composer",
       float = below(model, at),
@@ -190,7 +184,7 @@ function M.new(cfg)
     end
     vim.keymap.set("n", "q", function()
       events.keep(text_of(area.bufnr))
-      close(win)
+      windows.close(win)
     end, { buffer = area.bufnr, nowait = true, desc = "lookout: keep the draft and close" })
     return area
   end

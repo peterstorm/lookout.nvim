@@ -6,6 +6,7 @@
 -- table, so for it the law holds on accepted text: the sha or rev it carries parses back to an equal
 -- RevArg.
 
+local number = require("lookout.core.number")
 local result = require("lookout.core.result")
 
 local M = {}
@@ -44,12 +45,6 @@ end
 ---@return boolean
 local function is_full_hex(v)
   return type(v) == "string" and (#v == 40 or #v == 64) and v:find("^%x+$") ~= nil
-end
-
----@param v any
----@return boolean
-local function is_integer(v)
-  return type(v) == "number" and v == math.floor(v) and v > -math.huge and v < math.huge
 end
 
 ---A parser from a `problem` function (the reason the value is rejected, nil when it is not) and the
@@ -133,7 +128,7 @@ end)
 ---@type fun(v: any): lookout.Result<lookout.PrNumber>
 M.pr_number = parser("path.pr_number", function(v)
   local n = type(v) == "string" and v:find("^[1-9]%d*$") and tonumber(v) or v
-  if not is_integer(n) or n < 1 or n > PR_MAX then
+  if not number.is_integer(n) or n < 1 or n > PR_MAX then
     return "not a pull request number"
   end
 end, tonumber)
@@ -187,7 +182,7 @@ end)
 ---A 1-based inclusive line range, 1 <= first <= last, copied from the input.
 ---@type fun(v: any): lookout.Result<lookout.LineRange>
 M.line_range = parser("path.line_range", function(v)
-  if type(v) ~= "table" or not is_integer(v.first) or not is_integer(v.last) or v.first < 1 or v.first > v.last then
+  if type(v) ~= "table" or not number.is_integer(v.first) or not number.is_integer(v.last) or v.first < 1 or v.first > v.last then
     return "not a line range (1 <= first <= last)"
   end
 end, function(v)

@@ -67,14 +67,13 @@
 ---| { kind: "at_head" }                               -- the ref is the loaded head
 ---| { kind: "behind", baseline: lookout.Baseline }    -- the ref is an older head
 
----Only an open-PR review tracks its reviewed head: `tracked` iff the target is `open_pr`. review_core.new
----decides which; with_ref and recorded build the next `tracked` from one and refuse an `untracked`.
+---Only an open PR's review tracks its reviewed head (lookout.OpenPrReview); with_ref and recorded build the next
+---`tracked` from one and refuse an `untracked`.
 ---`ref` (lookout.TrackedRef) is `unread` until reviewed:read has answered: a failed read is no "never reviewed", and Review reads it
 ---again before it records. `recorded` turns true once this tab's record at its loaded head was answered.
 ---@alias lookout.TrackedRef lookout.ReviewedRef | { kind: "unread" }
----@alias lookout.ReviewedHead
----| { kind: "tracked", ref: lookout.TrackedRef, recorded: boolean }
----| { kind: "untracked" }
+---@alias lookout.TrackedHead { kind: "tracked", ref: lookout.TrackedRef, recorded: boolean }
+---@alias lookout.ReviewedHead lookout.TrackedHead | { kind: "untracked" }
 
 ---What the files and diffs span: the whole target, one commit of it, or the interdiff. `interdiff`
 ---carries the Baseline it was entered from: review_core.decide builds it only from a `behind`
@@ -82,24 +81,47 @@
 ---`baseline.reviewed`, its to the loaded head, its rebase flag `baseline.rebased`. A key asks for a view
 ---through an effect; the review is in it only once its files are read (review_core.with_view).
 ---@alias lookout.ReviewView
+---| lookout.UntrackedView
+---| { kind: "interdiff", baseline: lookout.Baseline }
+
+---The views of a review without a reviewed head: it has nothing to run an interdiff from.
+---@alias lookout.UntrackedView
 ---| { kind: "full" }
 ---| { kind: "narrowed", sha: lookout.Sha }
----| { kind: "interdiff", baseline: lookout.Baseline }
 
 ---A collapsible panel section (FR-031), in panel order.
 ---@alias lookout.PanelSectionId "description" | "files" | "threads" | "pending" | "outdated" | "commits"
 
 ---One tab's review, immutable; every change is a review_core function returning a new value. Viewed
 ---marks are not here: the tab's ReviewDoc is their only copy (AD-24).
----@class lookout.Review
----@field target lookout.ReviewTarget
+---@alias lookout.Review lookout.OpenPrReview | lookout.UntrackedReview
+
+---What both Review variants carry.
+---@class lookout.ReviewCommon
 ---@field files lookout.FileEntry[]                   the current view's files, path order
----@field view lookout.ReviewView
 ---@field layout "inline"|"split"
 ---@field folds table<lookout.PanelSectionId, boolean>   section -> collapsed (absent: the section's default)
 ---@field expanded table<lookout.RepoPath, true>         files whose diff is expanded in the panel (`=`)
 ---@field generated_expanded boolean                     the generated-files line lists its files (<CR> on it); false by default (FR-032)
----@field reviewed lookout.ReviewedHead
+
+---An open PR's review: the one kind with a reviewed head (AD-20), and so with an interdiff since it.
+---@class lookout.OpenPrReview : lookout.ReviewCommon
+---@field target lookout.OpenPrTarget
+---@field view lookout.ReviewView
+---@field reviewed lookout.TrackedHead
+
+---A review of anything else.
+---@class lookout.UntrackedReview : lookout.ReviewCommon
+---@field target lookout.UntrackedTarget
+---@field view lookout.UntrackedView
+---@field reviewed { kind: "untracked" }
+
+---@alias lookout.UntrackedTarget
+---| lookout.MergedPrTarget
+---| lookout.ClosedPrTarget
+---| lookout.CommitTarget
+---| lookout.SinceLastLookTarget
+---| lookout.BranchTarget
 
 -- Effects of a key (AD-25) -----------------------------------------------------------------------------
 
@@ -443,10 +465,12 @@
 ---core/review.lua
 ---@class lookout.ReviewCoreModule
 ---@field new fun(target: lookout.ReviewTarget, files: lookout.FileEntry[]): lookout.Review         -- the only constructor
----@field with_ref fun(r: lookout.Review, ref: lookout.ReviewedRef): lookout.Review                 -- a newly loaded head: recorded = false
+---@field with_target fun(r: lookout.Review, target: lookout.ReviewTarget): lookout.Review         -- the target read again; refuses one of another kind
+---@field rebuilt fun(r: lookout.Review, target: lookout.ReviewTarget): lookout.Review             -- new for `target`, the panel as the user has it
+---@field with_ref fun(r: lookout.Review, ref: lookout.ReviewedRef): lookout.Review                 -- a newly loaded head: recorded = false; refuses an untracked review
 ---@field recorded fun(r: lookout.Review): lookout.Review                                          -- recorded at the loaded head; refuses an untracked review
 ---@field with_files fun(r: lookout.Review, files: lookout.FileEntry[]): lookout.Review            -- the current view's files, replaced
----@field with_view fun(r: lookout.Review, view: lookout.ReviewView, files: lookout.FileEntry[]): lookout.Review   -- another view with the files read for it
+---@field with_view fun(r: lookout.Review, view: lookout.ReviewView, files: lookout.FileEntry[]): lookout.Review   -- another view with the files read for it; refuses an interdiff of an untracked review
 ---@field at_head fun(files: lookout.FileEntry[], whole: lookout.FileEntry[]): lookout.FileEntry[]   -- a narrowed view's files, each blob the reviewed head's
 ---@field apply_diff fun(base: string[], diff: lookout.FileDiff?): string[]                        -- the diff's new side
 ---@field worktree_candidates fun(changes: lookout.FileChange[], loaded_paths: lookout.RepoPath[]): lookout.review.WorktreeCandidate[]
@@ -462,10 +486,14 @@
 ---@field summary fun(r: lookout.Review, doc: lookout.ReviewDoc): string                           -- "#142 · 3/7 · 1 draft" (FR-038)
 ---@field header fun(r: lookout.Review, ctx: { now: integer }): lookout.PanelHeader               -- total over ReviewTarget
 ---@field decide fun(r: lookout.Review, doc: lookout.ReviewDoc, action: lookout.ReviewActionId, ctx: lookout.DecideCtx): lookout.Decision
+---@field opening fun(effects: lookout.ReviewEffect[]): lookout.RepoPath?, boolean                 -- the file they open, and whether they redraw the panel
+---@field opening_at fun(effects: lookout.ReviewEffect[], line: integer?): lookout.ReviewEffect[]  -- their open_file at that line
 
 ---core/panel.lua
 ---@class lookout.PanelModule
 ---@field render fun(r: lookout.Review, model: lookout.PanelModel): lookout.PanelLine[]
+---@field description fun(target: lookout.ReviewTarget): string[]
+---@field file_row fun(lines: lookout.PanelLine[], path: lookout.RepoPath): integer?
 
 ---core/inline.lua
 ---@class lookout.InlineModule
@@ -483,6 +511,11 @@
 
 ---core/review_keys.lua
 ---@class lookout.ReviewKeysModule
+---@field ACTIONS lookout.ReviewActionId[]   every action, in the order of SPECS
 ---@field SPECS lookout.ReviewKeySpec[]   defaults: ]c [c ]f [f ]u ]t [t K gF t gx g? s R i D = <Space> <CR> <BS> q c S C y
 ---@field resolve fun(specs: lookout.ReviewKeySpec[], user_keys: lookout.ReviewKeyConfig): lookout.ResolvedReviewKey[]
 ---@field help_lines fun(resolved: lookout.ResolvedReviewKey[], registered: table<lookout.ReviewActionId, true>, target_kind: lookout.ReviewTargetKind): string[]
+---@field conflicts fun(specs: lookout.ReviewKeySpec[], user_keys: lookout.ReviewKeyConfig): string[]
+---@field applies fun(spec: lookout.ReviewKeySpec, kind: lookout.ReviewTargetKind): boolean
+---@field claim_of fun(claims: { tab: integer }[], tab: integer): { tab: integer }?                          -- one of `claims`, whatever else it holds
+---@field claim_followed fun(claims: { tab: integer }[], tab: integer, focused: boolean): { tab: integer }?   -- one of `claims`

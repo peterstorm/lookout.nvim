@@ -639,6 +639,7 @@ describe("review wiring: FocusGained", function()
       end,
       now = os.time,
       on_lost = function() end,
+      on_notice = function() end,
       on_dropped = function() end,
       log = function() end,
     })

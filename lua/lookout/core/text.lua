@@ -1,7 +1,7 @@
 -- Pure text cleaners behind every line lookout puts on screen or in a notification (AD-8).
--- `shell/safe_buf.lua` runs `sanitize` over every displayed line; `shell/notify.lua` and
--- `core/result.describe` run `single_line(sanitize(s))`; quoted code is fenced with `fence_for`. `range` is how every
--- place names lines, and `key_hints` how a float names its keys.
+-- `shell/safe_buf.lua` runs `sanitize` over every displayed line; what must be one line, every notification included,
+-- goes through `clean`; quoted code is fenced with `fence_for`. `range` is how every place names lines, `short_sha` how
+-- it names a commit, and `key_hints` how a float names its keys.
 
 local M = {}
 
@@ -50,6 +50,13 @@ function M.single_line(s)
   return (s:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
 end
 
+---Text from outside lookout (GitHub, git, the user) as one line without control characters.
+---@param s string
+---@return string
+function M.clean(s)
+  return M.single_line(M.sanitize(s))
+end
+
 ---A backtick fence for quoting `s` in markdown: at least three backticks, and longer than any
 ---backtick run inside `s`, so nothing in `s` can close it.
 ---@param s string
@@ -67,6 +74,13 @@ end
 ---@return string
 function M.range(r)
   return r.first == r.last and tostring(r.first) or ("%d-%d"):format(r.first, r.last)
+end
+
+---A commit as lookout names it on screen: the first 7 characters of its id.
+---@param sha lookout.Sha
+---@return string
+function M.short_sha(sha)
+  return sha:sub(1, 7)
 end
 
 ---What each bound key of a float does, e.g. "<C-s> send"; none for a key set to false.

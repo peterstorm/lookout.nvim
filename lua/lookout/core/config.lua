@@ -13,6 +13,7 @@
 
 local generated = require("lookout.core.generated")
 local key_clashes = require("lookout.core.key_clashes")
+local number = require("lookout.core.number")
 local result = require("lookout.core.result")
 local review_keys = require("lookout.core.review_keys")
 
@@ -163,7 +164,7 @@ end)
 ---@return lookout.config.Parser
 local function whole(min)
   return leaf(("a whole number of at least %d"):format(min), function(v)
-    return type(v) == "number" and v >= min and v < math.huge and v % 1 == 0
+    return number.is_integer(v) and v >= min
   end)
 end
 

@@ -920,6 +920,7 @@ describe("sibling: orchestrator/review.lua (per tab), through setup", function()
           end,
           now = os.time,
           on_lost = function() end,
+          on_notice = function() end,
           on_dropped = function() end,
           log = function() end,
         })
@@ -1342,6 +1343,7 @@ describe("sibling: orchestrator/review_state.lua (per tab)", function()
       end,
       now = os.time,
       on_lost = function() end,
+      on_notice = function() end,
       on_dropped = function() end,
       log = function() end,
     })

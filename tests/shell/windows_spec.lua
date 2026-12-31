@@ -114,7 +114,20 @@ describe("windows.open, close, wipe and enter", function()
     eq(false, vim.api.nvim_buf_is_valid(buf))
   end)
 
-  it("closing or wiping what is gone does nothing", function()
+  it("a list float is replaced by its next one though a WinClosed autocommand raises, whose error surfaces once", function()
+    local cfg = require("lookout.core.config").parse({}).value
+    local open = require("lookout.shell.list_float").new({ view = "log", title = "t", what = "the list", cursor = "first" })
+    local first = open({ "one" }, cfg)
+    local second
+    said_once(raising("WinClosed", function()
+      second = open({ "two" }, cfg)
+    end), "WinClosed")
+    eq({ false, true }, { vim.api.nvim_win_is_valid(first.win), vim.api.nvim_win_is_valid(second.win) })
+    windows().close(second.win)
+  end)
+
+  it("closing what was never opened, or closing or wiping what is gone, does nothing", function()
+    windows().close(nil)
     local buf = buffer()
     local win = windows().open(buf, EDITOR)
     for _ = 1, 2 do

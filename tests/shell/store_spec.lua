@@ -27,6 +27,7 @@ local LOST_D = "lookout: your draft at src/a.lua:40 was replaced by a later save
 ---@class store_spec.Session
 ---@field store lookout.StorePort
 ---@field lost string[]                                 every line on_lost was given, in order
+---@field notices string[]                              every line on_notice was given, in order
 ---@field dropped { path: string, dropped: lookout.Dropped[] }[]
 ---@field logged string[]                               every defect it logged
 ---@field clock { now: integer }
@@ -39,7 +40,7 @@ local revs = 0
 ---A store session over `common` as `writer`, built by `module` (default: the store module).
 ---@return store_spec.Session
 local function session(common, writer, module)
-  local s = { lost = {}, dropped = {}, logged = {}, clock = { now = 1000000 } }
+  local s = { lost = {}, notices = {}, dropped = {}, logged = {}, clock = { now = 1000000 } }
   s.store = (module or require(MODULE)).new({
     common_dir = common,
     repo = REPO,
@@ -53,6 +54,9 @@ local function session(common, writer, module)
     end,
     on_lost = function(lines)
       vim.list_extend(s.lost, lines)
+    end,
+    on_notice = function(line)
+      s.notices[#s.notices + 1] = line
     end,
     on_dropped = function(path, dropped)
       s.dropped[#s.dropped + 1] = { path = path, dropped = dropped }
@@ -294,12 +298,13 @@ describe("store load and save", function()
     local reader = session(common, "/w/two")
     local base = ok_value(load(reader)).loaded.doc
     local line = ("lookout: cannot read 1 draft in %s; the next write to that file erases what it cannot read, so copy the file first (:Lookout log says why)"):format(file)
-    eq({ line }, reader.lost)
+    eq({ line }, reader.notices)
     truthy(decoded(file).drafts.bad, "still on disk when the line is shown")
     ok_value(load(reader))
     save_drafts(reader, base, line_draft("good", 40, "edited"))
     eq(nil, decoded(file).drafts.bad, "erased by the save")
-    eq({ line }, reader.lost, "said once, however often the file is read or written")
+    eq({ line }, reader.notices, "said once, however often the file is read or written")
+    eq({}, reader.lost, "no edit was lost to another session")
   end)
 
   it("FR-100: a draft first found unreadable by the write that erases it is said to be erased; one a lost claim leaves in place is not", function()
@@ -310,14 +315,15 @@ describe("store load and save", function()
     plant_bad(file, "bad")
     save_drafts(s, base, line_draft("good", 40, "edited"))
     local erased = ("lookout: could not read 1 draft in %s; a write to that file just erased what it could not read (:Lookout log says why)"):format(file)
-    eq({ erased }, s.lost)
+    eq({ erased }, s.notices)
 
     ok_value(claim(s, { kind = "new", record = record("s1") }))
     plant_bad(file, "bad2")
-    eq({ erased }, s.lost, "precondition: the claim read a clean file")
+    eq({ erased }, s.notices, "precondition: the claim read a clean file")
     eq("record_exists", ok_value(claim(s, { kind = "new", record = record("s2") })).kind)
     truthy(decoded(file).drafts.bad2, "a lost claim writes nothing")
-    truthy(s.lost[2] and s.lost[2]:find("the next write to that file erases", 1, true), vim.inspect(s.lost))
+    truthy(s.notices[2] and s.notices[2]:find("the next write to that file erases", 1, true), vim.inspect(s.notices))
+    eq({}, s.lost, "no edit was lost to another session")
   end)
 
   it("a viewed mark it cannot read, and a draft in a newer lookout's file, which is never written, are logged only", function()
@@ -330,14 +336,14 @@ describe("store load and save", function()
     write_bytes(file, vim.json.encode(raw))
     local reader = session(common, "/w/two")
     ok_value(load(reader))
-    eq({ 1, 0 }, { #reader.dropped, #reader.lost })
+    eq({ 1, 0 }, { #reader.dropped, #reader.notices })
 
     raw.schema, raw.viewed = 2, vim.empty_dict()
     write_bytes(file, vim.json.encode(raw))
     plant_bad(file, "bad")
     local later = session(common, "/w/two")
     eq("readonly", ok_value(load(later)).loaded.kind)
-    eq({ 1, 0 }, { #later.dropped, #later.lost })
+    eq({ 1, 0 }, { #later.dropped, #later.notices })
   end)
 
   it("answers each call's callback exactly once", function()
@@ -683,20 +689,21 @@ describe("store read-only files", function()
     local s = session(common, "/w/one")
     local announced = ("lookout: loading the review failed: %s is not a lookout review file: not JSON: %s"):format(file, json_error)
     eq("unparseable", ok_value(load(s)).loaded.reason)
-    eq({ announced }, s.lost)
+    eq({ announced }, s.notices)
     ok_value(load(s))
-    eq({ announced }, s.lost, "a reload of the same file says nothing more")
+    eq({ announced }, s.notices, "a reload of the same file says nothing more")
 
     write_bytes(file, vim.json.encode({ key = KEY }))
     ok_value(load(s))
-    eq({ announced, ("lookout: loading the review failed: %s is not a lookout review file: no schema"):format(file) }, s.lost, "another cause is announced")
+    eq({ announced, ("lookout: loading the review failed: %s is not a lookout review file: no schema"):format(file) }, s.notices, "another cause is announced")
 
     vim.uv.fs_unlink(file)
     eq("writable", ok_value(load(s)).loaded.kind)
     write_bytes(file, "{ half")
     ok_value(load(s))
-    eq(announced, s.lost[3], "unreadable again after a readable load: announced again")
-    eq(3, #s.lost)
+    eq(announced, s.notices[3], "unreadable again after a readable load: announced again")
+    eq(3, #s.notices)
+    eq({}, s.lost, "no edit was lost to another session")
   end)
 
   it("a file of a newer schema or no file at all announces nothing on load", function()
@@ -708,6 +715,7 @@ describe("store read-only files", function()
     raw.schema = 2
     write_bytes(review_file(common), vim.json.encode(raw))
     eq("newer_schema", ok_value(load(s)).loaded.reason)
+    eq({}, s.notices)
     eq({}, s.lost)
   end)
 
@@ -856,6 +864,7 @@ describe("store lost edits", function()
     ok_value(load(a))
     save_drafts(a, r.doc, line_draft("f", 42, "F"))
     eq({ LOST_D }, a.lost, "no second line from a further load or save")
+    eq({}, a.notices)
   end)
 
   it("a load reports it once, and so does a load after a restart, never twice", function()
@@ -900,7 +909,7 @@ describe("store lost edits", function()
     eq(1, #b.lost)
   end)
 
-  it("NFR-023: announces a saved-revs file with drops once through on_lost, naming it and what is weakened", function()
+  it("NFR-023: announces a saved-revs file with drops once through on_notice, naming it and what is weakened", function()
     local common = common_dir()
     local a = session(common, "/w/one")
     save_drafts(a, review_doc.empty(KEY), line_draft("d", 40, "mine"))
@@ -911,12 +920,13 @@ describe("store lost edits", function()
     write_bytes(path, "not json")
     local whole = session(common, "/w/one")
     ok_value(load(whole))
-    eq({ line }, whole.lost)
+    eq({ line }, whole.notices)
     ok_value(load(whole))
-    eq({ line }, whole.lost, "once: the next load reads the revs it kept")
+    eq({ line }, whole.notices, "once: the next load reads the revs it kept")
     local again = session(common, "/w/one")
     ok_value(load(again))
-    eq({}, again.lost, "the load rewrote the file whole: nothing to announce after the next restart")
+    eq({}, again.notices, "the load rewrote the file whole: nothing to announce after the next restart")
+    eq({}, whole.lost, "no edit was lost to another session")
   end)
 
   it("keeps a writer's saved revs in <common>/lookout/saved/<repo key>/<writer hash>/, and reports a corrupt one through on_dropped", function()

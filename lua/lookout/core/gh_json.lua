@@ -1,10 +1,10 @@
 -- core/gh_json: how lookout reads the JSON gh prints (AD-8). Pure. Every reader of gh's answers uses these, so all
 -- read them one way: core/gh_parse (the data), core/gh_run (a run's failure), core/gh_mutation (a mutation's end) and
 -- shell/gh.
---   decode               text to values; a null field reads as absent, a null in a list stays vim.NIL
---   at, list             a value inside decoded JSON of any shape, without raising
---   is_name, is_integer  what a name and a whole number are
---   clean, one_line      GitHub's text as one line without control characters, at any length or cut for a log line
+--   decode    text to values; a null field reads as absent, a null in a list stays vim.NIL
+--   at, list  a value inside decoded JSON of any shape, without raising
+--   is_name   what a name is
+--   one_line  GitHub's text as one clean line (core/text), cut for a log line
 
 local text = require("lookout.core.text")
 
@@ -48,24 +48,11 @@ function M.is_name(v)
   return type(v) == "string" and v ~= ""
 end
 
----@param v any
----@return boolean
-function M.is_integer(v)
-  return type(v) == "number" and v == math.floor(v) and v > -math.huge and v < math.huge
-end
-
----GitHub's text, one line without control characters (core/text), at any length.
----@param s string
----@return string
-function M.clean(s)
-  return text.single_line(text.sanitize(s))
-end
-
 ---GitHub text made safe for one log or notification line, at most DETAIL_MAX bytes.
 ---@param s string
 ---@return string
 function M.one_line(s)
-  local line = M.clean(s)
+  local line = text.clean(s)
   if #line <= DETAIL_MAX then
     return line
   end

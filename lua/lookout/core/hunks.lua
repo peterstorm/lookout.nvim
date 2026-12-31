@@ -298,7 +298,7 @@ function M.parse(diff_text)
   local files, dropped = {}, {} ---@type lookout.FileDiff[], lookout.hunks.Dropped[]
   for k, first in ipairs(starts) do
     local file, lost = parse_file(lines, first, (starts[k + 1] or #lines + 1) - 1)
-    local header = text.single_line(text.sanitize(lines[first]))
+    local header = text.clean(lines[first])
     if file then
       files[#files + 1] = file
       for _, l in ipairs(lost) do

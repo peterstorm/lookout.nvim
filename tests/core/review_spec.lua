@@ -956,6 +956,32 @@ describe("review_core properties", function()
     end)
   end)
 
+  it("with_target and rebuilt answer a well-formed review of the target given, from every reachable review", function()
+    property(function(rand)
+      local c = gen_case(rand)
+      c.to = KINDS[rand(1, #KINDS)]
+      return c
+    end, function(c)
+      local r, doc = start_case(c), doc_with(c.viewed)
+      for _, step in ipairs(c.steps) do
+        if step.action then
+          r = entered(core().decide(r, doc, step.action, step.ctx))
+        end
+      end
+      local again = core().with_target(r, vim.deepcopy(r.target))
+      assert_review(again)
+      eq(r, again, "the same target read again changes nothing")
+      local rebuilt = core().rebuilt(r, TARGETS[c.to])
+      assert_review(rebuilt)
+      eq(vim.tbl_extend("force", core().new(TARGETS[c.to], {}), {
+        layout = r.layout,
+        folds = r.folds,
+        expanded = r.expanded,
+        generated_expanded = r.generated_expanded,
+      }), rebuilt, "a new review, but for how the user has the panel")
+    end)
+  end)
+
   it("no function mutates its arguments; the transitions answer a new Review and decide a Decision", function()
     property(gen_case, function(c)
       local r, doc = start_case(c), doc_with(c.viewed)
@@ -973,6 +999,8 @@ describe("review_core properties", function()
         new = core().new(r.target, given),
         with_files = core().with_files(r, given),
         with_view = core().with_view(r, { kind = "full" }, given),
+        with_target = core().with_target(r, r.target),
+        rebuilt = core().rebuilt(r, r.target),
         with_ref = tracked and core().with_ref(r, BEHIND) or nil,
         recorded = tracked and core().recorded(r) or nil,
       }
@@ -1003,6 +1031,17 @@ describe("review_core properties", function()
       eq(args.doc, doc, "a function changed the document it was given")
       eq(args.files, given, "a function changed the files it was given")
     end)
+  end)
+
+  it("with_target refuses a target of another kind, and with_view an interdiff of a review that tracks no head", function()
+    for _, kind in ipairs(KINDS) do
+      for _, other in ipairs(KINDS) do
+        local taken = pcall(core().with_target, core().new(TARGETS[kind], files()), TARGETS[other])
+        eq(kind == other, taken, kind .. " to " .. other)
+      end
+      local entered_it = pcall(core().with_view, core().new(TARGETS[kind], files()), { kind = "interdiff", baseline = BASELINE }, files())
+      eq(kind == "open_pr", entered_it, "an interdiff of a " .. kind)
+    end
   end)
 
   it("file_in_view answers a file of the view, keeps one it answered, and keeps any file the view lists", function()

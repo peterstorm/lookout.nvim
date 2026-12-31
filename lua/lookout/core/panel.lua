@@ -33,17 +33,10 @@ local time = require("lookout.core.time")
 
 local M = {}
 
-local SHORT = 7
 local GAP = "  "
 local ENTRY = "  "
 local DIFF_INDENT = "      "
 local QUOTE = "    > "
-
----@param sha lookout.Sha
----@return string
-local function short(sha)
-  return sha:sub(1, SHORT)
-end
 
 ---@param n integer
 ---@param word string
@@ -172,7 +165,7 @@ local function optional_lines(r, m)
   end
   local view = r.view
   if view.kind == "interdiff" then
-    local text = ("Interdiff  %s..%s"):format(short(view.baseline.reviewed), short(r.target.pr.head_oid))
+    local text = ("Interdiff  %s..%s"):format(text.short_sha(view.baseline.reviewed), text.short_sha(r.target.pr.head_oid))
     if view.baseline.rebased then
       text = text .. " · rebased since your last look: includes base-branch changes"
     end
@@ -185,7 +178,7 @@ local function optional_lines(r, m)
         break
       end
     end
-    out[#out + 1] = line({ "Narrowed to " .. short(view.sha) .. (subject and " " .. subject or "") }, { kind = "commit", sha = view.sha })
+    out[#out + 1] = line({ "Narrowed to " .. text.short_sha(view.sha) .. (subject and " " .. subject or "") }, { kind = "commit", sha = view.sha })
   end
   return out
 end
@@ -287,7 +280,7 @@ end
 ---@return lookout.panel.Entry
 local function group_entry(g)
   local text = g.kind == "pr" and ("#%d %s · %s"):format(g.pr.number, g.pr.title, actor.name(g.pr.author))
-    or ("%s %s · direct push"):format(short(g.commit), g.subject)
+    or ("%s %s · direct push"):format(text.short_sha(g.commit), g.subject)
   return entry(ENTRY .. text, { kind = "commit", sha = g.commit })
 end
 
@@ -531,7 +524,7 @@ end
 local function commits(_, m)
   return ("Commits (%d)"):format(#m.commits), function()
     return vim.tbl_map(function(c)
-      return entry(("%s%s %s"):format(ENTRY, short(c.sha), c.subject), { kind = "commit", sha = c.sha })
+      return entry(("%s%s %s"):format(ENTRY, text.short_sha(c.sha), c.subject), { kind = "commit", sha = c.sha })
     end, m.commits)
   end
 end

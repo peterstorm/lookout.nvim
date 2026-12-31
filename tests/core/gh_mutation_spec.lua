@@ -1148,7 +1148,7 @@ end)
 -- INV-2: nothing from agents ---------------------------------------------------------------------------------
 
 describe("INV-2: gh_mutation reaches nothing but the pure core it builds and classifies with", function()
-  it("requires only lookout.core.gh_json, gh_parse, gh_query, gh_run, path, result, submit and time, each by a literal name", function()
+  it("requires only lookout.core.gh_json, gh_parse, gh_query, gh_run, number, path, result, submit, text and time, each by a literal name", function()
     m() -- the module loads
     -- every spelling of require (require "x", pcall(require, "x") too), read from the tokens
     local source = require("architecture.source")
@@ -1158,6 +1158,6 @@ describe("INV-2: gh_mutation reaches nothing but the pure core it builds and cla
       names[#names + 1] = r.name
     end
     table.sort(names)
-    eq({ "lookout.core.gh_json", "lookout.core.gh_parse", "lookout.core.gh_query", "lookout.core.gh_run", "lookout.core.path", "lookout.core.result", "lookout.core.submit", "lookout.core.time" }, names)
+    eq({ "lookout.core.gh_json", "lookout.core.gh_parse", "lookout.core.gh_query", "lookout.core.gh_run", "lookout.core.number", "lookout.core.path", "lookout.core.result", "lookout.core.submit", "lookout.core.text", "lookout.core.time" }, names)
   end)
 end)

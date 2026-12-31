@@ -92,9 +92,9 @@ end
 ---@return string
 local function file_name(origin)
   if origin.kind == "draft" then
-    return "the PR's pushed head " .. origin.pr.head_oid:sub(1, 7)
+    return "the PR's pushed head " .. text.short_sha(origin.pr.head_oid)
   end
-  return origin.rev.kind == "commit" and ("commit " .. origin.rev.sha:sub(1, 7)) or "the working tree"
+  return origin.rev.kind == "commit" and ("commit " .. text.short_sha(origin.rev.sha)) or "the working tree"
 end
 
 ---The line shown for a request on lines that on_file found no place for.

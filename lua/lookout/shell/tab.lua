@@ -215,7 +215,7 @@ function M.set_label(page, label)
   if not is_review(page) then
     return
   end
-  vim.t[page].lookout_label = text.single_line(text.sanitize(label))
+  vim.t[page].lookout_label = text.clean(label)
   local win = find_panel(page)
   if win then
     show_label(page, win)

@@ -46,12 +46,6 @@ local ERROR, WARN = vim.log.levels.ERROR, vim.log.levels.WARN
 ---@field buffer_line fun(shown: lookout.review.Shown, line: integer): integer
 ---@field open_url fun(url: string)
 
----@param path lookout.RepoPath
----@return string
-local function shown_path(path)
-  return text.single_line(text.sanitize(path))
-end
-
 ---@param deps lookout.review_links.Deps
 ---@return lookout.review_links.Links
 function M.new(deps)
@@ -88,7 +82,7 @@ function M.new(deps)
     if there.kind == "url" then
       return there.url
     elseif there.kind == "in_no_commit" then
-      return notify(("lookout: %s is in no commit yet, so GitHub has no page for it"):format(shown_path(path)), WARN)
+      return notify(("lookout: %s is in no commit yet, so GitHub has no page for it"):format(text.clean(path)), WARN)
     end
     local lines = async.await(function(cb)
       reads.show(tip, there.path, cb)
@@ -104,7 +98,7 @@ function M.new(deps)
   function links.open_url(url)
     local _, why = deps.open_url(url)
     if why then
-      notify(("lookout: could not open %s: %s"):format(url, text.single_line(text.sanitize(why))), ERROR)
+      notify(("lookout: could not open %s: %s"):format(url, text.clean(why)), ERROR)
     end
   end
 
@@ -155,7 +149,7 @@ function M.new(deps)
     local shown = at.shown and at.shown.file.path == path and at.shown or nil
     local span = shown and shown.span or at.loaded.view.span
     local function absent()
-      notify(("lookout: %s is not in the working tree"):format(shown_path(path)), WARN)
+      notify(("lookout: %s is not in the working tree"):format(text.clean(path)), WARN)
     end
     ---@param to integer
     local function go(to)

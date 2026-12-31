@@ -57,7 +57,7 @@ function M.new(name, notify, without)
   local function report(how, err)
     if not reported then
       reported = true
-      local line = text.single_line(text.sanitize(err))
+      local line = text.clean(err)
       notify(("lookout: %s %s, %s: %s"):format(name, how, without, line), vim.log.levels.WARN)
     end
   end

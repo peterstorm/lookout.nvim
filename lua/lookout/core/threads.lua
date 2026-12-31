@@ -47,7 +47,7 @@ function M.heading(t)
   else
     place = place .. " (file)"
   end
-  return text.single_line(text.sanitize(place .. (t.resolved and " ✓ resolved" or " ● open")))
+  return text.clean(place .. (t.resolved and " ✓ resolved" or " ● open"))
 end
 
 ---The reply area's title: its keys as configured, e.g. "reply  <C-s> send · <C-r> resolve · q close".

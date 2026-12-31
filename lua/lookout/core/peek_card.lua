@@ -25,25 +25,13 @@ local WIDTH_MAX = 100
 ---@field index integer   which of the PRs on the line a peek shows; a blame answer is the 1st of 1
 ---@field count integer
 
----@param s string
----@return string
-local function one_line(s)
-  return text.single_line(text.sanitize(s))
-end
-
----@param sha lookout.Sha
----@return string
-local function short(sha)
-  return sha:sub(1, 7)
-end
-
 ---A PR on the line, its diff as the lines.
 ---@param p lookout.Peek
 ---@param path lookout.RepoPath
 ---@return lookout.PeekCard
 function M.of_peek(p, path)
   return {
-    title = one_line(p.title),
+    title = text.clean(p.title),
     lines = p.diff,
     filetype = "diff",
     link = { kind = "review", request = { kind = "pr", number = p.pr.number }, at = { path = path, line = p.line }, url = p.url },
@@ -81,13 +69,13 @@ function M.of_blame(answer, repo)
   if answer.kind == "pr" then
     local pr = answer.pr
     return plain(
-      one_line(("#%d %s"):format(pr.number, pr.title)),
-      { ("by %s · %s"):format(actor.name(pr.author), state_text(pr.state, pr.base_ref)), "commit " .. short(answer.commit) },
+      text.clean(("#%d %s"):format(pr.number, pr.title)),
+      { ("by %s · %s"):format(actor.name(pr.author), state_text(pr.state, pr.base_ref)), "commit " .. text.short_sha(answer.commit) },
       { kind = "review", request = { kind = "pr", number = pr.number }, url = urls.pr(repo, pr.number) }
     )
   elseif answer.kind == "commit" then
     return plain(
-      one_line(short(answer.commit) .. " " .. answer.summary),
+      text.clean(text.short_sha(answer.commit) .. " " .. answer.summary),
       { "by " .. answer.git_author, "pushed directly, without a pull request" },
       { kind = "review", request = { kind = "commit", rev = { kind = "full", sha = answer.commit } }, url = urls.commit(repo, answer.commit) }
     )
@@ -120,7 +108,7 @@ local function footer(card, keys)
     vim.list_extend(actions, { { "open", "review" }, { "yank", "copy URL" } })
   end
   actions[#actions + 1] = { "close", "close" }
-  return one_line(table.concat(vim.list_extend(parts, text.key_hints(keys, actions)), " · "))
+  return text.clean(table.concat(vim.list_extend(parts, text.key_hints(keys, actions)), " · "))
 end
 
 ---The most a float may take of the editor: the editor less the float's border and a margin, and less

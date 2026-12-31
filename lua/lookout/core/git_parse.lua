@@ -117,7 +117,7 @@ end
 ---@param out lookout.ProcessOutput
 ---@return string
 function M.exit_detail(out)
-  local said = clipped(text.single_line(text.sanitize(out.stderr)), DETAIL_CHARS)
+  local said = clipped(text.clean(out.stderr), DETAIL_CHARS)
   local status = ("git exited %d"):format(out.code)
   return said == "" and status or (status .. ": " .. said)
 end

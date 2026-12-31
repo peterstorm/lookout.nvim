@@ -627,7 +627,7 @@ function M.new(deps, ports)
     local same = fresh.kind == old.target.kind
       and vim.deep_equal(target_core.side_commits(fresh), target_core.side_commits(old.target))
     if same and t.loaded.kind ~= "unreadable" then
-      t.review = vim.tbl_extend("force", old, { target = fresh })
+      t.review = review_core.with_target(old, fresh)
       t.handle.target = fresh
       if t.loaded.kind == "read" and t.shown and path then
         local opening = t.loads:file()
@@ -637,12 +637,7 @@ function M.new(deps, ports)
       return true
     end
     t.loaded = review_loaded.READING
-    t.review = vim.tbl_extend("force", review_core.new(fresh, {}), {
-      layout = old.layout,
-      folds = old.folds,
-      expanded = old.expanded,
-      generated_expanded = old.generated_expanded,
-    })
+    t.review = review_core.rebuilt(old, fresh)
     load_target(t, path and { path = path } or nil)
     return true
   end

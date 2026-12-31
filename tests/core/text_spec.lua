@@ -1,6 +1,8 @@
 -- core/text: the pure text cleaners behind every screen and notification line (AD-8).
 --   sanitize   strips control characters but \t (C0, DEL, C1); line breaks become one space each
 --   single_line one line: every whitespace run, line breaks included, becomes one space, ends trimmed
+--   clean       sanitize, then single_line
+--   short_sha   a commit id's first 7 characters
 --   fence_for  a backtick fence longer than any backtick run in the text
 --   range      the lines of a place: `n`, or `first-last`
 --   key_hints, key_title  how a float names its bound keys
@@ -125,6 +127,31 @@ describe("text.sanitize", function()
     end, function(case)
       eq(case[1] .. case[3], text.sanitize(case[1] .. case[2] .. case[3]))
     end)
+  end)
+end)
+
+describe("text.clean", function()
+  it("makes text one line without control characters, at any length", function()
+    local text = require("lookout.core.text")
+    eq("refused because[2J locked", text.clean("refused\nbecause\27[2J\tlocked\r\n"))
+    local long = ("x"):rep(1000)
+    eq(long, text.clean(long))
+  end)
+
+  it("property: is single_line of sanitize, and idempotent", function()
+    local text = require("lookout.core.text")
+    property(gen_bytes, function(s)
+      local once = text.clean(s)
+      eq(text.single_line(text.sanitize(s)), once)
+      eq(once, text.clean(once))
+    end)
+  end)
+end)
+
+describe("text.short_sha", function()
+  it("is a commit id's first 7 characters, of either hash", function()
+    local text = require("lookout.core.text")
+    eq({ "abcdef0", "abcdef0" }, { text.short_sha("abcdef0" .. ("1"):rep(33)), text.short_sha("abcdef0" .. ("1"):rep(57)) })
   end)
 end)
 

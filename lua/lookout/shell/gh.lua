@@ -50,8 +50,10 @@ local gh_json = require("lookout.core.gh_json")
 local gh_parse = require("lookout.core.gh_parse")
 local gh_query = require("lookout.core.gh_query")
 local gh_run = require("lookout.core.gh_run")
+local number = require("lookout.core.number")
 local process = require("lookout.shell.process")
 local result = require("lookout.core.result")
+local text = require("lookout.core.text")
 
 local M = {}
 
@@ -84,7 +86,7 @@ local OP = {
   version = "version",
 }
 
-local at, is_name, is_integer, clean = gh_json.at, gh_json.is_name, gh_json.is_integer, gh_json.clean
+local at, is_name, is_integer, clean = gh_json.at, gh_json.is_name, number.is_integer, text.clean
 
 ---core/gh_mutation, loaded on first use: it builds the mutations and classifies how they ended.
 local function mutations()

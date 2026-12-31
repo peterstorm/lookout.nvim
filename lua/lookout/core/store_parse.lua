@@ -15,6 +15,7 @@
 --     file unparseable, so no claim passes over a record it could not read (AD-5).
 --   * Re-parsing what it answered drops nothing and answers the same document.
 
+local number = require("lookout.core.number")
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local review_doc = require("lookout.core.review_doc")
@@ -34,12 +35,6 @@ local DROPPABLE = { "drafts", "viewed", "notes", "refused" }
 -- Field parsers: each answers (true, value) or (false, why) ------------------------------------------------
 
 ---@alias lookout.store_parse.Parser fun(v: any): boolean, any
-
----@param v any
----@return boolean
-local function is_integer(v)
-  return type(v) == "number" and v == math.floor(v) and v > -math.huge and v < math.huge
-end
 
 ---A parser accepting what `accepts` holds for, as it is.
 ---@param accepts fun(v: any): boolean
@@ -146,11 +141,11 @@ P.boolean = check(function(v)
 end, "is not a boolean")
 
 P.count = check(function(v)
-  return is_integer(v) and v >= 0
+  return number.is_integer(v) and v >= 0
 end, "is not a count")
 
 P.line = check(function(v)
-  return is_integer(v) and v >= 1
+  return number.is_integer(v) and v >= 1
 end, "is not a line number")
 
 P.side = check(function(v)
@@ -408,7 +403,7 @@ end
 ---@param key any
 ---@return string
 local function shown(key)
-  return type(key) == "string" and text.single_line(text.sanitize(key)) or tostring(key)
+  return type(key) == "string" and text.clean(key) or tostring(key)
 end
 
 ---The keys of `t`, in a stable order, so drops are reported alike on every read.
@@ -493,7 +488,7 @@ function M.describe_unread(path, dropped, erased)
   local line = erased and "lookout: could not read %s in %s; a write to that file just erased what it could not read (:Lookout log says why)"
     or "lookout: cannot read %s in %s; the next write to that file erases what it cannot read, so copy the file first (:Lookout log says why)"
   local named = #what > 2 and table.concat(what, ", ", 1, #what - 1) .. " and " .. what[#what] or table.concat(what, " and ")
-  return line:format(named, text.single_line(text.sanitize(path)))
+  return line:format(named, text.clean(path))
 end
 
 ---The parsed items of a review document's section, each bad one reported in `dropped`.
@@ -559,7 +554,7 @@ end
 function M.parse_review_doc(decoded)
   if type(decoded) ~= "table" then
     return unparseable("not a JSON object")
-  elseif not (is_integer(decoded.schema) and decoded.schema >= 1) then
+  elseif not (number.is_integer(decoded.schema) and decoded.schema >= 1) then
     return unparseable("no schema")
   end
   local key_ok, key = REVIEW_KEY(decoded.key)
@@ -608,7 +603,7 @@ local PR_REF = record({
 local PR_REFS = list_of(function(v)
   local ok, pr = PR_REF(v)
   if ok then
-    pr.title = text.single_line(text.sanitize(pr.title))
+    pr.title = text.clean(pr.title)
   end
   return ok, pr
 end, "is not a list of PRs")

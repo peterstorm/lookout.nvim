@@ -16,25 +16,12 @@ local M = {}
 
 local SEP = " · "
 
----Text from GitHub or git that sits on one line: one line, no control character.
----@param s string
----@return string
-local function one_line(s)
-  return text.single_line(text.sanitize(s))
-end
-
----@param sha lookout.Sha
----@return string
-local function short(sha)
-  return sha:sub(1, 7)
-end
-
 ---The Actor's login, or `unknown_as` for a deleted or unknown account.
 ---@param actor lookout.Actor
 ---@param unknown_as string
 ---@return string
 local function login(actor, unknown_as)
-  return actor.kind == "user" and one_line(actor.login) or unknown_as
+  return actor.kind == "user" and text.clean(actor.login) or unknown_as
 end
 
 -- context --------------------------------------------------------------------------------------------
@@ -75,7 +62,7 @@ end
 ---@param head lookout.CommittedHead
 ---@return string
 local function branch_name(head)
-  return head.kind == "branch" and head.name or ("(HEAD detached at %s)"):format(short(head.oid))
+  return head.kind == "branch" and head.name or ("(HEAD detached at %s)"):format(text.short_sha(head.oid))
 end
 
 ---@param t lookout.PrTarget
@@ -114,7 +101,7 @@ end
 ---@param pr lookout.RelayPr
 ---@return string
 local function pr_name(pr)
-  return ('PR #%d "%s" by %s'):format(pr.number, one_line(pr.title), login(pr.author, "unknown"))
+  return ('PR #%d "%s" by %s'):format(pr.number, text.clean(pr.title), login(pr.author, "unknown"))
 end
 
 ---Each context kind's parts, joined by SEP.
@@ -123,33 +110,33 @@ local LINE_PARTS = {
   pr = function(c)
     return {
       pr_name(c.pr),
-      "base " .. short(c.base),
-      "head " .. short(c.head),
+      "base " .. text.short_sha(c.base),
+      "head " .. text.short_sha(c.head),
       ("see: git diff %s...%s -- %s"):format(c.base, c.head, c.path),
     }
   end,
   catch_up = function(c)
     local changed_by = #c.prs == 0 and "direct pushes, no PR" or table.concat(vim.tbl_map(pr_name, c.prs), ", ")
     return {
-      ("Catch-up on %s: %s"):format(one_line(c.branch), changed_by),
-      "base " .. short(c.from),
-      "head " .. short(c.to),
+      ("Catch-up on %s: %s"):format(text.clean(c.branch), changed_by),
+      "base " .. text.short_sha(c.from),
+      "head " .. text.short_sha(c.to),
       ("see: git diff %s..%s -- %s"):format(c.from, c.to, c.path),
     }
   end,
   branch = function(c)
     return {
-      ("Branch %s, no PR"):format(one_line(c.branch)),
-      ("base %s (merge base with %s)"):format(short(c.merge_base), one_line(c.base_branch)),
+      ("Branch %s, no PR"):format(text.clean(c.branch)),
+      ("base %s (merge base with %s)"):format(text.short_sha(c.merge_base), text.clean(c.base_branch)),
       "head: working tree, unsaved edits included",
       ("see: git diff %s -- %s"):format(c.merge_base, c.path),
     }
   end,
   commit = function(c)
-    local sha = short(c.sha)
+    local sha = text.short_sha(c.sha)
     return {
-      ('Commit %s "%s" by %s'):format(sha, one_line(c.subject), one_line(c.author)),
-      c.parent and "base " .. short(c.parent) or "base none (root commit)",
+      ('Commit %s "%s" by %s'):format(sha, text.clean(c.subject), text.clean(c.author)),
+      c.parent and "base " .. text.short_sha(c.parent) or "base none (root commit)",
       "head " .. sha,
       ("see: git show %s -- %s"):format(sha, c.path),
     }
@@ -288,7 +275,7 @@ local function object_item(ctx, sel)
     refuse(ctx, sel.side .. " side")
   end
   local origin = ctx.kind == "pr" and ("#%d:%s:%s (%s %s)"):format(ctx.pr.number, ctx.path, text.range(sel.range), sel.side, sel.commit)
-    or ("%s:%s:%s"):format(short(sel.commit), ctx.path, text.range(sel.range))
+    or ("%s:%s:%s"):format(text.short_sha(sel.commit), ctx.path, text.range(sel.range))
   return { kind = "text", origin = text.sanitize(origin), lang = "diff", text = clean_lines(sel.diff.lines) }
 end
 

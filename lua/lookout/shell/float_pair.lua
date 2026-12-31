@@ -9,6 +9,7 @@
 local composer = require("lookout.shell.composer")
 local safe_buf = require("lookout.shell.safe_buf")
 local text = require("lookout.core.text")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -38,13 +39,6 @@ local M = {}
 ---@return boolean
 local function valid(win)
   return win ~= nil and vim.api.nvim_win_is_valid(win)
-end
-
----@param win integer?
-local function close(win)
-  if valid(win) then
-    vim.api.nvim_win_close(win --[[@as integer]], true)
-  end
 end
 
 ---Runs `fn` in `tab`: directly when it is the current tab, else from one of its windows, which leaves
@@ -117,8 +111,8 @@ function M.new(view)
     local pair = open[tab]
     if pair then
       open[tab] = nil
-      close(pair.upper.win)
-      close(pair.lower.win)
+      windows.close(pair.upper.win)
+      windows.close(pair.lower.win)
     end
   end
 

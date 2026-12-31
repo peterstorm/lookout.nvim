@@ -78,13 +78,8 @@ local M = {}
 local MIN_NEOVIM = vim.version.parse("0.10.0")
 local MIN_GIT = vim.version.parse("2.40.0") -- `git check-attr --source` (generated-file detection)
 local INSTALL_GH = "install the GitHub CLI from https://cli.github.com and put gh on PATH"
+local clean = text.clean
 local SEE_LOG = "see :Lookout log for the run that failed"
-
----@param s string
----@return string
-local function clean(s)
-  return text.single_line(text.sanitize(s))
-end
 
 ---The error's line in the closed set, without the `lookout: ` prefix a notification carries.
 ---@param e lookout.Error
@@ -287,7 +282,7 @@ local KEPT_FOR = {
       "write them (`:wall`) or recover them (`:recover`) and commit them on a branch, or discard them"
   end,
   commits = function(k)
-    return ("its commits up to %s are on no branch"):format(k.head:sub(1, 7)),
+    return ("its commits up to %s are on no branch"):format(text.short_sha(k.head)),
       ("keep them: `git branch <name> %s`, in the repository"):format(k.head)
   end,
 }

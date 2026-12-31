@@ -15,7 +15,7 @@
 --   * <short> is a SHA's first 7 hex digits. <sha>, and every SHA inside a git command, is the full SHA.
 --   * <range> is `<first>-<last>`, or `<first>` alone when first == last (relay's own rendering).
 --   * Text from GitHub or git that sits on one line (a PR title, a commit subject, an author name, a
---     login, a branch name) is `single_line(sanitize(s))` (core/text.lua): one line, no control
+--     login, a branch name) is `clean(s)` (core/text.lua): one line, no control
 --     character.
 --   * Text from GitHub that spans lines (a comment body) keeps its line breaks: it is split on "\n" and
 --     each line is `sanitize`d.
@@ -207,3 +207,7 @@
 ---@field context_line fun(ctx: lookout.RelayContext): string                                        -- one line, per the variant's format above
 ---@field item fun(send: lookout.RelaySend): lookout.RelayItem
 ---@field quote_github fun(author: lookout.Actor, body: string): string
+---@field relay_side fun(side: lookout.Side): lookout.RelaySide
+---@field relay_diff fun(hunks: lookout.PrHunk[], side: lookout.RelaySide, range: lookout.LineRange, selected: string[]): lookout.RelayDiff
+---@field unified fun(hunk: lookout.PrHunk): string[]
+---@field all_added fun(lines: string[]): lookout.PrHunk[]

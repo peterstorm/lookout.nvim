@@ -34,6 +34,7 @@ local async = require("lookout.async")
 local need = require("lookout.core.object_need")
 local result = require("lookout.core.result")
 local target = require("lookout.core.target")
+local text = require("lookout.core.text")
 
 local M = {}
 
@@ -54,7 +55,7 @@ local function catch_up_branch(head)
   if head.kind == "branch" then
     return result.ok(head.name)
   elseif head.kind == "detached" then
-    return local_failed("review.since", ("a catch-up is of a branch, and HEAD is detached at %s"):format(head.oid:sub(1, 7)))
+    return local_failed("review.since", ("a catch-up is of a branch, and HEAD is detached at %s"):format(text.short_sha(head.oid)))
   end
   return local_failed("review.since", ("a catch-up is of a branch with commits, and %s has none yet"):format(head.name))
 end

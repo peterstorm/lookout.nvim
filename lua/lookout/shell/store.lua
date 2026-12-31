@@ -31,15 +31,15 @@
 -- later lookout wrote is never overwritten: each write to it answers local_failed naming it and the cause. A load of one that is
 -- not this review's document announces that refusal as one line, local_failed{op = "store.load"} through
 -- result.describe (FR-101), once until a load finds the file readable or refused for another cause. It
--- goes through on_lost, the one notification channel StoreOpts gives the store (types/store.lua).
+-- goes through on_notice, the channel for what the store says of its files (types/store.lua).
 --
 -- A draft or note store_parse drops from a writable review file is left out of the next write to it, so
--- on_lost also gets one line naming the file (store_parse.describe_unread), once until a read finds the
+-- on_notice gets one line naming the file (store_parse.describe_unread), once until a read finds the
 -- file with every draft and note readable: from a load while the file can still be copied, from the write
 -- that erased them when that write was the first to find them.
 --
 -- A saved-revs file that is not JSON or holds a malformed section or rev is read for what it
--- holds; its drops go to on_dropped, and on_lost announces once, as one local_failed{op =
+-- holds; its drops go to on_dropped, and on_notice announces once, as one local_failed{op =
 -- "store.saved_revs"} line naming the file, that lost-edit detection (NFR-023) is weakened for that
 -- review; the load then rewrites the file whole, so a later read has nothing to announce. A saved-revs
 -- write that fails is retried by the next load or save of that review. Lost
@@ -425,7 +425,7 @@ function M.new(opts)
   local function announce_unread(path, dropped, erased)
     local line = store_parse.describe_unread(path, dropped, erased)
     if line and not unread_said[path] then
-      opts.on_lost({ line })
+      opts.on_notice(line)
     end
     unread_said[path] = line and true or nil
   end
@@ -467,7 +467,7 @@ function M.new(opts)
     report_dropped(path, dropped)
     if #dropped > 0 then -- read once per review per store: saved_by_key answers every later call
       local detail = ("%s is unreadable in part, so an edit another session made while this one was closed may not be named as lost"):format(path)
-      opts.on_lost({ result.describe({ kind = "local_failed", op = "store.saved_revs", detail = detail }) })
+      opts.on_notice(result.describe({ kind = "local_failed", op = "store.saved_revs", detail = detail }))
     end
     saved_by_key[ks] = saved
     on_disk_by_key[ks] = #dropped == 0 and saved or nil -- a file with drops is rewritten whole
@@ -540,7 +540,7 @@ function M.new(opts)
   local function announce_unparseable(ks, read)
     local refusal = read.loaded.reason == "unparseable" and read.refusal or nil
     if refusal and refusal ~= announced_by_key[ks] then
-      opts.on_lost({ result.describe({ kind = "local_failed", op = "store.load", detail = refusal }) })
+      opts.on_notice(result.describe({ kind = "local_failed", op = "store.load", detail = refusal }))
     end
     announced_by_key[ks] = refusal
   end
