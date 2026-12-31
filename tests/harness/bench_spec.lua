@@ -173,24 +173,50 @@ describe("bench.measure", function()
     c.brackets(r, 30) -- each sample is its time to done() less exactly the 30 ms configured
   end)
 
+  it("waits out a warm-up slower than the cap, so no sample joins the work it started", function()
+    local filled, waiting = false, {}
+    local r = bench.measure({
+      label = "a cache its first warm-up fills",
+      budget_ms = 10,
+      dispatch = function(done)
+        if filled then
+          return done()
+        end
+        waiting[#waiting + 1] = done
+        if #waiting == 1 then
+          vim.defer_fn(function()
+            filled = true
+            for _, d in ipairs(waiting) do
+              d()
+            end
+          end, 12 * 10 * require("support.budget").load()) -- past the caps of all three warm-ups and two samples
+        end
+      end,
+    })
+    eq({ 1, 20 }, { #waiting, #r.samples }, "only the first warm-up met the empty cache: " .. bench.describe(r))
+    bench.assert_budget(r)
+  end)
+
   it("caps each sample at twice the budget and stops at the second over-budget sample", function()
     local calls = 0
     local t0 = vim.uv.hrtime()
-    local r = bench.measure({
-      load = 1,
-      label = "never answers",
-      budget_ms = 10,
-      dispatch = function()
-        calls = calls + 1
-      end,
-    })
+    local r = patch.with_patched(patch.field(require("support.budget"), "WAIT_MS", 50), function()
+      return bench.measure({
+        load = 1,
+        label = "never answers",
+        budget_ms = 10,
+        dispatch = function()
+          calls = calls + 1
+        end,
+      })
+    end)
     local elapsed = (vim.uv.hrtime() - t0) / 1e6
-    eq(3 + 2, calls, "3 warm-ups, then stop at the second over-budget sample")
+    eq(1 + 2, calls, "no warm-up after one that never ends, then stop at the second over-budget sample")
     eq({ 20, 20 }, r.samples)
     eq({ 1, 2 }, r.capped)
     eq({ true, true, nil }, { r.stopped_early, r.breached, r.p95 })
-    -- five capped waits of 20 ms, with a bounded wait's headroom for a loaded machine
-    truthy(elapsed < 5 * 20 + world.WAIT_MS, ("took %.0f ms"):format(elapsed))
+    -- a warm-up's wait of 50 ms and two capped ones of 20 ms, with a bounded wait's headroom for a loaded machine
+    truthy(elapsed < 50 + 2 * 20 + world.WAIT_MS, ("took %.0f ms"):format(elapsed))
     local ok, e = pcall(bench.assert_budget, r)
     eq(false, ok)
     truthy(tostring(e):find("never answers: stopped at the second over-budget sample of 2, budget 10 ms; samples (ms): >20.0, >20.0", 1, true), e)
