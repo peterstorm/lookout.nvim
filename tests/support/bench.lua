@@ -15,7 +15,8 @@
 -- sample runs from vim.uv.hrtime() just before `dispatch` to the User autocmd `event` (or to the
 -- `done` callback dispatch receives), its wait capped at twice the budget; the measurement stops at
 -- the second over-budget sample (the p95 is already breached). `assert_budget` fails with the p95 and
--- every sample.
+-- every sample. A warm-up is waited for past that cap, up to WAIT_MS: it may fill a cache, which takes far
+-- longer than the budget of a hit, and a sample started meanwhile would time the rest of that work.
 --
 -- Load: a budget holds as declared on an idle host (LOOKOUT_WAIT_MS unset). A loaded host stretches
 -- every dispatch and timer without any lookout regression, so the sampler judges against the budget
@@ -347,6 +348,10 @@ end
 ---@field p95 number?           nil when stopped early
 ---@field breached boolean
 
+---One dispatch, waited for at most `cap` ms: how long it took, and whether it was still under way at the cap.
+---@param spec lookout.bench.Spec
+---@param cap number
+---@return number ms, boolean capped
 local function sample(spec, cap)
   local done_at
   local function done()
@@ -393,9 +398,12 @@ function M.measure(spec)
     if spec.before then
       spec.before(i, true)
     end
-    sample(spec, cap)
+    local _, unfinished = sample(spec, math.max(cap, budget.WAIT_MS))
     if spec.after then
       spec.after(i, true)
+    end
+    if unfinished then
+      break -- the samples say so, each capped
     end
   end
   local result = { label = spec.label or "sample", budget_ms = spec.budget_ms, limit_ms = limit, samples = {}, capped = {}, over = 0, stopped_early = false, breached = false }
