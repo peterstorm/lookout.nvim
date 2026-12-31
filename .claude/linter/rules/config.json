@@ -103,11 +103,13 @@
       },
       {
         "names": [
-          "unsupported-language",
           "advisory",
-          "parseTraditionalJunit"
+          "externalNames",
+          "lint-project",
+          "parseTraditionalJunit",
+          "unsupported-language"
         ],
-        "reason": "names in Loom's engine, which builds this project"
+        "reason": "names of Loom, which builds and lints this project"
       }
     ]
   },
