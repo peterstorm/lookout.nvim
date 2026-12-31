@@ -54,7 +54,7 @@ end
 ---@param w review_world.World
 ---@param between fun()?
 local function restart(w, between)
-  world.restart()
+  world.quit()
   world.reset()
   if between then
     between()

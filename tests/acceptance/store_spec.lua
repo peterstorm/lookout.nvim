@@ -2,7 +2,7 @@
 -- path only (AD-15): every item is made through the UI, `:Review` and the composer's `:w` go through
 -- Neovim's command dispatcher (nvim_cmd), keys (c, <Space>, <C-s>, R) through Neovim's input with mappings
 -- applied (nvim_feedkeys), FocusGained through nvim_exec_autocmds, and the real event loop runs with
--- vim.wait. A restart is world.restart() then setup: only disk state crosses. Observed: the panel, signs,
+-- vim.wait. A restart is world.quit() then setup: only disk state crosses. Observed: the panel, signs,
 -- the thread view, the captured vim.notify, `:Lookout log`, the stand-in gh's call log, the review file
 -- on disk and refs/lookout/ in the common directory.
 --
@@ -136,7 +136,7 @@ end
 ---@param opts { at: string?, serve: comments_world.ServeOpts?, between: fun()? }?
 local function restart(w, opts)
   opts = opts or {}
-  world.restart()
+  world.quit()
   world.reset()
   if opts.between then
     opts.between()

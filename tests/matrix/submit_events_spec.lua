@@ -541,7 +541,7 @@ describe("through setup", function()
 
     -- A restart, the clock past the record's window.
     local env = { vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE }
-    world.restart()
+    world.quit()
     world.reset()
     vim.env.LOOKOUT_FAKE_GH, vim.env.LOOKOUT_FAKE_GH_LOG, vim.env.LOOKOUT_FAKE_GH_STATE = env[1], env[2], env[3]
     world.set_time(record.settle_until + 3600)

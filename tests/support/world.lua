@@ -312,6 +312,14 @@ for name, info in pairs(vim.api.nvim_get_all_options_info()) do
   end
 end
 
+---The user quits Neovim: its VimLeavePre runs, where lookout waits for the disk to have the last edits, then
+---restart(). What a later session finds is what a real one would; restart() alone is a Neovim that was killed, and
+---drops the answer of a save still under way.
+function M.quit()
+  vim.api.nvim_exec_autocmds("VimLeavePre", {})
+  M.restart()
+end
+
 ---Back to one brand-new tab (so no t: variable, such as a review tab's lookout_panel, survives), one plain
 ---window (a split, every window-local option at its default, so no leftover 'winfixbuf' or
 ---'previewwindow' from e.g. a fugitive blame) and one empty buffer; optional plugins removed; fresh
