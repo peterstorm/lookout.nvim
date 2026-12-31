@@ -6,9 +6,9 @@ Accepted (2026-12-24). Builds on ADR-0006, whose decision is unchanged.
 ## Context
 A stored draft or note names lines of the content it was written on. To show it, lookout has to say where it stands on the content the tab loaded: on its own lines, on the lines its unchanged code moved to, or nowhere, because its code changed. CONTEXT.md calls that answer a placement. FR-053 forbids putting an item on code it was not written about.
 
-ADR-0006 made `core/drift.lua` the only line translation. The rule built on it, from an anchor to a placement, was spread over four modules. `core/anchor.lua` captured and relocated anchors. `core/drafts.lua` decided what an item written on the loaded content, or one with an unreadable drift, becomes. `core/notes.lua` required `core/drafts.lua` to reach that rule. `orchestrator/branch_review.lua` held the pure rules for notes on the working tree. A change to one part could place notes differently from drafts, and the rules for notes depended on the rules for drafts.
+ADR-0006 made `core/drift.lua` the only line translation. The rule built on it, from an anchor to a placement, was spread over four modules. core/anchor.lua captured and relocated anchors. `core/drafts.lua` decided what an item written on the loaded content, or one with an unreadable drift, becomes. `core/notes.lua` required `core/drafts.lua` to reach that rule. `orchestrator/branch_review.lua` held the pure rules for notes on the working tree. A change to one part could place notes differently from drafts, and the rules for notes depended on the rules for drafts.
 
-Two smaller problems came with this. The input to placement was named `DraftDrift`, although notes are placed through it too. And an `outdated` result did not say whether the code had changed or could not be read, although the user is told different things in the two cases.
+Two smaller problems came with this. The input to placement was named DraftDrift, although notes are placed through it too. And an `outdated` result did not say whether the code had changed or could not be read, although the user is told different things in the two cases.
 
 ## Options Considered
 
@@ -16,7 +16,7 @@ Two smaller problems came with this. The input to placement was named `DraftDrif
    - Pros: Drafts and notes go through one function, so they cannot be placed differently by accident. The notes rules no longer depend on the drafts rules. The working-tree rules are tested without an orchestrator.
    - Cons: The module holds two ways of placing: through an item drift, and by content for working-tree notes. Every caller and test of the old functions has to move.
 
-2. **Keep `core/anchor.lua` and add a facade over it**
+2. **Keep core/anchor.lua and add a facade over it**
    - Pros: A smaller change. Existing callers of `capture` and `relocate` stay as they are.
    - Cons: Two modules for one rule, with `relocate` in one and the unreadable case in the other.
 
@@ -46,7 +46,7 @@ Two smaller problems came with this. The input to placement was named `DraftDrif
   - `place_worktree_note` checks the note's code against the content at its stored range. It is `anchored` where the tab first saw it, `drifted` elsewhere, and `outdated` (`changed`) once its code is not there. When the tab has no content for the file, as for one deleted in the working tree, nothing is checked: the note keeps its stored range, `anchored` or `drifted` (FR-064).
   - `worktree_relocations` answers the `put_note` changes that move a note's stored range with its code, using `relocate` and `core/drift`.
 - **What is written back.** A placement is not stored as such, but two flows store a new range. Review applies the changes of `worktree_relocations`. The note copy (`y`), in the review of a commit or a catch-up, moves a drifted commit note to its new lines and to the commit reviewed.
-- **`capture`** builds an anchor from a file's lines. It moved here from `core/anchor.lua`, which is deleted.
+- **`capture`** builds an anchor from a file's lines. It moved here from core/anchor.lua, which is deleted.
 - **Callers.**
   - `core/placements_machine.lua` (`placed`) places a review tab's drafts and notes, for the tab's Placements ([ADR-0029](0029-placements-one-per-review-tab.md)). It leaves out a line item that has no place on the span, or whose item drift is not read yet.
   - `orchestrator/branch_review.lua` and `orchestrator/review.lua` call only `worktree_relocations`.

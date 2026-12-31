@@ -6,7 +6,7 @@ Accepted (2026-12-14)
 ## Context
 Every port in lookout (git, gh, the store, processes) answers its callback once with a `Result` (ADR-0002). FR-071 requires every failure to reach the user as one human-readable line from a closed set of kinds, and SC-008 requires each kind to have exactly one message and a test that triggers it. FR-073 adds a second requirement: some failures (not in a repository, no GitHub remote, no `gh`) must switch the overlay off for that repository and notify nothing. Every other failure must be shown, in the background once per kind per session (ADR-0013) and on a user action every time.
 
-The first spec listed 12 kinds, all about GitHub, the remote or the private checkout. Lookout also does a lot of local work: it writes its own review files under a 2 s lock (ADR-0004), moves references under `refs/lookout/`, runs local git commands with their own timeout, and refuses git argv that would write outside its confinement (ADR-0008). None of the 12 kinds described these failures. Each one would have needed a misleading label or an untyped Lua error.
+The first spec listed 12 kinds, all about GitHub, the remote or the private checkout. Lookout also does a lot of local work: it writes its own review files under a 2 s lock (ADR-0004), moves references under `refs/lookout/*`, runs local git commands with their own timeout, and refuses git argv that would write outside its confinement (ADR-0008). None of the 12 kinds described these failures. Each one would have needed a misleading label or an untyped Lua error.
 
 The forces were these. The set must be closed, so that notification text, the once-per-kind notice key and the tests can each enumerate it. The quiet/loud distinction must be decided in exactly one place, or the overlay could notify about a quiet failure or silently drop a loud one. Each line must name the real cause.
 
@@ -49,7 +49,7 @@ The forces were these. The set must be closed, so that notification text, the on
 - **`local_failed`** covers local failures outside the classified kinds:
   - review-store writes, loads, claims and settles, and readonly documents (`shell/store.lua`)
   - a lock wait past 2 s, or no LuaJIT `ffi` (`op = "lock"`)
-  - CAS moves under `refs/lookout/`
+  - CAS moves under `refs/lookout/*`
   - a local git command's unexpected exit, or a timeout past `git_ms` (`shell/git.lua`)
   - a process that cannot start or passes the output cap (`shell/process.lua`), except a reply or resolve whose gh ran: that is `fetch_failed` with the may-have-posted note
   - a `core/gitcmd.lua` refusal, returned as a `Result` and never raised (`op = "gitcmd.<op>"`)

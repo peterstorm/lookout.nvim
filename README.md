@@ -13,7 +13,7 @@ you browse any branch, **see which open PRs are changing the lines you are looki
 ```
 
 GitHub only, through the GitHub CLI (`gh`, so GitHub Enterprise works too). lookout writes
-nothing outside `refs/lookout/`, `<git common dir>/lookout/` and its own private worktrees: it
+nothing outside `refs/lookout/*`, `<git common dir>/lookout/` and its own private worktrees: it
 never checks out, stashes, resets or touches your index or branches.
 
 The full reference is `:help lookout`.
@@ -34,7 +34,7 @@ left out: the overlay shows the *other* PRs touching your code. Unsaved edits ar
 you type.
 
 The PR index is one GraphQL query; only PR heads that moved are fetched (under
-`refs/lookout/pr/`). It refreshes when Neovim gains focus, when you enter a buffer once
+`refs/lookout/pr/*`). It refreshes when Neovim gains focus, when you enter a buffer once
 `ttl_s` has passed, and on `:Review refresh`. A failed refresh keeps the last good data and the
 statusline says `· stale 9m`; each kind of background failure is announced once per session.
 No GitHub remote, or no `gh`, switches the overlay off quietly; `:checkhealth lookout` says why.
@@ -292,7 +292,7 @@ parsed, so the item is erased from disk for good, and the session that wrote it 
 draft, a note or a reply not yet sent lookout says so once per file, naming the file, so you can copy it before that write
 ([ADR-0026](docs/adr/0026-stored-files-parsed-at-boundary.md)).
 
-Refs, under `refs/lookout/`: `pr/<repo>/<n>`, `base/<repo>/<n>`, `reviewed/<repo>/<n>` (your last
+Refs, under `refs/lookout/*`: `pr/<repo>/<n>`, `base/<repo>/<n>`, `reviewed/<repo>/<n>` (your last
 reviewed head, for `i`), `checkout/<repo>/<n>` (the PR head a private checkout was last seen at),
 `rescued/<repo>/<n>` (your commits of a private checkout that could not be made again),
 `commit/<oid>` and `last-look/<branch>` (for catch-ups). `<repo>` names the GitHub repository, so
@@ -307,8 +307,9 @@ every buffer lookout makes itself has modelines off.
 `nvim -l tests/run.lua --all` runs the suite with no dependencies beyond git; optional plugins
 come pinned from `tests/deps.lock` (`scripts/fetch-test-deps.sh`). `LOOKOUT_SEED` varies the
 property inputs. `nvim -l scripts/typecheck.lua` runs LuaLS over `lua/` and fails on a diagnostic that
-`scripts/typecheck-baseline.txt` does not count (Neovim 0.10.4 and the LuaLS version CI pins). `bun test scripts/` tests the two scripts: Loom's runner (`scripts/loom-test.ts`)
-and the dependency fetcher, both run as processes against a stub `nvim` or local repositories. Design: [`docs/plans/2026-12-11-lookout-design.md`](docs/plans/2026-12-11-lookout-design.md).
+`scripts/typecheck-baseline.txt` does not count (Neovim 0.10.4 and the LuaLS version CI pins). `bun test scripts/` tests the scripts: Loom's
+runner (`scripts/loom-test.ts`), its gate profiles (`scripts/loom-gate.ts`) and the dependency fetcher. Loom's
+`lint-project` checks that what the docs name in backticks exists (`.claude/linter/rules/config.json`). Design: [`docs/plans/2026-12-11-lookout-design.md`](docs/plans/2026-12-11-lookout-design.md).
 
 ## Licence
 

@@ -10,14 +10,11 @@
  * `bun scripts/loom-test.ts <args...>` and exits with its code (128 + signal when it was killed).
  */
 
-import { constants } from "node:os";
 import { resolve } from "node:path";
+import { runChild } from "./child";
+import { err, ok, type Result } from "./result";
 
 // --- Pure core ---
-
-export type Result<T, E> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E };
-const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
-const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 
 /** The variables tests/run.lua reads; a profile decides every one of them. */
 export const SUITE_VARIABLES = ["LOOKOUT_WAIT_MS", "LOOKOUT_SEED", "LOOKOUT_PROPERTY_RUNS"] as const;
@@ -73,20 +70,10 @@ async function main(argv: readonly string[]): Promise<number> {
     process.stderr.write(`loom-gate: ${parsed.error.message}\nusage: bun scripts/loom-gate.ts <${profiles}> <loom-test args...>\n`);
     return 2;
   }
-  const child = Bun.spawn([process.execPath, resolve(ROOT, "scripts/loom-test.ts"), ...parsed.value.forwarded], {
+  return runChild([process.execPath, resolve(ROOT, "scripts/loom-test.ts"), ...parsed.value.forwarded], {
     cwd: process.cwd(),
     env: pinnedEnv(parsed.value.profile, process.env),
-    stdio: ["inherit", "inherit", "inherit"],
   });
-  const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
-  process.on("SIGTERM", forward("SIGTERM"));
-  process.on("SIGINT", forward("SIGINT"));
-  const code = await child.exited;
-  if (child.signalCode !== null) {
-    const number = constants.signals[child.signalCode as keyof typeof constants.signals];
-    return 128 + (number ?? 0);
-  }
-  return code;
 }
 
 if (import.meta.main) {

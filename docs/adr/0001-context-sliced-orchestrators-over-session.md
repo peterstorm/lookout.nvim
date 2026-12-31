@@ -10,7 +10,7 @@ Counted together, the features need about 30 ports: git, gh, the store, views, p
 
 ## Options Considered
 
-1. **One application module (`app.lua`, as relay.nvim and the design doc do it)**
+1. **One application module (app.lua, as relay.nvim and the design doc do it)**
    - Pros: one place to read the whole flow; no cross-module seams; shared state is a local variable.
    - Cons: roughly 2000 lines over about 30 ports; every fake world has to supply every port; parallel Waves serialize on one file. Moving all the wiring into `init.lua` brings the same problem back under another name.
 

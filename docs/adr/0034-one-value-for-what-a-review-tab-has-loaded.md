@@ -1,10 +1,10 @@
 # ADR-0034: One value for what a review tab has loaded, and one owner of which load wins
 
 ## Status
-Accepted (2026-12-28). Refines [ADR-0028](0028-stale-work-ends-at-the-await.md): which of a live tab's loads is the newest.
+Accepted (2026-12-28). Refines [ADR-0028](0028-view-and-effect-flows.md): which of a live tab's loads is the newest.
 
 ## Context
-A review tab in `orchestrator/review.lua` held what it had read of its target in six fields: `full` and `full_files` (the whole target), `span` and `diffs` (the current view), `commits`, and `listing` (whether the files were being read, unreadable or read). Every place that changed one had to change the others with it. Nothing said that `full_files` is nil exactly when `listing` is `unreadable`, or that `span` is the whole target's in the full view.
+A review tab in `orchestrator/review.lua` held what it had read of its target in six fields: `full` and full_files (the whole target), `span` and `diffs` (the current view), `commits`, and `listing` (whether the files were being read, unreadable or read). Every place that changed one had to change the others with it. Nothing said that full_files is nil exactly when `listing` is `unreadable`, or that `span` is the whole target's in the full view.
 
 Which of two loads wins was decided by five counters (`seq.target`, `view`, `show`, `asked`, `adopted`) beside `loading` and `opening`, compared by hand after each await.
 
