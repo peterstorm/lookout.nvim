@@ -21,20 +21,8 @@ describe("gh_json", function()
     eq(nil, gh_json.at(vim.NIL, "data"))
   end)
 
-  it("is_name holds only a non-empty string; is_integer only a finite whole number", function()
+  it("is_name holds only a non-empty string", function()
     eq({ true, false, false, false }, { gh_json.is_name("a"), gh_json.is_name(""), gh_json.is_name(1), gh_json.is_name(nil) })
-    for _, yes in ipairs({ 0, -3, 1100, 2 ^ 53 }) do
-      eq(true, gh_json.is_integer(yes), tostring(yes))
-    end
-    for _, no in ipairs({ 1.5, math.huge, -math.huge, 0 / 0, "1", vim.NIL }) do
-      eq(false, gh_json.is_integer(no), tostring(no))
-    end
-  end)
-
-  it("clean makes GitHub's text one line without control characters, at any length", function()
-    eq("refused because[2J locked", gh_json.clean("refused\nbecause\27[2J\tlocked\r\n"))
-    local long = ("x"):rep(1000)
-    eq(long, gh_json.clean(long))
   end)
 
   it("list is a table as it stands, and an empty one for anything else", function()
@@ -50,7 +38,7 @@ describe("gh_json", function()
       end
       return table.concat(parts)
     end, function(s)
-      local clean, line = gh_json.clean(s), gh_json.one_line(s)
+      local clean, line = require("lookout.core.text").clean(s), gh_json.one_line(s)
       eq(line, clean:sub(1, #line))
       eq(0, #line == #clean and 0 or vim.str_utf_start(clean, #line + 1), "cut on a character boundary")
       truthy(#line <= 300 and (#line == #clean or #line > 296), "as much as fits: " .. #line)

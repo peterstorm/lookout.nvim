@@ -49,6 +49,7 @@ local drafts = require("lookout.core.drafts")
 local notes = require("lookout.core.notes")
 local result = require("lookout.core.result")
 local review_doc = require("lookout.core.review_doc")
+local text = require("lookout.core.text")
 local threads = require("lookout.core.threads")
 
 local comments_reads = require("lookout.orchestrator.comments_reads")
@@ -451,7 +452,7 @@ function M.new(objects, ports)
     else
       local one = copy.unread == 1
       notify(("%s; %d could not be placed on commit %s (%s code could not be read), so %s copied as outdated, at the lines %s written on"):format(
-        line, copy.unread, head:sub(1, 7), one and "its" or "their", one and "it is" or "they are", one and "it was" or "they were"
+        line, copy.unread, text.short_sha(assert(head, "only notes brought to a commit go unread")), one and "its" or "their", one and "it is" or "they are", one and "it was" or "they were"
       ), WARN)
     end
     if #copy.changes > 0 then

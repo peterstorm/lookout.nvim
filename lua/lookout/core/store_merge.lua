@@ -57,12 +57,6 @@ local function noun_of(section)
   return noun
 end
 
----@param s string
----@return string
-local function clean(s)
-  return text.single_line(text.sanitize(s))
-end
-
 ---The union of the tables' keys, sorted.
 ---@param ... table
 ---@return string[]
@@ -213,7 +207,7 @@ end
 ---Where a live draft or note sits: its path, then `:line` or `:first-last` when it is on lines.
 ---@return string
 local function place_of(value)
-  local path = clean(value.path)
+  local path = text.clean(value.path)
   if value.line then
     return ("%s:%d"):format(path, value.line)
   end
@@ -231,7 +225,7 @@ function M.describe_lost(entry)
   local item = entry.item
   local where = ""
   if noun.key_is_place then
-    where = noun.at .. clean(entry.id)
+    where = noun.at .. text.clean(entry.id)
   elseif noun.at and not item.deleted then
     where = noun.at .. place_of(item.value)
   end

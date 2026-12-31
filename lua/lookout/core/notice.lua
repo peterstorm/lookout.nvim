@@ -118,8 +118,8 @@ function M.unreadable_items(w)
   end
   return ("lookout: %s on %s written at %s %s outdated, as how that file changed since could not be read (%s); R reads it again"):format(
     table.concat(items, " and "),
-    text.single_line(text.sanitize(w.path)),
-    w.commit:sub(1, 7),
+    text.clean(w.path),
+    text.short_sha(w.commit),
     total == 1 and "is" or "are",
     result.reason(w.error) -- one clean line already
   )

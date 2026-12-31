@@ -90,16 +90,10 @@ end
 
 -- What :Lookout log shows (FR-100) ------------------------------------------------------------------------
 
----@param s string
----@return string
-local function one_line(s)
-  return text.single_line(text.sanitize(s))
-end
-
 ---@param e lookout.LogEntry
 ---@return string
 local function outcome(e)
-  return one_line(e.error_kind and (e.outcome .. " " .. e.error_kind) or e.outcome)
+  return text.clean(e.error_kind and (e.outcome .. " " .. e.error_kind) or e.outcome)
 end
 
 ---One row per run: when it started, its outcome (and kind) padded to the widest, its duration
@@ -117,7 +111,7 @@ local function run_rows(entries, stamp)
   local row = ("%%s  %%-%ds  %%%dd ms / %%d ms  %%s  %%s"):format(outcome_width, ms_width)
   local out = {}
   for i, e in ipairs(entries) do
-    out[i] = { at = e.at, line = row:format(stamp(e.at), outcomes[i], e.ms, e.timeout_ms, one_line(e.op), one_line(e.argv_summary)) }
+    out[i] = { at = e.at, line = row:format(stamp(e.at), outcomes[i], e.ms, e.timeout_ms, text.clean(e.op), text.clean(e.argv_summary)) }
   end
   return out
 end
@@ -138,7 +132,7 @@ function M.rows(entries, notes, stamp)
       out[#out + 1] = runs[r].line
       r = r + 1
     else
-      out[#out + 1] = ("%s  %s"):format(stamp(notes[n].at), one_line(notes[n].line))
+      out[#out + 1] = ("%s  %s"):format(stamp(notes[n].at), text.clean(notes[n].line))
       n = n + 1
     end
   end

@@ -20,7 +20,7 @@ local seen = notice.empty()
 ---@param msg string
 ---@param level integer   a vim.log.levels value
 function M.line(msg, level)
-  vim.notify(text.single_line(text.sanitize(msg)), level)
+  vim.notify(text.clean(msg), level)
 end
 
 ---Shows a background failure's line at WARN, once per notice key (core/notice.key) per Neovim session.

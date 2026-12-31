@@ -1143,6 +1143,7 @@ describe("ReviewState over shell/store: two writers of one review", function()
         return NOW
       end,
       on_lost = function() end,
+      on_notice = function() end,
       on_dropped = function() end,
       log = function() end,
     })

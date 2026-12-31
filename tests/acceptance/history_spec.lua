@@ -396,6 +396,7 @@ end
 ---A later Neovim session: lookout unloaded, the editor back to one empty tab, the stand-in re-served,
 ---Neovim entering the repository, setup again. Only disk state crosses.
 function Case:session()
+  vim.api.nvim_exec_autocmds("VimLeavePre", {}) -- the user quits: lookout waits for the disk to have the last edits
   world.restart()
   world.reset()
   self:serve()

@@ -172,6 +172,7 @@
 ---@class lookout.HunksModule
 ---@field parse fun(diff_text: string): lookout.FileDiff[]
 ---@field from_lines fun(base: string[], head: string[]): lookout.PrHunk[]
+---@field buffer_diff fun(path: lookout.RepoPath, base: string[]?, lines: string[]): lookout.FileDiff   -- base nil: the merge base lacks the file
 
 ---require("lookout.core.drift")
 ---compose(a, b) is a then b combined (a.new_len == b.old_len), not the minimal diff of a's old side
@@ -188,6 +189,7 @@
 ---every change translates same or moved to the line the changes before it shift it to; one inside a
 ---change translates changed or gone.
 ---@field changes fun(d: lookout.Drift): lookout.drift.Change[]
+---@field word_spans fun(old_line: string, new_line: string): lookout.drift.WordSpans
 
 ---require("lookout.core.mapping")
 ---map_hunk(h, d): d drifts the merge base (old side) to the buffer (new side), so d.new_len is the

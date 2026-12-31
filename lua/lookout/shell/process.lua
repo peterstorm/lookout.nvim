@@ -252,7 +252,7 @@ end
 local function summarize(spec)
   local parts = { spec.exe }
   for _, a in ipairs(spec.argv) do
-    parts[#parts + 1] = text.single_line(text.sanitize(a))
+    parts[#parts + 1] = text.clean(a)
   end
   local s = table.concat(parts, " ")
   if vim.fn.strchars(s) <= SUMMARY_CHARS then

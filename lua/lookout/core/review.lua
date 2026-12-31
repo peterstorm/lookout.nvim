@@ -1,13 +1,14 @@
 -- core/review: one tab's review and what each review key does to it (AD-19, AD-20, AD-24, AD-25, AD-27).
--- Pure, and no function mutates its arguments: the transitions (`new`, `with_ref`, `recorded`,
--- `with_files`, `with_view`) return a new Review, `decide` returns a Decision, and every other function
+-- Pure, and no function mutates its arguments: the transitions (`new`, `with_target`, `rebuilt`, `with_ref`,
+-- `recorded`, `with_files`, `with_view`) return a new Review, `decide` returns a Decision, and every other function
 -- only reads.
 --
 -- Invariants every Review holds, kept by `new` (the only constructor) and the transitions below:
---   * `reviewed` is `tracked` iff the target is an open PR; `with_ref`, `recorded` and `cas_old` refuse
---     an untracked review (a caller defect, raised);
+--   * `reviewed` is `tracked` iff the target is an open PR (lookout.OpenPrReview); `with_ref`, `recorded` and
+--     `cas_old` refuse an untracked review, and `with_target` a target of another kind (a caller defect, raised);
 --   * an `interdiff` view exists only while the ref is `behind`, carrying that ref's Baseline: `decide`
---     asks for it only on a behind ref, and `with_ref` moves it to the new ref's baseline or back to full;
+--     asks for it only on a behind ref, `with_view` refuses it to an untracked review, and `with_ref` moves it
+--     to the new ref's baseline or back to full;
 --   * `files` are in path order, and are the files of `view`: `decide` changes neither for a narrow, a
 --     widen or an interdiff. Its effect carries the view asked for, and `with_view` takes that view
 --     together with the files read for it, so a read that fails leaves the review as it was;
@@ -29,10 +30,9 @@
 
 local content = require("lookout.core.content")
 local target_kind = require("lookout.core.target_kind")
+local text = require("lookout.core.text")
 
 local M = {}
-
-local SHORT = 7
 
 ---Sections collapsed when the review opens (FR-031); every other section starts expanded.
 ---@type table<lookout.PanelSectionId, boolean>
@@ -43,12 +43,6 @@ local COLLAPSED_BY_DEFAULT = { description = true, commits = true }
 ---@return table
 local function with(t, fields)
   return vim.tbl_extend("force", {}, t, fields)
-end
-
----@param sha lookout.Sha
----@return string
-local function short(sha)
-  return sha:sub(1, SHORT)
 end
 
 -- Target kinds ---------------------------------------------------------------------------------------------
@@ -89,7 +83,7 @@ end
 ---@param t lookout.BranchTarget
 ---@return string
 local function branch_name(t)
-  return t.head.kind == "branch" and t.head.name or "detached at " .. short(t.head.oid)
+  return t.head.kind == "branch" and t.head.name or "detached at " .. text.short_sha(t.head.oid)
 end
 
 ---Per ReviewTargetKind: whether it tracks a reviewed head (AD-20), its reviewed head commit, its label in
@@ -137,14 +131,14 @@ local of_kind = target_kind.total({
       return t.sha
     end,
     label = function(t)
-      return short(t.sha)
+      return text.short_sha(t.sha)
     end,
     identity = function(t)
-      return ("%s %s"):format(short(t.sha), t.subject)
+      return ("%s %s"):format(text.short_sha(t.sha), t.subject)
     end,
     byline = function(r)
       local t = r.target
-      return { kind = "commit", short_sha = short(t.sha), subject = t.subject, author = t.author }
+      return { kind = "commit", short_sha = text.short_sha(t.sha), subject = t.subject, author = t.author }
     end,
   },
   branch = {
@@ -155,7 +149,7 @@ local of_kind = target_kind.total({
     label = branch_name,
     identity = branch_name,
     byline = function(r)
-      return { kind = "branch", branch = branch_name(r.target), merge_base_short = short(r.target.merge_base) }
+      return { kind = "branch", branch = branch_name(r.target), merge_base_short = text.short_sha(r.target.merge_base) }
     end,
   },
   since_last_look = {
@@ -171,7 +165,7 @@ local of_kind = target_kind.total({
     end,
     byline = function(r)
       local t = r.target
-      return { kind = "since_last_look", branch = t.branch, from_short = short(t.from), to_short = short(t.to) }
+      return { kind = "since_last_look", branch = t.branch, from_short = text.short_sha(t.from), to_short = text.short_sha(t.to) }
     end,
   },
 })
@@ -215,10 +209,34 @@ function M.new(target, files)
   }
 end
 
+---The review with its target read again at the head, base and state it is loaded at: everything read of it stands.
+---@param r lookout.Review
+---@param target lookout.ReviewTarget
+---@return lookout.Review
+function M.with_target(r, target)
+  if target.kind ~= r.target.kind then
+    error(("with_target: a %s review takes no %s target: rebuilt makes its review"):format(r.target.kind, target.kind), 2)
+  end
+  return with(r, { target = target })
+end
+
+---A new review of `target`, its files not read yet, in place of `r`: only how the user has the panel is kept.
+---@param r lookout.Review
+---@param target lookout.ReviewTarget
+---@return lookout.Review
+function M.rebuilt(r, target)
+  return with(M.new(target, {}), {
+    layout = r.layout,
+    folds = r.folds,
+    expanded = r.expanded,
+    generated_expanded = r.generated_expanded,
+  })
+end
+
 ---`r`'s tracked head, or a caller defect naming what asked for it.
 ---@param r lookout.Review
 ---@param what string
----@return { kind: "tracked", ref: lookout.TrackedRef, recorded: boolean }
+---@return lookout.TrackedHead
 local function tracked(r, what)
   if r.reviewed.kind ~= "tracked" then
     error(("%s: a %s review is untracked: only an open PR has a reviewed head"):format(what, r.target.kind), 3)
@@ -283,12 +301,15 @@ function M.with_files(r, files)
 end
 
 ---The review in `view`, the one a load_files or interdiff effect carried, with the files read for it: the
----only way into another view, so no view is ever shown over another's files.
+---only way into another view, so no view is ever shown over another's files. Refuses an interdiff of an untracked review.
 ---@param r lookout.Review
 ---@param view lookout.ReviewView
 ---@param files lookout.FileEntry[]
 ---@return lookout.Review
 function M.with_view(r, view, files)
+  if view.kind == "interdiff" then
+    tracked(r, "with_view")
+  end
   return with(r, { view = view, files = in_path_order(files) })
 end
 

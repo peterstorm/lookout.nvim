@@ -40,7 +40,7 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 |---|---|---|
 | `git_parse` (new) | the readers of git's output (diff sections are `hunks`') and of the exits that are themselves an answer, and the wording of every failing exit | `shell/git.lua` |
 | `gh_mutation` | how a mutation ended: `ending`, `rejection`, `refusal`, `posted_review`, `posted_comment`; what a thread mutation answers: `thread_outcome`, `unknown`, `THREAD` | `shell/gh.lua` |
-| `gh_json` (new) | how gh's JSON is read: `decode`, `at`, `list`, `is_name`, `is_integer`, `clean`, `one_line` | `shell/gh.lua`, and in core |
+| `gh_json` (new) | how gh's JSON is read: `decode`, `at`, `list`, `is_name`, `one_line` | `shell/gh.lua`, and in core |
 | `gh_run` (new) | what a gh run says of itself: `failure`, `rate_limit`, `logged_in_as`, and why an answer holds no data | `shell/gh.lua`, `core/gh_parse.lua`, `core/gh_mutation.lua` |
 | `gh_parse` | `thread_comment` | `core/gh_mutation.lua` |
 | `time` | `parse_utc_lenient`, for a posted review's `submittedAt`; `ago` | through `gh_mutation`; `orchestrator/{overlay,review}.lua` and `core/panel.lua` |
@@ -54,7 +54,7 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `checkout_mode` (new) | which checkout an open PR is reviewed in: `private_root`, `private`, `users`, `mode` | `orchestrator/review_checkout.lua` |
 | `target` | `is_pr`, `side_commits`, `tip`, `diff_key` | `wiring/integrations.lua`, `orchestrator/review.lua` |
 | `history` | `foreign_blame`, `join_prs` | `wiring/history.lua`, `shell/store.lua` |
-| `review` | `worktree_candidates`, `worktree_file`, `worktree_merge`; `with_view`, `at_head`, `opening`, `opening_at` | `orchestrator/review_reads.lua`; `orchestrator/review.lua` |
+| `review` | `worktree_candidates`, `worktree_file`, `worktree_merge`; `with_target`, `rebuilt`, `with_view`, `at_head`, `opening`, `opening_at` | `orchestrator/review_reads.lua`; `orchestrator/review.lua` |
 | `review_files` (new) | a view's file list: `counts`, `by_path`, `changed_since`, `entries`, `with_threads`, `find` | `orchestrator/{review,review_reads,review_links}.lua` |
 | `pane_file` (new) | what the pane shows of a file, and its next change: `of`, `rerendered`, `next_stop` | `orchestrator/review.lua` |
 | `pr_line` (new) | a PR in one line, wherever one is listed: `title`, `entry`, `whole` | `orchestrator/review_pick.lua`, `core/overlay_buffer.lua` |
@@ -74,7 +74,8 @@ Moving the rules carries two risks. Behaviour must stay identical to v1 (FR-001)
 | `peek_card` (new) | what a peek or a blame answer shows, where its keys lead, which PR is next, the float's size: `of_peek`, `of_blame`, `step`, `frame` | `shell/peek.lua` |
 | `submit_summary` (new) | the submit view's lines, the event chosen in it, the body as typed: `lines`, `choose`, `next_choice`, `body_of`, `editor_title` | `shell/submit_view.lua` |
 | `log` | `rows`, what `:Lookout log` shows; the shell gives it a time as local text | `shell/log_view.lua` |
-| `text` | `range`, how every place names its lines; `key_hints` and `key_title`, how a float names its keys | in core |
+| `text` | `clean`, outside text as one line; `range`, how every place names its lines, and `short_sha`, how it names a commit; `key_hints` and `key_title`, how a float names its keys | everywhere |
+| `number` (new) | `is_integer`, what a whole number is in a value from outside | `shell/gh.lua`, and in core |
 | `submit` | `record_of`, `match`, `replacement` (ADR-0005) | `orchestrator/comments_submission.lua` |
 
 The same rule covers placement (`core/placement.lua`, ADR-0031, `0031-one-placement-rule-and-the-item-drift.md`) and hunk derivation (`drift.changes` and `hunks.from_lines`, ADR-0006).

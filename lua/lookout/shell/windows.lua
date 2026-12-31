@@ -63,10 +63,10 @@ function M.open(buf, config)
   return vim.fn.win_findbuf(buf)[1]
 end
 
----Closes `win`, if it is open.
----@param win integer
+---Closes `win`, if there is one and it is open.
+---@param win integer?
 function M.close(win)
-  if vim.api.nvim_win_is_valid(win) then
+  if win and vim.api.nvim_win_is_valid(win) then
     run(function()
       vim.api.nvim_win_close(win, true)
     end, function()

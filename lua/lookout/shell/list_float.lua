@@ -5,6 +5,7 @@
 
 local config = require("lookout.core.config")
 local safe_buf = require("lookout.shell.safe_buf")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -16,13 +17,6 @@ local M = {}
 
 ---Opens the float over `lines`, at least one.
 ---@alias lookout.ListFloat fun(lines: string[], cfg: lookout.Config): lookout.SafeBuf
-
----@param win integer?
-local function close(win)
-  if win and vim.api.nvim_win_is_valid(win) then
-    vim.api.nvim_win_close(win, true)
-  end
-end
 
 ---A centered float as wide as the longest line and as tall as the lines, within the editor.
 ---@param lines string[]
@@ -49,7 +43,7 @@ end
 function M.new(spec)
   local open ---@type integer?
   return function(lines, cfg)
-    close(open)
+    windows.close(open)
     local view = safe_buf.create({ kind = "scratch", float = centered(lines, spec.title) })
     local win = view.win --[[@as integer]]
     open = win
@@ -59,7 +53,7 @@ function M.new(spec)
     local keys = config.view_keys(cfg, spec.view)
     if keys.close then
       vim.keymap.set("n", keys.close, function()
-        close(win)
+        windows.close(win)
       end, { buffer = view.bufnr, nowait = true, desc = "lookout: close " .. spec.what })
     end
     return view

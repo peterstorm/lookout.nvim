@@ -360,7 +360,9 @@
 ---@field parse fun(args: string, repo: lookout.GitHubRepo?): lookout.ReviewCommand                -- "#N" or 1 to 6 digits -> pr; a PR URL of `repo` (nil, none chosen: of any repository) -> pr; 7+ hex -> commit
 ---@field choose_default fun(head: lookout.HeadState, default_branch: string, open_prs: lookout.PrSummary[]): lookout.DefaultTarget
 ---@field of_detail fun(d: lookout.PrDetail, mode: lookout.PrMode?): lookout.PrTarget             -- the variant follows d.state; mode is used for an open PR only (nil: snapshot)
+---@field is_pr fun(t: lookout.ReviewTarget): boolean
 ---@field side_commits fun(t: lookout.ReviewTarget): lookout.TargetSides
+---@field diff_key fun(t: lookout.ReviewTarget): string?                                        -- nil without a commit on both sides
 ---@field tip fun(t: lookout.ReviewTarget): lookout.Sha
 ---@field pick_list fun(index: lookout.PrIndex): lookout.PickList
 ---@field hidden_line fun(count: lookout.OpenPrCount): string?                                    -- the one renderer of `showing <shown> of <total_open> open PRs`, nil unless total_open > shown; the pick header and health.lua (FR-155) both show it
@@ -370,3 +372,7 @@
 ---@field parse_url fun(url: string): lookout.GitHubRepo?                                           -- nil: not a GitHub repository URL
 ---@field github_remotes fun(remotes: lookout.GitRemote[]): lookout.GitHubRemote[]
 ---@field choose fun(facts: lookout.GitFacts, parent: lookout.ForkParent?, override: lookout.RepoOverride?): lookout.Result<lookout.RepoChoice>   -- FR-076: override, else the fork parent's local remote, else origin; no_github_remote when none applies
+---@field override_for fun(repos: table<string, string>, facts: lookout.GitFacts): lookout.Result<lookout.RepoOverride?>
+---@field review_key fun(target: lookout.ReviewTarget): lookout.ReviewKey
+---@field key_string fun(key: lookout.ReviewKey): string
+---@field repo_key fun(repo: lookout.GitHubRepo): string

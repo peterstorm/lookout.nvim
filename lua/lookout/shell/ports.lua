@@ -170,7 +170,7 @@ local function log_port()
     end,
   }, {
     __call = function(_, line)
-      notes[#notes + 1] = { at = os.time(), line = text.single_line(text.sanitize(line)) }
+      notes[#notes + 1] = { at = os.time(), line = text.clean(line) }
       if #notes > log.CAPACITY then
         table.remove(notes, 1)
       end

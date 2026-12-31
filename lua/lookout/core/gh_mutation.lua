@@ -48,12 +48,14 @@ local gh_json = require("lookout.core.gh_json")
 local gh_parse = require("lookout.core.gh_parse")
 local gh_query = require("lookout.core.gh_query")
 local gh_run = require("lookout.core.gh_run")
+local number = require("lookout.core.number")
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local submit = require("lookout.core.submit")
+local text = require("lookout.core.text")
 local time = require("lookout.core.time")
 
-local at, is_name, is_integer = gh_json.at, gh_json.is_name, gh_json.is_integer
+local at, is_name, is_integer = gh_json.at, gh_json.is_name, number.is_integer
 
 local M = {}
 
@@ -94,13 +96,13 @@ mutation LookoutUnresolveReviewThread($threadId: ID!) {
 }]]
 
 -- Typed inputs -----------------------------------------------------------------------------------------
--- `text` and `typed` take the error level their caller would give `error` itself: 2 is the caller's caller.
+-- `typed_text` and `typed` take the error level their caller would give `error` itself: 2 is the caller's caller.
 
 ---@param what string
 ---@param v any
 ---@param level integer?  default 2
 ---@return string
-local function text(what, v, level)
+local function typed_text(what, v, level)
   if type(v) ~= "string" then
     error(("gh_mutation: the %s is not a string: %s"):format(what, vim.inspect(v)), (level or 2) + 1)
   end
@@ -140,7 +142,7 @@ local function draft_thread(t)
   local range = typed("inline thread's range", path.line_range(t.range), THREAD_LEVEL)
   local draft = {
     path = typed("inline thread's path", path.repo_path(t.path), THREAD_LEVEL),
-    body = text("inline thread's body", t.body, THREAD_LEVEL),
+    body = typed_text("inline thread's body", t.body, THREAD_LEVEL),
     line = range.last,
     side = side,
   }
@@ -169,7 +171,7 @@ function M.submit_review(host, plan)
     error(("gh_mutation: the pull request id is not a non-empty string: %s"):format(vim.inspect(pr_id)), 2)
   end
   local commit = typed("commit", path.sha(plan.commit), 2)
-  local body = text("final body", plan.body_final, 2)
+  local body = typed_text("final body", plan.body_final, 2)
   return gh_query.graphql(host, SUBMIT_REVIEW, {
     pullRequestId = pr_id,
     commitOID = commit,
@@ -185,7 +187,7 @@ end
 ---@param body string  the reply as the person typed it
 ---@return lookout.GhRequest
 function M.reply(host, thread_id, body)
-  return gh_query.graphql(host, REPLY, { threadId = text("thread id", thread_id), body = text("body", body) })
+  return gh_query.graphql(host, REPLY, { threadId = typed_text("thread id", thread_id), body = typed_text("body", body) })
 end
 
 ---Resolves (`resolved`) or unresolves the review thread `thread_id`.
@@ -197,7 +199,7 @@ function M.set_resolved(host, thread_id, resolved)
   if type(resolved) ~= "boolean" then
     error("gh_mutation: the resolved flag is not a boolean: " .. vim.inspect(resolved), 2)
   end
-  return gh_query.graphql(host, resolved and RESOLVE or UNRESOLVE, { threadId = text("thread id", thread_id) })
+  return gh_query.graphql(host, resolved and RESOLVE or UNRESOLVE, { threadId = typed_text("thread id", thread_id) })
 end
 
 -- How a mutation ended --------------------------------------------------------------------------------
@@ -265,7 +267,7 @@ end
 ---@param e table  one of GitHub's errors
 ---@return string?
 local function message_of(e)
-  return is_name(e.message) and gh_json.clean(e.message) or nil
+  return is_name(e.message) and text.clean(e.message) or nil
 end
 
 ---The 0-based index of the thread a GitHub error's path names (`[..., "threads", i, ...]`).

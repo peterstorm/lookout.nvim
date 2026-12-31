@@ -35,7 +35,7 @@ Lua has no static checker in this project's CI. The types are LuaLS `---@meta` d
   - `core/target.lua`'s `of_detail` is the only constructor of `PrTarget`. It dispatches on `d.state.kind` and raises on a state outside `PrState`.
 - **Commands** (`types/target.lua`): `ReviewCommand = open{request} | pick | worktree | refresh | close | done | invalid{text, usage}` and `TargetRequest = default | pr | commit{rev: RevArg} | since{rev?}`. `orchestrator/targets.lua`'s `RESOLVE` table has one entry per request kind, which makes `targets:resolve` total. It raises on anything else.
 - **Review** (`types/review.lua`):
-  - `ReviewedHead = tracked{ref: none | at_head | behind{baseline}, recorded} | untracked`. It is `tracked` iff the target is `open_pr`, and `core/review.lua`'s `new` is its only constructor.
+  - `ReviewedHead = tracked{ref: none | at_head | behind{baseline}, recorded} | untracked`. It is `tracked` iff the target is `open_pr`: `Review` is `OpenPrReview` or `UntrackedReview` (since #29), and only the first has a `tracked` head and an `interdiff` view. `core/review.lua`'s `new` is the only constructor. R's next review comes from `with_target`, which refuses a target of another kind, or `rebuilt`; no orchestrator puts one together itself.
   - `with_ref`, `recorded` and `cas_old` raise on an untracked review.
   - `ReviewView = full | narrowed{sha} | interdiff{baseline}`. `decide` asks for `interdiff` only from a `behind` ref, and no view is entered until its files are read: `with_view` then applies view and files together.
   - `Byline` has one variant per target kind (ADR-0019). Only `OpenPrByline` carries the checkout, and the reviewed head: `Review.reviewed.ref` itself, never a `Baseline?` read off it.
@@ -72,7 +72,7 @@ Consumers dispatch on `kind` through tables keyed by the closed set. A kind outs
 - A field is read only from its own variant, so a header or a mutation never has to ask whether a field is present.
 
 **Negative:**
-- Nothing checks types statically. The CI workflow runs no LuaLS check, so the declarations document intent and enforcement comes from the sole constructors, the raising dispatch tables and the tests. A module that builds a variant literal by hand is caught only by review or by a test that happens to reach it.
+- The static check is partial. CI runs LuaLS over `lua/` and refuses only diagnostics beyond those `scripts/typecheck-baseline.txt` records, and LuaLS does not tie one field of a variant to another. So enforcement still comes from the sole constructors, the raising dispatch tables and the tests, and a module that builds a variant literal by hand may be caught only by review or by a test that reaches it.
 - `kind` literals are repeated by hand. `ReviewTargetKind` repeats `ReviewTarget`'s six kinds, `Byline`'s variants and `core/target_kind.ALL`, and only the FR-020 kinds testcase in `tests/acceptance/target_spec.lua` stops them drifting apart. ADR-0007 notes the same cost for `QuietKind`/`LoudKind`.
 - Where the build departs from the plan:
   - The plan had `interdiff` derive its range from the one `Baseline` in `Review.reviewed`. As built, `ReviewView.interdiff` carries a copy of that `Baseline`, taken from the `behind` ref when `decide` asks for it. The view is self-contained, but the same baseline is held twice: `with_ref` moves the view along with the ref, and `review_spec`'s well-formedness check holds the two equal over every reachable review.

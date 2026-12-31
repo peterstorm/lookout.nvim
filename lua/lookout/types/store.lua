@@ -296,7 +296,8 @@
 ---@field writer string               who this session is across restarts: setup passes the checkout's toplevel (GitFacts.toplevel)
 ---@field rev_id fun(): string        a fresh random revision id
 ---@field now fun(): integer          epoch seconds, looked up at call time
----@field on_lost fun(lines: string[])                               the store's notification lines (setup: notify.line each): one describe_lost line per newly lost item, the once-only local_failed line for a review file that is not this review's document (store.load) or a saved-revs file read only in part (store.saved_revs), and the once-only describe_unread line for a review file with drafts or notes the parser dropped
+---@field on_lost fun(lines: string[])   the edits another session's save replaced: one describe_lost line for each newly lost item (setup: notify.line each)
+---@field on_notice fun(line: string)     what the store says of a file it could not read whole, each once (setup: notify.line): a review file that is not this review's document (local_failed, store.load), drafts or notes the parser dropped (describe_unread), a saved-revs file read only in part (local_failed, store.saved_revs)
 ---@field on_dropped fun(path: string, dropped: lookout.Dropped[])  items the parser left out of a file (setup: the log ring)
 ---@field log fun(line: string)       the Session's log: given each defect in a call, with its traceback
 

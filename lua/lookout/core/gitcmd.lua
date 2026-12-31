@@ -28,6 +28,7 @@
 --     directory their `dir` must lie under.
 
 local generated = require("lookout.core.generated")
+local number = require("lookout.core.number")
 local path = require("lookout.core.path")
 local private_checkouts = require("lookout.core.private_checkouts")
 local refs = require("lookout.core.refs")
@@ -91,12 +92,6 @@ local FACT_PARTS = { "paths", "head", "remotes", "remote_heads" }
 ---@return lookout.Err
 local function invalid(detail)
   return result.err({ kind = "local_failed", op = "gitcmd", detail = detail })
-end
-
----@param v any
----@return boolean
-local function is_integer(v)
-  return type(v) == "number" and v == math.floor(v) and v > -math.huge and v < math.huge
 end
 
 ---A parser that also accepts nil (answered as nil).
@@ -205,7 +200,7 @@ end
 ---@param v any
 ---@return lookout.Result<integer>
 local function line_number(v)
-  if is_integer(v) and v >= 1 then
+  if number.is_integer(v) and v >= 1 then
     return result.ok(v)
   end
   return invalid("not a line number: " .. vim.inspect(v))
@@ -264,7 +259,7 @@ local function log_options(v)
   local opts = v or {}
   if opts.first_parent ~= nil and type(opts.first_parent) ~= "boolean" then
     return invalid("first_parent: not a boolean: " .. vim.inspect(opts.first_parent))
-  elseif opts.max_count ~= nil and not (is_integer(opts.max_count) and opts.max_count >= 1) then
+  elseif opts.max_count ~= nil and not (number.is_integer(opts.max_count) and opts.max_count >= 1) then
     return invalid("max_count: not a count >= 1: " .. vim.inspect(opts.max_count))
   end
   local out = {}

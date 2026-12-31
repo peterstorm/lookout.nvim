@@ -24,6 +24,7 @@
 
 local gh_json = require("lookout.core.gh_json")
 local gh_run = require("lookout.core.gh_run")
+local number = require("lookout.core.number")
 local path = require("lookout.core.path")
 local result = require("lookout.core.result")
 local text = require("lookout.core.text")
@@ -64,8 +65,8 @@ local OP = {
   fork_parent = "fork_parent",
 }
 
-local decode, at, list, is_name, is_integer = gh_json.decode, gh_json.at, gh_json.list, gh_json.is_name, gh_json.is_integer
-local clean, one_line = gh_json.clean, gh_json.one_line
+local decode, at, list, is_name, one_line = gh_json.decode, gh_json.at, gh_json.list, gh_json.is_name, gh_json.one_line
+local is_integer, clean = number.is_integer, text.clean
 
 -- Field parsers: each answers (accepted, value) -----------------------------------------------------------
 

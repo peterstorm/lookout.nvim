@@ -26,6 +26,7 @@ local config = require("lookout.core.config")
 local float_pair = require("lookout.shell.float_pair")
 local safe_buf = require("lookout.shell.safe_buf")
 local threads_core = require("lookout.core.threads")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -36,13 +37,6 @@ local PEEK_ROWS_MAX = 20
 ---The LSP hover, looked up at call time: K's fallback, and the production CommentsPorts.hover.
 function M.hover()
   vim.lsp.buf.hover()
-end
-
----@param win integer?
-local function close(win)
-  if win and vim.api.nvim_win_is_valid(win) then
-    vim.api.nvim_win_close(win, true)
-  end
 end
 
 ---The reply area's text, as it would be sent.
@@ -179,7 +173,7 @@ function M.new(deps)
       M.hover()
       return
     end
-    close(peek_win)
+    windows.close(peek_win)
     local title, lines = threads_core.peek(threads, deps.markdown)
     local float = safe_buf.create({
       kind = "scratch",
@@ -208,7 +202,7 @@ function M.new(deps)
       buffer = vim.api.nvim_win_get_buf(at.win),
       once = true,
       callback = function()
-        close(win)
+        windows.close(win)
       end,
     })
     -- Leaving the window the peek is about, or the peek itself, closes it; going into the peek does not.
@@ -219,7 +213,7 @@ function M.new(deps)
         once = true,
         callback = vim.schedule_wrap(function()
           if vim.api.nvim_get_current_win() ~= win then
-            close(win)
+            windows.close(win)
           end
         end),
       })

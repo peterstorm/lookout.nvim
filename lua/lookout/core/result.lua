@@ -5,6 +5,8 @@ local op_words = require("lookout.core.op_words")
 local text = require("lookout.core.text")
 local time = require("lookout.core.time")
 
+local clean = text.clean -- each interpolated field, for a one-line notification (AD-8)
+
 local M = {}
 
 ---@generic T
@@ -30,13 +32,6 @@ function M.first_failure(results)
     end
   end
   return nil
-end
-
----An interpolated field, made safe for a one-line notification (AD-8).
----@param s string
----@return string
-local function clean(s)
-  return text.single_line(text.sanitize(s))
 end
 
 ---`head: detail`, or `head` alone when the detail cleans to nothing.

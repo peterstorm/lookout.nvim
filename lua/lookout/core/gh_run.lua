@@ -6,6 +6,7 @@
 -- None raises on any output; every text in an error is one clean line (core/gh_json.one_line).
 
 local gh_json = require("lookout.core.gh_json")
+local number = require("lookout.core.number")
 local result = require("lookout.core.result")
 
 ---A gh run that exited non-zero, as shell/process.lua answers it.
@@ -100,7 +101,7 @@ end
 ---@return lookout.Result  Result<{ kind: "rate_limited", reset_at: integer }>
 function M.rate_limit(stdout)
   local reset = gh_json.at(gh_json.decode(stdout), "resources", "graphql", "reset")
-  if gh_json.is_integer(reset) and reset > 0 then
+  if number.is_integer(reset) and reset > 0 then
     return result.ok({ kind = "rate_limited", reset_at = reset })
   end
   return result.err(M.fetch_failed("rate_limit", "resources.graphql.reset is missing or malformed"))

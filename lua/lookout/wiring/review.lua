@@ -191,6 +191,9 @@ function M.attach(deps)
       rev_id = shared.random_id,
       now = deps.now,
       on_lost = deps.on_lost,
+      on_notice = function(line)
+        deps.notify(line, vim.log.levels.WARN)
+      end,
       on_dropped = function(path, dropped)
         for _, d in ipairs(dropped) do
           log(store_parse.describe_dropped(path, d))

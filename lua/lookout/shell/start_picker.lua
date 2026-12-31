@@ -17,12 +17,6 @@ local M = {}
 
 local PROMPT = "lookout: catch up from which merge?"
 
----@param s string
----@return string   `s` on one line, without control characters (AD-8)
-local function shown(s)
-  return text.single_line(text.sanitize(s))
-end
-
 ---A merge as the choice shows it.
 ---@class lookout.StartItem
 ---@field merge lookout.RecentMerge
@@ -31,7 +25,7 @@ end
 ---@param m lookout.RecentMerge
 ---@return lookout.StartItem
 local function item(m)
-  return { merge = m, label = m.merge:sub(1, 7) .. " " .. shown(m.subject) }
+  return { merge = m, label = text.short_sha(m.merge) .. " " .. text.clean(m.subject) }
 end
 
 ---@param on_choice fun(merge: lookout.RecentMerge?)

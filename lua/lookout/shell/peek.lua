@@ -20,6 +20,7 @@
 local config = require("lookout.core.config")
 local peek_card = require("lookout.core.peek_card")
 local safe_buf = require("lookout.shell.safe_buf")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -84,9 +85,7 @@ function M.new(deps)
     if vim.api.nvim_get_current_win() == s.win and valid(s.from) then
       vim.api.nvim_set_current_win(s.from)
     end
-    if valid(s.win) then
-      vim.api.nvim_win_close(s.win, true)
-    end
+    windows.close(s.win)
   end
 
   ---Binds the float's keys and forgets it once its window closes, however that happens.

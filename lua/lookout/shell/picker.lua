@@ -14,6 +14,7 @@
 local optional_plugin = require("lookout.shell.optional_plugin")
 local safe_buf = require("lookout.shell.safe_buf")
 local text = require("lookout.core.text")
+local windows = require("lookout.shell.windows")
 
 local M = {}
 
@@ -28,12 +29,6 @@ local M = {}
 ---@field items lookout.PickerItem[]
 ---@field header string?
 
----@param s string
----@return string
-local function one_line(s)
-  return text.single_line(text.sanitize(s))
-end
-
 ---The pick over `entries`, or nil when there is nothing to pick.
 ---@param entries lookout.PickerEntry[]
 ---@param header string?
@@ -44,9 +39,9 @@ local function labelled(entries, header)
   end
   return {
     items = vim.tbl_map(function(e)
-      return { entry = e, label = one_line(e.text) }
+      return { entry = e, label = text.clean(e.text) }
     end, entries),
-    header = header and one_line(header),
+    header = header and text.clean(header),
   }
 end
 
@@ -66,13 +61,6 @@ end
 
 local preview_win ---@type integer?  the native pick's float, while it is open: one for every port
 
----@param win integer?
-local function close(win)
-  if win and vim.api.nvim_win_is_valid(win) then
-    vim.api.nvim_win_close(win, true)
-  end
-end
-
 ---Every item's preview under the heading "<i>. #<n> <title>" (the PR's title on one line, not the
 ---item's full label), one blank line between items.
 ---@param items lookout.PickerItem[]
@@ -84,7 +72,7 @@ local function preview_lines(items)
       lines[#lines + 1] = ""
     end
     local pr = item.entry.pr
-    lines[#lines + 1] = ("%d. #%d %s"):format(i, pr.number, one_line(pr.title))
+    lines[#lines + 1] = ("%d. #%d %s"):format(i, pr.number, text.clean(pr.title))
     vim.list_extend(lines, item.entry.preview)
   end
   return lines
@@ -128,11 +116,11 @@ local function native(pick, answer)
       return item.label
     end,
   }, function(item)
-    close(win)
+    windows.close(win)
     answer(item and item.entry)
   end)
   if not ok then
-    close(win)
+    windows.close(win)
     error(err, 0)
   end
 end
@@ -151,7 +139,7 @@ function M.new(notify)
   ---@param opts { header: string? }
   ---@param on_choice fun(entry: lookout.PickerEntry?)
   local function pick(entries, opts, on_choice)
-    close(preview_win)
+    windows.close(preview_win)
     preview_win = nil
     local answer = once(on_choice)
     local p = labelled(entries, opts.header)

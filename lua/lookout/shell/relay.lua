@@ -93,7 +93,7 @@ function M.new(notify)
       elseif state.kind == "outdated" then
         tell(OUTDATED)
       elseif state.kind == "broken" then
-        tell("it failed to load: " .. text.single_line(text.sanitize(state.error)))
+        tell("it failed to load: " .. text.clean(state.error))
       end
     end,
   }

@@ -470,6 +470,18 @@
 ---@field next_sign fun(signs: lookout.ThreadSign[], from: integer, dir: 1|-1): integer?
 ---@field at_line fun(threads: lookout.Thread[], path: lookout.RepoPath, line: integer, in_buffer: (fun(line: integer): integer)?): lookout.Thread[]
 ---@field counts fun(threads: lookout.Thread[]): { open: integer, resolved: integer }
+---@field heading fun(t: lookout.Thread): string
+---@field reply_title fun(keys: table<string, string>, resolved: boolean): string
+---@field peek fun(list: lookout.Thread[], markdown: fun(t: lookout.Thread): string[]): string, string[]   -- title, lines; `list` holds at least one
+---@field reply_area fun(held: string, area: lookout.ReplyArea): string?
+---@field find fun(list: lookout.Thread[], id: string): lookout.Thread?
+---@field with_reply fun(list: lookout.Thread[], id: string, c: lookout.ThreadComment): lookout.Thread[]
+---@field with_resolved fun(list: lookout.Thread[], id: string, resolved: boolean): lookout.Thread[]
+---@field forget_refused fun(doc: lookout.ReviewDoc?, id: string): lookout.DocChange[]
+---@field after_reply fun(doc: lookout.ReviewDoc?, id: string, text: string, r: lookout.Result<lookout.ThreadComment>): lookout.DocChange[]
+---@field shown_threads fun(lines: string[], candidates: lookout.Thread[]): lookout.core.threads.ShownThread[]
+---@field thread_at fun(shown: lookout.core.threads.ShownThread[], line: integer): lookout.Thread?
+---@field thread_selection fun(t: lookout.Thread): lookout.RelayThreadSelection
 
 ---require("lookout.core.notes") (Phase 7)
 ---start(id, req, rev, file_lines): a fresh note of req on `rev`, its code taken from file_lines.

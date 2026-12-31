@@ -145,6 +145,7 @@ local function session(common, dropped)
     end,
     now = os.time,
     on_lost = function() end,
+    on_notice = function() end,
     on_dropped = function(path, items)
       dropped[#dropped + 1] = { path = path, items = items }
     end,

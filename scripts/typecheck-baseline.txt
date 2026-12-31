@@ -17,7 +17,6 @@
 1 need-check-nil lookout/core/generated.lua
 4 need-check-nil lookout/core/gh_parse.lua
 1 need-check-nil lookout/core/panel.lua
-1 need-check-nil lookout/orchestrator/comments.lua
 1 param-type-mismatch lookout/core/drift.lua
 1 param-type-mismatch lookout/core/gh_mutation.lua
 4 param-type-mismatch lookout/core/gh_parse.lua

@@ -35,6 +35,7 @@
 local History = require("lookout.orchestrator.history")
 local history_core = require("lookout.core.history")
 local result = require("lookout.core.result")
+local text = require("lookout.core.text")
 local buffers = require("lookout.shell.buffers")
 local fugitive = require("lookout.shell.fugitive")
 local peek = require("lookout.shell.peek")
@@ -46,8 +47,6 @@ local M = {}
 
 ---This module's global keys: every desc starts with "lookout: history ", so a later attach finds them.
 local KEYS = shared.global_keys("lookout: history ")
-
-local SHORT = 7
 
 ---@param deps lookout.WiringDeps
 function M.attach(deps)
@@ -75,11 +74,11 @@ function M.attach(deps)
         return report(r.error)
       elseif not r.value.moved then
         return deps.notify(
-          ("lookout: the last look at %s moved meanwhile (now %s); it stays there"):format(branch, r.value.now and r.value.now:sub(1, SHORT) or "gone"),
+          ("lookout: the last look at %s moved meanwhile (now %s); it stays there"):format(branch, r.value.now and text.short_sha(r.value.now) or "gone"),
           vim.log.levels.WARN
         )
       end
-      deps.notify(("lookout: caught up on %s at %s"):format(branch, to:sub(1, SHORT)), vim.log.levels.INFO)
+      deps.notify(("lookout: caught up on %s at %s"):format(branch, text.short_sha(to)), vim.log.levels.INFO)
     end)
   end
 
