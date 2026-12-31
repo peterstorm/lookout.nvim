@@ -1,8 +1,8 @@
 name: test
 
 # The Lua suite on every supported platform (NFR-024, SC-010): Linux on Neovim 0.10.4, stable and
-# nightly; macOS on stable. Each configuration runs the whole suite twice: once on the runner's default
-# property seed, once on a per-run seed with 300 cases per property (Testing Strategy).
+# nightly; macOS on stable. Each configuration runs the whole suite twice, in two jobs side by side: once on the
+# runner's default property seed, once on a per-run seed with 300 cases per property (Testing Strategy).
 
 on:
   push:
@@ -18,13 +18,16 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.os }} · nvim ${{ matrix.nvim }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45 # two suite runs, each budgeted at 15 minutes
+    name: ${{ matrix.on.os }} · nvim ${{ matrix.on.nvim }} · ${{ matrix.seed }} seed
+    runs-on: ${{ matrix.on.os }}
+    # One suite run: 10 minutes, but up to 25 on Neovim 0.10.4, where starting a process takes longer the more memory
+    # Neovim holds (libuv 1.48: 1 ms at 10 MB, 22 ms at 200 MB) and the suite starts thousands.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
+        seed: [default, second]
+        on:
           - { os: ubuntu-latest, nvim: v0.10.4 }
           - { os: ubuntu-latest, nvim: stable }
           - { os: ubuntu-latest, nvim: nightly }
@@ -38,7 +41,7 @@ jobs:
       - uses: rhysd/action-setup-vim@v1
         with:
           neovim: true
-          version: ${{ matrix.nvim }}
+          version: ${{ matrix.on.nvim }}
 
       - name: Neovim and git versions
         run: |
@@ -50,12 +53,14 @@ jobs:
         run: scripts/fetch-test-deps.sh
 
       - name: Suite (default seed)
+        if: matrix.seed == 'default'
         run: nvim -l tests/run.lua --all
 
       # A seed that changes on every run and on every re-run attempt (run_id * 100 + run_attempt, an
       # integer as tests/run.lua requires), logged here and printed by the runner on failure, so a
       # failing case reproduces with LOOKOUT_SEED=<seed> LOOKOUT_PROPERTY_RUNS=300 nvim -l tests/run.lua --all.
       - name: Suite (second seed, 300 cases per property)
+        if: matrix.seed == 'second'
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
